@@ -11,10 +11,13 @@ export function ListSection({
   header,
   footer,
   children,
+  plain,
 }: {
   header?: string;
   footer?: string;
   children: ReactNode;
+  /** Rows without icons: separators start at the left edge. */
+  plain?: boolean;
 }) {
   const theme = useTheme();
   const rows = Children.toArray(children);
@@ -28,7 +31,15 @@ export function ListSection({
       <View style={[styles.group, { backgroundColor: theme.backgroundElement }]}>
         {rows.map((row, i) => (
           <View key={i}>
-            {i > 0 && <View style={[styles.separator, { backgroundColor: theme.border }]} />}
+            {i > 0 && (
+              <View
+                style={[
+                  styles.separator,
+                  plain && styles.separatorPlain,
+                  { backgroundColor: theme.border },
+                ]}
+              />
+            )}
             {row}
           </View>
         ))}
@@ -51,6 +62,7 @@ export function ListRow({
   subtitle,
   right,
   onPress,
+  chevron,
 }: {
   icon: SymbolViewProps['name'];
   iconColor: string;
@@ -59,13 +71,18 @@ export function ListRow({
   subtitle?: string;
   right?: ReactNode;
   onPress?: () => void;
+  /** Show a disclosure chevron (navigates somewhere). */
+  chevron?: boolean;
 }) {
   const theme = useTheme();
   return (
     <Pressable
       onPress={onPress}
       disabled={!onPress}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.backgroundSelected }]}>
+      style={({ pressed }) => [
+        styles.row,
+        pressed && { backgroundColor: theme.backgroundSelected },
+      ]}>
       <View style={[styles.icon, { backgroundColor: iconColor }]}>
         <SymbolView name={icon} size={17} tintColor="#ffffff" weight="semibold" />
       </View>
@@ -80,7 +97,32 @@ export function ListRow({
         )}
       </View>
       {right}
+      {chevron && (
+        <SymbolView
+          name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+          size={14}
+          weight="semibold"
+          tintColor={theme.border}
+        />
+      )}
     </Pressable>
+  );
+}
+
+/** Plain "label — value" row without an icon. */
+export function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <View style={[styles.row, styles.infoRow]}>
+      <ThemedText style={styles.title}>{label}</ThemedText>
+      <ThemedText
+        type={mono ? 'code' : 'default'}
+        themeColor="textSecondary"
+        style={[styles.infoValue, !mono && styles.title]}
+        numberOfLines={1}
+        selectable>
+        {value}
+      </ThemedText>
+    </View>
   );
 }
 
@@ -90,6 +132,7 @@ const styles = StyleSheet.create({
   footer: { fontSize: 13, lineHeight: 18, paddingHorizontal: Spacing.three },
   group: { borderRadius: 12, overflow: 'hidden' },
   separator: { height: StyleSheet.hairlineWidth, marginLeft: 16 + 30 + 12 },
+  separatorPlain: { marginLeft: 16 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -102,4 +145,6 @@ const styles = StyleSheet.create({
   texts: { flex: 1, gap: 1 },
   title: { fontSize: 17, lineHeight: 22 },
   subtitle: { fontSize: 13, lineHeight: 18 },
+  infoRow: { minHeight: 44 },
+  infoValue: { flex: 1, textAlign: 'right' },
 });

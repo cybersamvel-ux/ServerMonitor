@@ -20,7 +20,7 @@ export type MonitorState = {
   updatedAt: number | null;
 };
 
-const HISTORY = 40;
+export const HISTORY = 40;
 const MAX_BACKOFF_MS = 30_000;
 const FATAL_CODES: SshErrorCode[] = [
   'AUTH_FAILED',
@@ -185,6 +185,11 @@ function subscribeFleet(listener: () => void) {
   };
 }
 const getFleet = () => fleetSnapshot;
+
+/** Re-poll one server now (pull-to-refresh on its screen). */
+export async function refreshServer(serverId: string) {
+  await monitors.get(serverId)?.refreshNow();
+}
 
 /** Re-poll every server currently on screen. Resolves when all answered or failed. */
 export async function refreshMonitors() {
