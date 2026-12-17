@@ -14,6 +14,9 @@ import {
   DB_CONFIGS_COMMAND,
   DB_NAMES,
   DB_PANELS_COMMAND,
+  DB_PORTS,
+  DB_PRECHECK_COMMAND,
+  parseDbPrecheck,
   INSTALL_DB_TEXT,
   installAdminer,
   installDb,
@@ -23,6 +26,7 @@ import {
   removeAdminer,
   SM_ADMINER,
   uninstallDb,
+  type DbKind,
   type InstallableDb,
   deleteDump,
   dumpDatabase,
@@ -54,11 +58,20 @@ const ICONS = {
 const parseD = (r: { stdout: string }) => parseDumps(r.stdout);
 const parseC = (r: { stdout: string }) => parseDbConfigs(r.stdout);
 const parseP = (r: { stdout: string }) => parseDbPanels(r.stdout);
+const parsePre = (r: { stdout: string }) => parseDbPrecheck(r.stdout);
 
 const baseName = (f: string) => f.split('/').pop() ?? f;
 const dirName = (f: string) => f.slice(0, f.lastIndexOf('/')) || '/';
 
-const INSTALL_ROWS: { kind: InstallableDb; color: string; about: string }[] = [
+/** Docker catalog template per database. */
+const DOCKER_TEMPLATE: Record<DbKind, string> = {
+  postgres: 'postgres',
+  mysql: 'mariadb',
+  redis: 'redis',
+  mongo: 'mongo',
+};
+
+const INSTALL_ROWS: { kind: DbKind; color: string; about: string }[] = [
   {
     kind: 'postgres',
     color: '#336791',
@@ -74,7 +87,19 @@ const INSTALL_ROWS: { kind: InstallableDb; color: string; about: string }[] = [
     color: '#DC382D',
     about: tr('Кэш и очереди в памяти', 'In-memory cache and queues'),
   },
+  {
+    kind: 'mongo',
+    color: '#47A248',
+    about: tr('Документная база (JSON). Только в Docker', 'Document database (JSON). Docker only'),
+  },
 ];
+
+const ROW_TITLE: Record<DbKind, string> = {
+  postgres: 'PostgreSQL',
+  mysql: 'MariaDB / MySQL',
+  redis: 'Redis',
+  mongo: 'MongoDB',
+};
 
 function summary(d: Db) {
   if (!d.active) return tr('остановлена', 'stopped');
@@ -107,10 +132,12 @@ export default function DatabasesScreen() {
   const dbs = q.data ?? [];
   const conf = useShellQuery(id, DB_CONFIGS_COMMAND, parseC, { root: true });
   const panels = useShellQuery(id, DB_PANELS_COMMAND, parseP, { root: true });
+  const pre = useShellQuery(id, DB_PRECHECK_COMMAND, parsePre, { root: true });
   const refreshAll = () => {
     q.refresh();
     conf.refresh();
     panels.refresh();
+    pre.refresh();
   };
 
   /** Runs an action with a spinner on `key`; errors go to an alert. */
@@ -190,8 +217,109 @@ export default function DatabasesScreen() {
   const openPanel = (port: number, title: string) =>
     router.push({ pathname: '/server/[id]/tunnel', params: { id, port: String(port), title } });
 
-  const hostKinds = new Set(dbs.filter((d) => d.where === 'host').map((d) => d.kind));
-  const toInstall = INSTALL_ROWS.filter((r) => !hostKinds.has(r.kind));
+  /** Where this kind of database already is: "on the server", "container pg1"… */
+  const existing = (kind: DbKind) =>
+    dbs
+      .filter((d) => d.kind === kind)
+      .map((d) =>
+        d.where === 'host'
+          ? tr('на сервере', 'on the server')
+          : tr(`в Docker (${d.name})`, `in Docker (${d.name})`),
+      );
+
+  /** Install: on the host or in Docker, minding what exists and which ports are taken. */
+  const installMenu = (kind: DbKind) => {
+    const pc = pre.data;
+    if (!pc || busy) return;
+    const port = DB_PORTS[kind];
+    const have = existing(kind);
+    const hostHas = dbs.some((d) => d.kind === kind && d.where === 'host') || pc.pkgs.has(kind);
+    const portBusy = pc.busy.has(port);
+    const holder = pc.byContainer[port]
+      ? tr(`контейнер ${pc.byContainer[port]}`, `container ${pc.byContainer[port]}`)
+      : hostHas
+        ? tr(`${ROW_TITLE[kind]} на сервере`, `${ROW_TITLE[kind]} on the server`)
+        : tr('другая программа', 'another program');
+
+    const onHost = () => {
+      if (portBusy)
+        Alert.alert(
+          tr(`Порт ${port} уже занят`, `Port ${port} is taken`),
+          tr(
+            `Его держит ${holder}. Вторая база на сервере на этом порту не запустится. Пользуйтесь существующей или поставьте новую в Docker на другом порту.`,
+            `${holder} holds it. A second database on the server won’t start on this port. Use the existing one or put a new one in Docker on another port.`,
+          ),
+        );
+      else void install(kind as InstallableDb);
+    };
+    const inDocker = () => {
+      if (!pc.docker) {
+        Alert.alert(
+          tr('Docker не установлен', 'Docker isn’t installed'),
+          tr(
+            'Поставьте Docker в разделе «Docker» или установите базу на сервер.',
+            'Install Docker in the Docker section, or install the database on the server.',
+          ),
+          [
+            { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+            {
+              text: tr('Открыть Docker', 'Open Docker'),
+              onPress: () => router.push({ pathname: '/server/[id]/docker-apps', params: { id } }),
+            },
+          ],
+        );
+        return;
+      }
+      const go = () =>
+        router.push({
+          pathname: '/server/[id]/docker-run',
+          params: { id, template: DOCKER_TEMPLATE[kind] },
+        });
+      if (portBusy)
+        Alert.alert(
+          tr(`Порт ${port} уже занят`, `Port ${port} is taken`),
+          tr(
+            `Его держит ${holder}. В форме контейнера поменяйте внешний порт на свободный, например ${port + 1}.`,
+            `${holder} holds it. In the container form change the outside port to a free one, e.g. ${port + 1}.`,
+          ),
+          [{ text: tr('Понятно', 'OK'), onPress: go }],
+        );
+      else go();
+    };
+
+    showSheet(
+      tr(`Установить ${ROW_TITLE[kind]}`, `Install ${ROW_TITLE[kind]}`),
+      have.length
+        ? tr(
+            `Уже есть: ${have.join(', ')}. Обычно вторая не нужна — новую базу данных можно создать в существующей (например, через Adminer).`,
+            `Already here: ${have.join(', ')}. Usually you don’t need a second one — create a new database inside the existing one (e.g. with Adminer).`,
+          )
+        : hostHas
+          ? tr(
+              'Пакет уже стоит на сервере, но сервис не найден или не запущен.',
+              'The package is already on the server, but the service isn’t found or running.',
+            )
+          : undefined,
+      [
+        ...(kind !== 'mongo' && !hostHas
+          ? [
+              {
+                text: portBusy
+                  ? tr(`На сервер (порт ${port} занят)`, `On the server (port ${port} taken)`)
+                  : tr('На сервер — пакетом из системы', 'On the server — system package'),
+                run: onHost,
+              },
+            ]
+          : []),
+        {
+          text: pc.docker
+            ? tr('В Docker — контейнером', 'In Docker — as a container')
+            : tr('В Docker (Docker не установлен)', 'In Docker (Docker isn’t installed)'),
+          run: inDocker,
+        },
+      ],
+    );
+  };
   const panelList = panels.data ?? [];
 
   const dump = async (d: Db, dbName: string) => {
@@ -535,24 +663,39 @@ export default function DatabasesScreen() {
         </ListSection>
       )}
 
-      {q.data && toInstall.length > 0 && (
+      {q.data && (
         <ListSection
           header={tr('Установить базу', 'Install a database')}
           footer={tr(
-            'MongoDB в репозиториях систем нет — его удобнее поставить контейнером (раздел «Docker» → каталог приложений).',
-            'MongoDB isn’t in the system repositories — install it as a container (Docker → app catalog).',
+            'На сервер — пакетом из репозитория системы, слушает только 127.0.0.1. В Docker — контейнером из каталога, порт и пароль можно поменять в форме. Уже установленные и занятые порты учитываются.',
+            'On the server — a system package, listening on 127.0.0.1 only. In Docker — a container from the catalog; the port and password can be changed in the form. Existing databases and taken ports are taken into account.',
           )}>
-          {toInstall.map((r) => (
-            <ListRow
-              key={r.kind}
-              icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
-              iconColor={r.color}
-              title={INSTALL_DB_TEXT[r.kind]}
-              subtitle={r.about}
-              right={busy === `install-${r.kind}` ? <ActivityIndicator /> : undefined}
-              onPress={() => install(r.kind)}
-            />
-          ))}
+          {INSTALL_ROWS.map((r) => {
+            const have = existing(r.kind);
+            return (
+              <ListRow
+                key={r.kind}
+                icon={
+                  have.length
+                    ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
+                    : { ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }
+                }
+                iconColor={have.length ? '#8E8E93' : r.color}
+                title={ROW_TITLE[r.kind]}
+                subtitle={
+                  have.length
+                    ? tr(`уже есть: ${have.join(', ')}`, `already here: ${have.join(', ')}`)
+                    : r.about
+                }
+                right={
+                  busy === `install-${r.kind}` || (!pre.data && pre.loading) ? (
+                    <ActivityIndicator />
+                  ) : undefined
+                }
+                onPress={() => installMenu(r.kind)}
+              />
+            );
+          })}
         </ListSection>
       )}
 

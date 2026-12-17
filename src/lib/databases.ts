@@ -6,7 +6,7 @@
  */
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
-import { installScript, svc, type PkgSpec } from './os-packages';
+import { installScript, LISTEN_ADDRS, svc, type PkgSpec } from './os-packages';
 import { ensurePlatform } from './platform';
 import type { Server } from './servers';
 import { tr } from './i18n';
@@ -572,4 +572,50 @@ export function removeAdminer(server: Server) {
   return logged(server, tr('Удалён Adminer', 'Removed Adminer'), async () => {
     await runShell(server, `docker rm -f ${SM_ADMINER} >/dev/null 2>&1; true`, { root: true });
   });
+}
+
+// ---------- before installing: what's already there ----------
+
+/** Standard port of each database. */
+export const DB_PORTS: Record<DbKind, number> = {
+  postgres: 5432,
+  mysql: 3306,
+  redis: 6379,
+  mongo: 27017,
+};
+
+/** Which standard DB ports are taken (and by what), whether Docker works, and DB packages already installed. */
+export const DB_PRECHECK_COMMAND = `${LISTEN_ADDRS} 2>/dev/null | grep -oE '[:.](5432|3306|6379|27017)$' | tr -d ':.' | sort -u | sed 's/^/port=/'
+for P in 5432 3306 6379 27017; do
+  c=$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E ":$P->" | head -n 1 | cut -d' ' -f1)
+  [ -n "$c" ] && echo "byctr=$P $c"
+done
+command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo docker=1
+command -v psql >/dev/null 2>&1 && echo pkg=postgres
+{ command -v mariadb || command -v mysql; } >/dev/null 2>&1 && echo pkg=mysql
+{ command -v redis-server || command -v valkey-server; } >/dev/null 2>&1 && echo pkg=redis
+command -v mongod >/dev/null 2>&1 && echo pkg=mongo
+echo __PRE_OK__`;
+
+export type DbPrecheck = {
+  /** Standard ports that are listened on. */
+  busy: Set<number>;
+  /** Port → container that publishes it. */
+  byContainer: Record<number, string>;
+  docker: boolean;
+  /** Client / server binaries present on the host (also when the service is broken). */
+  pkgs: Set<DbKind>;
+};
+
+export function parseDbPrecheck(stdout: string): DbPrecheck {
+  if (!stdout.includes('__PRE_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const byContainer: Record<number, string> = {};
+  for (const m of stdout.matchAll(/^byctr=(\d+) (\S+)/gm)) byContainer[Number(m[1])] = m[2];
+  return {
+    busy: new Set([...stdout.matchAll(/^port=(\d+)/gm)].map((m) => Number(m[1]))),
+    byContainer,
+    docker: /^docker=1/m.test(stdout),
+    pkgs: new Set([...stdout.matchAll(/^pkg=(\w+)/gm)].map((m) => m[1] as DbKind)),
+  };
 }
