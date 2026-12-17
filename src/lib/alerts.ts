@@ -4,6 +4,10 @@ export type AlertMetric =
   | 'disk'
   | 'swap'
   | 'load1'
+  | 'net_in'
+  | 'net_out'
+  | 'net_usage'
+  | 'traffic_quota'
   | 'service_down'
   | 'container_down'
   | 'container_unhealthy'
@@ -44,6 +48,10 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   disk: 'Диск /',
   swap: 'Swap',
   load1: 'Средняя нагрузка',
+  net_in: 'Входящий трафик',
+  net_out: 'Исходящий трафик',
+  net_usage: 'Загрузка канала',
+  traffic_quota: 'Лимит трафика',
   service_down: 'Сервис не активен',
   container_down: 'Контейнер упал',
   container_unhealthy: 'Контейнер нездоров',
@@ -53,6 +61,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
 
 export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
   { title: 'Сервер', metrics: ['cpu', 'memory', 'disk', 'swap', 'load1'] },
+  { title: 'Сеть', metrics: ['net_in', 'net_out', 'net_usage', 'traffic_quota'] },
   {
     title: 'Docker',
     metrics: ['container_down', 'container_unhealthy', 'container_cpu', 'container_memory'],
@@ -64,7 +73,10 @@ export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
 export const needsTarget = (m: AlertMetric) => isContainerMetric(m) || m === 'service_down';
 export const hasThreshold = (m: AlertMetric) =>
   !needsTarget(m) || m === 'container_cpu' || m === 'container_memory';
-const isPercent = (m: AlertMetric) => m !== 'load1';
+const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
+const isPercent = (m: AlertMetric) => m !== 'load1' && !isMbit(m);
+/** Unit shown after a threshold. */
+export const metricUnit = (m: AlertMetric) => (isMbit(m) ? ' Мбит/с' : isPercent(m) ? '%' : '');
 
 function minutes(sec: number) {
   if (!sec) return '';
@@ -87,7 +99,7 @@ export function describeRule(r: AlertRule) {
     case 'service_down':
       return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
   }
-  const unit = isPercent(r.metric) ? '%' : '';
+  const unit = metricUnit(r.metric);
   return `${METRIC_LABELS[r.metric]} ${r.op} ${r.threshold}${unit}${minutes(r.forSeconds)}`;
 }
 
@@ -98,7 +110,18 @@ export function newRuleId() {
 // ---------- toggles on top of the rule list ----------
 
 export const SERVER_METRICS = ['cpu', 'memory', 'disk', 'swap', 'load1'] as const;
-export type ServerMetric = (typeof SERVER_METRICS)[number];
+/** Network rules (agent 0.2.4+), handled like server metrics. */
+export const NET_METRICS = ['net_in', 'net_out', 'net_usage', 'traffic_quota'] as const;
+export type NetMetric = (typeof NET_METRICS)[number];
+export type ServerMetric = (typeof SERVER_METRICS)[number] | NetMetric;
+
+const NEW_RULE: Partial<Record<ServerMetric, Partial<AlertRule>>> = {
+  load1: { threshold: 4, forSeconds: 300 },
+  net_in: { threshold: 500, forSeconds: 300 },
+  net_out: { threshold: 500, forSeconds: 300 },
+  net_usage: { threshold: 90, forSeconds: 300 },
+  traffic_quota: { threshold: 90, forSeconds: 0 },
+};
 export const CONTAINER_METRICS = [
   'container_down',
   'container_unhealthy',
@@ -142,7 +165,7 @@ export function setServerRule(
   if (!current) {
     return [
       ...rules,
-      blank(metric, { threshold: metric === 'load1' ? 4 : 90, forSeconds: 300, ...patch }),
+      blank(metric, { threshold: 90, forSeconds: 300, ...NEW_RULE[metric], ...patch }),
     ];
   }
   return rules.map((r) => {

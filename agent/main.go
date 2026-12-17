@@ -74,7 +74,7 @@ func writeErr(out io.Writer, err error) {
 	fmt.Fprintln(out, string(b))
 }
 
-const usage = "Использование: smagent <version|info|metrics|docker|ports|firewall|swap|services|service|alerts|push|daemon> ..."
+const usage = "Использование: smagent <version|info|metrics|docker|ports|firewall|swap|services|service|alerts|traffic|push|daemon> ..."
 
 func dispatch(args []string) (any, error) {
 	if len(args) == 0 {
@@ -142,6 +142,11 @@ func dispatch(args []string) (any, error) {
 			return cmdServiceAction(rest[1:])
 		}
 		return nil, badArgs("Использование: smagent service action <start|stop|restart> <name>")
+	case "traffic":
+		if sub == "" {
+			return nil, badArgs("Использование: smagent traffic <status|set|reset> ...")
+		}
+		return cmdTraffic(sub, rest[1:])
 	case "alerts":
 		if sub == "" {
 			return nil, badArgs("Использование: smagent alerts <get|set|defaults|events|check> ...")

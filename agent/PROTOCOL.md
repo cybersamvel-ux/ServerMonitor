@@ -87,6 +87,9 @@
   "op": ">" | "<", "threshold": 90, "forSeconds": 120, "target": "web" }
 ```
 - `cpu/memory/disk/swap` — проценты, `load1` — абсолютное значение.
+- С 0.2.4: `net_in` / `net_out` — скорость в Мбит/с на учитываемом интерфейсе (среднее за интервал демона),
+  `net_usage` — % от скорости порта (`capacity` в настройках трафика), `traffic_quota` — % месячного лимита.
+  Без демона, без скорости порта или без лимита правило пропускается.
 - `service_down` — сервис `target` не active.
 - Контейнерные правила: `target` — имя/id контейнера или `*` (каждый контейнер отдельно,
   событие несёт поле `subject` с именем контейнера):
@@ -114,6 +117,17 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 - `smagent alerts events clear` (root, с 0.2.2) — очищает историю событий. → `{}`
 - `smagent alerts check` → `{ "firing": [Event] }` — текущие сработавшие правила (по состоянию демона;
   если демон не запущен — оценка «сейчас», без учёта forSeconds).
+
+### Трафик (с 0.2.4)
+
+Демон каждые 15 с прибавляет счётчики интерфейса из `/proc/net/dev` к итогам в `/var/lib/smagent/traffic.json`
+(перезагрузка ничего не теряет), ведёт суммы по дням (62 дня) и по расчётным периодам.
+
+- `smagent traffic status` (root) → `{config, iface, ifaces, counting, periodStart, periodEnd, rx, tx, used,
+  quotaBytes, prevStart, prevUsed, days:[{date,rx,tx}], rateRx, rateTx, since}`.
+- `smagent traffic set quota=<ГБ> resetDay=<1-28> count=<both|in|out> iface=<имя|auto> capacity=<Мбит/с>` (root),
+  любые из параметров; хранится в `/etc/smagent/traffic.json`. ГБ — 10^9 байт, как считают хостеры.
+- `smagent traffic reset` (root) — обнулить счётчик текущего периода.
 
 ### Push
 - `smagent push add <ExponentPushToken[...]>` / `smagent push remove <token>` → `{}` (`/etc/smagent/push.json`)

@@ -18,15 +18,23 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
-import { base64Encode, runAgent, useAgentQuery, type AgentVersion } from '@/lib/agent';
+import {
+  agentAtLeast,
+  base64Encode,
+  runAgent,
+  useAgentQuery,
+  type AgentVersion,
+} from '@/lib/agent';
 import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
+  NET_METRICS,
   SERVER_METRICS,
   SHORT_LABELS,
   anyRule,
   containerAlert,
   describeRule,
+  metricUnit,
   newRuleId,
   ownRule,
   serverRule,
@@ -70,7 +78,34 @@ const DURATION_PRESETS: [number, string][] = [
   [900, '15 мин'],
 ];
 
+const MBIT_PRESETS = [100, 300, 500, 900];
+
+const NET_NOTE: Partial<Record<ServerMetric, string>> = {
+  net_usage: 'нужна скорость порта на экране «Трафик»',
+  traffic_quota: 'нужен лимит тарифа на экране «Трафик»',
+};
+
 const SERVER_META: Record<ServerMetric, { title: string; icon: Icon; color: string }> = {
+  net_in: {
+    title: 'Входящий трафик',
+    icon: { ios: 'arrow.down.circle', android: 'download', web: 'download' },
+    color: '#34C759',
+  },
+  net_out: {
+    title: 'Исходящий трафик',
+    icon: { ios: 'arrow.up.circle', android: 'upload', web: 'upload' },
+    color: '#007AFF',
+  },
+  net_usage: {
+    title: 'Канал забит',
+    icon: { ios: 'gauge.with.dots.needle.100percent', android: 'speed', web: 'speed' },
+    color: '#FF3B30',
+  },
+  traffic_quota: {
+    title: 'Заканчивается трафик',
+    icon: { ios: 'chart.pie.fill', android: 'data_usage', web: 'data_usage' },
+    color: '#FF9500',
+  },
   cpu: {
     title: 'Процессор',
     icon: { ios: 'cpu', android: 'memory', web: 'memory' },
@@ -168,6 +203,7 @@ export default function AlertsScreen() {
   }, []);
 
   const dockerOk = supportsDocker(version.data?.version);
+  const netOk = agentAtLeast(version.data?.version, '0.2.4');
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
   const muted = !!server?.alertsMuted;
 
@@ -266,7 +302,7 @@ export default function AlertsScreen() {
 
   // Rules the toggles above don't cover (duplicates, gone containers, custom "*" thresholds).
   const shown = new Set<AlertRule>();
-  for (const m of SERVER_METRICS) {
+  for (const m of [...SERVER_METRICS, ...NET_METRICS]) {
     const r = serverRule(rules, m);
     if (r) shown.add(r);
   }
@@ -452,6 +488,58 @@ export default function AlertsScreen() {
                 );
               })}
             </Group>
+
+            {/* Network */}
+            {netOk ? (
+              <Group
+                header="Сеть и трафик"
+                footer="Скорость — среднее за 15 секунд на основном интерфейсе. «Канал забит» и «Заканчивается трафик» работают, когда на экране «Трафик» указаны скорость порта и лимит тарифа.">
+                {NET_METRICS.map((m) => {
+                  const r = serverRule(rules, m);
+                  const on = !!r?.enabled;
+                  const key = `n:${m}`;
+                  const unit = metricUnit(m);
+                  const meta = SERVER_META[m];
+                  const word = m === 'traffic_quota' ? 'израсходовано больше' : 'выше';
+                  return (
+                    <ToggleRow
+                      key={m}
+                      icon={meta.icon}
+                      iconColor={meta.color}
+                      title={meta.title}
+                      subtitle={
+                        on && r
+                          ? `${word} ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`
+                          : (NET_NOTE[m] ?? 'не следим')
+                      }
+                      on={on}
+                      onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
+                      expanded={open === key && on}
+                      onPress={on ? () => toggleOpen(key) : undefined}>
+                      {r && (
+                        <ThresholdEditor
+                          presets={
+                            m === 'net_in' || m === 'net_out' ? MBIT_PRESETS : PERCENT_PRESETS
+                          }
+                          unit={unit}
+                          threshold={r.threshold}
+                          forSeconds={r.forSeconds}
+                          hideDuration={m === 'traffic_quota'}
+                          onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
+                        />
+                      )}
+                    </ToggleRow>
+                  );
+                })}
+              </Group>
+            ) : (
+              version.data && (
+                <Notice title="Алерты по трафику">
+                  Чтобы следить за скоростью сети и лимитом трафика, обновите агент до 0.2.4 или
+                  новее.
+                </Notice>
+              )
+            )}
 
             {/* Containers */}
             {dockerOk && (docker.data?.length ?? 0) > 0 && (
@@ -1052,13 +1140,13 @@ function ThresholdEditor({
   return (
     <View style={styles.editor}>
       <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>
-        Уведомить, если выше
+        Уведомить, если выше{unit.startsWith(' ') ? `, ${unit.trim()}` : ''}
       </ThemedText>
       <View style={styles.choices}>
         {presets.map((p) => (
           <Choice
             key={p}
-            label={`${p}${unit}`}
+            label={unit.startsWith(' ') ? String(p) : `${p}${unit}`}
             active={threshold === p}
             onPress={() => onChange({ threshold: p })}
           />

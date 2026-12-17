@@ -7,6 +7,7 @@ import { ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
+import { TrafficQuota } from '@/components/traffic-quota';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { KNOWN_PORTS } from '@/lib/firewall';
@@ -144,6 +145,14 @@ export default function TrafficScreen() {
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               Последние 2 минуты, обновляется каждые 3 секунды · пик {formatRate(peak)}
             </ThemedText>
+          </View>
+
+          {/* Monthly traffic */}
+          <View style={styles.section}>
+            <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
+              ТРАФИК ЗА ПЕРИОД
+            </ThemedText>
+            <TrafficQuota serverId={id} />
           </View>
 
           {/* Interfaces */}
@@ -332,6 +341,8 @@ function Count({ n, max, color }: { n: number; max: number; color: string }) {
 }
 
 const styles = StyleSheet.create({
+  section: { gap: 6 },
+  sectionHeader: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
   flex: { flex: 1 },
   loader: { marginTop: 24 },
   card: { borderRadius: 16, padding: 16, gap: 12 },

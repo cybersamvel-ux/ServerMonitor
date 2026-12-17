@@ -93,6 +93,8 @@ func (d *daemon) tick() {
 		}
 	}
 
+	trafficTick(time.Now())
+
 	rules, err := loadRules()
 	if err != nil {
 		logf("чтение правил: %v", err)
