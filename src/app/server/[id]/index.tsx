@@ -197,23 +197,35 @@ export default function ServerDashboard() {
           />
         </View>
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
-        <View style={styles.miniStats}>
-          <MiniStat
-            label="Load 1 / 5 / 15"
-            value={m ? m.load.map((l) => l.toFixed(2)).join('  ') : '—'}
-          />
-          <MiniStat
-            label="Swap"
-            value={
-              m?.swap
-                ? m.swap.total > 0
-                  ? `${Math.round(swap ?? 0)}% · ${formatBytes(m.swap.total)}`
-                  : 'нет'
-                : '—'
-            }
-            color={swap != null ? levelColor(swap) : undefined}
-          />
-        </View>
+        {m && <LoadBlock load={m.load} cores={m.cpu.cores} />}
+        {m?.swap && (
+          <>
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            <View style={styles.swapRow}>
+              <ThemedText type="smallBold" style={styles.blockTitle}>
+                Swap
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.swapText}>
+                {m.swap.total > 0
+                  ? `занято ${formatBytes(m.swap.used)} из ${formatBytes(m.swap.total)}`
+                  : 'не настроен'}
+              </ThemedText>
+            </View>
+            {m.swap.total > 0 && (
+              <View style={[styles.track, { backgroundColor: theme.backgroundSelected }]}>
+                <View
+                  style={[
+                    styles.fill,
+                    {
+                      width: `${Math.max(1, Math.min(100, swap ?? 0))}%`,
+                      backgroundColor: levelColor(swap ?? 0),
+                    },
+                  ]}
+                />
+              </View>
+            )}
+          </>
+        )}
       </View>
 
       {/* History */}
@@ -294,14 +306,48 @@ function Gauge({ label, value, detail }: { label: string; value: number | null; 
   );
 }
 
-function MiniStat({ label, value, color }: { label: string; value: string; color?: string }) {
+/**
+ * Load average: how many processes on average wanted the CPU over the last
+ * 1, 5 and 15 minutes. Compared to the number of cores: load = cores means
+ * the CPU is fully busy, above that processes wait in a queue.
+ */
+function LoadBlock({ load, cores }: { load: [number, number, number]; cores: number }) {
+  const levelColor = useLevelColor();
+  const perCore = (l: number) => (cores > 0 ? (l / cores) * 100 : 0);
+  const now = perCore(load[0]);
+  const summary =
+    now >= 100
+      ? 'перегружен: процессы ждут очереди'
+      : now >= 75
+        ? 'загружен почти полностью'
+        : now >= 30
+          ? 'умеренная загрузка'
+          : 'почти простаивает';
   return (
-    <View style={styles.miniStat}>
-      <ThemedText type="small" themeColor="textSecondary" style={styles.miniLabel}>
-        {label}
-      </ThemedText>
-      <ThemedText style={[styles.miniValue, color ? { color } : null]} numberOfLines={1}>
-        {value}
+    <View style={styles.loadBlock}>
+      <View style={styles.swapRow}>
+        <ThemedText type="smallBold" style={styles.blockTitle}>
+          Средняя нагрузка
+        </ThemedText>
+        <ThemedText type="small" style={[styles.swapText, { color: levelColor(now) }]}>
+          {summary}
+        </ThemedText>
+      </View>
+      <View style={styles.loadCols}>
+        {(['за 1 мин', 'за 5 мин', 'за 15 мин'] as const).map((label, i) => (
+          <View key={label} style={styles.loadCol}>
+            <ThemedText style={[styles.loadValue, { color: levelColor(perCore(load[i])) }]}>
+              {load[i].toFixed(2)}
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary" style={styles.loadLabel}>
+              {label}
+            </ThemedText>
+          </View>
+        ))}
+      </View>
+      <ThemedText type="small" themeColor="textSecondary" style={styles.loadHint}>
+        Сколько процессов в среднем хотели процессор. У сервера {cores}{' '}
+        {cores === 1 ? 'ядро' : cores < 5 ? 'ядра' : 'ядер'}: до {cores} — норма, выше — очередь.
       </ThemedText>
     </View>
   );
@@ -376,10 +422,17 @@ const styles = StyleSheet.create({
   gauge: { flex: 1, alignItems: 'center', gap: 2 },
   gaugeDetail: { fontSize: 11, lineHeight: 14, fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth },
-  miniStats: { flexDirection: 'row', gap: Spacing.three },
-  miniStat: { flex: 1, gap: 2 },
-  miniLabel: { fontSize: 12, lineHeight: 16 },
-  miniValue: { fontSize: 16, lineHeight: 21, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  loadBlock: { gap: 8 },
+  blockTitle: { fontSize: 15, lineHeight: 20 },
+  loadCols: { flexDirection: 'row' },
+  loadCol: { flex: 1, alignItems: 'center', gap: 1 },
+  loadValue: { fontSize: 22, lineHeight: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  loadLabel: { fontSize: 12, lineHeight: 16 },
+  loadHint: { fontSize: 12, lineHeight: 16 },
+  swapRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
+  swapText: { fontSize: 13, lineHeight: 18, flexShrink: 1, textAlign: 'right' },
+  track: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 3 },
   chartHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   chartTitle: { fontSize: 15, lineHeight: 20 },
   chartSub: { fontSize: 12, lineHeight: 16 },
