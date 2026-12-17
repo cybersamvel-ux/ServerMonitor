@@ -138,6 +138,12 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 ### Push
 - `smagent push add <ExponentPushToken[...]>` / `smagent push remove <token>` → `{}` (`/etc/smagent/push.json`)
 - `smagent push test` → отправляет тестовое уведомление на все токены → `{ "sent": 1 }`
+- С 0.2.7: `smagent push mute <секунды>` → `{ "muteUntil": 1797520000 }` — режим обслуживания: до этого времени
+  push не отправляются (события пишутся как обычно); `0` выключает. До 30 суток.
+- С 0.2.7: `smagent push quiet <token> <ЧЧ:ММ-ЧЧ:ММ|off> [часовой пояс]` → `{}` — тихие часы телефона
+  (пояс — IANA, например `Europe/Moscow`, или смещение в минутах `+180`). В тихие часы алерт приходит без звука
+  (iOS `interruptionLevel: passive`), кроме срабатываний `disk`, `memory`, `container_down`, `service_down`.
+- С 0.2.7: `smagent push status [token]` → `{ "muteUntil": 0, "quiet": { "start": 1380, "end": 480, "tz": "…" } }`
 
 ### Демон
 `smagent daemon` (systemd unit `smagent.service`, `Restart=always`):

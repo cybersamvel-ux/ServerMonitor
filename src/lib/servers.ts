@@ -19,12 +19,19 @@ export type Server = {
   agentHostname?: string;
   /** Alerts from this server don't notify the phone (no push, no background alerts). */
   alertsMuted?: boolean;
+  /** Maintenance: alerts are silent until this time (ms); the agent keeps it too. */
+  mutedUntil?: number;
   /** When this phone's SSH key was added to the server and a login with it checked. */
   deviceKeyInstalled?: number;
   /** History before this moment is hidden (for agents that can't clear it). */
   eventsClearedAt?: number;
   createdAt: number;
 };
+
+/** Alerts from this server are silenced right now (forever or until a time). */
+export function isMuted(s: Server, now = Date.now()) {
+  return !!s.alertsMuted || (s.mutedUntil ?? 0) > now;
+}
 
 export type NewServer = Omit<Server, 'id' | 'createdAt'>;
 

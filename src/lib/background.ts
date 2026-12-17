@@ -4,7 +4,7 @@ import * as TaskManager from 'expo-task-manager';
 import { AgentError, runAgent } from './agent';
 import type { AlertEvent } from './alerts';
 import { showLocalNotification } from './notifications';
-import { allServers, serversReady } from './servers';
+import { allServers, isMuted, serversReady } from './servers';
 import { closeAll } from './ssh/connection-manager';
 import { loadItem, saveItem } from './storage';
 
@@ -41,7 +41,7 @@ async function doCheck(): Promise<number> {
       allServers()
         .filter((s) => s.host !== 'demo')
         .map(async (server) => {
-          if (server.alertsMuted) {
+          if (isMuted(server)) {
             // Muted: skip, and don't replay what happened while muted after unmuting.
             lastSeen[server.id] = Date.now();
             return;

@@ -6,6 +6,7 @@
 import { agentChanged, runShell } from './agent';
 import { plural } from './format';
 import { refreshServer } from './monitor';
+import { muteForReboot } from './maintenance';
 import { setRebooting } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
@@ -583,6 +584,8 @@ export async function rebootAndWait(
     onProgress?.(text);
   };
   progress('Отправляю команду…');
+  // No «server down» / «container down» pushes while it boots.
+  await muteForReboot(server);
   try {
     const before = (await runShell(server, BOOT_ID)).stdout.trim();
     const r = await runShell(

@@ -19,7 +19,12 @@ export type AppSettings = {
   autoUpdateAgent: boolean;
   /** Package updates: preflight checks, backup, SSH check afterwards, rollback. */
   safeUpdates: boolean;
+  /** At night only critical alerts make a sound (kept by each server's agent). */
+  quietHours: QuietHours;
 };
+
+export type QuietHours = { enabled: boolean; start: string; end: string };
+export const QUIET_DEFAULT: QuietHours = { enabled: false, start: '23:00', end: '08:00' };
 
 export const REFRESH_OPTIONS = [5, 10, 30, 60] as const;
 
@@ -32,6 +37,7 @@ const DEFAULTS: AppSettings = {
   hideAddresses: false,
   autoUpdateAgent: false,
   safeUpdates: true,
+  quietHours: QUIET_DEFAULT,
 };
 
 let current: AppSettings = DEFAULTS;

@@ -120,17 +120,25 @@ func (d *daemon) tick() {
 	if err := saveEvents(appendEvents(ev, newEvents)); err != nil {
 		logf("запись событий: %v", err)
 	}
-	d.notify(newEvents)
+	d.notify(newEvents, rules)
 }
 
-func (d *daemon) notify(events []Event) {
-	tokens, err := loadTokens()
+func (d *daemon) notify(events []Event, rules []Rule) {
+	f, err := loadPush()
 	if err != nil {
 		logf("чтение токенов: %v", err)
 		return
 	}
-	if len(tokens) == 0 {
+	if len(f.Tokens) == 0 {
 		return
+	}
+	now := time.Now()
+	if f.MuteUntil > now.Unix() {
+		return // maintenance mode: events are in the log, no pushes
+	}
+	metric := map[string]string{}
+	for _, r := range rules {
+		metric[r.ID] = r.Metric
 	}
 	var msgs []pushMessage
 	for _, e := range events {
@@ -138,7 +146,8 @@ func (d *daemon) notify(events []Event) {
 		if e.State == "resolved" {
 			title = d.host + ": решено — " + e.RuleName
 		}
-		msgs = append(msgs, buildMessages(tokens, title, e.Message, ruleKey(e.RuleID, e.Subject))...)
+		critical := e.State == "firing" && criticalMetrics[metric[e.RuleID]]
+		msgs = append(msgs, alertMessages(f, now, title, e.Message, ruleKey(e.RuleID, e.Subject), critical)...)
 	}
 	_, dead, err := sendPush(msgs)
 	if err != nil {

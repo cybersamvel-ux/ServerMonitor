@@ -14,6 +14,7 @@ import {
   jobOutcome,
   useServerActivity,
 } from '@/components/activity-line';
+import { MaintenanceSection } from '@/components/maintenance';
 import { RebootSection, useServerReboot } from '@/components/server-reboot';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
@@ -409,6 +410,7 @@ export default function ServerDashboard() {
 
       <KeyLoginSection server={server} />
 
+      <MaintenanceSection serverId={server.id} />
       <RebootSection server={server} />
 
       {m && (

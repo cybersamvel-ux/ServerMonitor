@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { useLevelColor } from '@/components/metric-bar';
+import { useMuteLabel } from '@/components/maintenance';
 import { Ring } from '@/components/ring';
 import { LineChart } from '@/components/line-chart';
 import { ThemedText } from '@/components/themed-text';
@@ -53,6 +54,7 @@ export function ServerCard({
     cpuHistory,
   } = useServerMonitor(server.id, refreshSeconds * 1000);
   const rebooting = useRebooting(server.id);
+  const muteLabel = useMuteLabel(server);
   const activity = useServerActivity(server.id, status === 'online' ? m?.job : undefined);
   const outcome = status === 'online' && !activity ? jobOutcome(m) : null;
 
@@ -158,7 +160,7 @@ export function ServerCard({
                   tintColor={theme.warning}
                 />
               )}
-              {server.alertsMuted && (
+              {muteLabel && (
                 <SymbolView
                   name={{
                     ios: 'bell.slash.fill',
@@ -166,8 +168,13 @@ export function ServerCard({
                     web: 'notifications_off',
                   }}
                   size={13}
-                  tintColor={theme.textSecondary}
+                  tintColor={server.alertsMuted ? theme.textSecondary : theme.warning}
                 />
+              )}
+              {!!server.mutedUntil && !server.alertsMuted && muteLabel && (
+                <ThemedText type="small" style={{ color: theme.warning }} numberOfLines={1}>
+                  {muteLabel.replace('тишина ', '')}
+                </ThemedText>
               )}
             </View>
             <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>

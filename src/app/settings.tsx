@@ -38,7 +38,8 @@ import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
 import { plural } from '@/lib/format';
-import { useServers } from '@/lib/servers';
+import { syncQuietHoursAll } from '@/lib/maintenance';
+import { isMuted, useServers } from '@/lib/servers';
 import { REFRESH_OPTIONS, updateSettings, useSettings, type ThemeMode } from '@/lib/settings';
 import { closeAll, openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
@@ -140,7 +141,7 @@ export default function SettingsScreen() {
   };
 
   const version = Constants.expoConfig?.version ?? '—';
-  const muted = servers.filter((s) => s.alertsMuted).length;
+  const muted = servers.filter((s) => isMuted(s)).length;
 
   return (
     <ScrollView
@@ -248,7 +249,7 @@ export default function SettingsScreen() {
             }}
             iconColor="#8E8E93"
             title="Серверы без уведомлений"
-            subtitle="выключены на экране «Алерты» сервера"
+            subtitle="выключены или на обслуживании"
             right={<Value text={String(muted)} />}
           />
         )}
@@ -262,6 +263,8 @@ export default function SettingsScreen() {
           />
         )}
       </ListSection>
+
+      <QuietHoursSection />
 
       {lockSupported && (
         <ListSection
@@ -772,6 +775,69 @@ function PhoneKeySection() {
           onPress={creating ? undefined : create}
           right={creating ? <ActivityIndicator /> : undefined}
         />
+      )}
+    </ListSection>
+  );
+}
+
+const QUIET_STARTS = ['21:00', '22:00', '23:00', '00:00'];
+const QUIET_ENDS = ['06:00', '07:00', '08:00', '09:00'];
+
+/** Quiet hours: kept by each server's agent, so they work with the app closed. */
+function QuietHoursSection() {
+  const theme = useTheme();
+  const { quietHours: q } = useSettings();
+  const [syncing, setSyncing] = useState(false);
+
+  const change = async (patch: Partial<typeof q>) => {
+    const next = { ...q, ...patch };
+    updateSettings({ quietHours: next });
+    if (Platform.OS !== 'web') Haptics.selectionAsync();
+    setSyncing(true);
+    const r = await syncQuietHoursAll(next).finally(() => setSyncing(false));
+    if (r.total && r.ok < r.total)
+      notify(
+        'Тихие часы',
+        `Применено на ${r.ok} из ${r.total} ${plural(r.total, 'сервера', 'серверов', 'серверов')}. На остальных нужен агент 0.2.7 или новее и включённые push-уведомления.`,
+      );
+  };
+
+  return (
+    <ListSection
+      header="Тихие часы"
+      footer="Ночью алерты приходят без звука и не будят экран — кроме важных: заполнен диск, кончилась память, упал контейнер или сервис. Работает и с закрытым приложением: время хранит агент на каждом сервере (нужна версия 0.2.7+).">
+      <ListRow
+        icon={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }}
+        iconColor="#5856D6"
+        title="Тихие часы"
+        subtitle={q.enabled ? `с ${q.start} до ${q.end}` : 'выключены'}
+        right={
+          syncing ? (
+            <ActivityIndicator />
+          ) : (
+            <Switch value={q.enabled} onValueChange={(enabled) => change({ enabled })} />
+          )
+        }
+      />
+      {q.enabled && (
+        <View style={[styles.padded, { gap: 10 }]}>
+          <ThemedText type="small" style={{ color: theme.textSecondary }}>
+            Начало
+          </ThemedText>
+          <Segmented
+            value={q.start}
+            options={QUIET_STARTS.map((t) => [t, t] as [string, string])}
+            onChange={(start) => change({ start })}
+          />
+          <ThemedText type="small" style={{ color: theme.textSecondary }}>
+            Конец
+          </ThemedText>
+          <Segmented
+            value={q.end}
+            options={QUIET_ENDS.map((t) => [t, t] as [string, string])}
+            onChange={(end) => change({ end })}
+          />
+        </View>
       )}
     </ListSection>
   );

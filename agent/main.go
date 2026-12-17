@@ -154,7 +154,7 @@ func dispatch(args []string) (any, error) {
 		return cmdAlerts(sub, rest[1:])
 	case "push":
 		if sub == "" {
-			return nil, badArgs("Использование: smagent push <add|remove|test> ...")
+			return nil, badArgs("Использование: smagent push <add|remove|mute|quiet|status|test> ...")
 		}
 		return cmdPush(sub, rest[1:])
 	case "daemon":

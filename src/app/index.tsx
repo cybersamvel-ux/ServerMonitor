@@ -25,6 +25,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { AgentUpdateBanner } from '@/components/agent-update-banner';
+import { showMaintenanceSheet } from '@/components/maintenance';
 import { EmptyServers } from '@/components/empty-servers';
 import { HomeHeader, LargeTitle, useHeaderHeight } from '@/components/home-header';
 import { FleetSummary } from '@/components/fleet-summary';
@@ -37,7 +38,6 @@ import {
   describeResults,
   latestAgentVersion,
   maybeAutoUpdateAgents,
-  setServerMuted,
   agentOutdated,
   updateAgents,
   useLatestAgentVersion,
@@ -107,7 +107,6 @@ export default function ServersScreen() {
       return next;
     });
   const chosen = servers.filter((s) => selected?.has(s.id));
-  const allMuted = chosen.length > 0 && chosen.every((s) => s.alertsMuted);
   const n = chosen.length;
   const nServers = `${n} ${plural(n, 'сервер', 'сервера', 'серверов')}`;
 
@@ -263,12 +262,7 @@ export default function ServersScreen() {
     }
   };
 
-  const bulkMute = async () => {
-    setBulk(allMuted ? 'Включаю уведомления…' : 'Выключаю уведомления…');
-    await Promise.all(chosen.map((s) => setServerMuted(s, !allMuted)));
-    setBulk(null);
-    if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  };
+  const bulkMute = () => showMaintenanceSheet(chosen, setBulk);
 
   const bulkDelete = () =>
     Alert.alert(
@@ -499,12 +493,8 @@ export default function ServersScreen() {
                 />
               )}
               <BarAction
-                icon={
-                  allMuted
-                    ? { ios: 'bell', android: 'notifications', web: 'notifications' }
-                    : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
-                }
-                label={allMuted ? 'Уведомлять' : 'Заглушить'}
+                icon={{ ios: 'moon', android: 'bedtime', web: 'bedtime' }}
+                label="Тишина"
                 disabled={!n}
                 onPress={bulkMute}
               />

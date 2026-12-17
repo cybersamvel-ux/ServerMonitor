@@ -25,6 +25,7 @@ import {
   useAgentQuery,
   type AgentVersion,
 } from '@/lib/agent';
+import { syncQuietHours } from '@/lib/maintenance';
 import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
@@ -227,7 +228,10 @@ export default function AlertsScreen() {
     updateServer(id, { alertsMuted: isMuted });
     // Push goes straight from the agent: drop or re-add this phone's token there.
     const token = await getPushToken().catch(() => null);
-    if (token) await run(['push', isMuted ? 'remove' : 'add', token]);
+    if (token && (await run(['push', isMuted ? 'remove' : 'add', token])) && !isMuted) {
+      const s = getServer(id);
+      if (s) syncQuietHours(s);
+    }
   };
 
   const enablePush = async () => {
@@ -244,7 +248,10 @@ export default function AlertsScreen() {
     // Agent pushes carry the server hostname; remember it to open the right server on tap.
     const i = await runAgent<{ hostname: string }>(s, ['info']).catch(() => null);
     if (i?.hostname) updateServer(s.id, { agentHostname: i.hostname });
-    if (await run(['push', 'add', token])) await run(['push', 'test']);
+    if (await run(['push', 'add', token])) {
+      syncQuietHours(s);
+      await run(['push', 'test']);
+    }
   };
 
   const testLocal = async () => {
