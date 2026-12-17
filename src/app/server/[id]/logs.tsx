@@ -144,6 +144,10 @@ export default function LogsScreen() {
       <Stack.Screen
         options={{
           title: name ?? 'Логи',
+          // The toolbar sits outside a scroll view: keep it below an opaque header.
+          headerTransparent: false,
+          headerStyle: { backgroundColor: theme.background },
+          headerShadowVisible: false,
           headerRight: () => (
             <Pressable
               hitSlop={8}

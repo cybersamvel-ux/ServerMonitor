@@ -101,6 +101,9 @@ function fromJson(text: string): Partial<LogEntry> | null {
   };
 }
 
+const FOLLOW_UP =
+  /^\s*(Read more|Learn more|See (more|https?:)|For more|More info|digest:|Did you mean|Hint:|Caused by)/i;
+
 const CONTINUATION = /^(\s+\S|\s*at\s|\s*\.\.\.\s*\d+ more|Caused by:|\s*File ")/;
 
 /** Parses docker logs; continuation lines join the previous entry. */
@@ -117,7 +120,11 @@ export function parseLogs(raw: string): LogEntry[] {
       line = m[2];
     }
     const prev = out[out.length - 1];
-    if (prev && CONTINUATION.test(line) && !line.trimStart().startsWith('{')) {
+    const follows =
+      CONTINUATION.test(line) ||
+      // Hints printed right after an error ("Read more: …", "digest: …").
+      (prev?.level === 'error' && FOLLOW_UP.test(line));
+    if (prev && follows && !line.trimStart().startsWith('{')) {
       (prev.more ??= []).push(line);
       prev.raw += '\n' + line;
       continue;
