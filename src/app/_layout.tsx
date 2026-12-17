@@ -6,8 +6,10 @@ import { useColorScheme } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { initPurchases } from '@/lib/purchases';
 
 SplashScreen.preventAutoHideAsync();
+initPurchases();
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
