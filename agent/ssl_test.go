@@ -4,12 +4,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,6 +46,8 @@ func TestScanCerts(t *testing.T) {
 	sslRoots.apache = filepath.Join(dir, "apache")
 	sslRoots.httpd = filepath.Join(dir, "none")
 	sslRoots.caddy = []string{filepath.Join(dir, "caddy")}
+	sslRoots.docker = false
+	sslRoots.tlsPorts = nil
 
 	now := time.Now()
 	writeCert(t, filepath.Join(dir, "le", "a.com", "cert.pem"), "a.com", []string{"a.com", "www.a.com"}, now.Add(60*24*time.Hour), false)
@@ -76,5 +81,61 @@ func TestScanCerts(t *testing.T) {
 	}
 	if err := validateRules([]Rule{{ID: "default-ssl", Name: "x", Enabled: true, Metric: "ssl_days", Op: "<", Threshold: 14}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProbeServedAndHostRules(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "c.pem")
+	writeCert(t, certPath, "app.example.com", []string{"app.example.com"}, time.Now().Add(5*24*time.Hour), false)
+	// Server key isn't kept by writeCert: make a fresh self-contained pair for the listener.
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "app.example.com"}, DNSNames: []string{"app.example.com"},
+		Issuer: pkix.Name{CommonName: "x"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(5 * 24 * time.Hour)}
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ca := &x509.Certificate{SerialNumber: big.NewInt(8), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(100 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+
+	certs := probeServed([]string{"1", port}, []string{"app.example.com"}, 10)
+	if len(certs) != 1 || certs[0].Subject.CommonName != "app.example.com" {
+		t.Fatalf("probe: %+v", certs)
+	}
+
+	old := sslRoots
+	defer func() { sslRoots = old }()
+	sslRoots.letsencrypt, sslRoots.nginx, sslRoots.apache, sslRoots.httpd = dir+"/none", dir+"/none", dir+"/none", dir+"/none"
+	sslRoots.caddy = nil
+	sslRoots.docker = false
+	sslRoots.tlsPorts = []string{port}
+	got := scanCerts()
+	if len(got) != 1 || got[0].Path != "served" {
+		t.Fatalf("scan: %+v", got)
+	}
+
+	m := reHostRule.FindAllStringSubmatch("Host(`a.example.com`) || HostSNI(`b.example.com`,`c.example.com`)", -1)
+	var doms []string
+	for _, x := range m {
+		doms = append(doms, strings.Split(x[1], ",")...)
+	}
+	if u := uniqueDomains(append(doms, "localhost", "x.local", "A.example.com")); strings.Join(u, " ") != "a.example.com b.example.com c.example.com" {
+		t.Fatalf("domains: %v", u)
 	}
 }
