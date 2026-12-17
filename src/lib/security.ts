@@ -28,8 +28,10 @@ export const AUDIT_COMMAND = [
   'if command -v ufw >/dev/null 2>&1; then echo "ufw=$(ufw status 2>/dev/null | head -1 | awk \'{print tolower($2)}\')"; fi',
   'if command -v systemctl >/dev/null 2>&1; then echo "firewalld=$(systemctl is-active firewalld 2>/dev/null)"; echo "f2b=$(systemctl is-active fail2ban 2>/dev/null)"; fi',
   'command -v fail2ban-client >/dev/null 2>&1 && echo f2b_installed=1',
-  'if command -v nft >/dev/null 2>&1; then echo "nft_drop=$(nft list ruleset 2>/dev/null | grep -Ec \'hook input.*policy drop\')"; fi',
-  'if command -v iptables >/dev/null 2>&1; then echo "ipt_rules=$(iptables -S INPUT 2>/dev/null | grep -c \'^-A INPUT\')"; echo "ipt_policy=$(iptables -S INPUT 2>/dev/null | awk \'/^-P INPUT/{print $3}\')"; fi',
+  // A firewall = incoming traffic denied by default: an input policy of drop, or a catch-all
+  // drop/reject rule. fail2ban, Docker and Kubernetes add INPUT rules too — those don't count.
+  'if command -v nft >/dev/null 2>&1; then echo "nft_drop=$(nft list ruleset 2>/dev/null | awk \'/hook input/ { inp = 1; if (/policy drop/) n++ } /^[[:space:]]*}/ { inp = 0 } inp && /^[[:space:]]*(counter( packets [0-9]+ bytes [0-9]+)?[[:space:]]+)?(drop|reject)([[:space:]]|$)/ { n++ } END { print n + 0 }\')"; fi',
+  'if command -v iptables >/dev/null 2>&1; then echo "ipt_rules=$(iptables -S INPUT 2>/dev/null | grep -Ec \'^-A INPUT( -i [^ ]+)? -j (DROP|REJECT)\')"; echo "ipt_policy=$(iptables -S INPUT 2>/dev/null | awk \'/^-P INPUT/{print $3}\')"; fi',
   'if command -v apt-get >/dev/null 2>&1; then',
   '  echo pm=apt',
   "  dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q 'ok installed' && echo uu_installed=1",
@@ -60,7 +62,9 @@ export const AUDIT_COMMAND = [
   // Who has sudo.
   'echo "sudo_me=${SUDO_USER:-${DOAS_USER:-$(id -un)}}"',
   // getent isn't on every BusyBox system: /etc/group then.
-  'for g in sudo wheel admin; do { getent group "$g" 2>/dev/null || grep "^$g:" /etc/group 2>/dev/null; } | head -1 | awk -F: -v g="$g" \'{ print "sudo_group=" g " " $4 }\'; done',
+  // Groups: the usual ones plus every %group that sudoers grants; members incl. primary group.
+  "SG=$(cat /etc/sudoers /etc/sudoers.d/* 2>/dev/null | grep -oE '^[[:space:]]*%[A-Za-z0-9_.-]+' | tr -d ' \\t%' | sort -u)",
+  'for g in $(printf \'%s\\n\' sudo wheel admin $SG | sort -u); do l=$({ getent group "$g" 2>/dev/null || grep "^$g:" /etc/group 2>/dev/null; } | head -1); [ -n "$l" ] || continue; gid=$(printf %s "$l" | cut -d: -f3); pm=$(awk -F: -v g="$gid" \'$4 == g { printf "%s,", $1 }\' /etc/passwd); echo "sudo_group=$g $(printf %s "$l" | cut -d: -f4),$pm"; done',
   // doas (Alpine, some minimal systems): "permit [nopass] user|:group [as root]".
   'for f in /etc/doas.conf /etc/doas.d/*.conf /usr/local/etc/doas.conf; do [ -f "$f" ] && grep -E \'^[[:space:]]*permit[[:space:]]\' "$f" 2>/dev/null | sed "s|^|doas=$f |"; done',
   'for f in /etc/sudoers /etc/sudoers.d/*; do [ -f "$f" ] && grep -vE \'^[[:space:]]*(#|Defaults|@|[A-Z][A-Za-z_]*_Alias|$)\' "$f" 2>/dev/null | grep -E \'[[:space:]]ALL\' | sed "s|^|sudoers=$f |"; done',
@@ -154,6 +158,15 @@ export function parseAudit(stdout: string): Audit {
   const checks: Check[] = [];
   const sshdOk = !raw.sshd_error && !!raw.sshd_permitrootlogin;
 
+  const kbdKey = raw.sshd_kbdinteractiveauthentication
+    ? 'kbdinteractiveauthentication'
+    : 'challengeresponseauthentication';
+  const pwd =
+    one(raw, 'sshd_passwordauthentication') === 'yes' ||
+    (one(raw, `sshd_${kbdKey}`) === 'yes' && one(raw, 'sshd_usepam') === 'yes');
+  // Keyboard-interactive with a 2FA module asks for a code too.
+  const pwdOn = pwd && !(raw.tfa && one(raw, 'sshd_passwordauthentication') !== 'yes');
+
   // SSH: root
   const root = one(raw, 'sshd_permitrootlogin');
   checks.push(
@@ -165,7 +178,7 @@ export function parseAudit(stdout: string): Audit {
           severity: 'critical',
           detail: tr('Не удалось прочитать настройки sshd', 'Couldn’t read sshd settings'),
         }
-      : root === 'yes'
+      : root === 'yes' && pwdOn
         ? {
             id: 'root',
             title: tr('Вход под root по паролю разрешён', 'Root can log in with a password'),
@@ -186,17 +199,19 @@ export function parseAudit(stdout: string): Audit {
             title: tr('Вход под root', 'Root login'),
             status: 'ok',
             severity: 'critical',
-            detail: root === 'no' ? tr('запрещён', 'disabled') : tr('только по ключу', 'key only'),
+            detail:
+              root === 'no'
+                ? tr('запрещён', 'disabled')
+                : root === 'yes'
+                  ? tr(
+                      'разрешён, но пароли выключены — фактически только по ключу',
+                      'allowed, but passwords are off — key only in practice',
+                    )
+                  : tr('только по ключу', 'key only'),
           },
   );
 
   // SSH: passwords
-  const kbdKey = raw.sshd_kbdinteractiveauthentication
-    ? 'kbdinteractiveauthentication'
-    : 'challengeresponseauthentication';
-  const pwd =
-    one(raw, 'sshd_passwordauthentication') === 'yes' ||
-    (one(raw, `sshd_${kbdKey}`) === 'yes' && one(raw, 'sshd_usepam') === 'yes');
   checks.push(
     !sshdOk
       ? {
@@ -306,9 +321,12 @@ export function parseAudit(stdout: string): Audit {
         }
       : {
           id: 'fail2ban',
-          title: raw.f2b_installed
-            ? tr('fail2ban установлен, но не запущен', 'fail2ban is installed but not running')
-            : tr('Нет защиты от подбора паролей', 'No brute-force protection'),
+          title:
+            sshdOk && !pwd
+              ? tr('Защита от подбора паролей', 'Brute-force protection')
+              : raw.f2b_installed
+                ? tr('fail2ban установлен, но не запущен', 'fail2ban is installed but not running')
+                : tr('Нет защиты от подбора паролей', 'No brute-force protection'),
           status: sshdOk && !pwd ? 'ok' : 'bad',
           severity: sshdOk && !pwd ? 'info' : 'warning',
           detail:
@@ -1001,11 +1019,21 @@ const AUTO_UPDATES_APT = [
 
 const AUTO_UPDATES_DNF = [
   'set -e',
-  'dnf install -y -q dnf-automatic >/dev/null',
   'c=/etc/dnf/automatic.conf',
+  // dnf5 (Fedora 41+): the plugin has no config file of its own in /etc — write one.
+  'if dnf --version 2>/dev/null | grep -qi dnf5; then',
+  '  dnf install -y -q dnf5-plugin-automatic >/dev/null',
+  '  [ -f "$c" ] || printf \'%s\\n\' "[commands]" "upgrade_type = security" "apply_updates = yes" > "$c"',
+  '  T=dnf5-automatic.timer',
+  'else',
+  '  dnf install -y -q dnf-automatic >/dev/null',
+  '  T=dnf-automatic.timer',
+  'fi',
   `[ -f "$c" ] || { echo "${tr('Нет файла', 'No file')} $c" >&2; exit 1; }`,
+  'grep -qE \'^[[:space:]]*upgrade_type\' "$c" || sed -i \'/^\\[commands\\]/a upgrade_type = security\' "$c"',
+  'grep -qE \'^[[:space:]]*apply_updates\' "$c" || sed -i \'/^\\[commands\\]/a apply_updates = yes\' "$c"',
   'sed -i -E \'s/^[[:space:]]*upgrade_type[[:space:]]*=.*/upgrade_type = security/; s/^[[:space:]]*apply_updates[[:space:]]*=.*/apply_updates = yes/\' "$c"',
-  'systemctl enable --now dnf-automatic.timer >/dev/null',
+  'systemctl enable --now "$T" >/dev/null',
   'echo __OK__',
 ].join('\n');
 
