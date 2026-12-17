@@ -4,7 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { SymbolView } from 'expo-symbols';
-import { memo, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -79,8 +79,10 @@ export default function LogsScreen() {
     (e) =>
       (level === 'all' || e.level === level) && (!needle || e.raw.toLowerCase().includes(needle)),
   );
-  // Inverted list: newest at the bottom, like a terminal.
-  const data = shown.slice().reverse();
+  // Newest at the bottom, like a terminal: the list follows new lines
+  // while the user is at the bottom, and stays put if they scrolled up.
+  const listRef = useRef<FlatList<LogEntry>>(null);
+  const atBottom = useRef(true);
 
   const toggle = (entryId: number) =>
     setExpanded((s) => {
@@ -236,8 +238,17 @@ export default function LogsScreen() {
         <ActivityIndicator style={styles.loader} />
       ) : (
         <FlatList
-          inverted
-          data={data}
+          ref={listRef}
+          data={shown}
+          onContentSizeChange={() => {
+            if (atBottom.current) listRef.current?.scrollToEnd({ animated: false });
+          }}
+          onScroll={(e) => {
+            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            atBottom.current =
+              contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+          }}
+          scrollEventThrottle={100}
           keyExtractor={(e) => String(e.id)}
           renderItem={({ item }) => (
             <LogRow
