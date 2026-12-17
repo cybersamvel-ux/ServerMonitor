@@ -41,6 +41,8 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/services" options={{ title: 'Сервисы' }} />
           <Stack.Screen name="server/[id]/alerts" options={{ title: 'Алерты' }} />
           <Stack.Screen name="server/[id]/history" options={{ title: 'История алертов' }} />
+          <Stack.Screen name="server/[id]/syslog" options={{ title: 'Логи сервера' }} />
+          <Stack.Screen name="server/[id]/traffic" options={{ title: 'Трафик' }} />
         </Stack>
         <AnimatedSplashOverlay />
         <AppLock />

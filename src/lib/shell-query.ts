@@ -1,0 +1,83 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AppState } from 'react-native';
+
+import { runShell } from './agent';
+import { getServer } from './servers';
+
+export type ShellResult = { stdout: string; stderr: string; exitCode: number };
+
+export type ShellQuery<T> = {
+  data: T | null;
+  error: Error | null;
+  loading: boolean;
+  updatedAt: number | null;
+  refresh: () => void;
+};
+
+/**
+ * Runs a shell command on mount, on refresh() and (with pollMs) quietly
+ * while the app is in front; `parse` turns the output into data.
+ */
+export function useShellQuery<T>(
+  serverId: string | undefined,
+  command: string | null,
+  parse: (r: ShellResult) => T,
+  opts: { root?: boolean; pollMs?: number } = {},
+): ShellQuery<T> {
+  const [state, setState] = useState<Omit<ShellQuery<T>, 'refresh'>>({
+    data: null,
+    error: null,
+    loading: true,
+    updatedAt: null,
+  });
+  const [nonce, setNonce] = useState(0);
+  const root = !!opts.root;
+  const pollMs = opts.pollMs ?? 0;
+
+  useEffect(() => {
+    if (!serverId || !command) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      const s = getServer(serverId);
+      if (!s) return;
+      if (s.host === 'demo') {
+        setState({
+          data: null,
+          error: new Error('В демо-режиме недоступно'),
+          loading: false,
+          updatedAt: null,
+        });
+        return;
+      }
+      runShell(s, command, { root })
+        .then((r) => parse(r))
+        .then(
+          (data) =>
+            !cancelled && setState({ data, error: null, loading: false, updatedAt: Date.now() }),
+          (error: Error) => !cancelled && setState((st) => ({ ...st, error, loading: false })),
+        )
+        .finally(() => {
+          if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);
+        });
+    };
+    const tick = () => {
+      if (AppState.currentState === 'active') load();
+      else timer = setTimeout(tick, 1000);
+    };
+    load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // parse is expected to be a stable module-level function
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverId, command, root, nonce, pollMs]);
+
+  const refresh = useCallback(() => {
+    setState((s) => ({ ...s, loading: true }));
+    setNonce((n) => n + 1);
+  }, []);
+
+  return { ...state, refresh };
+}

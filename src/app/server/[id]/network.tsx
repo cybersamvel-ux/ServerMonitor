@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { Button } from '@/components/button';
+import { Fail2banCard } from '@/components/fail2ban-card';
 import { ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -39,6 +40,7 @@ import {
 } from '@/lib/firewall';
 import { plural } from '@/lib/format';
 import { usePrivacy } from '@/lib/privacy';
+import { useServer } from '@/lib/servers';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -53,6 +55,7 @@ export default function FirewallScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const privacy = usePrivacy();
+  const server = useServer(id);
   const ports = useAgentQuery<Port[]>(id, ['ports'], { root: true });
   const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
   const { run, busy } = useAgentAction(id);
@@ -477,6 +480,7 @@ export default function FirewallScreen() {
           </View>
         </View>
       )}
+      {server && server.host !== 'demo' && <Fail2banCard server={server} />}
     </Screen>
   );
 }

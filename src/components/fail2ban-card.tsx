@@ -1,0 +1,492 @@
+import { SymbolView } from 'expo-symbols';
+import { useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Switch,
+  TextInput,
+  View,
+} from 'react-native';
+
+import { ThemedText } from '@/components/themed-text';
+import { useTheme } from '@/hooks/use-theme';
+import { runShell } from '@/lib/agent';
+import {
+  BANTIMES,
+  CLIENT_IP_COMMAND,
+  MAXRETRIES,
+  STATUS_COMMAND,
+  bantimeLabel,
+  installCommand,
+  parseClientIp,
+  parseStatus,
+  setOptionCommand,
+  setWhitelistCommand,
+  startCommand,
+  stopCommand,
+  unbanCommand,
+  validIp,
+} from '@/lib/fail2ban';
+import { plural } from '@/lib/format';
+import { usePrivacy } from '@/lib/privacy';
+import type { Server } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
+
+const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+
+function ipv4ToInt(ip: string) {
+  const p = ip.split('.').map(Number);
+  return p.length === 4 ? ((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0 : null;
+}
+
+/** Whether `ip` is in the list (exact, or inside an IPv4 subnet). */
+function covered(ip: string, list: string[]) {
+  return list.some((entry) => {
+    if (entry === ip) return true;
+    const [net, bits] = entry.split('/');
+    if (bits == null) return false;
+    const a = ipv4ToInt(ip);
+    const b = ipv4ToInt(net);
+    if (a == null || b == null) return false;
+    const mask = Number(bits) === 0 ? 0 : (~0 << (32 - Number(bits))) >>> 0;
+    return (a & mask) === (b & mask);
+  });
+}
+
+/** fail2ban on this server: install with a whitelist, on/off, bans, settings. */
+export function Fail2banCard({ server }: { server: Server }) {
+  const theme = useTheme();
+  const privacy = usePrivacy();
+  const q = useShellQuery(server.id, STATUS_COMMAND, parseStatus, { root: true, pollMs: 30_000 });
+  const ipq = useShellQuery(server.id, CLIENT_IP_COMMAND, parseClientIp);
+  const myIp = ipq.data ?? null;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [extra, setExtra] = useState<string[]>([]);
+  const [input, setInput] = useState('');
+  const [showBans, setShowBans] = useState(false);
+
+  const f = q.data;
+
+  const act = async (label: string, command: string) => {
+    setBusy(label);
+    setError(null);
+    try {
+      const r = await runShell(server, command, { root: true });
+      if (r.exitCode !== 0) {
+        const msg = (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
+        throw new Error(msg || `Команда завершилась с кодом ${r.exitCode}`);
+      }
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setBusy(null);
+      q.refresh();
+    }
+  };
+
+  const whitelist = f?.installed ? f.whitelist : extra;
+  const inputValid = validIp(input) && !whitelist.includes(input.trim());
+
+  const addIp = async () => {
+    const ip = input.trim();
+    if (!validIp(ip)) return;
+    if (f?.installed) {
+      if (await act('whitelist', setWhitelistCommand([...f.whitelist, ip]))) setInput('');
+    } else {
+      setExtra((l) => [...l, ip]);
+      setInput('');
+    }
+  };
+
+  const removeIp = (ip: string) => {
+    if (!f?.installed) {
+      setExtra((l) => l.filter((x) => x !== ip));
+      return;
+    }
+    const mine = myIp && covered(myIp, [ip]);
+    Alert.alert(
+      'Убрать из белого списка?',
+      mine
+        ? 'Это ваш текущий адрес. После нескольких неверных паролей fail2ban сможет заблокировать и вас.'
+        : `${privacy.host(ip)} снова сможет быть заблокирован.`,
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Убрать',
+          style: 'destructive',
+          onPress: () => act('whitelist', setWhitelistCommand(f.whitelist.filter((x) => x !== ip))),
+        },
+      ],
+    );
+  };
+
+  const install = () => {
+    const list = [...new Set([...(myIp ? [myIp] : []), ...extra])];
+    Alert.alert(
+      'Установить fail2ban?',
+      `Сначала белый список (${list.length ? list.map(privacy.host).join(', ') : 'пусто'}), потом установка через пакетный менеджер и запуск. Обычно до минуты.`,
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Установить',
+          onPress: async () => {
+            if (await act('install', installCommand(list, server.port))) setExtra([]);
+          },
+        },
+      ],
+    );
+  };
+
+  const toggle = (on: boolean) => {
+    if (!f?.installed) return;
+    if (on && myIp && !covered(myIp, f.whitelist)) {
+      // Never start without the user's own address in the whitelist.
+      act('start', `${setWhitelistCommand([...f.whitelist, myIp])}\n${startCommand}`);
+      return;
+    }
+    if (!on) {
+      Alert.alert('Выключить fail2ban?', 'Подбор паролей по SSH перестанет блокироваться.', [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Выключить', style: 'destructive', onPress: () => act('stop', stopCommand) },
+      ]);
+      return;
+    }
+    act('start', startCommand);
+  };
+
+  const banned = f?.installed ? [...new Set(f.jails.flatMap((j) => j.banned))] : [];
+  const bannedNow = f?.installed ? f.jails.reduce((a, j) => a + j.currentlyBanned, 0) : 0;
+  const bannedTotal = f?.installed ? f.jails.reduce((a, j) => a + j.totalBanned, 0) : 0;
+  const failed = f?.installed ? f.jails.reduce((a, j) => a + j.totalFailed, 0) : 0;
+  const meMissing = !!myIp && f?.installed && !covered(myIp, f.whitelist);
+
+  const color = !f?.installed ? theme.textSecondary : f.active ? theme.success : theme.warning;
+
+  return (
+    <View style={styles.section}>
+      <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
+        ЗАЩИТА ОТ ПОДБОРА ПАРОЛЕЙ
+      </ThemedText>
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+        <View style={styles.head}>
+          <View style={[styles.icon, { backgroundColor: color }]}>
+            <SymbolView
+              name={{ ios: 'lock.shield.fill', android: 'security', web: 'security' }}
+              size={20}
+              tintColor="#fff"
+            />
+          </View>
+          <View style={styles.flex}>
+            <ThemedText style={styles.title}>fail2ban</ThemedText>
+            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+              {!f
+                ? 'проверяю…'
+                : !f.installed
+                  ? 'не установлен'
+                  : f.active
+                    ? `работает · блокирует после ${f.maxretry ?? 5} ошибок на ${bantimeLabel(f.bantime)}`
+                    : 'установлен, но выключен'}
+            </ThemedText>
+          </View>
+          {busy ? (
+            <ActivityIndicator />
+          ) : (
+            f?.installed && <Switch value={f.active} onValueChange={toggle} />
+          )}
+        </View>
+
+        {q.error && (
+          <ThemedText style={[styles.sub, { color: theme.danger }]}>{q.error.message}</ThemedText>
+        )}
+
+        {f && !f.installed && (
+          <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+            Следит за попытками входа по SSH и на время блокирует адреса, с которых много раз ввели
+            неверный пароль. Перед установкой адреса из белого списка добавляются в исключения — их
+            fail2ban не заблокирует никогда.
+          </ThemedText>
+        )}
+
+        {f?.installed && f.active && (
+          <View style={styles.stats}>
+            <Stat
+              value={bannedNow}
+              label="заблокировано сейчас"
+              color={bannedNow ? theme.danger : undefined}
+            />
+            <Stat value={bannedTotal} label="блокировок всего" />
+            <Stat value={failed} label="неверных входов" />
+          </View>
+        )}
+
+        {meMissing && (
+          <View style={[styles.warn, { backgroundColor: `${theme.warning}1F` }]}>
+            <ThemedText style={[styles.sub, styles.flex, { color: theme.warning }]}>
+              Ваш текущий адрес {privacy.host(myIp!)} не в белом списке.
+            </ThemedText>
+            <Pressable
+              disabled={!!busy}
+              onPress={() =>
+                f?.installed && act('whitelist', setWhitelistCommand([...f.whitelist, myIp!]))
+              }>
+              <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
+                Добавить
+              </ThemedText>
+            </Pressable>
+          </View>
+        )}
+
+        {/* Banned */}
+        {banned.length > 0 && (
+          <View style={styles.block}>
+            <Pressable onPress={() => setShowBans((v) => !v)} style={styles.blockHead}>
+              <ThemedText style={[styles.label, styles.flex]}>
+                Заблокированы · {banned.length}
+              </ThemedText>
+              <SymbolView
+                name={
+                  showBans
+                    ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                    : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+                }
+                size={12}
+                tintColor={theme.textSecondary}
+              />
+            </Pressable>
+            {showBans &&
+              banned.slice(0, 50).map((ip) => (
+                <View key={ip} style={styles.ipRow}>
+                  <ThemedText
+                    style={[styles.ip, { color: myIp === ip ? theme.danger : theme.text }]}>
+                    {privacy.host(ip)}
+                    {myIp === ip ? '  (это вы)' : ''}
+                  </ThemedText>
+                  <Pressable
+                    disabled={!!busy}
+                    hitSlop={6}
+                    onPress={() => act('unban', unbanCommand(ip))}>
+                    <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                      Разблокировать
+                    </ThemedText>
+                  </Pressable>
+                </View>
+              ))}
+          </View>
+        )}
+
+        {/* Whitelist */}
+        {f && (
+          <View style={styles.block}>
+            <ThemedText style={styles.label}>Белый список — никогда не блокировать</ThemedText>
+            {!f.installed && myIp && (
+              <View style={styles.ipRow}>
+                <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(myIp)}</ThemedText>
+                <ThemedText style={[styles.small, { color: theme.success }]}>
+                  ваш IP сейчас
+                </ThemedText>
+              </View>
+            )}
+            {whitelist.map((ip) => (
+              <View key={ip} style={styles.ipRow}>
+                <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(ip)}</ThemedText>
+                {myIp && covered(myIp, [ip]) && (
+                  <ThemedText style={[styles.small, { color: theme.success }]}>это вы</ThemedText>
+                )}
+                <Pressable disabled={!!busy} hitSlop={8} onPress={() => removeIp(ip)}>
+                  <SymbolView
+                    name={{
+                      ios: 'minus.circle.fill',
+                      android: 'remove_circle',
+                      web: 'remove_circle',
+                    }}
+                    size={20}
+                    tintColor={theme.danger}
+                  />
+                </Pressable>
+              </View>
+            ))}
+            {f.installed && whitelist.length === 0 && (
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>Пусто</ThemedText>
+            )}
+            <View style={styles.addRow}>
+              <TextInput
+                value={input}
+                onChangeText={setInput}
+                placeholder="IP или подсеть, 203.0.113.0/24"
+                placeholderTextColor={theme.textSecondary}
+                keyboardType="numbers-and-punctuation"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.backgroundSelected, color: theme.text },
+                ]}
+              />
+              <Pressable
+                disabled={!inputValid || !!busy}
+                onPress={addIp}
+                style={[
+                  styles.addBtn,
+                  { backgroundColor: theme.accent, opacity: inputValid && !busy ? 1 : 0.4 },
+                ]}>
+                <SymbolView
+                  name={{ ios: 'plus', android: 'add', web: 'add' }}
+                  size={16}
+                  weight="bold"
+                  tintColor="#fff"
+                />
+              </Pressable>
+            </View>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              Мобильный интернет часто меняет IP. Добавьте адрес дома, офиса или VPN.
+            </ThemedText>
+          </View>
+        )}
+
+        {/* Settings */}
+        {f?.installed && (
+          <View style={styles.block}>
+            <ThemedText style={styles.label}>Блокировать после</ThemedText>
+            <View style={styles.choices}>
+              {MAXRETRIES.map((n) => (
+                <Choice
+                  key={n}
+                  label={`${n} ${plural(Number(n), 'ошибки', 'ошибок', 'ошибок')}`}
+                  active={(f.maxretry ?? '5') === n}
+                  disabled={!!busy}
+                  onPress={() => act('maxretry', setOptionCommand('maxretry', n))}
+                />
+              ))}
+            </View>
+            <ThemedText style={styles.label}>На сколько</ThemedText>
+            <View style={styles.choices}>
+              {BANTIMES.map(([v, label]) => (
+                <Choice
+                  key={v}
+                  label={label}
+                  active={(f.bantime ?? '10m') === v}
+                  disabled={!!busy}
+                  onPress={() => act('bantime', setOptionCommand('bantime', v))}
+                />
+              ))}
+            </View>
+            {!f.managed && (
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                Настройки из вашего jail.local: приложение меняет только эти строки.
+              </ThemedText>
+            )}
+          </View>
+        )}
+
+        {error && (
+          <ThemedText style={[styles.sub, { color: theme.danger }]} selectable>
+            {privacy.text(error)}
+          </ThemedText>
+        )}
+
+        {f && !f.installed && (
+          <Pressable
+            disabled={!!busy}
+            onPress={install}
+            style={({ pressed }) => [
+              styles.primary,
+              { backgroundColor: theme.accent, opacity: busy ? 0.5 : pressed ? 0.8 : 1 },
+            ]}>
+            {busy === 'install' ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <ThemedText style={styles.primaryText}>Установить и включить</ThemedText>
+            )}
+          </Pressable>
+        )}
+        {busy === 'install' && (
+          <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+            Устанавливаю… обычно до минуты
+          </ThemedText>
+        )}
+      </View>
+    </View>
+  );
+}
+
+function Stat({ value, label, color }: { value: number; label: string; color?: string }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.stat}>
+      <ThemedText style={[styles.statValue, color ? { color } : null]}>{value}</ThemedText>
+      <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
+        {label}
+      </ThemedText>
+    </View>
+  );
+}
+
+function Choice({
+  label,
+  active,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      disabled={disabled || active}
+      onPress={onPress}
+      style={[
+        styles.choice,
+        { backgroundColor: active ? theme.accent : theme.backgroundSelected },
+      ]}>
+      <ThemedText style={[styles.choiceText, { color: active ? '#fff' : theme.text }]}>
+        {label}
+      </ThemedText>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  bold: { fontWeight: '600' },
+  center: { textAlign: 'center' },
+  section: { gap: 6 },
+  sectionHeader: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
+  card: { borderRadius: 16, padding: 16, gap: 14 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  icon: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
+  label: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
+  sub: { fontSize: 13, lineHeight: 18 },
+  small: { fontSize: 12, lineHeight: 16 },
+  stats: { flexDirection: 'row', gap: 8 },
+  stat: { flex: 1, alignItems: 'center', gap: 2 },
+  statValue: { fontSize: 22, lineHeight: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  warn: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 10, padding: 10 },
+  block: { gap: 8 },
+  blockHead: { flexDirection: 'row', alignItems: 'center' },
+  ipRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28 },
+  ip: { fontFamily: MONO, fontSize: 14, lineHeight: 19 },
+  addRow: { flexDirection: 'row', gap: 8 },
+  input: { flex: 1, height: 40, borderRadius: 10, paddingHorizontal: 12, fontSize: 15 },
+  addBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  choices: { flexDirection: 'row', gap: 6 },
+  choice: { flex: 1, height: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  choiceText: { fontSize: 13, lineHeight: 17, fontWeight: '600' },
+  primary: { height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { color: '#fff', fontSize: 16, lineHeight: 21, fontWeight: '600' },
+});

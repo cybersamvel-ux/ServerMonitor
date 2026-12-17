@@ -40,7 +40,7 @@ export function shq(value: string) {
  * Password auth: the password goes through `printf` (a shell builtin, so it
  * never shows up in `ps`) into `sudo -S`. Key auth: requires NOPASSWD sudo.
  */
-async function withSudo(server: Server, command: string) {
+export async function withSudo(server: Server, command: string) {
   if (server.username === 'root' || server.host === 'demo') return command;
   const secret = await loadSecret(server.id);
   if (server.authType === 'password' && secret?.password) {
@@ -49,7 +49,7 @@ async function withSudo(server: Server, command: string) {
   return `sudo -n sh -c ${shq(command)}`;
 }
 
-function sudoError(stderr: string): AgentError | null {
+export function sudoError(stderr: string): AgentError | null {
   if (/a password is required|incorrect password|Sorry, try again|no tty present/i.test(stderr)) {
     return new AgentError(
       'SUDO',
@@ -97,6 +97,42 @@ export async function runAgent<T>(server: Server, args: string[], opts: { root?:
 
 export type AgentVersion = { version: string; commit: string };
 
+// ---------- change notifications ----------
+
+const changeListeners = new Map<string, Set<() => void>>();
+
+/** Called when the agent on a server was installed, updated or removed. */
+export function onAgentChanged(serverId: string, fn: () => void) {
+  let set = changeListeners.get(serverId);
+  if (!set) changeListeners.set(serverId, (set = new Set()));
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+  };
+}
+
+/** Every open screen of this server re-reads what the agent reports. */
+export function agentChanged(serverId: string) {
+  changeListeners.get(serverId)?.forEach((fn) => fn());
+}
+
+/**
+ * Runs a plain shell command (optionally as root via sudo) on the shared
+ * connection. Used where the agent isn't needed: system logs, traffic, fail2ban.
+ */
+export async function runShell(
+  server: Server,
+  command: string,
+  opts: { root?: boolean } = {},
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const res = await exec(server, opts.root ? await withSudo(server, command) : command);
+  if (res.exitCode !== 0 && opts.root) {
+    const e = sudoError(res.stderr);
+    if (e) throw e;
+  }
+  return res;
+}
+
 /** True if the agent version is at least `min` ("dev" builds count as new). */
 export function agentAtLeast(version: string | undefined, min: string) {
   if (!version) return false;
@@ -141,6 +177,7 @@ export async function installAgent(server: Server, uninstall = false) {
       sudoError(res.stderr) ?? new AgentError('FAILED', output.split('\n').slice(-5).join('\n'))
     );
   }
+  agentChanged(server.id);
   return output;
 }
 
@@ -180,6 +217,12 @@ export function useAgentQuery<T>(
   const root = !!opts.root;
   const pollMs = opts.pollMs ?? 0;
 
+  // Agent installed/updated elsewhere: fetch again right away.
+  useEffect(() => {
+    if (!serverId) return;
+    return onAgentChanged(serverId, () => setNonce((n) => n + 1));
+  }, [serverId]);
+
   useEffect(() => {
     const server = serverId ? getServer(serverId) : undefined;
     if (!server) return;
@@ -192,8 +235,7 @@ export function useAgentQuery<T>(
         .then(
           (data) =>
             !cancelled && setState({ data, error: null, loading: false, updatedAt: Date.now() }),
-          (error: Error) =>
-            !cancelled && setState((st) => ({ ...st, error, loading: false })),
+          (error: Error) => !cancelled && setState((st) => ({ ...st, error, loading: false })),
         )
         .finally(() => {
           if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);

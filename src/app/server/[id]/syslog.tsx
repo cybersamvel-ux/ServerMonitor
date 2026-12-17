@@ -1,0 +1,461 @@
+import * as Clipboard from 'expo-clipboard';
+import { File, Paths } from 'expo-file-system';
+import * as Haptics from 'expo-haptics';
+import { Stack, useLocalSearchParams } from 'expo-router';
+import * as Sharing from 'expo-sharing';
+import { SymbolView } from 'expo-symbols';
+import { useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
+import Animated, { ZoomIn } from 'react-native-reanimated';
+
+import { LogRow } from '@/components/log-row';
+import { SegmentedControl } from '@/components/segmented-control';
+import { ThemedText } from '@/components/themed-text';
+import { ErrorText } from '@/components/ui';
+import { useTheme } from '@/hooks/use-theme';
+import { plural } from '@/lib/format';
+import {
+  SOURCES,
+  journalCommand,
+  parseJournal,
+  type JournalEntry,
+  type JournalSource,
+} from '@/lib/journal';
+import { usePrivacy } from '@/lib/privacy';
+import { useServer } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
+
+const RANGES = [
+  { key: '300', label: '300 строк', lines: 300 },
+  { key: '1000', label: '1000 строк', lines: 1000 },
+  { key: '15m', label: '15 мин', lines: 5000, since: '-15min' },
+  { key: '1h', label: '1 час', lines: 5000, since: '-1h' },
+  { key: '24h', label: '24 часа', lines: 5000, since: '-24h' },
+];
+const SIZES = [11, 12.5, 14.5];
+const LIVE_MS = 5000;
+
+type LevelFilter = 'all' | 'error' | 'warn';
+
+export default function SystemLogsScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const server = useServer(id);
+  const theme = useTheme();
+  const privacy = usePrivacy();
+
+  const [source, setSource] = useState<JournalSource>('all');
+  const [rangeKey, setRangeKey] = useState('300');
+  const [live, setLive] = useState(false);
+  const [query, setQuery] = useState('');
+  const [level, setLevel] = useState<LevelFilter>('all');
+  const [size, setSize] = useState(1);
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [scrolledUp, setScrolledUp] = useState(false);
+
+  const range = RANGES.find((r) => r.key === rangeKey) ?? RANGES[0];
+  const command = journalCommand({ lines: range.lines, since: range.since, source });
+  const q = useShellQuery(id, command, (r) => parseJournal(r.stdout), {
+    root: true,
+    pollMs: live ? LIVE_MS : 0,
+  });
+  const entries: JournalEntry[] = q.data ?? [];
+  const errors = entries.filter((e) => e.level === 'error').length;
+  const warns = entries.filter((e) => e.level === 'warn').length;
+  const needle = query.trim().toLowerCase();
+  const shown = entries.filter(
+    (e) =>
+      (level === 'all' || e.level === level) && (!needle || e.raw.toLowerCase().includes(needle)),
+  );
+
+  const listRef = useRef<FlatList<JournalEntry>>(null);
+  const atBottom = useRef(true);
+  const clock = (t: number | null) =>
+    t ? new Date(t).toLocaleTimeString('ru-RU', { hour12: false }) : '';
+
+  const toggle = (entryId: number) =>
+    setExpanded((s) => {
+      const next = new Set(s);
+      if (next.has(entryId)) next.delete(entryId);
+      else next.add(entryId);
+      return next;
+    });
+
+  const copy = async (list: JournalEntry[]) => {
+    await Clipboard.setStringAsync(privacy.text(list.map((e) => e.raw).join('\n')));
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  };
+
+  const share = async () => {
+    try {
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      const safe = (server?.name ?? 'server').replace(/[^\w.-]+/g, '_').slice(0, 40);
+      const file = new File(Paths.cache, `${safe}_system_${stamp}.log`);
+      if (file.exists) file.delete();
+      file.create();
+      const head = [
+        `# Сервер: ${server?.name ?? ''}`,
+        `# Источник: ${SOURCES.find((s) => s.key === source)?.label}`,
+        `# Выгружено: ${new Date().toISOString()}`,
+        '',
+      ];
+      await file.write(privacy.text([...head, ...shown.map((e) => e.raw)].join('\n') + '\n'));
+      await Sharing.shareAsync(file.uri, {
+        mimeType: 'text/plain',
+        UTI: 'public.plain-text',
+        dialogTitle: 'Логи сервера',
+      });
+    } catch (e) {
+      Alert.alert('Не получилось выгрузить', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <View style={[styles.screen, { backgroundColor: theme.background }]}>
+      <Stack.Screen
+        options={{
+          headerTransparent: false,
+          headerStyle: { backgroundColor: theme.background },
+          headerShadowVisible: false,
+          headerRight: () => (
+            <Pressable
+              hitSlop={8}
+              accessibilityLabel="Выгрузить логи"
+              disabled={!shown.length}
+              onPress={share}
+              style={styles.headerButton}>
+              <SymbolView
+                name={{ ios: 'square.and.arrow.up', android: 'ios_share', web: 'ios_share' }}
+                size={18}
+                weight="medium"
+                tintColor={shown.length ? theme.text : theme.textSecondary}
+              />
+            </Pressable>
+          ),
+        }}
+      />
+
+      <View style={styles.toolbar}>
+        <View style={styles.searchRow}>
+          <View style={[styles.search, { backgroundColor: theme.backgroundElement }]}>
+            <SymbolView
+              name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+              size={15}
+              tintColor={theme.textSecondary}
+            />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Поиск по логам"
+              placeholderTextColor={theme.textSecondary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+              style={[styles.searchInput, { color: theme.text }]}
+            />
+          </View>
+          <Pressable
+            onPress={() => setSize((v) => (v + 1) % SIZES.length)}
+            accessibilityLabel="Размер шрифта"
+            style={({ pressed }) => [
+              styles.sizeBtn,
+              { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 },
+            ]}>
+            <ThemedText style={[styles.sizeA, { fontSize: 11 + size * 3 }]}>Aa</ThemedText>
+          </Pressable>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chips}>
+          {SOURCES.map((s) => (
+            <Pill
+              key={s.key}
+              label={s.label}
+              active={source === s.key}
+              onPress={() => setSource(s.key)}
+            />
+          ))}
+        </ScrollView>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chips}>
+          {RANGES.map((r) => (
+            <Pill
+              key={r.key}
+              small
+              label={r.label}
+              active={r.key === range.key}
+              onPress={() => setRangeKey(r.key)}
+            />
+          ))}
+        </ScrollView>
+
+        <View style={styles.levels}>
+          <SegmentedControl
+            value={level}
+            onChange={setLevel}
+            options={[
+              { value: 'all', label: `Все · ${entries.length}` },
+              {
+                value: 'error',
+                label: `Ошибки · ${errors}`,
+                color: errors ? theme.danger : undefined,
+              },
+              {
+                value: 'warn',
+                label: `Предупр. · ${warns}`,
+                color: warns ? theme.warning : undefined,
+              },
+            ]}
+          />
+        </View>
+      </View>
+
+      <ErrorText error={q.error} />
+      {!q.data && !q.error ? (
+        <ActivityIndicator style={styles.loader} />
+      ) : (
+        <FlatList
+          ref={listRef}
+          data={shown}
+          onContentSizeChange={() => {
+            if (atBottom.current) listRef.current?.scrollToEnd({ animated: false });
+          }}
+          onScroll={(e) => {
+            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            const bottom = contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+            atBottom.current = bottom;
+            if (bottom === scrolledUp) setScrolledUp(!bottom);
+          }}
+          scrollEventThrottle={100}
+          keyExtractor={(e) => String(e.id)}
+          renderItem={({ item }) => (
+            <LogRow
+              entry={item}
+              source={item.source}
+              needle={needle}
+              open={expanded.has(item.id)}
+              onPress={() => toggle(item.id)}
+              onCopy={() => copy([item])}
+              mask={privacy.text}
+              fontSize={SIZES[size]}
+            />
+          )}
+          initialNumToRender={30}
+          maxToRenderPerBatch={30}
+          windowSize={11}
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={styles.list}
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <ThemedText style={[styles.emptyText, { color: theme.textSecondary }]}>
+                {entries.length
+                  ? 'Ничего не найдено. Измените поиск или фильтр.'
+                  : range.since
+                    ? `За ${range.label} записей нет.`
+                    : 'Записей нет.'}
+              </ThemedText>
+            </View>
+          }
+        />
+      )}
+
+      {scrolledUp && shown.length > 0 && (
+        <Pressable
+          onPress={() => {
+            atBottom.current = true;
+            setScrolledUp(false);
+            listRef.current?.scrollToEnd({ animated: true });
+          }}
+          style={[styles.jump, { backgroundColor: theme.text }]}>
+          <SymbolView
+            name={{ ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }}
+            size={13}
+            weight="bold"
+            tintColor={theme.background}
+          />
+          <ThemedText style={[styles.jumpText, { color: theme.background }]}>В конец</ThemedText>
+        </Pressable>
+      )}
+
+      {q.data && (
+        <View
+          style={[
+            styles.status,
+            { borderTopColor: theme.border, backgroundColor: theme.backgroundElement },
+          ]}>
+          <Pressable
+            onPress={() => setLive((v) => !v)}
+            style={({ pressed }) => [
+              styles.liveBtn,
+              {
+                backgroundColor: live ? `${theme.success}22` : theme.backgroundSelected,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}>
+            {live ? (
+              <Animated.View
+                key={q.updatedAt ?? 'live'}
+                entering={ZoomIn.duration(350)}
+                style={[styles.liveDot, { backgroundColor: theme.success }]}
+              />
+            ) : (
+              <SymbolView
+                name={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
+                size={11}
+                tintColor={theme.text}
+              />
+            )}
+            <ThemedText style={[styles.liveText, live && { color: theme.success }]}>
+              {live ? 'Live' : 'Включить Live'}
+            </ThemedText>
+          </Pressable>
+          <View style={styles.flex}>
+            <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
+              {live ? `проверено в ${clock(q.updatedAt)}` : `загружено в ${clock(q.updatedAt)}`}
+            </ThemedText>
+            <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
+              {shown.length === entries.length
+                ? `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')}`
+                : `показано ${shown.length} из ${entries.length}`}
+            </ThemedText>
+          </View>
+          {q.loading ? (
+            <ActivityIndicator size="small" />
+          ) : (
+            <Pressable onPress={q.refresh} hitSlop={8} accessibilityLabel="Обновить">
+              <SymbolView
+                name={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
+                size={17}
+                tintColor={theme.accent}
+              />
+            </Pressable>
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function Pill({
+  label,
+  active,
+  small,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  small?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[
+        styles.pill,
+        small && styles.pillSmall,
+        {
+          backgroundColor: active
+            ? small
+              ? theme.backgroundSelected
+              : theme.text
+            : theme.backgroundElement,
+        },
+      ]}>
+      <ThemedText
+        style={[
+          styles.pillText,
+          small && styles.pillTextSmall,
+          { color: active && !small ? theme.background : theme.text },
+          active && small && { color: theme.accent },
+        ]}>
+        {label}
+      </ThemedText>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  flex: { flex: 1 },
+  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  toolbar: { paddingTop: 8, gap: 8 },
+  searchRow: { flexDirection: 'row', gap: 8, marginHorizontal: 16 },
+  search: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 36,
+  },
+  searchInput: { flex: 1, fontSize: 16, paddingVertical: 0 },
+  sizeBtn: {
+    width: 44,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sizeA: { fontWeight: '600' },
+  chips: { paddingHorizontal: 16, gap: 6, alignItems: 'center' },
+  pill: { height: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: 'center' },
+  pillSmall: { height: 26, paddingHorizontal: 10, borderRadius: 13 },
+  pillText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  pillTextSmall: { fontSize: 12, lineHeight: 16 },
+  levels: { marginHorizontal: 16 },
+  loader: { marginTop: 32 },
+  list: { paddingVertical: 8 },
+  empty: { padding: 32 },
+  emptyText: { textAlign: 'center', fontSize: 14, lineHeight: 20 },
+  jump: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 96,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    height: 34,
+    borderRadius: 17,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  jumpText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  status: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 30,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  liveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+  },
+  liveDot: { width: 8, height: 8, borderRadius: 4 },
+  liveText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
+  statusText: { fontSize: 12, lineHeight: 16 },
+});

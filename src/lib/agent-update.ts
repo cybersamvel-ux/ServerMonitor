@@ -3,6 +3,7 @@
  * The newest version comes from the GitHub release; servers already on it are skipped.
  */
 import { AGENT_REPO, agentAtLeast, agentStatus, installAgent, runAgent } from './agent';
+import { refreshServer } from './monitor';
 import { getPushToken } from './notifications';
 import { allServers, updateServer, type Server } from './servers';
 import { getSettings } from './settings';
@@ -89,7 +90,9 @@ export async function updateAgents(
   const worker = async () => {
     for (let s = queue.shift(); s; s = queue.shift()) {
       opts.onProgress?.(done, servers.length, s);
-      results.push({ server: s, outcome: await one(s) });
+      const outcome = await one(s);
+      if (outcome.kind === 'updated' || outcome.kind === 'installed') refreshServer(s.id);
+      results.push({ server: s, outcome });
       done++;
       opts.onProgress?.(done, servers.length);
     }

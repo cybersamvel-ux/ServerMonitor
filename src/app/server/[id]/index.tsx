@@ -24,6 +24,29 @@ import { removeServer, useServer } from '@/lib/servers';
 
 const POLL_MS = 3000;
 
+const BASIC_TOOLS: {
+  path: string;
+  title: string;
+  hint: string;
+  color: string;
+  icon: SymbolViewProps['name'];
+}[] = [
+  {
+    path: 'syslog',
+    title: 'Логи сервера',
+    hint: 'Журнал системы, входы, ядро',
+    color: '#34C759',
+    icon: { ios: 'doc.text.magnifyingglass', android: 'article', web: 'article' },
+  },
+  {
+    path: 'traffic',
+    title: 'Трафик',
+    hint: 'Скорость сети, соединения',
+    color: '#5AC8FA',
+    icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
+  },
+];
+
 const TOOLS: {
   path: string;
   title: string;
@@ -244,22 +267,20 @@ export default function ServerDashboard() {
         minutes={historyMinutes}
       />
 
-      {/* Management */}
-      {agent?.installed ? (
-        <ListSection header="Управление">
-          {TOOLS.map((t) => (
-            <ListRow
-              key={t.path}
-              icon={t.icon}
-              iconColor={t.color}
-              title={t.title}
-              subtitle={t.hint}
-              chevron
-              onPress={() => router.push(`/server/${server.id}/${t.path}` as Href)}
-            />
-          ))}
-        </ListSection>
-      ) : null}
+      {/* Management: shell tools always, agent tools once it's installed */}
+      <ListSection header="Управление">
+        {[...BASIC_TOOLS, ...(agent?.installed ? TOOLS : [])].map((t) => (
+          <ListRow
+            key={t.path}
+            icon={t.icon}
+            iconColor={t.color}
+            title={t.title}
+            subtitle={t.hint}
+            chevron
+            onPress={() => router.push(`/server/${server.id}/${t.path}` as Href)}
+          />
+        ))}
+      </ListSection>
 
       <AgentCard server={server} onChange={setAgent} />
 
