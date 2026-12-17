@@ -82,17 +82,29 @@
 Правило:
 ```json
 { "id": "r1", "name": "CPU > 90%", "enabled": true,
-  "metric": "cpu" | "memory" | "disk" | "swap" | "load1" | "container_down" | "service_down",
+  "metric": "cpu" | "memory" | "disk" | "swap" | "load1" | "service_down"
+          | "container_down" | "container_unhealthy" | "container_cpu" | "container_memory",
   "op": ">" | "<", "threshold": 90, "forSeconds": 120, "target": "web" }
 ```
-`cpu/memory/disk/swap` — проценты, `load1` — абсолютное значение, `container_down`/`service_down` —
-срабатывает, если контейнер/сервис `target` не в состоянии running/active (op и threshold игнорируются).
+- `cpu/memory/disk/swap` — проценты, `load1` — абсолютное значение.
+- `service_down` — сервис `target` не active.
+- Контейнерные правила: `target` — имя/id контейнера или `*` (каждый контейнер отдельно,
+  событие несёт поле `subject` с именем контейнера):
+  - `container_down` — для имени: контейнер не running (или не найден); для `*`: контейнер упал —
+    restarting, dead или exited с кодом ≠ 0/130/143 (обычная остановка не считается);
+  - `container_unhealthy` — healthcheck в состоянии unhealthy;
+  - `container_cpu` / `container_memory` — проценты по `docker stats`: CPU как доля всего сервера
+    (100% = все ядра), память от лимита контейнера, а без лимита — от RAM сервера.
 
-- `smagent alerts get` → `{ "rules": [Rule] }`
+Пока пользователь не сохранил свои правила (`alerts.json` нет), действуют правила по умолчанию:
+CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контейнер упал, любой контейнер нездоров 1 мин.
+
+- `smagent alerts get` → `{ "rules": [Rule], "default"?: true }` (`default` — это правила по умолчанию)
+- `smagent alerts defaults` → `{ "rules": [Rule] }` — правила по умолчанию
 - `smagent alerts set <base64(JSON {"rules":[...]})>` → `{}` (валидация, запись `/etc/smagent/alerts.json`)
 - `smagent alerts events [--since <unixMs>]` → `[{ "id": "e1", "ruleId": "r1", "ruleName": "CPU > 90%",
-   "state": "firing" | "resolved", "value": 93.1, "ts": 1734430000000, "message": "CPU 93% > 90% уже 2 мин" }]`
-  (храним последние 200 событий)
+   "state": "firing" | "resolved", "value": 93.1, "ts": 1734430000000, "message": "CPU 93% > 90% уже 2 мин",
+   "subject"?: "web" }]` (храним последние 200 событий)
 - `smagent alerts check` → `{ "firing": [Event] }` — текущие сработавшие правила (по состоянию демона;
   если демон не запущен — оценка «сейчас», без учёта forSeconds).
 

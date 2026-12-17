@@ -144,7 +144,7 @@ func dispatch(args []string) (any, error) {
 		return nil, badArgs("Использование: smagent service action <start|stop|restart> <name>")
 	case "alerts":
 		if sub == "" {
-			return nil, badArgs("Использование: smagent alerts <get|set|events|check> ...")
+			return nil, badArgs("Использование: smagent alerts <get|set|defaults|events|check> ...")
 		}
 		return cmdAlerts(sub, rest[1:])
 	case "push":
