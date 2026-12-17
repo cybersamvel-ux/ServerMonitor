@@ -8,7 +8,8 @@ import * as SecureStore from 'expo-secure-store';
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
-import { runShell, shq } from './agent';
+import { runShell } from './agent';
+import { appendKeyCommand } from './authorized-keys';
 import { updateServer, type Server } from './servers';
 import { loadSecret, saveSecret } from './secrets';
 import { connectTo } from './ssh/connection-manager';
@@ -73,26 +74,6 @@ export function useDeviceKey() {
   return { key, ready };
 }
 
-/** Appends the line to ~/.ssh/authorized_keys of the login user, once. */
-function installCommand(publicKey: string) {
-  const line = shq(publicKey);
-  return [
-    'set -e',
-    'umask 077',
-    'mkdir -p "$HOME/.ssh"',
-    'chmod 700 "$HOME/.ssh"',
-    'f="$HOME/.ssh/authorized_keys"',
-    'touch "$f"',
-    'chmod 600 "$f"',
-    // A last line without a newline would glue the key onto it.
-    'if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi',
-    `grep -qxF ${line} "$f" || printf '%s\\n' ${line} >> "$f"`,
-    // SELinux (RHEL, Fedora) refuses keys with a wrong file label.
-    'if command -v restorecon >/dev/null 2>&1; then restorecon -R "$HOME/.ssh" >/dev/null 2>&1 || true; fi',
-    'echo __KEY_OK__',
-  ].join('\n');
-}
-
 /** Opens a separate connection with the phone key: proves the login works. */
 export async function verifyDeviceKeyLogin(server: Server) {
   const conn = await connectTo({ ...server, authType: 'key' }, { deviceKey: true });
@@ -111,7 +92,7 @@ export async function verifyDeviceKeyLogin(server: Server) {
  */
 export async function installDeviceKey(server: Server) {
   const key = await createDeviceKey();
-  const r = await runShell(server, installCommand(key.publicKey));
+  const r = await runShell(server, appendKeyCommand(key.publicKey));
   if (!r.stdout.includes('__KEY_OK__')) {
     const msg = (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n');
     throw new Error(msg || 'Не удалось записать ключ в ~/.ssh/authorized_keys');

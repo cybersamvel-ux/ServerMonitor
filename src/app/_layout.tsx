@@ -43,6 +43,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/history" options={{ title: 'История алертов' }} />
           <Stack.Screen name="server/[id]/syslog" options={{ title: 'Логи сервера' }} />
           <Stack.Screen name="server/[id]/traffic" options={{ title: 'Трафик' }} />
+          <Stack.Screen name="server/[id]/ssh-keys" options={{ title: 'SSH-ключи' }} />
         </Stack>
         <AnimatedSplashOverlay />
         <AppLock />

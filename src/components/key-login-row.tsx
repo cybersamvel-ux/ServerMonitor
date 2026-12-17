@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Platform } from 'react-native';
 
@@ -39,8 +40,6 @@ export function KeyLoginSection({ server }: { server: Server }) {
   }, [server.id, server.authType]);
 
   if (server.host === 'demo' || usesPhoneKey == null) return null;
-  // A key of the user's own: nothing to offer.
-  if (server.authType === 'key' && !usesPhoneKey) return null;
 
   const switchNow = async () => {
     setBusy('Проверяю вход по ключу…');
@@ -92,7 +91,10 @@ export function KeyLoginSection({ server }: { server: Server }) {
   let title: string;
   let subtitle: string;
   let onPress: (() => void) | undefined;
-  if (server.authType === 'key') {
+  if (server.authType === 'key' && !usesPhoneKey) {
+    title = 'Вход по своему SSH-ключу';
+    subtitle = 'ключ указан в настройках сервера';
+  } else if (server.authType === 'key') {
     title = 'Вход по ключу этого телефона';
     subtitle = key ? `Ed25519 · ${key.fingerprint.replace(/^SHA256:/, '').slice(0, 12)}…` : '';
   } else if (server.deviceKeyInstalled) {
@@ -128,6 +130,14 @@ export function KeyLoginSection({ server }: { server: Server }) {
         subtitle={busy ?? subtitle}
         onPress={busy ? undefined : onPress}
         right={busy ? <ActivityIndicator /> : undefined}
+      />
+      <ListRow
+        icon={{ ios: 'list.bullet.rectangle', android: 'list', web: 'list' }}
+        iconColor="#8E8E93"
+        title="SSH-ключи на сервере"
+        subtitle="кто может входить: добавить или отозвать"
+        chevron
+        onPress={() => router.push(`/server/${server.id}/ssh-keys`)}
       />
     </ListSection>
   );
