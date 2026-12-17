@@ -4,11 +4,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, useColorScheme, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { PinFlow, type PinFlowMode } from '@/components/pin-flow';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, notify } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { AGENT_REPO } from '@/lib/agent';
+import { lockSupported } from '@/lib/app-lock';
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
@@ -28,11 +30,12 @@ export default function SettingsScreen() {
   const { servers } = useServers();
   const connections = useSyncExternalStore(subscribeConnections, openConnectionCount, openConnectionCount);
   const [background, setBackground] = useState<boolean | null>(null);
-  const [lockLabel, setLockLabel] = useState<string | null | undefined>(undefined);
+  const [lockLabel, setLockLabel] = useState<string | null>(null);
+  const [pinFlow, setPinFlow] = useState<PinFlowMode | null>(null);
 
   useEffect(() => {
     loadAlertSettings().then((s) => setBackground(s.background));
-    biometricLabel().then(setLockLabel).catch(() => setLockLabel(null));
+    biometricLabel().then(setLockLabel).catch(() => {});
   }, []);
 
   const toggleBackground = async (enabled: boolean) => {
@@ -52,10 +55,14 @@ export default function SettingsScreen() {
     await showLocalNotification('🔔 Проверка уведомлений', 'Если вы это видите, уведомления работают.');
   };
 
-  const toggleLock = async (enabled: boolean) => {
-    // Confirm with biometrics both ways, so nobody can switch it off on an unlocked phone.
-    if (await authenticate(enabled ? 'Включить блокировку' : 'Выключить блокировку')) {
-      updateSettings({ lock: enabled });
+  const toggleBiometrics = async (enabled: boolean) => {
+    if (!enabled) {
+      updateSettings({ biometrics: false });
+      return;
+    }
+    // Make sure Face ID actually works before relying on it.
+    if (await authenticate(`Включить ${lockLabel ?? 'биометрию'}`)) {
+      updateSettings({ biometrics: true });
     }
   };
 
@@ -126,30 +133,56 @@ export default function SettingsScreen() {
         />
       </ListSection>
 
-      {lockLabel !== undefined && (
+      {lockSupported && (
         <ListSection
           header="Безопасность"
           footer={
-            lockLabel
-              ? `При открытии приложения будет запрашиваться ${lockLabel}. Пароли и ключи серверов всегда хранятся в защищённом хранилище телефона.`
-              : 'На телефоне не настроен код-пароль, блокировка недоступна.'
+            settings.pinEnabled
+              ? `Приложение блокируется при запуске и когда уходит в фон.${lockLabel ? ` ${lockLabel} — быстрый способ разблокировки, код-пароль работает всегда.` : ''}`
+              : 'Код-пароль защищает доступ к серверам, если телефон окажется в чужих руках. Пароли и ключи серверов всегда хранятся в защищённом хранилище.'
           }>
           <ListRow
-            icon={{ ios: 'faceid', android: 'fingerprint', web: 'lock' }}
+            icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
             iconColor={theme.success}
-            title={`Блокировка: ${lockLabel ?? 'недоступна'}`}
+            title="Код-пароль"
             right={
               <Switch
-                value={settings.lock}
-                disabled={!lockLabel}
-                onValueChange={(v) => {
-                  toggleLock(v);
-                }}
+                value={settings.pinEnabled}
+                onValueChange={(v) => setPinFlow(v ? 'enable' : 'disable')}
               />
             }
           />
+          {settings.pinEnabled && lockLabel && (
+            <ListRow
+              icon={{
+                ios: lockLabel === 'Touch ID' ? 'touchid' : 'faceid',
+                android: 'fingerprint',
+                web: 'fingerprint',
+              }}
+              iconColor={theme.success}
+              title={`Разблокировка по ${lockLabel}`}
+              right={
+                <Switch
+                  value={settings.biometrics}
+                  onValueChange={(v) => {
+                    toggleBiometrics(v);
+                  }}
+                />
+              }
+            />
+          )}
+          {settings.pinEnabled && (
+            <ListRow
+              icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
+              iconColor="#8E8E93"
+              title="Сменить код-пароль"
+              titleColor={theme.accent}
+              onPress={() => setPinFlow('change')}
+            />
+          )}
         </ListSection>
       )}
+      <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
 
       <ListSection header="Подключения">
         <ListRow

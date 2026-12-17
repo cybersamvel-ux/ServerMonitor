@@ -9,14 +9,21 @@ export type AppSettings = {
   theme: ThemeMode;
   /** How often server cards on the home screen poll metrics. */
   refreshSeconds: number;
-  /** Ask for Face ID / Touch ID / passcode when opening the app. */
-  lock: boolean;
+  /** App passcode is set: the app locks on open and when it goes to the background. */
+  pinEnabled: boolean;
+  /** Face ID / Touch ID as a quick way to unlock (the passcode always works). */
+  biometrics: boolean;
 };
 
 export const REFRESH_OPTIONS = [5, 10, 30, 60] as const;
 
 const KEY = 'settings.v1';
-const DEFAULTS: AppSettings = { theme: 'auto', refreshSeconds: 10, lock: false };
+const DEFAULTS: AppSettings = {
+  theme: 'auto',
+  refreshSeconds: 10,
+  pinEnabled: false,
+  biometrics: false,
+};
 
 let current: AppSettings = DEFAULTS;
 const listeners = new Set<() => void>();
