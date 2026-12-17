@@ -15,7 +15,13 @@ import { confirmAction } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { AgentStatus } from '@/lib/agent';
-import { agentOutdated, updateAgents, useLatestAgentVersion } from '@/lib/agent-update';
+import { agentChanged } from '@/lib/agent';
+import {
+  agentOutdated,
+  latestAgentVersion,
+  updateAgents,
+  useLatestAgentVersion,
+} from '@/lib/agent-update';
 import { useLevelColor, useSeverityColor } from '@/lib/levels';
 import { formatCores, formatNumber } from '@/lib/format';
 import { formatBytes, formatUptime, percent } from '@/lib/metrics';
@@ -151,7 +157,9 @@ export default function ServerDashboard() {
       refreshing={refreshing}
       onRefresh={async () => {
         setRefreshing(true);
-        await refreshServer(server.id);
+        // Also re-read the installed agent and the latest release.
+        agentChanged(server.id);
+        await Promise.all([refreshServer(server.id), latestAgentVersion(true)]);
         setRefreshing(false);
       }}>
       <Stack.Screen

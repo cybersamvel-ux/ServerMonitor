@@ -195,7 +195,8 @@ export default function ServersScreen() {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await refreshMonitors();
+    // Pulling down also rechecks GitHub for a new agent release.
+    await Promise.all([refreshMonitors(), latestAgentVersion(true)]);
     setRefreshing(false);
   };
 

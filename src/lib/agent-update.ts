@@ -12,14 +12,18 @@ import { allServers, updateServer, type Server } from './servers';
 import { getSettings } from './settings';
 import { loadItem, saveItem } from './storage';
 
-// GitHub allows 60 anonymous requests an hour per IP.
-const CACHE_MS = 10 * 60 * 1000;
+// GitHub allows 60 anonymous requests an hour per IP; answers "not changed"
+// (304 to If-None-Match) don't count, so checking often is cheap.
+const CACHE_MS = 2 * 60 * 1000;
+/** Coming back to the app rechecks when the last check is older than this. */
+const RESUME_MS = 30 * 1000;
 const AUTO_EVERY_MS = 6 * 60 * 60 * 1000;
 const AUTO_KEY = 'agent.autoUpdate.lastRun';
 const PARALLEL = 3;
 
 let cached: { version: string; at: number } | null = null;
 let inflight: Promise<string | null> | null = null;
+let etag: string | null = null;
 const latestListeners = new Set<() => void>();
 
 /** Newest released agent version ("0.2.1"), or null if GitHub can't be reached. */
@@ -28,11 +32,24 @@ export function latestAgentVersion(force = false): Promise<string | null> {
   if (inflight) return inflight;
   inflight = (async () => {
     try {
-      const res = await fetch(`https://api.github.com/repos/${AGENT_REPO}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json', 'Cache-Control': 'no-cache' },
-        cache: 'no-store',
-      });
+      // The query string keeps iOS from answering from its own HTTP cache.
+      const res = await fetch(
+        `https://api.github.com/repos/${AGENT_REPO}/releases/latest?t=${Date.now()}`,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'Cache-Control': 'no-cache',
+            ...(etag && cached ? { 'If-None-Match': etag } : {}),
+          },
+          cache: 'no-store',
+        },
+      );
+      if (res.status === 304 && cached) {
+        cached = { ...cached, at: Date.now() };
+        return cached.version;
+      }
       if (!res.ok) return cached?.version ?? null;
+      etag = res.headers.get('etag');
       const body = (await res.json()) as { tag_name?: string };
       const m = body.tag_name?.match(/(\d+\.\d+\.\d+)/);
       if (!m) return cached?.version ?? null;
@@ -57,7 +74,9 @@ export function useLatestAgentVersion() {
     latestListeners.add(sync);
     latestAgentVersion().then(sync);
     const sub = AppState.addEventListener('change', (st) => {
-      if (st === 'active') latestAgentVersion().then(sync);
+      if (st !== 'active') return;
+      const stale = !cached || Date.now() - cached.at > RESUME_MS;
+      latestAgentVersion(stale).then(sync);
     });
     return () => {
       latestListeners.delete(sync);
