@@ -150,6 +150,8 @@ export type QueryState<T> = {
   data: T | null;
   error: AgentError | Error | null;
   loading: boolean;
+  /** When data last arrived (ms), including quiet polls. */
+  updatedAt: number | null;
   refresh: () => void;
 };
 
@@ -162,10 +164,16 @@ export function useAgentQuery<T>(
   args: string[],
   opts: { root?: boolean; pollMs?: number } = {},
 ): QueryState<T> {
-  const [state, setState] = useState<{ data: T | null; error: Error | null; loading: boolean }>({
+  const [state, setState] = useState<{
+    data: T | null;
+    error: Error | null;
+    loading: boolean;
+    updatedAt: number | null;
+  }>({
     data: null,
     error: null,
     loading: true,
+    updatedAt: null,
   });
   const [nonce, setNonce] = useState(0);
   const key = args.join('\u0000');
@@ -182,9 +190,10 @@ export function useAgentQuery<T>(
       if (!s) return;
       runAgent<T>(s, key.split('\u0000'), { root })
         .then(
-          (data) => !cancelled && setState({ data, error: null, loading: false }),
+          (data) =>
+            !cancelled && setState({ data, error: null, loading: false, updatedAt: Date.now() }),
           (error: Error) =>
-            !cancelled && setState((st) => ({ data: st.data, error, loading: false })),
+            !cancelled && setState((st) => ({ ...st, error, loading: false })),
         )
         .finally(() => {
           if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);

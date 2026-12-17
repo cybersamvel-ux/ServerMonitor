@@ -5,6 +5,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { SymbolView } from 'expo-symbols';
 import { memo, useRef, useState } from 'react';
+import Animated, { ZoomIn } from 'react-native-reanimated';
 import {
   ActivityIndicator,
   Alert,
@@ -72,6 +73,23 @@ export default function LogsScreen() {
   });
 
   const entries = q.data ? parseLogs(q.data.logs) : [];
+
+  // How many lines the last refresh brought (compared with the previous one).
+  const [seen, setSeen] = useState<{ at: number | null; last?: string; fresh: number }>({
+    at: null,
+    fresh: 0,
+  });
+  if (q.updatedAt !== seen.at) {
+    const lastRaw = entries[entries.length - 1]?.raw;
+    let fresh = 0;
+    if (seen.at != null && seen.last != null) {
+      const i = entries.map((e) => e.raw).lastIndexOf(seen.last);
+      fresh = i < 0 ? 0 : entries.length - 1 - i;
+    }
+    setSeen({ at: q.updatedAt, last: lastRaw, fresh });
+  }
+  const clock = (t: number | null) =>
+    t ? new Date(t).toLocaleTimeString('ru-RU', { hour12: false }) : '';
   const errors = entries.filter((e) => e.level === 'error').length;
   const warns = entries.filter((e) => e.level === 'warn').length;
   const needle = query.trim().toLowerCase();
@@ -196,6 +214,7 @@ export default function LogsScreen() {
             label="Live"
             active={live}
             dot={live ? theme.success : theme.textSecondary}
+            pulseKey={live ? q.updatedAt : null}
             onPress={() => setLive((v) => !v)}
           />
           <View style={[styles.vsep, { backgroundColor: theme.border }]} />
@@ -281,12 +300,21 @@ export default function LogsScreen() {
 
       {q.data && (
         <View style={[styles.status, { borderTopColor: theme.border }]}>
+          {live && <View style={[styles.dot, { backgroundColor: theme.success }]} />}
           <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
+            {live
+              ? `Live · проверено в ${clock(q.updatedAt)}`
+              : `Загружено в ${clock(q.updatedAt)}`}
+            {' · '}
             {shown.length === entries.length
               ? `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')}`
-              : `Показано ${shown.length} из ${entries.length}`}
-            {live ? ' · обновляется каждые 3 с' : ''}
+              : `${shown.length} из ${entries.length}`}
           </ThemedText>
+          {live && seen.fresh > 0 && (
+            <ThemedText style={[styles.statusText, styles.bold, { color: theme.success }]}>
+              +{seen.fresh} {plural(seen.fresh, 'новая', 'новые', 'новых')}
+            </ThemedText>
+          )}
           {q.loading && <ActivityIndicator size="small" />}
         </View>
       )}
@@ -298,11 +326,14 @@ function Pill({
   label,
   active,
   dot,
+  pulseKey,
   onPress,
 }: {
   label: string;
   active: boolean;
   dot?: string;
+  /** Changing value replays the dot's pop-in: shows each Live refresh. */
+  pulseKey?: number | null;
   onPress: () => void;
 }) {
   const theme = useTheme();
@@ -310,7 +341,13 @@ function Pill({
     <Pressable
       onPress={onPress}
       style={[styles.pill, { backgroundColor: active ? theme.text : theme.backgroundElement }]}>
-      {dot && <View style={[styles.dot, { backgroundColor: dot }]} />}
+      {dot && (
+        <Animated.View
+          key={pulseKey ?? 'static'}
+          entering={pulseKey ? ZoomIn.duration(350) : undefined}
+          style={[styles.dot, { backgroundColor: dot }]}
+        />
+      )}
       <ThemedText style={[styles.pillText, { color: active ? theme.background : theme.text }]}>
         {label}
       </ThemedText>
