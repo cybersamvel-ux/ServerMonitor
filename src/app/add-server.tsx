@@ -405,13 +405,20 @@ export default function AddServerScreen() {
               </ThemedText>
             </View>
           </View>
-          <Button
-            title={test.state === 'error' ? 'Проверить ещё раз' : 'Проверить'}
-            variant="secondary"
+          <Pressable
             onPress={onTest}
-            loading={test.state === 'testing'}
-            disabled={!valid}
-          />
+            disabled={!valid || test.state === 'testing'}
+            style={({ pressed }) => [
+              styles.checkBtn,
+              {
+                backgroundColor: theme.backgroundSelected,
+                opacity: !valid || test.state === 'testing' ? 0.45 : pressed ? 0.7 : 1,
+              },
+            ]}>
+            <ThemedText style={[styles.label, { color: theme.accent }]}>
+              {test.state === 'error' ? 'Проверить ещё раз' : 'Проверить подключение'}
+            </ThemedText>
+          </Pressable>
         </View>
       )}
 
@@ -588,6 +595,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  checkBtn: { height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   fpRow: { paddingHorizontal: 16, paddingVertical: 12 },
   fp: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
 });
