@@ -755,12 +755,18 @@ func cmdAlerts(sub string, args []string) (any, error) {
 		}
 		return empty{}, nil
 	case "events":
+		if len(args) == 1 && args[0] == "clear" {
+			if err := saveEvents([]Event{}); err != nil {
+				return nil, permErr(err, eventsPath())
+			}
+			return empty{}, nil
+		}
 		rest, sinceStr, found, err := takeFlag(args, "--since")
 		if err != nil {
 			return nil, err
 		}
 		if len(rest) != 0 {
-			return nil, badArgs("Использование: smagent alerts events [--since <unixMs>]")
+			return nil, badArgs("Использование: smagent alerts events [--since <unixMs>] | events clear")
 		}
 		var since int64
 		if found {

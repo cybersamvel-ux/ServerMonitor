@@ -48,7 +48,7 @@
   "status": "Up 3 hours", "ports": "0.0.0.0:80->80/tcp", "createdAt": "2024-12-01 10:00:00 +0000 UTC" }]`
   Без Docker — `NOT_SUPPORTED`.
 - `smagent docker action <start|stop|restart|pause|unpause|rm> <id>` → `{}`
-- `smagent docker logs <id> [--tail N]` (по умолчанию 200) → `{ "logs": "..." }` (stdout+stderr, последние N строк)
+- `smagent docker logs <id> [--tail N] [--since 15m|2h|1d|<unix>] [--timestamps]` (по умолчанию 200 строк, максимум 10000) → `{ "logs": "..." }` (stdout+stderr; `--timestamps` добавляет время docker в начало строки, с 0.2.2)
 
 ### Порты
 - `smagent ports` → `[{ "proto": "tcp", "address": "0.0.0.0", "port": 22, "process": "sshd", "pid": 812 }]`
@@ -107,6 +107,7 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 - `smagent alerts events [--since <unixMs>]` → `[{ "id": "e1", "ruleId": "r1", "ruleName": "CPU > 90%",
    "state": "firing" | "resolved", "value": 93.1, "ts": 1734430000000, "message": "CPU 93% > 90% уже 2 мин",
    "subject"?: "web" }]` (храним последние 200 событий)
+- `smagent alerts events clear` (root, с 0.2.2) — очищает историю событий. → `{}`
 - `smagent alerts check` → `{ "firing": [Event] }` — текущие сработавшие правила (по состоянию демона;
   если демон не запущен — оценка «сейчас», без учёта forSeconds).
 
