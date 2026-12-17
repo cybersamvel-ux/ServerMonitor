@@ -1,14 +1,15 @@
-import { router } from 'expo-router';
+import { SymbolView } from 'expo-symbols';
+import { router, Stack } from 'expo-router';
 import { useSyncExternalStore } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
-import { Button } from '@/components/button';
+import { EmptyServers } from '@/components/empty-servers';
+import { FleetSummary } from '@/components/fleet-summary';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { addServer, useServers } from '@/lib/servers';
+import { useServers } from '@/lib/servers';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
 export default function ServersScreen() {
@@ -21,63 +22,94 @@ export default function ServersScreen() {
   );
 
   return (
-    <ScrollView
-      style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
-      contentInsetAdjustmentBehavior="automatic">
-      <View style={styles.inner}>
-        <View style={styles.header}>
-          <ThemedText type="small" themeColor="textSecondary">
-            Открытых SSH-соединений: {openConnections}
-          </ThemedText>
-          <Button title="+ Добавить" onPress={() => router.push('/add-server')} />
-        </View>
-
-        {!loaded ? (
-          <ActivityIndicator style={styles.loader} />
-        ) : servers.length === 0 ? (
-          <ThemedView type="backgroundElement" style={styles.empty}>
-            <ThemedText type="default">Пока нет серверов</ThemedText>
-            <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
-              Добавьте свой Linux-сервер по SSH (пароль или ключ) или посмотрите, как всё
-              работает, на демо-сервере.
-            </ThemedText>
-            <View style={styles.emptyActions}>
-              <Button title="Добавить сервер" onPress={() => router.push('/add-server')} />
-              <Button
-                title="Демо-сервер"
-                variant="secondary"
-                onPress={() =>
-                  addServer({
-                    name: 'Demo VPS',
-                    host: 'demo',
-                    port: 22,
-                    username: 'demo',
-                    authType: 'password',
-                  })
-                }
+    <>
+      <Stack.Screen
+        options={{
+          title: 'Серверы',
+          headerLargeTitle: true,
+          headerShadowVisible: false,
+          headerLargeTitleShadowVisible: false,
+          headerStyle: { backgroundColor: theme.background },
+          headerRight: () => (
+            <Pressable
+              accessibilityLabel="Добавить сервер"
+              hitSlop={8}
+              onPress={() => router.push('/add-server')}
+              style={({ pressed }) => [
+                styles.addButton,
+                { backgroundColor: theme.accent },
+                pressed && styles.pressed,
+              ]}>
+              <SymbolView
+                name={{ ios: 'plus', android: 'add', web: 'add' }}
+                size={18}
+                weight="bold"
+                tintColor="#ffffff"
               />
-            </View>
-          </ThemedView>
-        ) : (
-          servers.map((s) => <ServerCard key={s.id} server={s} />)
-        )}
-      </View>
-    </ScrollView>
+            </Pressable>
+          ),
+        }}
+      />
+      <ScrollView
+        style={{ backgroundColor: theme.background }}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic">
+        <View style={styles.inner}>
+          {!loaded ? (
+            <ActivityIndicator style={styles.loader} />
+          ) : servers.length === 0 ? (
+            <EmptyServers />
+          ) : (
+            <>
+              <FleetSummary servers={servers} />
+              <View style={styles.sectionRow}>
+                <ThemedText type="smallBold" themeColor="textSecondary" style={styles.section}>
+                  ВСЕ СЕРВЕРЫ · {servers.length}
+                </ThemedText>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.section}>
+                  SSH-соединений: {openConnections}
+                </ThemedText>
+              </View>
+              {servers.map((s) => (
+                <ServerCard key={s.id} server={s} />
+              ))}
+              {Platform.OS !== 'web' && (
+                <ThemedText type="small" themeColor="textSecondary" style={styles.hint}>
+                  Удерживайте карточку, чтобы изменить или удалить сервер
+                </ThemedText>
+              )}
+            </>
+          )}
+        </View>
+      </ScrollView>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { flexDirection: 'row', justifyContent: 'center', paddingVertical: Spacing.three },
-  inner: { flex: 1, maxWidth: MaxContentWidth, paddingHorizontal: Spacing.three, gap: Spacing.three },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  loader: { marginTop: Spacing.five },
-  empty: {
-    borderRadius: Spacing.three,
-    padding: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.two,
+  content: { flexDirection: 'row', justifyContent: 'center', paddingBottom: Spacing.five },
+  inner: {
+    flex: 1,
+    maxWidth: MaxContentWidth,
+    paddingHorizontal: Spacing.three,
+    paddingTop: Spacing.two,
+    gap: Spacing.three,
   },
-  center: { textAlign: 'center' },
-  emptyActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, marginTop: Spacing.two },
+  loader: { marginTop: Spacing.five },
+  addButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pressed: { opacity: 0.7 },
+  sectionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: Spacing.one,
+  },
+  section: { fontSize: 12, lineHeight: 16, letterSpacing: 0.4 },
+  hint: { textAlign: 'center', fontSize: 12, marginTop: Spacing.one },
 });

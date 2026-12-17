@@ -1,60 +1,162 @@
-import { Link } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
+import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
 
-import { MetricBar } from '@/components/metric-bar';
-import { StatusDot, statusLabel } from '@/components/status-dot';
+import { useLevelColor } from '@/components/metric-bar';
+import { Ring } from '@/components/ring';
+import { Sparkline } from '@/components/sparkline';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
-import { percent } from '@/lib/metrics';
-import { useServerMonitor } from '@/lib/monitor';
-import { serverAddress, type Server } from '@/lib/servers';
+import { useTheme } from '@/hooks/use-theme';
+import { formatUptime, percent } from '@/lib/metrics';
+import { useServerMonitor, type ConnectionStatus } from '@/lib/monitor';
+import { deleteSecret } from '@/lib/secrets';
+import { removeServer, serverAddress, type Server } from '@/lib/servers';
 
 export function ServerCard({ server }: { server: Server }) {
-  const { status, metrics, error, latency } = useServerMonitor(server.id, 10000);
+  const theme = useTheme();
+  const levelColor = useLevelColor();
+  const { status, metrics: m, error, latency, cpuHistory } = useServerMonitor(server.id, 10000);
+
+  const cpu = m && status === 'online' ? m.cpu.usage : null;
+  const ram = m && status === 'online' ? percent(m.memory.used, m.memory.total) : null;
+  const disk = m?.disk && status === 'online' ? percent(m.disk.used, m.disk.total) : null;
+  const worst = Math.max(cpu ?? 0, ram ?? 0, disk ?? 0);
+  const accent =
+    status === 'offline'
+      ? theme.danger
+      : status === 'connecting'
+        ? theme.textSecondary
+        : levelColor(worst);
+
+  const open = () => router.push({ pathname: '/server/[id]', params: { id: server.id } });
+
+  const menu = () => {
+    if (Platform.OS === 'web') return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Alert.alert(server.name, serverAddress(server), [
+      { text: 'Открыть', onPress: open },
+      {
+        text: 'Изменить',
+        onPress: () => router.push({ pathname: '/add-server', params: { id: server.id } }),
+      },
+      {
+        text: 'Удалить',
+        style: 'destructive',
+        onPress: () => {
+          removeServer(server.id);
+          deleteSecret(server.id).catch(() => {});
+        },
+      },
+      { text: 'Отмена', style: 'cancel' },
+    ]);
+  };
 
   return (
-    <Link href={{ pathname: '/server/[id]', params: { id: server.id } }} asChild>
-      <Pressable style={({ pressed }) => pressed && styles.pressed}>
-        <ThemedView type="backgroundElement" style={styles.card}>
-          <View style={styles.header}>
-            <View style={styles.titleBlock}>
-              <ThemedText type="default" numberOfLines={1}>
-                {server.name}
-              </ThemedText>
-              <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
-                {serverAddress(server)}
-              </ThemedText>
-            </View>
-            <View style={styles.status}>
-              <StatusDot status={status} />
-              <ThemedText type="small" themeColor="textSecondary">
-                {status === 'online' && latency != null ? `${latency} мс` : statusLabel(status)}
-              </ThemedText>
-            </View>
-          </View>
+    <Pressable
+      onPress={open}
+      onLongPress={menu}
+      style={({ pressed }) => [styles.pressable, pressed && styles.pressed]}>
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+        <View style={[styles.accent, { backgroundColor: accent }]} />
 
-          {metrics && status === 'online' ? (
-            <View style={styles.metrics}>
-              <MetricBar label="CPU" value={metrics.cpu.usage} />
-              <MetricBar label="RAM" value={percent(metrics.memory.used, metrics.memory.total)} />
-            </View>
-          ) : status === 'offline' ? (
-            <ThemedText type="small" themeColor="textSecondary">
-              {error}
+        <View style={styles.header}>
+          <View style={styles.titleBlock}>
+            <ThemedText style={styles.name} numberOfLines={1}>
+              {server.name}
             </ThemedText>
-          ) : null}
-        </ThemedView>
-      </Pressable>
-    </Link>
+            <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
+              {serverAddress(server)}
+              {m && status === 'online' ? `  ·  ${formatUptime(m.uptime)}` : ''}
+            </ThemedText>
+          </View>
+          <StatusPill status={status} latency={latency} />
+        </View>
+
+        {status === 'offline' ? (
+          <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
+            <ThemedText type="small" style={{ color: theme.danger }} numberOfLines={2}>
+              {error ?? 'Нет связи'}
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              Повторное подключение идёт автоматически
+            </ThemedText>
+          </View>
+        ) : (
+          <>
+            <View style={styles.rings}>
+              <Ring label="CPU" value={cpu} color={levelColor(cpu ?? 0)} />
+              <Ring label="RAM" value={ram} color={levelColor(ram ?? 0)} />
+              <Ring label="Диск" value={disk} color={levelColor(disk ?? 0)} />
+              <View style={styles.loadBox}>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.caption}>
+                  Load
+                </ThemedText>
+                <ThemedText type="smallBold" style={styles.tabular}>
+                  {m && status === 'online' ? m.load[0].toFixed(2) : '—'}
+                </ThemedText>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.caption}>
+                  {m ? `${m.cpu.cores} ядер` : ' '}
+                </ThemedText>
+              </View>
+            </View>
+            <Sparkline values={cpuHistory} slots={30} height={28} color={levelColor(cpu ?? 0)} />
+          </>
+        )}
+      </View>
+    </Pressable>
+  );
+}
+
+function StatusPill({ status, latency }: { status: ConnectionStatus; latency: number | null }) {
+  const theme = useTheme();
+  const color =
+    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.warning;
+  const text =
+    status === 'online'
+      ? latency != null
+        ? `${latency} мс`
+        : 'онлайн'
+      : status === 'offline'
+        ? 'офлайн'
+        : 'подключение';
+  return (
+    <View style={[styles.pill, { backgroundColor: theme.backgroundSelected }]}>
+      <View style={[styles.dot, { backgroundColor: color }]} />
+      <ThemedText type="small" style={[styles.pillText, { color }]}>
+        {text}
+      </ThemedText>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  pressed: { opacity: 0.7 },
-  card: { borderRadius: Spacing.three, padding: Spacing.three, gap: Spacing.three },
+  pressable: { borderRadius: 20 },
+  pressed: { opacity: 0.85, transform: [{ scale: 0.985 }] },
+  card: {
+    borderRadius: 20,
+    padding: Spacing.three,
+    paddingLeft: Spacing.three + 4,
+    gap: Spacing.three,
+    overflow: 'hidden',
+  },
+  accent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 4 },
   header: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  titleBlock: { flex: 1, gap: Spacing.half },
-  status: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one },
-  metrics: { gap: Spacing.two },
+  titleBlock: { flex: 1, gap: 2 },
+  name: { fontSize: 17, lineHeight: 22, fontWeight: '700' },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  pillText: { fontSize: 12, lineHeight: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  rings: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  loadBox: { alignItems: 'center', minWidth: 56, gap: 2 },
+  caption: { fontSize: 12, lineHeight: 16 },
+  tabular: { fontVariant: ['tabular-nums'], fontSize: 18, lineHeight: 24 },
+  errorBox: { borderRadius: 12, padding: Spacing.two + 4, gap: 2 },
 });

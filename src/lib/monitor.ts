@@ -99,6 +99,7 @@ class Monitor {
   private setState(next: MonitorState) {
     this.state = next;
     this.listeners.forEach((l) => l());
+    bumpFleet();
   }
 
   private schedule() {
@@ -148,6 +149,28 @@ class Monitor {
 }
 
 const monitors = new Map<string, Monitor>();
+
+// Passive fleet-wide snapshot (doesn't start polling). A new object on every change,
+// so memoized consumers (React Compiler) recompute.
+let fleetSnapshot: ReadonlyMap<string, MonitorState> = new Map();
+const fleetListeners = new Set<() => void>();
+function bumpFleet() {
+  fleetSnapshot = new Map([...monitors].map(([id, m]) => [id, m.state]));
+  fleetListeners.forEach((l) => l());
+}
+function subscribeFleet(listener: () => void) {
+  fleetListeners.add(listener);
+  return () => {
+    fleetListeners.delete(listener);
+  };
+}
+const getFleet = () => fleetSnapshot;
+
+/** Current states of the given servers. Doesn't poll by itself: cards on screen do. */
+export function useFleetStates(serverIds: string[]): MonitorState[] {
+  const fleet = useSyncExternalStore(subscribeFleet, getFleet, getFleet);
+  return serverIds.map((id) => fleet.get(id) ?? initialState);
+}
 
 function monitorFor(serverId: string) {
   let m = monitors.get(serverId);
