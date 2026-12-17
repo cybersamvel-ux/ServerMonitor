@@ -41,8 +41,11 @@ import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer, useServer } from '@/lib/servers';
 import { showSheet } from '@/lib/action-sheet';
-import { isWindows, useServerPlatform } from '@/lib/platform';
+import { isWindows, psCommand, useServerPlatform } from '@/lib/platform';
 import { useShellQuery } from '@/lib/shell-query';
+
+/** Docker's default network: `bridge`, or `nat` with Windows containers. */
+const DEFAULT_NETS = new Set(['bridge', 'nat']);
 
 const parseUsed = (r: { stdout: string }) => parseUsedNames(r.stdout);
 
@@ -120,13 +123,13 @@ export default function DockerRunScreen() {
   const nets = useShellQuery(
     id,
     isWindows(platform)
-      ? null
+      ? psCommand("docker network ls --format '{{.Name}}' 2>$null; '__NETS_OK__'")
       : "docker network ls --format '{{.Name}}' 2>/dev/null; echo __NETS_OK__",
     (r) =>
       r.stdout
         .split('\n')
         .map((l) => l.trim())
-        .filter((l) => l && l !== '__NETS_OK__' && l !== 'none'),
+        .filter((l) => l && l !== '__NETS_OK__' && l !== 'none' && l !== 'host'),
     { root: true },
   );
 
@@ -717,8 +720,8 @@ export default function DockerRunScreen() {
                 <Chip
                   key={n}
                   label={n}
-                  active={spec.network === n || (!spec.network && n === 'bridge')}
-                  onPress={() => set({ network: n === 'bridge' ? '' : n })}
+                  active={spec.network === n || (!spec.network && DEFAULT_NETS.has(n))}
+                  onPress={() => set({ network: DEFAULT_NETS.has(n) ? '' : n })}
                 />
               ))}
             </View>

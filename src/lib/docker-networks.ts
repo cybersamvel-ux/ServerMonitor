@@ -7,10 +7,23 @@
  * or the one docker compose makes per project) Docker runs a DNS server, so a
  * container reaches another by its name, compose service name or alias. On
  * the default `bridge` network there is no such DNS: only IP addresses work.
+ *
+ * Windows servers: the same through PowerShell. With Windows containers the
+ * networks are `nat` ones (the default is called `nat`), Docker's DNS serves
+ * them too, there is no --internal and no BusyBox: a connection is checked
+ * from another container of the network (nslookup) and the port from the server.
  */
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import { tr } from './i18n';
+import { psq } from './os-packages';
+import {
+  bytesToBase64,
+  ensurePlatform,
+  isWindows,
+  psCommand,
+  type ServerPlatform,
+} from './platform';
 import type { Server } from './servers';
 
 export type NetMember = {
@@ -43,9 +56,14 @@ export type ContainerBrief = {
   exposed: string[];
 };
 
-export type NetOverview = { networks: NetInfo[]; containers: ContainerBrief[] };
+export type NetOverview = {
+  networks: NetInfo[];
+  containers: ContainerBrief[];
+  /** Docker on Windows running Windows containers: nat networks, no --internal. */
+  windowsContainers: boolean;
+};
 
-const BUILTIN = new Set(['bridge', 'host', 'none']);
+const BUILTIN = new Set(['bridge', 'host', 'none', 'nat']);
 
 /**
  * N lines: name, driver, internal, compose project, subnets; M lines per
@@ -63,7 +81,99 @@ M	{{$k}}	{{$.Name}}	{{$v.IPAddress}}	{{join $v.Aliases " "}} {{join $v.DNSNames 
 done
 echo __NETOV_OK__`;
 
-export function parseNetOverview(stdout: string): NetOverview {
+const PS_HEAD =
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'";
+
+/** Windows: docker's own JSON, read by the app (PowerShell 5.1 mangles quotes in --format). */
+const WIN_NET_OVERVIEW = [
+  PS_HEAD,
+  "if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { '__NODOCKER__'; exit }",
+  "'ostype=' + (docker info --format '{{.OSType}}' 2>$null)",
+  "'__NETJSON__'",
+  "$n = @(docker network ls -q 2>$null); if ($n.Count) { docker network inspect @n 2>$null } else { '[]' }",
+  "'__CTJSON__'",
+  "$c = @(docker ps -aq 2>$null); if ($c.Count) { docker inspect @c 2>$null } else { '[]' }",
+  "'__NETOV_OK__'",
+].join('\n');
+
+export function netOverviewCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_NET_OVERVIEW) : NET_OVERVIEW_COMMAND;
+}
+
+type JsonNet = {
+  Name: string;
+  Driver?: string;
+  Internal?: boolean;
+  Labels?: Record<string, string> | null;
+  IPAM?: { Config?: { Subnet?: string }[] | null };
+};
+type JsonCt = {
+  Name: string;
+  State?: { Running?: boolean };
+  Config?: { ExposedPorts?: Record<string, unknown> | null };
+  NetworkSettings?: {
+    Networks?: Record<
+      string,
+      { IPAddress?: string; Aliases?: string[] | null; DNSNames?: string[] | null }
+    > | null;
+  };
+};
+
+function between(s: string, a: string, b: string) {
+  const i = s.indexOf(a);
+  const j = s.indexOf(b, i + a.length);
+  return i < 0 || j < 0 ? '' : s.slice(i + a.length, j).trim();
+}
+
+/** The Windows JSON turned into the same N/C/M lines the Unix command prints. */
+function jsonToLines(stdout: string) {
+  const arr = <T>(raw: string): T[] => {
+    try {
+      const v = JSON.parse(raw || '[]');
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  };
+  const out: string[] = [];
+  for (const n of arr<JsonNet>(between(stdout, '__NETJSON__', '__CTJSON__')))
+    out.push(
+      [
+        'N',
+        n.Name,
+        n.Driver ?? '',
+        String(!!n.Internal),
+        n.Labels?.['com.docker.compose.project'] ?? '',
+        (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '').join(' '),
+      ].join('\t'),
+    );
+  for (const c of arr<JsonCt>(between(stdout, '__CTJSON__', '__NETOV_OK__'))) {
+    out.push(
+      [
+        'C',
+        c.Name,
+        String(!!c.State?.Running),
+        Object.keys(c.Config?.ExposedPorts ?? {}).join(' '),
+      ].join('\t'),
+    );
+    for (const [net, v] of Object.entries(c.NetworkSettings?.Networks ?? {}))
+      out.push(
+        [
+          'M',
+          net,
+          c.Name,
+          v.IPAddress ?? '',
+          [...(v.Aliases ?? []), ...(v.DNSNames ?? [])].join(' '),
+        ].join('\t'),
+      );
+  }
+  return out.join('\n');
+}
+
+export function parseNetOverview(raw: string): NetOverview {
+  const stdout = raw.replace(/\r/g, '');
+  const windowsContainers = /^ostype=windows/m.test(stdout);
+  const lines = stdout.includes('__NETJSON__') ? jsonToLines(stdout) : stdout;
   if (stdout.includes('__NODOCKER__'))
     throw new Error(tr('Docker не установлен', 'Docker isn’t installed'));
   if (!stdout.includes('__NETOV_OK__'))
@@ -71,7 +181,7 @@ export function parseNetOverview(stdout: string): NetOverview {
   const nets = new Map<string, NetInfo>();
   const containers = new Map<string, ContainerBrief>();
   const strip = (n: string) => n.replace(/^\//, '');
-  for (const raw of stdout.replace(/\r/g, '').split('\n')) {
+  for (const raw of lines.split('\n')) {
     const f = raw.split('\t');
     if (f[0] === 'N' && f[1]) {
       const driver = f[2] ?? '';
@@ -82,7 +192,10 @@ export function parseNetOverview(stdout: string): NetOverview {
         project: (f[4] ?? '').replace('<no value>', '').trim(),
         subnets: (f[5] ?? '').split(/\s+/).filter(Boolean),
         builtin: BUILTIN.has(f[1]),
-        dns: !BUILTIN.has(f[1]) && driver !== 'host' && driver !== 'null',
+        // Windows: Docker's DNS serves nat networks, the default one included.
+        dns: windowsContainers
+          ? driver !== 'null' && driver !== 'host'
+          : !BUILTIN.has(f[1]) && driver !== 'host' && driver !== 'null',
         members: [],
       });
     } else if (f[0] === 'C' && f[1]) {
@@ -118,6 +231,7 @@ export function parseNetOverview(stdout: string): NetOverview {
   return {
     networks,
     containers: [...containers.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    windowsContainers,
   };
 }
 
@@ -129,13 +243,24 @@ function check(ok: boolean, what: string) {
   if (!ok) throw new Error(tr(`Некорректное имя: ${what}`, `Invalid name: ${what}`));
 }
 
-async function docker(server: Server, cmd: string) {
-  const r = await runShell(server, `${cmd} 2>&1 && echo __OK__`, { root: true });
+/** Runs `docker <args>`: sh on Unix, PowerShell on Windows. */
+async function docker(server: Server, args: string[]) {
+  const win = isWindows((await ensurePlatform(server)) ?? undefined);
+  const r = await runShell(
+    server,
+    win
+      ? psCommand(
+          `${PS_HEAD}; & docker ${args.map(psq).join(' ')} 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE -eq 0) { '__OK__' }`,
+        )
+      : `docker ${args.map(shq).join(' ')} 2>&1 && echo __OK__`,
+    { root: true },
+  );
   if (!r.stdout.includes('__OK__'))
     throw new Error(
       (r.stdout + '\n' + r.stderr)
-        .trim()
+        .replace(/\r/g, '')
         .split('\n')
+        .map((l) => l.trim())
         .filter((l) => l && !/^exit status \d+$/.test(l))
         .slice(-2)
         .join('\n')
@@ -143,21 +268,33 @@ async function docker(server: Server, cmd: string) {
     );
 }
 
-/** A bridge network with name DNS; `internal`: no way out to the internet. */
-export function createNetwork(server: Server, name: string, internal: boolean) {
+/**
+ * A network with name DNS: bridge, or nat for Windows containers.
+ * `internal` (no way out to the internet) exists for Linux containers only.
+ */
+export function createNetwork(
+  server: Server,
+  name: string,
+  opts: { internal: boolean; windowsContainers: boolean },
+) {
   check(NET_NAME.test(name), name);
+  const driver = opts.windowsContainers ? 'nat' : 'bridge';
   return logged(server, tr(`Docker: создана сеть ${name}`, `Docker: network ${name} created`), () =>
-    docker(
-      server,
-      `docker network create --driver bridge${internal ? ' --internal' : ''} ${shq(name)}`,
-    ),
+    docker(server, [
+      'network',
+      'create',
+      '--driver',
+      driver,
+      ...(opts.internal && !opts.windowsContainers ? ['--internal'] : []),
+      name,
+    ]),
   );
 }
 
 export function removeNetwork(server: Server, name: string) {
   check(NET_NAME.test(name) && !BUILTIN.has(name), name);
   return logged(server, tr(`Docker: удалена сеть ${name}`, `Docker: network ${name} removed`), () =>
-    docker(server, `docker network rm ${shq(name)}`),
+    docker(server, ['network', 'rm', name]),
   );
 }
 
@@ -170,10 +307,7 @@ export function connectContainer(server: Server, net: string, container: string,
     server,
     tr(`Docker: ${container} подключён к ${net}`, `Docker: ${container} connected to ${net}`),
     () =>
-      docker(
-        server,
-        `docker network connect${alias ? ` --alias ${shq(alias)}` : ''} ${shq(net)} ${shq(container)}`,
-      ),
+      docker(server, ['network', 'connect', ...(alias ? ['--alias', alias] : []), net, container]),
   );
 }
 
@@ -183,7 +317,7 @@ export function disconnectContainer(server: Server, net: string, container: stri
   return logged(
     server,
     tr(`Docker: ${container} отключён от ${net}`, `Docker: ${container} disconnected from ${net}`),
-    () => docker(server, `docker network disconnect ${shq(net)} ${shq(container)}`),
+    () => docker(server, ['network', 'disconnect', net, container]),
   );
 }
 
@@ -194,6 +328,10 @@ export type ReachResult = {
   open: boolean | null;
   /** Probing needed a helper image and it couldn't be pulled. */
   noProbe?: boolean;
+  /** Windows containers: no other container could look the name up; `resolved` is its IP. */
+  nameUnchecked?: boolean;
+  /** Windows containers: the port was tried from the server itself. */
+  portFromServer?: boolean;
 };
 
 /**
@@ -207,10 +345,13 @@ export async function checkReach(
   net: string,
   target: string,
   port: number | null,
+  /** Windows containers: another running container of the network, and the target's IP. */
+  win?: { windowsContainers: boolean; from?: string; ip: string },
 ): Promise<ReachResult> {
   check(NET_NAME.test(net), net);
   check(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(target), target);
   const p = port && port > 0 && port < 65536 ? Math.round(port) : 0;
+  if (win?.windowsContainers) return checkReachWindows(server, target, p, win);
   const probe = [
     // The answer's Address comes after "Name:"; the first Address is the DNS server's.
     `a=$(nslookup ${target} 2>/dev/null | awk '/^Name:/ { f = 1 } f && /^Address/ { print $NF }' | grep -E '^[0-9.]+$' | head -n 1)`,
@@ -221,9 +362,16 @@ export async function checkReach(
       ? `if [ -n "$a" ] && nc -z -w 3 "$a" ${p} 2>/dev/null; then echo open=1; else echo open=0; fi`
       : ':',
   ].join('; ');
+  // Linux containers on a Windows server too: the probe travels in base64, no quoting to break.
+  const winHost = isWindows((await ensurePlatform(server)) ?? undefined);
+  const b64 = bytesToBase64([...probe].map((ch) => ch.charCodeAt(0) & 0xff));
   const r = await runShell(
     server,
-    `timeout 60 docker run --rm --network ${shq(net)} busybox:stable sh -c ${shq(probe)} 2>&1; echo __DONE__`,
+    winHost
+      ? psCommand(
+          `${PS_HEAD}; & docker run --rm --network ${psq(net)} busybox:stable sh -c 'echo ${b64} | base64 -d | sh' 2>&1 | ForEach-Object { "$_" }; '__DONE__'`,
+        )
+      : `timeout 60 docker run --rm --network ${shq(net)} busybox:stable sh -c ${shq(probe)} 2>&1; echo __DONE__`,
     { root: true },
   );
   if (
@@ -234,5 +382,53 @@ export async function checkReach(
   return {
     resolved: r.stdout.match(/^resolved=(.*)$/m)?.[1]?.trim() ?? '',
     open: p ? /^open=1/m.test(r.stdout) : null,
+  };
+}
+
+/**
+ * Windows containers: the name is looked up from another container of the
+ * network (Docker's DNS answers inside containers only), the port is tried
+ * from the server, which reaches nat container addresses directly.
+ */
+async function checkReachWindows(
+  server: Server,
+  target: string,
+  p: number,
+  win: { from?: string; ip: string },
+): Promise<ReachResult> {
+  const isIp = /^[0-9.]+$/.test(target);
+  const script = [
+    PS_HEAD,
+    `$t = ${psq(target)}; $a = ''`,
+    !isIp && win.from && CT_NAME.test(win.from)
+      ? [
+          `$o = (& docker exec ${psq(win.from)} cmd /c nslookup $t 2>&1 | Out-String)`,
+          // The answer follows "Name:"; the first Address is the DNS server's.
+          "$m = [regex]::Match($o, 'Name:\\s*\\S+\\s+Address(?:es)?:\\s*([0-9.]+)')",
+          "if ($m.Success) { $a = $m.Groups[1].Value; 'looked=1' } elseif ($o -match 'executable file not found|not recognized|cannot find|is not running|No such container') { 'looked=0' } else { 'looked=1' }",
+        ].join('\n')
+      : isIp
+        ? "$a = $t; 'looked=1'"
+        : "'looked=0'",
+    "'resolved=' + $a",
+    p
+      ? [
+          `$ip = if ($a) { $a } else { ${psq(win.ip)} }`,
+          '$c = New-Object Net.Sockets.TcpClient',
+          `try { $ok = $c.ConnectAsync($ip, ${p}).Wait(3000) -and $c.Connected } catch { $ok = $false }`,
+          "$c.Close(); if ($ok) { 'open=1' } else { 'open=0' }",
+        ].join('\n')
+      : '',
+    "'__DONE__'",
+  ].join('\n');
+  const r = await runShell(server, psCommand(script), { root: true });
+  const out = r.stdout.replace(/\r/g, '');
+  const looked = /^looked=1/m.test(out);
+  const resolved = out.match(/^resolved=(.*)$/m)?.[1]?.trim() ?? '';
+  return {
+    resolved: looked ? resolved : win.ip,
+    nameUnchecked: !looked,
+    open: p ? /^open=1/m.test(out) : null,
+    portFromServer: !!p,
   };
 }

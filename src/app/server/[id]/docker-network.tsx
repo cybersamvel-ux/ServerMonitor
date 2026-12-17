@@ -11,18 +11,18 @@ import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import {
   NET_NAME,
-  NET_OVERVIEW_COMMAND,
   checkReach,
   connectContainer,
   createNetwork,
   disconnectContainer,
+  netOverviewCommand,
   parseNetOverview,
   removeNetwork,
   type NetInfo,
 } from '@/lib/docker-networks';
 import { networksCommand, parseNetworks, parseState, stateCommand } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
-import { isWindows, useServerPlatform } from '@/lib/platform';
+import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -43,8 +43,8 @@ export default function DockerNetworkScreen() {
   const local = q.data?.published.filter((p) => !p.public) ?? [];
   const ufw = !!st.data?.ufw;
   const theme = useTheme();
-  const unix = !isWindows(platform);
-  const ov = useShellQuery(id, unix ? NET_OVERVIEW_COMMAND : null, parseOv, { root: true });
+  const ov = useShellQuery(id, netOverviewCommand(platform), parseOv, { root: true });
+  const winCt = !!ov.data?.windowsContainers;
   const [newName, setNewName] = useState('');
   const [internal, setInternal] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
@@ -68,7 +68,7 @@ export default function DockerNetworkScreen() {
     const s = srv();
     if (!s || !NET_NAME.test(name)) return;
     void act('create', async () => {
-      await createNetwork(s, name, internal);
+      await createNetwork(s, name, { internal, windowsContainers: winCt });
       setNewName('');
       setInternal(false);
     });
@@ -98,10 +98,15 @@ export default function DockerNetworkScreen() {
     if (!s) return;
     showSheet(
       tr('Проверить связь: до кого?', 'Check connection: to which container?'),
-      tr(
-        'Проверка идёт из временного контейнера в этой же сети — так её видит любой контейнер сети.',
-        'Checked from a throwaway container on the same network — the way any container there sees it.',
-      ),
+      winCt
+        ? tr(
+            'Имя проверяется из другого контейнера этой сети, порт — с самого сервера.',
+            'The name is checked from another container of this network, the port from the server itself.',
+          )
+        : tr(
+            'Проверка идёт из временного контейнера в этой же сети — так её видит любой контейнер сети.',
+            'Checked from a throwaway container on the same network — the way any container there sees it.',
+          ),
       n.members.map((m) => ({
         text: m.name,
         run: () => {
@@ -112,11 +117,26 @@ export default function DockerNetworkScreen() {
           const go = (port: number | null) =>
             void act(`reach ${m.name}`, async () => {
               const target = n.dns ? m.name : m.ip;
-              const r = await checkReach(s, n.name, target, port);
+              const from = n.members.find((x) => x.name !== m.name)?.name;
+              const r = await checkReach(s, n.name, target, port, {
+                windowsContainers: winCt,
+                from,
+                ip: m.ip,
+              });
               const portText = port ? `:${port}` : '';
+              const note = r.nameUnchecked
+                ? tr(
+                    from
+                      ? `\n\nПо имени проверить не удалось: в контейнере ${from} нет nslookup. Проверен адрес ${m.ip}.`
+                      : `\n\nПо имени проверить не из чего: в сети нет другого работающего контейнера. Проверен адрес ${m.ip}.`,
+                    from
+                      ? `\n\nCouldn’t check the name: ${from} has no nslookup. Checked address ${m.ip}.`
+                      : `\n\nNo other running container on the network to check the name from. Checked address ${m.ip}.`,
+                  )
+                : '';
               Alert.alert(
                 `${target}${portText}`,
-                r.noProbe
+                (r.noProbe
                   ? tr(
                       'Не удалось скачать образ busybox для проверки — у сервера нет доступа к Docker Hub?',
                       'Couldn’t pull the busybox image for the check — no access to Docker Hub from the server?',
@@ -139,7 +159,7 @@ export default function DockerNetworkScreen() {
                         : tr(
                             `${target} (${r.resolved}) находится, но порт ${port} не отвечает — сервис в контейнере не запущен или слушает другой порт / только localhost.`,
                             `${target} (${r.resolved}) resolves, but port ${port} doesn’t answer — the service isn’t running or listens on another port / localhost only.`,
-                          ),
+                          )) + note,
               );
             });
           const ports = exposed.map((x) => Number(x.split('/')[0])).filter(Boolean);
@@ -416,13 +436,24 @@ export default function DockerNetworkScreen() {
           <ErrorText error={ov.error} />
           {working && !working.includes(' ') && <ActivityIndicator />}
 
-          {unix && (
+          {ov.data && (
             <ListSection
               header={tr('Новая сеть', 'New network')}
-              footer={tr(
-                'Подключите к ней контейнеры, которые должны общаться между собой: они будут видеть друг друга по имени, а наружу откроются только опубликованные порты. «Без интернета» — для баз и внутренних сервисов, которым не нужен выход наружу.',
-                'Connect the containers that need to talk to each other: they’ll see each other by name, and only published ports face outside. “No internet” suits databases and internal services that don’t need a way out.',
-              )}>
+              footer={
+                tr(
+                  'Подключите к ней контейнеры, которые должны общаться между собой: они будут видеть друг друга по имени, а наружу откроются только опубликованные порты.',
+                  'Connect the containers that need to talk to each other: they’ll see each other by name, and only published ports face outside.',
+                ) +
+                (winCt
+                  ? tr(
+                      ' Для Windows-контейнеров создаётся сеть nat.',
+                      ' For Windows containers a nat network is created.',
+                    )
+                  : tr(
+                      ' «Без интернета» — для баз и внутренних сервисов, которым не нужен выход наружу.',
+                      ' “No internet” suits databases and internal services that don’t need a way out.',
+                    ))
+              }>
               <View style={styles.form}>
                 <Input
                   value={newName}
@@ -431,10 +462,14 @@ export default function DockerNetworkScreen() {
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
-                <View style={styles.switchRow}>
-                  <ThemedText style={styles.flex}>{tr('Без интернета', 'No internet')}</ThemedText>
-                  <Switch value={internal} onValueChange={setInternal} />
-                </View>
+                {!winCt && (
+                  <View style={styles.switchRow}>
+                    <ThemedText style={styles.flex}>
+                      {tr('Без интернета', 'No internet')}
+                    </ThemedText>
+                    <Switch value={internal} onValueChange={setInternal} />
+                  </View>
+                )}
                 {!!newName && !NET_NAME.test(newName) && (
                   <ThemedText style={[styles.small, { color: theme.danger }]}>
                     {tr(
