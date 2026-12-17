@@ -28,6 +28,10 @@ import {
   type RestartPolicy,
   type RunResult,
   type RunSpec,
+  nameClash,
+  parseUsedNames,
+  USED_NAMES_COMMAND,
+  withFreeNames,
 } from '@/lib/docker-run';
 import { TEMPLATES } from '@/lib/docker-catalog';
 import { imageDefaults } from '@/lib/docker-hub';
@@ -36,6 +40,11 @@ import type { Firewall } from '@/lib/firewall';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer, useServer } from '@/lib/servers';
+import { showSheet } from '@/lib/action-sheet';
+import { isWindows, useServerPlatform } from '@/lib/platform';
+import { useShellQuery } from '@/lib/shell-query';
+
+const parseUsed = (r: { stdout: string }) => parseUsedNames(r.stdout);
 
 /**
  * New container (blank, from a template, from a pasted `docker run`) or an
@@ -59,7 +68,7 @@ export default function DockerRunScreen() {
   const [entropy, setEntropy] = useState<'ok' | 'wait' | 'fail'>(() =>
     !tpl || canRandom(4096) ? 'ok' : 'wait',
   );
-  const [spec, setSpec] = useState<RunSpec>(() =>
+  const [specState, setSpec] = useState<RunSpec>(() =>
     tpl && entropy === 'ok' ? tpl.spec() : { ...emptySpec(), image: tpl ? '' : (image ?? '') },
   );
   useEffect(() => {
@@ -83,6 +92,7 @@ export default function DockerRunScreen() {
       alive = false;
     };
   }, [entropy, tpl, id]);
+  const spec = specState;
   const [pasteText, setPasteText] = useState('');
   const [notes, setNotes] = useState<string[]>([]);
   const [reveal, setReveal] = useState(false);
@@ -97,6 +107,14 @@ export default function DockerRunScreen() {
 
   const ports = useAgentQuery<ListenPort[]>(id, ['ports'], { root: true });
   const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
+  const platform = useServerPlatform(id);
+  // Names and volumes already in use: a second copy of an existing app must not share them.
+  const used = useShellQuery(
+    id,
+    cid || isWindows(platform) ? null : USED_NAMES_COMMAND,
+    parseUsed,
+    { root: true },
+  );
 
   useEffect(() => {
     if (!cid || !id) return;
@@ -184,9 +202,69 @@ export default function DockerRunScreen() {
     }
   };
 
-  const start = async () => {
+  const start = async (override?: RunSpec) => {
+    const spec = override ?? specState;
     const s = id ? getServer(id) : undefined;
     if (!s || errors.length) return;
+    // A copy of something that exists: same name fails, same volume mixes two apps' data.
+    if (!current && !override && used.data) {
+      const c = nameClash(spec, used.data);
+      if (c.name || c.shared.length || c.leftover.length) {
+        const fixed = withFreeNames(spec, used.data);
+        const lines = [
+          c.name
+            ? tr(
+                `Контейнер «${spec.name}» уже есть на сервере — Docker не даст создать второй с тем же именем.`,
+                `A container “${spec.name}” already exists — Docker won’t create a second one with that name.`,
+              )
+            : '',
+          ...c.shared.map((x) =>
+            tr(
+              `Том «${x.volume}» уже использует ${x.by.join(', ')}. Две программы на одних файлах испортят данные.`,
+              `Volume “${x.volume}” is already used by ${x.by.join(', ')}. Two programs on the same files will corrupt the data.`,
+            ),
+          ),
+          ...c.leftover.map((v) =>
+            tr(
+              `Том «${v}» остался от прежнего контейнера — новый начнёт с его данными (и старыми паролями).`,
+              `Volume “${v}” is left from an earlier container — the new one starts with its data (and old passwords).`,
+            ),
+          ),
+        ].filter(Boolean);
+        const danger = c.name || c.shared.length > 0;
+        showSheet(tr('Такое уже есть', 'This already exists'), lines.join('\n\n'), [
+          {
+            text: tr(`Создать отдельный: ${fixed.name}`, `Create a separate one: ${fixed.name}`),
+            run: () => {
+              setSpec(fixed);
+              void start(fixed);
+            },
+          },
+          ...(c.name
+            ? [
+                {
+                  text: tr('Открыть существующий', 'Open the existing one'),
+                  run: () =>
+                    router.push({
+                      pathname: '/server/[id]/container',
+                      params: { id, cid: spec.name },
+                    }),
+                },
+              ]
+            : []),
+          ...(!danger
+            ? [
+                {
+                  text: tr('Запустить со старыми данными', 'Start with the old data'),
+                  destructive: true,
+                  run: () => void start(spec),
+                },
+              ]
+            : []),
+        ]);
+        return;
+      }
+    }
     if (conflicts.length) {
       const ok = await confirmAction(
         tr('Порт занят', 'Port in use'),
@@ -717,7 +795,7 @@ export default function DockerRunScreen() {
         title={current ? tr('Пересоздать', 'Re-create') : tr('Запустить', 'Start')}
         loading={running}
         disabled={running || errors.length > 0}
-        onPress={start}
+        onPress={() => void start()}
       />
     </Screen>
   );

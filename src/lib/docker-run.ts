@@ -1445,3 +1445,83 @@ export function registryLogout(server: Server, registry: string) {
     }),
   );
 }
+
+// ---------- a new container next to existing ones ----------
+
+/** Containers and named volumes on the server: "ctr=name", "use=volume container", "vol=volume". */
+export const USED_NAMES_COMMAND = String.raw`if command -v docker >/dev/null 2>&1; then
+  docker ps -a --format '{{.Names}}' 2>/dev/null | while read -r n; do
+    echo "ctr=$n"
+    docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$n" 2>/dev/null | sed "/^$/d; s|$| $n|; s|^|use=|"
+  done
+  docker volume ls -q 2>/dev/null | sed 's/^/vol=/'
+fi
+echo __USED_OK__`;
+
+export type UsedNames = {
+  containers: Set<string>;
+  /** Named volume → containers that mount it. */
+  volumeUsers: Map<string, string[]>;
+  volumes: Set<string>;
+};
+
+export function parseUsedNames(stdout: string): UsedNames {
+  if (!stdout.includes('__USED_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const containers = new Set<string>();
+  const volumeUsers = new Map<string, string[]>();
+  const volumes = new Set<string>();
+  for (const line of stdout.split('\n')) {
+    const l = line.trim();
+    if (l.startsWith('ctr=')) containers.add(l.slice(4));
+    else if (l.startsWith('vol=')) volumes.add(l.slice(4));
+    else if (l.startsWith('use=')) {
+      const [v, c] = l.slice(4).split(' ');
+      if (v && c) volumeUsers.set(v, [...(volumeUsers.get(v) ?? []), c]);
+    }
+  }
+  return { containers, volumeUsers, volumes };
+}
+
+/** A named volume (not a host folder). */
+export const isNamedVolume = (src: string) =>
+  !!src && !/^[/~.]/.test(src) && !/^[A-Za-z]:[\\/]/.test(src);
+
+export type NameClash = {
+  /** The container name is taken. */
+  name: boolean;
+  /** Named volumes another container already mounts: two of them on the same files. */
+  shared: { volume: string; by: string[] }[];
+  /** Named volumes left from an old container: the new one starts with that data. */
+  leftover: string[];
+};
+
+export function nameClash(spec: RunSpec, used: UsedNames): NameClash {
+  const named = spec.volumes.map((v) => v.source).filter(isNamedVolume);
+  return {
+    name: used.containers.has(spec.name),
+    shared: named
+      .filter((v) => used.volumeUsers.has(v))
+      .map((v) => ({ volume: v, by: used.volumeUsers.get(v)! })),
+    leftover: named.filter((v) => used.volumes.has(v) && !used.volumeUsers.has(v)),
+  };
+}
+
+/** The same spec under a free name, with its own fresh named volumes (name-2, volume-2…). */
+export function withFreeNames(spec: RunSpec, used: UsedNames): RunSpec {
+  const taken = (n: string) =>
+    used.containers.has(n) || used.volumes.has(n) || used.volumeUsers.has(n);
+  let k = 2;
+  while (
+    used.containers.has(`${spec.name}-${k}`) ||
+    spec.volumes.some((v) => isNamedVolume(v.source) && taken(`${v.source}-${k}`))
+  )
+    k++;
+  return {
+    ...spec,
+    name: `${spec.name}-${k}`,
+    volumes: spec.volumes.map((v) =>
+      isNamedVolume(v.source) && taken(v.source) ? { ...v, source: `${v.source}-${k}` } : v,
+    ),
+  };
+}
