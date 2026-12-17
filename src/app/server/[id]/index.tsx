@@ -78,6 +78,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'cpu.fill', android: 'memory', web: 'memory' },
   },
   {
+    path: 'files',
+    title: 'Файлы и конфиги',
+    hint: 'Папки, скачать, загрузить, правка конфигов',
+    color: '#007AFF',
+    icon: { ios: 'folder.fill', android: 'folder', web: 'folder' },
+  },
+  {
     path: 'snippets',
     title: 'Команды',
     hint: 'Сохранённые команды, запуск на серверах',

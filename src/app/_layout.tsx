@@ -58,6 +58,8 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/two-factor" options={{ title: 'Двухфакторный вход' }} />
           <Stack.Screen name="server/[id]/schedule" options={{ title: 'Расписание' }} />
           <Stack.Screen name="server/[id]/users" options={{ title: 'Пользователи' }} />
+          <Stack.Screen name="server/[id]/files" options={{ title: 'Файлы' }} />
+          <Stack.Screen name="server/[id]/edit-file" options={{ title: 'Файл' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
         </Stack>
         <AnimatedSplashOverlay />

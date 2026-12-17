@@ -763,7 +763,7 @@ export const SSHD_RESET = [
 ].join('\n');
 
 /** A brand-new connection with the saved login: proves the app still gets in. */
-async function verifyLogin(server: Server) {
+export async function verifyLogin(server: Server) {
   const conn = await connectTo(server, await loadSecret(server.id));
   try {
     const r = await conn.exec('echo __LOGIN_OK__');
