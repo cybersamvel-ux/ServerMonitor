@@ -1,14 +1,13 @@
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, useColorScheme, View } from 'react-native';
-import Animated, { useAnimatedStyle, withSpring } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 
 type Option<T> = { value: T; label: string; color?: string };
 
-/** iOS-style segmented control; the selected pill slides between options. */
+/** iOS-style segmented control. */
 export function SegmentedControl<T extends string | number>({
   value,
   options,
@@ -27,10 +26,8 @@ export function SegmentedControl<T extends string | number>({
   );
   const segment = width / options.length;
 
-  const pill = useAnimatedStyle(() => ({
-    width: segment,
-    transform: [{ translateX: withSpring(index * segment, { damping: 22, stiffness: 260 }) }],
-  }));
+  // The pill jumps to the selected option, no slide.
+  const pill = { width: segment, transform: [{ translateX: index * segment }] };
 
   return (
     <View
@@ -42,7 +39,7 @@ export function SegmentedControl<T extends string | number>({
       ]}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width - 4)}>
       {width > 0 && (
-        <Animated.View
+        <View
           style={[
             styles.pill,
             { backgroundColor: scheme === 'dark' ? '#636366' : theme.backgroundElement },
