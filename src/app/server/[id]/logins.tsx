@@ -21,6 +21,8 @@ import { useDeviceKey } from '@/lib/device-key';
 import { pl, tr } from '@/lib/i18n';
 import {
   loginsCommand,
+  MY_ADDRESS_COMMAND,
+  parseMyAddress,
   METHOD_LABEL,
   blockIp,
   endSession,
@@ -112,7 +114,11 @@ export default function LoginsScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
 
-  const d = q.data;
+  // sudo drops SSH_CLIENT, so the app's own address is also asked without it.
+  const meQ = useShellQuery(id, ready && !win ? MY_ADDRESS_COMMAND : null, (r) =>
+    parseMyAddress(r.stdout),
+  );
+  const d = q.data && !q.data.me && meQ.data ? { ...q.data, me: meQ.data } : q.data;
   const now = q.updatedAt ?? 0;
 
   const ok = () => {
@@ -271,8 +277,8 @@ export default function LoginsScreen() {
             {d.source === 'file' && (
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                 {tr(
-                  'Данные из /var/log/auth.log — без точного времени.',
-                  'Data from /var/log/auth.log — no exact times.',
+                  'Данные из файлов журнала (/var/log/auth.log, secure или messages): journald на сервере нет.',
+                  'Data from log files (/var/log/auth.log, secure or messages): the server has no journald.',
                 )}
               </ThemedText>
             )}

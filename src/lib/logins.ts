@@ -107,16 +107,53 @@ END {
 
 const SINCE_DAYS = 7;
 
+/**
+ * Prefixes each syslog line with its unix time and keeps the last days.
+ * No mktime (mawk and BusyBox awk lack it): days from the civil date.
+ */
+const SYSLOG_TIME = String.raw`
+function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+  y -= (m <= 2); era = int((y >= 0 ? y : y - 399) / 400); yoe = y - era * 400
+  doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+}
+function off(z,   s) { s = (substr(z, 1, 1) == "-") ? -1 : 1; gsub(/[^0-9]/, "", z); return s * (substr(z, 1, 2) * 3600 + substr(z, 3, 2) * 60) }
+BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " "); for (i = 1; i <= 12; i++) mi[mn[i]] = i; lo = off(tz) }
+{
+  t = 0
+  if ($1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/) {
+    y = substr($1, 1, 4); m = substr($1, 6, 2); d = substr($1, 9, 2)
+    t = days_from_civil(y + 0, m + 0, d + 0) * 86400 + substr($1, 12, 2) * 3600 + substr($1, 15, 2) * 60 + substr($1, 18, 2)
+    z = substr($1, 20); sub(/^\.[0-9]+/, "", z)
+    t -= (z == "Z" || z == "") ? 0 : off(z)
+    $1 = ""
+  } else if ($1 in mi) {
+    split($3, h, ":")
+    t = days_from_civil(yr + 0, mi[$1], $2 + 0) * 86400 + h[1] * 3600 + h[2] * 60 + h[3] - lo
+    # Last year's lines (December, read in January).
+    if (t > now + 86400) t = days_from_civil(yr - 1, mi[$1], $2 + 0) * 86400 + h[1] * 3600 + h[2] * 60 + h[3] - lo
+    $1 = ""; $2 = ""; $3 = ""
+  }
+  if (t > 0 && t < now - days * 86400) next
+  sub(/^ +/, "")
+  print t, $0
+}`;
+
 export const LOGINS_COMMAND = [
   'export LC_ALL=C',
-  'echo "me=${SSH_CLIENT%% *}"',
+  // sudo drops SSH_CLIENT: take it from the nearest ancestor that still has it.
+  'me=${SSH_CLIENT%% *}',
+  'if [ -z "$me" ] && [ -r /proc/$$/stat ]; then p=$$; for i in 1 2 3 4 5 6 7 8; do p=$(sed \'s/.*) [A-Za-z] //\' /proc/$p/stat 2>/dev/null | cut -d" " -f1); [ -n "$p" ] && [ "$p" -gt 1 ] || break; c=$( (tr "\\0" "\\n" < /proc/$p/environ) 2>/dev/null | sed -n "s/^SSH_CLIENT=//p"); [ -n "$c" ] && { me=${c%% *}; break; }; done; fi',
+  'echo "me=$me"',
   "who 2>/dev/null | sed 's/^/W /'",
   'L=/tmp/sm-auth.$$',
   'PAT="Accepted |Failed |Invalid user |authenticating user .*preauth"',
   // OpenSSH 9.8+ logs from sshd-session; several _COMM= matches are OR-ed.
-  `journalctl --since "${SINCE_DAYS} days ago" -o short-unix --no-pager _COMM=sshd _COMM=sshd-session 2>/dev/null | grep -E "$PAT" > $L`,
+  `journalctl --since "${SINCE_DAYS} days ago" -o short-unix --no-pager _COMM=sshd _COMM=sshd-session _COMM=sshd-auth 2>/dev/null | grep -E "$PAT" > $L`,
   'if [ -s $L ]; then echo src=journal; else',
-  '  cat /var/log/auth.log.1 /var/log/auth.log.0 /var/log/auth.log /var/log/secure.1 /var/log/secure /var/log/messages.1 /var/log/messages.0 /var/log/messages 2>/dev/null | grep -E "sshd.*($PAT)" | sed "s/^/0 /" > $L',
+  // Syslog files: their dates ("Dec 17 22:00:01" in local time, or ISO 8601) → unix time.
+  `  cat /var/log/auth.log.1 /var/log/auth.log.0 /var/log/auth.log /var/log/secure.1 /var/log/secure /var/log/messages.1 /var/log/messages.0 /var/log/messages 2>/dev/null | grep -E "sshd.*($PAT)" | awk -v now="$(date +%s)" -v tz="$(date +%z)" -v yr="$(date +%Y)" -v days=${SINCE_DAYS} '${SYSLOG_TIME.replace(/'/g, `'\\''`)}' > $L`,
   '  [ -s $L ] && echo src=file || echo src=none',
   'fi',
   `awk -v now="$(date +%s)" '${AWK.replace(/'/g, `'\\''`)}' $L > $L.out 2>/dev/null`,
@@ -335,6 +372,17 @@ async function blockIpRaw(server: Server, ip: string, me: string): Promise<Block
         'This is the address the app is connected from right now',
       ),
     );
+  // Never lock the app out: check its own address even if the caller didn't know it.
+  if (!me && !isWindows(platformOf(server))) {
+    const mine = parseMyAddress((await runShell(server, MY_ADDRESS_COMMAND)).stdout);
+    if (mine && mine === addr)
+      throw new Error(
+        tr(
+          'Это адрес, с которого сейчас подключено приложение',
+          'This is the address the app is connected from right now',
+        ),
+      );
+  }
   const v6 = addr.includes(':');
   const q = shq(addr);
   if (isWindows(platformOf(server))) {
@@ -374,6 +422,11 @@ async function blockIpRaw(server: Server, ip: string, me: string): Promise<Block
     );
   return m[1] as BlockMethod;
 }
+
+/** The address this SSH connection comes from, asked without sudo (sudo drops SSH_CLIENT). */
+export const MY_ADDRESS_COMMAND = 'echo "me=${SSH_CLIENT%% *}"';
+export const parseMyAddress = (stdout: string) =>
+  (stdout.match(/^me=(\S+)/m)?.[1] ?? '').replace(/^::ffff:/, '');
 
 /** Ends a login session by its terminal (pts/3). */
 async function endSessionRaw(server: Server, tty: string) {
