@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
 import { metricsCommand, parseMetrics, percent, type CpuSample, type Metrics } from './metrics';
@@ -15,6 +15,8 @@ export type MonitorState = {
   latency: number | null;
   cpuHistory: number[];
   memHistory: number[];
+  /** When the last poll finished (ok or error), ms. */
+  updatedAt: number | null;
 };
 
 const HISTORY = 40;
@@ -34,6 +36,7 @@ const initialState: MonitorState = {
   latency: null,
   cpuHistory: [],
   memHistory: [],
+  updatedAt: null,
 };
 
 /**
@@ -136,6 +139,7 @@ class Monitor {
         metrics,
         error: null,
         latency: Date.now() - started,
+        updatedAt: Date.now(),
         cpuHistory: [...prev.cpuHistory, metrics.cpu.usage].slice(-HISTORY),
         memHistory: [...prev.memHistory, percent(metrics.memory.used, metrics.memory.total)].slice(
           -HISTORY,
@@ -145,7 +149,13 @@ class Monitor {
       this.failures++;
       this.prevCpu = null;
       const message = e instanceof Error ? e.message : 'Ошибка подключения';
-      this.setState({ ...this.state, status: 'offline', error: message, latency: null });
+      this.setState({
+        ...this.state,
+        status: 'offline',
+        error: message,
+        latency: null,
+        updatedAt: Date.now(),
+      });
       // Wrong credentials / host key won't fix themselves: stop hammering the server.
       if (e instanceof SshClientError && FATAL_CODES.includes(e.code)) {
         this.failures = Math.max(this.failures, 5);
@@ -183,8 +193,12 @@ export async function refreshMonitors() {
 export type ServerHealth = 'ok' | 'hot' | 'offline' | 'unknown';
 export const HOT_PERCENT = 85;
 
-/** Overall health from the last known state; 'unknown' = never checked yet. */
+/** Data older than this isn't trusted: the server counts as "not checked". */
+export const STALE_MS = 5 * 60_000;
+
+/** Overall health from the last known state; 'unknown' = not checked or stale. */
 export function serverHealth(s: MonitorState): ServerHealth {
+  if (s.updatedAt == null || Date.now() - s.updatedAt > STALE_MS) return 'unknown';
   if (s.status === 'offline') return 'offline';
   const m = s.metrics;
   if (s.status !== 'online' || !m) return 'unknown';
@@ -198,6 +212,24 @@ export function serverHealth(s: MonitorState): ServerHealth {
 export function useFleetStates(serverIds: string[]): MonitorState[] {
   const fleet = useSyncExternalStore(subscribeFleet, getFleet, getFleet);
   return serverIds.map((id) => fleet.get(id) ?? initialState);
+}
+
+/** Above this many servers only cards on screen are polled. */
+export const WATCH_ALL_LIMIT = 20;
+
+/**
+ * Keeps every server polled at a slow interval, so the fleet summary and the
+ * "Problems" filter stay correct for servers that aren't on screen. Cards on
+ * screen still poll at their own, faster interval (a monitor uses the
+ * shortest one). Still one connection per server.
+ */
+export function useWatchServers(serverIds: string[], intervalMs: number) {
+  const key = serverIds.length <= WATCH_ALL_LIMIT ? serverIds.join(',') : '';
+  useEffect(() => {
+    if (!key) return;
+    const unsubs = key.split(',').map((id) => monitorFor(id).subscribe(intervalMs, () => {}));
+    return () => unsubs.forEach((u) => u());
+  }, [key, intervalMs]);
 }
 
 function monitorFor(serverId: string) {

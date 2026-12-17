@@ -20,8 +20,9 @@ import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { refreshMonitors, serverHealth, useFleetStates } from '@/lib/monitor';
+import { refreshMonitors, serverHealth, useFleetStates, useWatchServers } from '@/lib/monitor';
 import { useServers, type Server } from '@/lib/servers';
+import { useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
 /** Search and the problems filter appear once the list stops fitting on one screen. */
@@ -40,7 +41,11 @@ export default function ServersScreen() {
     openConnectionCount,
     openConnectionCount,
   );
-  const states = useFleetStates(servers.map((s) => s.id));
+  const ids = servers.map((s) => s.id);
+  const states = useFleetStates(ids);
+  const { refreshSeconds } = useSettings();
+  // Off-screen servers: slower background polling keeps the summary and filter honest.
+  useWatchServers(ids, Math.max(refreshSeconds * 3, 30) * 1000);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [refreshing, setRefreshing] = useState(false);
