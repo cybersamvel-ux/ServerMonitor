@@ -1,11 +1,21 @@
 import { useLocalSearchParams } from 'expo-router';
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Switch,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/button';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
-import { Chip, ErrorText, Input, notify } from '@/components/ui';
+import { ErrorText, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { base64Encode, runAgent, useAgentQuery, type AgentVersion } from '@/lib/agent';
@@ -34,12 +44,22 @@ import {
   setBackgroundChecks,
   triggerBackgroundForTesting,
 } from '@/lib/background';
+import { plural } from '@/lib/format';
 import {
   getPushToken,
   requestNotificationPermission,
   showLocalNotification,
 } from '@/lib/notifications';
 import { getServer, updateServer, useServer } from '@/lib/servers';
+import {
+  SERVICE_STATE,
+  SYSTEM_SERVICE,
+  serviceKind,
+  shortService,
+  type Service,
+} from '@/lib/services';
+
+type Icon = SymbolViewProps['name'];
 
 const PERCENT_PRESETS = [70, 80, 90, 95];
 const LOAD_PRESETS = [1, 2, 4, 8];
@@ -50,13 +70,36 @@ const DURATION_PRESETS: [number, string][] = [
   [900, '15 мин'],
 ];
 
-const SERVER_TITLES: Record<ServerMetric, string> = {
-  cpu: 'CPU',
-  memory: 'Память',
-  disk: 'Диск',
-  swap: 'Swap',
-  load1: 'Средняя нагрузка',
+const SERVER_META: Record<ServerMetric, { title: string; icon: Icon; color: string }> = {
+  cpu: {
+    title: 'Процессор',
+    icon: { ios: 'cpu', android: 'memory', web: 'memory' },
+    color: '#007AFF',
+  },
+  memory: {
+    title: 'Память',
+    icon: { ios: 'memorychip', android: 'memory', web: 'memory' },
+    color: '#34C759',
+  },
+  disk: {
+    title: 'Диск',
+    icon: { ios: 'internaldrive', android: 'storage', web: 'storage' },
+    color: '#FF9500',
+  },
+  swap: {
+    title: 'Swap',
+    icon: { ios: 'arrow.left.arrow.right', android: 'swap_horiz', web: 'swap_horiz' },
+    color: '#AF52DE',
+  },
+  load1: {
+    title: 'Средняя нагрузка',
+    icon: { ios: 'gauge.with.dots.needle.67percent', android: 'speed', web: 'speed' },
+    color: '#5856D6',
+  },
 };
+
+const ICON_BOX: Icon = { ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' };
+const ICON_GEAR: Icon = { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' };
 
 /** Agent versions before 0.2.0 know nothing about Docker rules. */
 function supportsDocker(v: string | undefined) {
@@ -70,25 +113,42 @@ function durationText(sec: number) {
   return sec < 60 ? `${sec} с` : `${Math.round(sec / 60)} мин`;
 }
 
+function ago(ts: number) {
+  const min = Math.round((Date.now() - ts) / 60_000);
+  if (min < 1) return 'только что';
+  if (min < 60) return `${min} мин назад`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} ${plural(h, 'час', 'часа', 'часов')} назад`;
+  return new Date(ts).toLocaleString('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/** "nginx" → "nginx.service"; other unit types kept as is. */
+function normalizeUnit(name: string) {
+  return /\.[a-z]+$/.test(name) ? name : `${name}.service`;
+}
+
 export default function AlertsScreen() {
   const {
     id,
     container,
     service: serviceParam,
-  } = useLocalSearchParams<{
-    id: string;
-    container?: string;
-    service?: string;
-  }>();
+  } = useLocalSearchParams<{ id: string; container?: string; service?: string }>();
   const server = useServer(id);
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const q = useAgentQuery<{ rules: AlertRule[]; default?: boolean }>(id, ['alerts', 'get'], {
     root: true,
   });
-  const events = useAgentQuery<AlertEvent[]>(id, ['alerts', 'events']);
+  const events = useAgentQuery<AlertEvent[]>(id, ['alerts', 'events'], { pollMs: 30_000 });
   const info = useAgentQuery<{ daemonRunning: boolean }>(id, ['info']);
   const version = useAgentQuery<AgentVersion>(id, ['version']);
   const docker = useAgentQuery<{ name: string; state: string }[]>(id, ['docker', 'ps']);
+  const systemd = useAgentQuery<Service[]>(id, ['services']);
   const { run, busy } = useAgentAction(id);
 
   // Local edits; null = show what the server has.
@@ -97,7 +157,9 @@ export default function AlertsScreen() {
   const dirty = draft != null;
   const [open, setOpen] = useState<string | null>(container ? `c:${container}` : null);
   const toggleOpen = (key: string) => setOpen((o) => (o === key ? null : key));
-  const [service, setService] = useState(serviceParam ?? '');
+  const [picking, setPicking] = useState(!!serviceParam);
+  const [search, setSearch] = useState(serviceParam ? shortService(serviceParam) : '');
+  const [allEvents, setAllEvents] = useState(false);
 
   const [bg, setBg] = useState<{ enabled: boolean; available: boolean } | null>(null);
   useEffect(() => {
@@ -108,6 +170,7 @@ export default function AlertsScreen() {
 
   const dockerOk = supportsDocker(version.data?.version);
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
+  const muted = !!server?.alertsMuted;
 
   const save = () =>
     run(['alerts', 'set', base64Encode(JSON.stringify({ rules }))], {
@@ -117,19 +180,19 @@ export default function AlertsScreen() {
       },
     });
 
-  const toggleMute = async (muted: boolean) => {
-    updateServer(id, { alertsMuted: muted });
+  const toggleMute = async (isMuted: boolean) => {
+    updateServer(id, { alertsMuted: isMuted });
     // Push goes straight from the agent: drop or re-add this phone's token there.
     const token = await getPushToken().catch(() => null);
-    if (token) await run(['push', muted ? 'remove' : 'add', token]);
+    if (token) await run(['push', isMuted ? 'remove' : 'add', token]);
   };
 
   const enablePush = async () => {
     const token = await getPushToken();
     if (!token) {
       notify(
-        'Push недоступен',
-        'Нужен development build, связанный с EAS-проектом (npx eas-cli init). Пока можно включить фоновую проверку.',
+        'Push пока недоступен',
+        'Для push нужна сборка приложения, связанная с EAS-проектом. Пока работает фоновая проверка.',
       );
       return;
     }
@@ -149,9 +212,7 @@ export default function AlertsScreen() {
     await showLocalNotification(
       '🔔 Проверка уведомлений',
       'Если вы это видите, уведомления работают.',
-      {
-        serverId: id,
-      },
+      { serverId: id },
     );
   };
 
@@ -164,9 +225,30 @@ export default function AlertsScreen() {
     setBg((s) => (s ? { ...s, enabled } : s));
   };
 
-  const addService = () => {
-    const name = service.trim();
-    if (!name) return;
+  // ---------- services ----------
+
+  const watched = rules.filter((r) => r.metric === 'service_down');
+  const watchedNames = new Set(watched.map((r) => normalizeUnit(r.target ?? '')));
+  const svcByName = new Map((systemd.data ?? []).map((s) => [s.name, s]));
+  const needle = search.trim().toLowerCase();
+  const candidates = (systemd.data ?? [])
+    .filter((s) => !watchedNames.has(s.name))
+    .filter((s) =>
+      needle
+        ? s.name.toLowerCase().includes(needle) || s.description.toLowerCase().includes(needle)
+        : !SYSTEM_SERVICE.test(s.name),
+    )
+    .sort(
+      (a, b) =>
+        Number(serviceKind(b) === 'running') - Number(serviceKind(a) === 'running') ||
+        a.name.localeCompare(b.name),
+    )
+    .slice(0, 30);
+  const typedUnit = normalizeUnit(search.trim());
+  const canAddTyped =
+    /^[\w@.:-]+$/.test(search.trim()) && !watchedNames.has(typedUnit) && !svcByName.has(typedUnit);
+
+  const watchService = (name: string) => {
     const r: AlertRule = {
       id: newRuleId(),
       name: '',
@@ -179,7 +261,8 @@ export default function AlertsScreen() {
     };
     r.name = describeRule(r);
     setDraft([...rules, r]);
-    setService('');
+    setSearch('');
+    setPicking(false);
   };
 
   // Rules the toggles above don't cover (duplicates, gone containers, custom "*" thresholds).
@@ -198,323 +281,586 @@ export default function AlertsScreen() {
       if (r) shown.add(r);
     }
   }
-  const services = rules.filter((r) => r.metric === 'service_down');
-  services.forEach((r) => shown.add(r));
+  watched.forEach((r) => shown.add(r));
   const other = rules.filter((r) => !shown.has(r));
 
-  const muted = !!server?.alertsMuted;
+  // ---------- status ----------
+
+  const enabledCount = rules.filter((r) => r.enabled).length;
+  const evs = (events.data ?? []).slice().sort((a, b) => b.ts - a.ts);
+  const lastByKey = new Map<string, AlertEvent>();
+  for (const e of evs) {
+    const k = `${e.ruleId}|${e.subject ?? ''}`;
+    if (!lastByKey.has(k)) lastByKey.set(k, e);
+  }
+  const firing = [...lastByKey.values()].filter((e) => e.state === 'firing');
+  const daemonDown = !!info.data && !info.data.daemonRunning;
+  const statusColor =
+    daemonDown || firing.length ? theme.danger : muted ? theme.textSecondary : theme.success;
 
   return (
-    <Screen
-      refreshing={q.loading && !!q.data}
-      onRefresh={() => (q.refresh(), events.refresh(), docker.refresh())}>
-      {/* Server-wide switch */}
-      <Group footer="Выключите, чтобы этот сервер не присылал уведомления — например, тестовый. Агент продолжит записывать события.">
-        <View style={styles.row}>
+    <View style={styles.flex}>
+      <Screen
+        refreshing={q.loading && !!q.data}
+        onRefresh={() => {
+          q.refresh();
+          events.refresh();
+          docker.refresh();
+          systemd.refresh();
+        }}>
+        {/* Status */}
+        <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+          <View style={styles.cardRow}>
+            <View style={[styles.bigIcon, { backgroundColor: statusColor }]}>
+              <SymbolView
+                name={
+                  muted
+                    ? {
+                        ios: 'bell.slash.fill',
+                        android: 'notifications_off',
+                        web: 'notifications_off',
+                      }
+                    : { ios: 'bell.fill', android: 'notifications', web: 'notifications' }
+                }
+                size={20}
+                tintColor="#fff"
+              />
+            </View>
+            <View style={styles.flex}>
+              <ThemedText style={styles.cardTitle}>
+                {daemonDown
+                  ? 'Агент не следит'
+                  : firing.length
+                    ? `Срабатывает: ${firing.length}`
+                    : muted
+                      ? 'Уведомления выключены'
+                      : 'Всё спокойно'}
+              </ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {q.data
+                  ? `${enabledCount} ${plural(enabledCount, 'правило включено', 'правила включено', 'правил включено')}${q.data.default && !dirty ? ' · по умолчанию' : ''}`
+                  : 'загрузка правил…'}
+              </ThemedText>
+            </View>
+          </View>
+          {firing.map((e) => (
+            <View key={e.id} style={[styles.firing, { backgroundColor: `${theme.danger}14` }]}>
+              <View style={[styles.dot, { backgroundColor: theme.danger }]} />
+              <ThemedText style={[styles.flex, styles.sub]} numberOfLines={2}>
+                {e.message}
+              </ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {ago(e.ts)}
+              </ThemedText>
+            </View>
+          ))}
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <View style={styles.cardRow}>
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>Уведомления с этого сервера</ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {muted ? 'не приходят, события только записываются' : 'приходят на этот телефон'}
+              </ThemedText>
+            </View>
+            <Switch value={!muted} onValueChange={(on) => toggleMute(!on)} />
+          </View>
+        </View>
+
+        {daemonDown && (
+          <Notice title="Демон агента не запущен" tone={theme.danger}>
+            Правила никто не проверяет. Запустите сервис smagent в разделе «Сервисы» или
+            переустановите агент на экране сервера.
+          </Notice>
+        )}
+        {version.data && !dockerOk && (
+          <Notice title="Обновите агент" tone={theme.warning}>
+            Алерты по контейнерам и правила по умолчанию есть в агенте 0.2.0 и новее.
+          </Notice>
+        )}
+        {q.data?.default && !dirty && (
+          <Notice title="Работают правила по умолчанию">
+            Агент следит за процессором, памятью, диском и падениями контейнеров. Измените
+            что-нибудь ниже и сохраните, чтобы настроить под себя.
+          </Notice>
+        )}
+        <ErrorText error={q.error} />
+        {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+
+        {q.data && (
+          <>
+            {/* Server metrics */}
+            <Group
+              header="Сервер"
+              footer="Нажмите на включённое правило, чтобы выбрать порог и сколько он должен держаться.">
+              {SERVER_METRICS.map((m) => {
+                const r = serverRule(rules, m);
+                const on = !!r?.enabled;
+                const key = `s:${m}`;
+                const unit = m === 'load1' ? '' : '%';
+                const meta = SERVER_META[m];
+                return (
+                  <ToggleRow
+                    key={m}
+                    icon={meta.icon}
+                    iconColor={meta.color}
+                    title={meta.title}
+                    subtitle={
+                      on && r
+                        ? `выше ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`
+                        : 'не следим'
+                    }
+                    on={on}
+                    onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
+                    expanded={open === key && on}
+                    onPress={on ? () => toggleOpen(key) : undefined}>
+                    {r && (
+                      <ThresholdEditor
+                        presets={m === 'load1' ? LOAD_PRESETS : PERCENT_PRESETS}
+                        unit={unit}
+                        threshold={r.threshold}
+                        forSeconds={r.forSeconds}
+                        onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
+                      />
+                    )}
+                  </ToggleRow>
+                );
+              })}
+            </Group>
+
+            {/* Containers */}
+            {dockerOk && (docker.data?.length ?? 0) > 0 && (
+              <>
+                <Group
+                  header="Все контейнеры Docker"
+                  footer="Действует на каждый контейнер, в том числе новые. Для отдельного контейнера правило можно выключить ниже.">
+                  {(['container_down', 'container_unhealthy'] as const).map((m) => {
+                    const r = anyRule(rules, m);
+                    const ex = r?.exclude?.length ?? 0;
+                    return (
+                      <ToggleRow
+                        key={m}
+                        icon={ICON_BOX}
+                        iconColor={m === 'container_down' ? '#FF3B30' : '#FF9500'}
+                        title={m === 'container_down' ? 'Контейнер упал' : 'Контейнер нездоров'}
+                        subtitle={
+                          r?.enabled
+                            ? ex
+                              ? `для всех, кроме ${ex} ${plural(ex, 'контейнера', 'контейнеров', 'контейнеров')}`
+                              : 'для всех контейнеров'
+                            : 'не следим'
+                        }
+                        on={!!r?.enabled}
+                        onToggle={(v) => setDraft(setAnyRule(rules, m, v))}
+                      />
+                    );
+                  })}
+                </Group>
+
+                <Group
+                  header="Отдельные контейнеры"
+                  footer="Нажмите на контейнер, чтобы выбрать, о чём уведомлять: падение, проверка здоровья, процессор, память.">
+                  {containerNames.map((n) => {
+                    const key = `c:${n}`;
+                    const states = CONTAINER_METRICS.map((m) => ({
+                      m,
+                      ...containerAlert(rules, m, n),
+                    }));
+                    const active = states.filter((s) => s.on);
+                    return (
+                      <ToggleRow
+                        key={n}
+                        title={n}
+                        mono
+                        subtitle={
+                          active.length
+                            ? active
+                                .map((s) =>
+                                  s.m === 'container_cpu' || s.m === 'container_memory'
+                                    ? `${SHORT_LABELS[s.m]} > ${s.rule?.threshold}%`
+                                    : SHORT_LABELS[s.m].toLowerCase(),
+                                )
+                                .join(' · ')
+                            : 'без алертов'
+                        }
+                        expanded={open === key}
+                        onPress={() => toggleOpen(key)}>
+                        {states.map((s) => (
+                          <ContainerToggle
+                            key={s.m}
+                            metric={s.m}
+                            on={s.on}
+                            viaAny={s.viaAny}
+                            rule={s.rule}
+                            onChange={(on, threshold) =>
+                              setDraft(setContainerAlert(rules, s.m, n, on, threshold))
+                            }
+                          />
+                        ))}
+                      </ToggleRow>
+                    );
+                  })}
+                </Group>
+              </>
+            )}
+
+            {/* Services */}
+            <Group
+              header="Сервисы"
+              footer="Сервисы — программы, которые постоянно работают на сервере: веб-сервер (nginx), база данных, бот, сам Docker. Выберите важные: агент раз в минуту проверяет их, и если сервис остановился или упал, придёт уведомление. Когда он снова заработает — ещё одно.">
+              {watched.map((r) => {
+                const unit = normalizeUnit(r.target ?? '');
+                const svc = svcByName.get(unit);
+                const kind = svc ? serviceKind(svc) : null;
+                const stateColor =
+                  kind === 'running' || kind === 'done'
+                    ? theme.success
+                    : kind === 'failed' || kind === 'stopped'
+                      ? theme.danger
+                      : theme.textSecondary;
+                return (
+                  <ToggleRow
+                    key={r.id}
+                    icon={ICON_GEAR}
+                    iconColor="#8E8E93"
+                    title={shortService(unit)}
+                    subtitle={
+                      svc
+                        ? svc.description
+                        : systemd.data
+                          ? 'такого сервиса сейчас нет на сервере'
+                          : undefined
+                    }
+                    badge={
+                      kind
+                        ? { text: `сейчас ${SERVICE_STATE[kind]}`, color: stateColor }
+                        : undefined
+                    }
+                    on={r.enabled}
+                    onToggle={(v) =>
+                      setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
+                    }
+                    onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
+                  />
+                );
+              })}
+              {!picking ? (
+                <Pressable
+                  onPress={() => setPicking(true)}
+                  style={({ pressed }) => [
+                    styles.row,
+                    pressed && { backgroundColor: theme.backgroundSelected },
+                  ]}>
+                  <SymbolView
+                    name={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+                    size={24}
+                    tintColor={theme.accent}
+                  />
+                  <ThemedText style={[styles.title, { color: theme.accent }]}>
+                    {watched.length ? 'Следить за ещё одним сервисом' : 'Выбрать сервис'}
+                  </ThemedText>
+                </Pressable>
+              ) : (
+                <View style={styles.picker}>
+                  <View style={styles.pickerHead}>
+                    <View style={[styles.search, { backgroundColor: theme.backgroundSelected }]}>
+                      <SymbolView
+                        name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+                        size={14}
+                        tintColor={theme.textSecondary}
+                      />
+                      <TextInput
+                        value={search}
+                        onChangeText={setSearch}
+                        placeholder="Найти: nginx, postgres…"
+                        placeholderTextColor={theme.textSecondary}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={[styles.searchInput, { color: theme.text }]}
+                      />
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        setPicking(false);
+                        setSearch('');
+                      }}
+                      hitSlop={8}>
+                      <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
+                        Готово
+                      </ThemedText>
+                    </Pressable>
+                  </View>
+                  <ThemedText
+                    style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
+                    Нажмите на сервис, чтобы следить за ним
+                  </ThemedText>
+                  {systemd.loading && !systemd.data && <ActivityIndicator />}
+                  <ErrorText error={systemd.error} />
+                  {candidates.map((s) => {
+                    const k = serviceKind(s);
+                    return (
+                      <Pressable
+                        key={s.name}
+                        onPress={() => watchService(s.name)}
+                        style={({ pressed }) => [
+                          styles.pickRow,
+                          pressed && { backgroundColor: theme.backgroundSelected },
+                        ]}>
+                        <View
+                          style={[
+                            styles.dot,
+                            {
+                              backgroundColor:
+                                k === 'running'
+                                  ? theme.success
+                                  : k === 'failed'
+                                    ? theme.danger
+                                    : theme.textSecondary,
+                            },
+                          ]}
+                        />
+                        <View style={styles.flex}>
+                          <ThemedText style={styles.title} numberOfLines={1}>
+                            {shortService(s.name)}
+                          </ThemedText>
+                          <ThemedText
+                            style={[styles.sub, { color: theme.textSecondary }]}
+                            numberOfLines={1}>
+                            {s.description}
+                          </ThemedText>
+                        </View>
+                        <SymbolView
+                          name={{ ios: 'plus', android: 'add', web: 'add' }}
+                          size={16}
+                          tintColor={theme.accent}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                  {canAddTyped && (
+                    <Pressable
+                      onPress={() => watchService(typedUnit)}
+                      style={({ pressed }) => [styles.pickRow, pressed && { opacity: 0.6 }]}>
+                      <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                        Следить за «{shortService(typedUnit)}», даже если его пока нет
+                      </ThemedText>
+                    </Pressable>
+                  )}
+                  {systemd.data && candidates.length === 0 && !canAddTyped && (
+                    <ThemedText
+                      style={[styles.sub, styles.pickNote, { color: theme.textSecondary }]}>
+                      Ничего не найдено
+                    </ThemedText>
+                  )}
+                  {!needle && systemd.data && (
+                    <ThemedText
+                      style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
+                      Системные сервисы скрыты — найдите их поиском.
+                    </ThemedText>
+                  )}
+                </View>
+              )}
+            </Group>
+
+            {other.length > 0 && (
+              <Group
+                header="Другие правила"
+                footer="Созданы вручную или для контейнеров, которых больше нет.">
+                {other.map((r) => (
+                  <ToggleRow
+                    key={r.id}
+                    title={r.name || describeRule(r)}
+                    subtitle={describeRule(r)}
+                    on={r.enabled}
+                    onToggle={(v) =>
+                      setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
+                    }
+                    onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
+                  />
+                ))}
+              </Group>
+            )}
+
+            {!q.data.default && (
+              <Pressable
+                style={({ pressed }) => [styles.linkBtn, pressed && { opacity: 0.6 }]}
+                onPress={async () => {
+                  const s = getServer(id);
+                  if (!s) return;
+                  try {
+                    const d = await runAgent<{ rules: AlertRule[] }>(s, ['alerts', 'defaults']);
+                    const have = new Set(rules.map((r) => r.id));
+                    const missing = d.rules.filter((r) => !have.has(r.id));
+                    if (missing.length === 0)
+                      notify('Уже есть', 'Все правила по умолчанию уже в списке.');
+                    else setDraft([...rules, ...missing]);
+                  } catch {
+                    notify('Обновите агент', 'Правила по умолчанию есть в агенте 0.2.0 и новее.');
+                  }
+                }}>
+                <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                  Вернуть правила по умолчанию
+                </ThemedText>
+              </Pressable>
+            )}
+          </>
+        )}
+
+        {/* History */}
+        <Group header="История">
+          {events.error ? (
+            <View style={styles.row}>
+              <ErrorText error={events.error} />
+            </View>
+          ) : !events.data ? (
+            <View style={styles.row}>
+              <ActivityIndicator />
+            </View>
+          ) : evs.length === 0 ? (
+            <View style={styles.row}>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                Пока ничего не срабатывало
+              </ThemedText>
+            </View>
+          ) : (
+            [
+              ...evs.slice(0, allEvents ? 50 : 5).map((e) => (
+                <View key={e.id} style={styles.row}>
+                  <SymbolView
+                    name={
+                      e.state === 'firing'
+                        ? {
+                            ios: 'exclamationmark.triangle.fill',
+                            android: 'warning',
+                            web: 'warning',
+                          }
+                        : {
+                            ios: 'checkmark.circle.fill',
+                            android: 'check_circle',
+                            web: 'check_circle',
+                          }
+                    }
+                    size={18}
+                    tintColor={e.state === 'firing' ? theme.danger : theme.success}
+                  />
+                  <View style={styles.flex}>
+                    <ThemedText style={styles.title}>{e.message}</ThemedText>
+                    <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                      {e.state === 'firing' ? 'сработало' : 'прошло'} · {ago(e.ts)}
+                    </ThemedText>
+                  </View>
+                </View>
+              )),
+              evs.length > 5 && (
+                <Pressable
+                  key="more"
+                  onPress={() => setAllEvents((v) => !v)}
+                  style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+                  <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                    {allEvents ? 'Свернуть' : `Показать все (${Math.min(evs.length, 50)})`}
+                  </ThemedText>
+                </Pressable>
+              ),
+            ]
+          )}
+        </Group>
+
+        {/* Phone */}
+        <Group
+          header="Как уведомления попадают на телефон"
+          footer="Push приходит сразу: агент сам отправляет его на телефон. Фоновая проверка — запасной путь: телефон сам заходит на серверы примерно раз в 15 минут, когда разрешит система.">
+          <View style={styles.row}>
+            <IconBox icon={{ ios: 'bolt.fill', android: 'bolt', web: 'bolt' }} color="#FF9500" />
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>Push от сервера</ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                мгновенно, даже когда приложение закрыто
+              </ThemedText>
+            </View>
+            <SmallButton label="Подключить" disabled={!!busy || muted} onPress={enablePush} />
+          </View>
+          <View style={styles.row}>
+            <IconBox
+              icon={{ ios: 'arrow.clockwise', android: 'sync', web: 'sync' }}
+              color="#34C759"
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>Фоновая проверка</ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {bg && !bg.available && Platform.OS !== 'web'
+                  ? 'запрещена системой (энергосбережение)'
+                  : 'все серверы, примерно раз в 15 мин'}
+              </ThemedText>
+            </View>
+            {bg ? (
+              <Switch
+                value={bg.enabled}
+                disabled={!bg.available}
+                onValueChange={toggleBackground}
+              />
+            ) : (
+              <ActivityIndicator />
+            )}
+          </View>
+          <View style={styles.row}>
+            <IconBox
+              icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
+              color="#FF3B30"
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>Проверка</ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                приходят ли уведомления
+              </ThemedText>
+            </View>
+            <SmallButton label="Тест" onPress={testLocal} />
+            <SmallButton
+              label="Опросить"
+              onPress={async () => {
+                const n = await checkAlertsNow();
+                notify('Готово', n ? `Новых алертов: ${n}` : 'Новых алертов нет');
+              }}
+            />
+          </View>
+          {__DEV__ && Platform.OS !== 'web' && (
+            <View style={styles.row}>
+              <ThemedText style={[styles.flex, styles.sub, { color: theme.textSecondary }]}>
+                Разработка: запустить фоновую задачу
+              </ThemedText>
+              <SmallButton
+                label="Фон"
+                onPress={async () => {
+                  const ok = await triggerBackgroundForTesting();
+                  notify(
+                    'Фоновая задача',
+                    ok ? 'Запущена — смотрите уведомления' : 'Не удалось запустить',
+                  );
+                }}
+              />
+            </View>
+          )}
+        </Group>
+
+        {dirty && <View style={styles.saveSpacer} />}
+      </Screen>
+
+      {/* Floating save bar */}
+      {dirty && (
+        <View
+          style={[
+            styles.saveBar,
+            { backgroundColor: theme.backgroundElement, bottom: insets.bottom + 10 },
+          ]}>
           <View style={styles.flex}>
-            <ThemedText style={styles.title}>Уведомления с этого сервера</ThemedText>
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              {muted ? 'выключены' : 'push и фоновая проверка'}
+            <ThemedText style={[styles.title, styles.bold]}>Есть изменения</ThemedText>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              заработают после сохранения
             </ThemedText>
           </View>
-          <Switch value={!muted} onValueChange={(on) => toggleMute(!on)} />
-        </View>
-      </Group>
-
-      {info.data && !info.data.daemonRunning && (
-        <Notice title="Демон агента не запущен" tone={theme.danger}>
-          Правила никто не проверяет. Перезапустите сервис smagent в разделе «Сервисы» или
-          переустановите агент.
-        </Notice>
-      )}
-      {version.data && !dockerOk && (
-        <Notice title="Обновите агент" tone={theme.warning}>
-          Алерты по контейнерам и правила по умолчанию есть в агенте 0.2.0 и новее. Обновите его на
-          экране сервера.
-        </Notice>
-      )}
-      {q.data?.default && !dirty && (
-        <Notice title="Действуют правила по умолчанию">
-          Пока вы ничего не меняли, агент следит за CPU, памятью, диском и падениями контейнеров.
-          Настройте под себя и сохраните.
-        </Notice>
-      )}
-      {dirty && (
-        <View style={[styles.saveBar, { backgroundColor: theme.backgroundElement }]}>
-          <ThemedText style={[styles.flex, styles.sub]}>Изменения ещё не на сервере</ThemedText>
-          <Chip label="Отменить" onPress={() => setDraft(null)} disabled={!!busy} />
+          <SmallButton label="Отменить" onPress={() => setDraft(null)} disabled={!!busy} />
           <Button title="Сохранить" onPress={save} loading={busy?.startsWith('alerts set')} />
         </View>
       )}
-      <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator />}
-
-      {q.data && (
-        <>
-          {/* Server metrics */}
-          <Group header="Сервер">
-            {SERVER_METRICS.map((m) => {
-              const r = serverRule(rules, m);
-              const on = !!r?.enabled;
-              const key = `s:${m}`;
-              const unit = m === 'load1' ? '' : '%';
-              return (
-                <ToggleRow
-                  key={m}
-                  title={SERVER_TITLES[m]}
-                  subtitle={
-                    on && r
-                      ? `${r.op} ${r.threshold}${unit}, ${r.forSeconds ? `дольше ${durationText(r.forSeconds)}` : 'сразу'}`
-                      : 'выключено'
-                  }
-                  on={on}
-                  onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
-                  expanded={open === key && on}
-                  onPress={on ? () => toggleOpen(key) : undefined}>
-                  {r && (
-                    <ThresholdEditor
-                      presets={m === 'load1' ? LOAD_PRESETS : PERCENT_PRESETS}
-                      unit={unit}
-                      threshold={r.threshold}
-                      forSeconds={r.forSeconds}
-                      onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
-                    />
-                  )}
-                </ToggleRow>
-              );
-            })}
-          </Group>
-
-          {/* Containers */}
-          {dockerOk && (docker.data?.length ?? 0) > 0 && (
-            <>
-              <Group
-                header="Все контейнеры"
-                footer="Действует на каждый контейнер, в том числе новые. Отдельный контейнер можно выключить или настроить ниже.">
-                {(['container_down', 'container_unhealthy'] as const).map((m) => {
-                  const r = anyRule(rules, m);
-                  const ex = r?.exclude?.length ?? 0;
-                  return (
-                    <ToggleRow
-                      key={m}
-                      title={m === 'container_down' ? 'Контейнер упал' : 'Контейнер нездоров'}
-                      subtitle={
-                        r?.enabled
-                          ? ex
-                            ? `кроме ${ex} ${ex === 1 ? 'контейнера' : 'контейнеров'}`
-                            : 'для всех'
-                          : 'выключено'
-                      }
-                      on={!!r?.enabled}
-                      onToggle={(v) => setDraft(setAnyRule(rules, m, v))}
-                    />
-                  );
-                })}
-              </Group>
-
-              <Group header="Каждый контейнер">
-                {containerNames.map((n) => {
-                  const key = `c:${n}`;
-                  const states = CONTAINER_METRICS.map((m) => ({
-                    m,
-                    ...containerAlert(rules, m, n),
-                  }));
-                  const active = states.filter((s) => s.on);
-                  return (
-                    <ToggleRow
-                      key={n}
-                      title={n}
-                      mono
-                      subtitle={
-                        active.length
-                          ? active
-                              .map((s) =>
-                                s.m === 'container_cpu' || s.m === 'container_memory'
-                                  ? `${SHORT_LABELS[s.m]} > ${s.rule?.threshold}%`
-                                  : SHORT_LABELS[s.m].toLowerCase(),
-                              )
-                              .join(' · ')
-                          : 'без алертов'
-                      }
-                      expanded={open === key}
-                      onPress={() => toggleOpen(key)}>
-                      {states.map((s) => (
-                        <ContainerToggle
-                          key={s.m}
-                          metric={s.m}
-                          on={s.on}
-                          viaAny={s.viaAny}
-                          rule={s.rule}
-                          onChange={(on, threshold) =>
-                            setDraft(setContainerAlert(rules, s.m, n, on, threshold))
-                          }
-                        />
-                      ))}
-                    </ToggleRow>
-                  );
-                })}
-              </Group>
-            </>
-          )}
-
-          {/* Services */}
-          <Group
-            header="Сервисы systemd"
-            footer="Уведомление, если сервис перестал быть активным дольше минуты.">
-            {services.map((r) => (
-              <ToggleRow
-                key={r.id}
-                title={r.target ?? '?'}
-                mono
-                subtitle={r.enabled ? 'следить' : 'выключено'}
-                on={r.enabled}
-                onToggle={(v) =>
-                  setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
-                }
-                onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
-              />
-            ))}
-            <View style={styles.row}>
-              <View style={styles.flex}>
-                <Input
-                  value={service}
-                  onChangeText={setService}
-                  placeholder="nginx.service"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-              </View>
-              <Chip
-                label="Добавить"
-                tone="accent"
-                disabled={!service.trim()}
-                onPress={addService}
-              />
-            </View>
-          </Group>
-
-          {other.length > 0 && (
-            <Group header="Другие правила">
-              {other.map((r) => (
-                <ToggleRow
-                  key={r.id}
-                  title={r.name || describeRule(r)}
-                  subtitle={describeRule(r)}
-                  on={r.enabled}
-                  onToggle={(v) =>
-                    setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
-                  }
-                  onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
-                />
-              ))}
-            </Group>
-          )}
-
-          {!q.data.default && (
-            <Button
-              title="Добавить правила по умолчанию"
-              variant="secondary"
-              onPress={async () => {
-                const s = getServer(id);
-                if (!s) return;
-                try {
-                  const d = await runAgent<{ rules: AlertRule[] }>(s, ['alerts', 'defaults']);
-                  const have = new Set(rules.map((r) => r.id));
-                  const missing = d.rules.filter((r) => !have.has(r.id));
-                  if (missing.length === 0)
-                    notify('Уже есть', 'Все правила по умолчанию уже в списке.');
-                  else setDraft([...rules, ...missing]);
-                } catch {
-                  notify('Обновите агент', 'Правила по умолчанию есть в агенте 0.2.0 и новее.');
-                }
-              }}
-            />
-          )}
-        </>
-      )}
-
-      {/* Phone notifications */}
-      <Group
-        header="Телефон"
-        footer="Push приходит сразу: агент сам отправляет его через Expo Push. Фоновая проверка — запасной путь: телефон заходит на серверы примерно раз в 15 минут, когда разрешит система.">
-        <View style={styles.row}>
-          <View style={styles.flex}>
-            <ThemedText style={styles.title}>Фоновая проверка</ThemedText>
-            {bg && !bg.available && Platform.OS !== 'web' && (
-              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                отключена в системе (энергосбережение или запрет для приложения)
-              </ThemedText>
-            )}
-          </View>
-          {bg ? (
-            <Switch value={bg.enabled} disabled={!bg.available} onValueChange={toggleBackground} />
-          ) : (
-            <ActivityIndicator />
-          )}
-        </View>
-        <View style={[styles.row, styles.wrap]}>
-          <Chip
-            label="Проверить сейчас"
-            onPress={async () => notify('Готово', `Новых алертов: ${await checkAlertsNow()}`)}
-          />
-          <Chip
-            label="Push от сервера"
-            tone="accent"
-            disabled={!!busy || muted}
-            onPress={enablePush}
-          />
-          <Chip label="Тест уведомления" onPress={testLocal} />
-          {__DEV__ && Platform.OS !== 'web' && (
-            <Chip
-              label="Фон (dev)"
-              onPress={async () => {
-                const ok = await triggerBackgroundForTesting();
-                notify(
-                  'Фоновая задача',
-                  ok ? 'Запущена — смотрите уведомления' : 'Не удалось запустить',
-                );
-              }}
-            />
-          )}
-        </View>
-      </Group>
-
-      {/* History */}
-      <Group header="События">
-        {events.error ? (
-          <View style={styles.row}>
-            <ErrorText error={events.error} />
-          </View>
-        ) : events.data?.length === 0 ? (
-          <View style={styles.row}>
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              Пока ничего не срабатывало
-            </ThemedText>
-          </View>
-        ) : (
-          (events.data ?? [])
-            .slice()
-            .reverse()
-            .slice(0, 50)
-            .map((e) => (
-              <View key={e.id} style={styles.row}>
-                <View
-                  style={[
-                    styles.eventDot,
-                    { backgroundColor: e.state === 'firing' ? theme.danger : theme.success },
-                  ]}
-                />
-                <View style={styles.flex}>
-                  <ThemedText style={styles.title}>{e.message}</ThemedText>
-                  <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                    {e.ruleName} · {new Date(e.ts).toLocaleString('ru-RU')}
-                  </ThemedText>
-                </View>
-              </View>
-            ))
-        )}
-      </Group>
-    </Screen>
+    </View>
   );
 }
 
@@ -584,9 +930,43 @@ function Notice({ title, tone, children }: { title: string; tone?: string; child
   );
 }
 
+function IconBox({ icon, color }: { icon: Icon; color: string }) {
+  return (
+    <View style={[styles.iconBox, { backgroundColor: color }]}>
+      <SymbolView name={icon} size={15} tintColor="#fff" />
+    </View>
+  );
+}
+
+function SmallButton({
+  label,
+  onPress,
+  disabled,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.smallBtn,
+        { backgroundColor: theme.backgroundSelected, opacity: disabled ? 0.4 : pressed ? 0.6 : 1 },
+      ]}>
+      <ThemedText style={[styles.smallBtnText, { color: theme.accent }]}>{label}</ThemedText>
+    </Pressable>
+  );
+}
+
 function ToggleRow({
+  icon,
+  iconColor,
   title,
   subtitle,
+  badge,
   on,
   onToggle,
   onPress,
@@ -595,8 +975,11 @@ function ToggleRow({
   mono,
   children,
 }: {
+  icon?: Icon;
+  iconColor?: string;
   title: string;
   subtitle?: string;
+  badge?: { text: string; color: string };
   on?: boolean;
   onToggle?: (v: boolean) => void;
   onPress?: () => void;
@@ -615,6 +998,7 @@ function ToggleRow({
           styles.row,
           pressed && { backgroundColor: theme.backgroundSelected },
         ]}>
+        {icon && <IconBox icon={icon} color={iconColor ?? theme.textSecondary} />}
         <View style={styles.flex}>
           <ThemedText style={[styles.title, mono && styles.mono]} numberOfLines={1}>
             {title}
@@ -624,17 +1008,61 @@ function ToggleRow({
               {subtitle}
             </ThemedText>
           ) : null}
+          {badge && (
+            <View style={styles.badge}>
+              <View style={[styles.dot, { backgroundColor: badge.color }]} />
+              <ThemedText style={[styles.small, { color: badge.color }]}>{badge.text}</ThemedText>
+            </View>
+          )}
         </View>
-        {onDelete && <Chip label="Удалить" tone="danger" onPress={onDelete} />}
+        {onDelete && (
+          <Pressable onPress={onDelete} hitSlop={8} style={styles.trash}>
+            <SymbolView
+              name={{ ios: 'trash', android: 'delete', web: 'delete' }}
+              size={17}
+              tintColor={theme.danger}
+            />
+          </Pressable>
+        )}
         {onToggle && <Switch value={!!on} onValueChange={onToggle} />}
         {!onToggle && onPress && (
-          <ThemedText style={[styles.chevron, { color: theme.textSecondary }]}>
-            {expanded ? '⌃' : '⌄'}
-          </ThemedText>
+          <SymbolView
+            name={
+              expanded
+                ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+            }
+            size={13}
+            tintColor={theme.textSecondary}
+          />
         )}
       </Pressable>
       {expanded && children ? <View style={styles.expanded}>{children}</View> : null}
     </View>
+  );
+}
+
+function Choice({
+  label,
+  active,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[
+        styles.choice,
+        { backgroundColor: active ? theme.accent : theme.backgroundSelected },
+      ]}>
+      <ThemedText style={[styles.choiceText, { color: active ? '#fff' : theme.text }]}>
+        {label}
+      </ThemedText>
+    </Pressable>
   );
 }
 
@@ -656,10 +1084,12 @@ function ThresholdEditor({
   const theme = useTheme();
   return (
     <View style={styles.editor}>
-      <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>Порог</ThemedText>
-      <View style={[styles.chips, styles.wrap]}>
+      <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>
+        Уведомить, если выше
+      </ThemedText>
+      <View style={styles.choices}>
         {presets.map((p) => (
-          <Chip
+          <Choice
             key={p}
             label={`${p}${unit}`}
             active={threshold === p}
@@ -670,11 +1100,11 @@ function ThresholdEditor({
       {!hideDuration && (
         <>
           <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>
-            Сколько держится, прежде чем уведомить
+            И держится не меньше
           </ThemedText>
-          <View style={[styles.chips, styles.wrap]}>
+          <View style={styles.choices}>
             {DURATION_PRESETS.map(([sec, label]) => (
-              <Chip
+              <Choice
                 key={sec}
                 label={label}
                 active={forSeconds === sec}
@@ -709,36 +1139,34 @@ function ContainerToggle({
       : metric === 'container_unhealthy'
         ? 'Не проходит проверку здоровья'
         : metric === 'container_cpu'
-          ? 'Высокий CPU'
-          : 'Много памяти';
+          ? 'Нагружает процессор'
+          : 'Занимает много памяти';
   return (
-    <View style={styles.subRow}>
-      <View style={styles.row}>
+    <View style={[styles.subRow, { borderTopColor: theme.border }]}>
+      <View style={styles.subRowHead}>
         <View style={styles.flex}>
-          <ThemedText style={styles.title}>{title}</ThemedText>
+          <ThemedText style={styles.sub2}>{title}</ThemedText>
           {on && viaAny ? (
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              по общему правилу
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              по общему правилу для всех контейнеров
             </ThemedText>
           ) : on && withThreshold && rule ? (
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              больше {rule.threshold}% дольше {durationText(rule.forSeconds)}
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              выше {rule.threshold}% дольше {durationText(rule.forSeconds)}
             </ThemedText>
           ) : null}
         </View>
         <Switch value={on} onValueChange={(v) => onChange(v)} />
       </View>
       {on && withThreshold && rule && (
-        <View style={styles.expanded}>
-          <ThresholdEditor
-            presets={PERCENT_PRESETS}
-            unit="%"
-            threshold={rule.threshold}
-            forSeconds={rule.forSeconds}
-            hideDuration
-            onChange={(p) => p.threshold != null && onChange(true, p.threshold)}
-          />
-        </View>
+        <ThresholdEditor
+          presets={PERCENT_PRESETS}
+          unit="%"
+          threshold={rule.threshold}
+          forSeconds={rule.forSeconds}
+          hideDuration
+          onChange={(p) => p.threshold != null && onChange(true, p.threshold)}
+        />
       )}
     </View>
   );
@@ -746,8 +1174,27 @@ function ContainerToggle({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  wrap: { flexWrap: 'wrap' },
   bold: { fontWeight: '600' },
+  loader: { marginTop: 16 },
+  card: { borderRadius: 16, padding: 16, gap: 12 },
+  cardRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  cardTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
+  bigIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  divider: { height: StyleSheet.hairlineWidth },
+  firing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
   group: { gap: 6 },
   groupHeader: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
   groupFooter: { fontSize: 13, lineHeight: 18, marginHorizontal: 16 },
@@ -756,28 +1203,79 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    minHeight: 48,
+    gap: 12,
+    minHeight: 52,
     paddingHorizontal: 16,
     paddingVertical: 8,
   },
-  subRow: { paddingLeft: 12 },
+  iconBox: {
+    width: 29,
+    height: 29,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: { fontSize: 16, lineHeight: 21 },
   mono: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 15 },
   sub: { fontSize: 13, lineHeight: 18 },
-  chevron: { fontSize: 18, width: 18, textAlign: 'center' },
-  expanded: { paddingHorizontal: 16, paddingBottom: 12 },
-  editor: { gap: 6 },
-  editorLabel: { fontSize: 12, lineHeight: 16 },
-  chips: { flexDirection: 'row', gap: 6 },
+  sub2: { fontSize: 15, lineHeight: 20 },
+  small: { fontSize: 12, lineHeight: 16 },
+  badge: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
+  dot: { width: 7, height: 7, borderRadius: 3.5 },
+  trash: { padding: 4 },
+  expanded: { paddingHorizontal: 16, paddingBottom: 12, gap: 4 },
+  editor: { gap: 8, paddingTop: 4 },
+  editorLabel: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
+  choices: { flexDirection: 'row', gap: 6 },
+  choice: {
+    flex: 1,
+    height: 34,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  choiceText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
+  subRow: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 10, gap: 8 },
+  subRowHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   notice: { borderRadius: 12, padding: 14, gap: 4 },
+  picker: { paddingVertical: 10 },
+  pickerHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
+  search: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 36,
+  },
+  searchInput: { flex: 1, fontSize: 16, paddingVertical: 0 },
+  pickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+  },
+  pickNote: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
+  linkBtn: { alignItems: 'center', paddingVertical: 4 },
+  smallBtn: { borderRadius: 15, paddingHorizontal: 12, height: 30, justifyContent: 'center' },
+  smallBtnText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
+  saveSpacer: { height: 70 },
   saveBar: {
-    borderRadius: 12,
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    borderRadius: 16,
     padding: 10,
-    paddingLeft: 14,
+    paddingLeft: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
   },
-  eventDot: { width: 8, height: 8, borderRadius: 4 },
 });

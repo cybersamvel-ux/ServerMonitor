@@ -12,14 +12,16 @@ import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
 import { plural } from '@/lib/format';
+import {
+  SERVICE_STATE as KIND_LABEL,
+  SYSTEM_SERVICE as SYSTEM,
+  serviceKind as kindOf,
+  shortService as short,
+  type Service,
+  type ServiceKind as Kind,
+} from '@/lib/services';
 
-type Service = { name: string; active: string; sub: string; description: string };
-type Kind = 'running' | 'done' | 'failed' | 'starting' | 'stopped';
 type Filter = 'all' | 'running' | 'stopped' | 'failed';
-
-/** Plumbing every Linux box has; hidden unless asked for. */
-const SYSTEM =
-  /^(systemd-|getty@|serial-getty@|user@|user-runtime-dir@|dbus|polkit|udisks|multipathd|ModemManager|networkd-dispatcher|unattended-upgrades|rsyslog|apport|snapd|lvm2|blk-availability|kmod|setvtrgb|console-|keyboard-|plymouth|finalrd|irqbalance|packagekit|qemu-guest-agent|cloud-|apparmor|e2scrub|fwupd|rtkit|accounts-daemon|thermald|upower|wpa_supplicant|NetworkManager|open-vm-tools|vgauth|grub-|ufw\.|iscsid|open-iscsi|mdmonitor|lxd-|pollinate|motd-news|secureboot|sysstat|atd|ua-|ubuntu-|esm-|hv-|walinuxagent|google-|amazon-|rc-local|emergency|rescue)/i;
 
 /** Services whose stop cuts the app off or takes a lot down with it. */
 const CRITICAL: Record<string, string> = {
@@ -29,25 +31,6 @@ const CRITICAL: Record<string, string> = {
   docker: 'Остановятся все контейнеры на сервере.',
   containerd: 'Остановятся все контейнеры на сервере.',
 };
-
-function kindOf(s: Service): Kind {
-  if (s.active === 'failed') return 'failed';
-  if (s.active === 'activating' || s.active === 'reloading' || s.active === 'deactivating') {
-    return 'starting';
-  }
-  if (s.active === 'active') return s.sub === 'exited' ? 'done' : 'running';
-  return 'stopped';
-}
-
-const KIND_LABEL: Record<Kind, string> = {
-  running: 'работает',
-  done: 'выполнен',
-  failed: 'ошибка',
-  starting: 'запускается',
-  stopped: 'остановлен',
-};
-
-const short = (name: string) => name.replace(/\.service$/, '');
 
 export default function ServicesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
