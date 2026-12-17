@@ -74,7 +74,7 @@ func defaultRules() []Rule {
 		{ID: "default-memory", Name: "Заканчивается память", Enabled: true, Metric: "memory", Op: ">", Threshold: 90, ForSeconds: 300},
 		{ID: "default-disk", Name: "Диск почти заполнен", Enabled: true, Metric: "disk", Op: ">", Threshold: 90},
 		{ID: "default-container-down", Name: "Контейнер упал", Enabled: true, Metric: "container_down", Target: AnyContainer},
-		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 60},
+		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
 	}
 }
 
@@ -273,8 +273,14 @@ func crashReason(c container) string {
 		return "постоянно перезапускается"
 	case c.State == "dead":
 		return "в состоянии dead"
+	case c.State == "running" && c.RecentRestarts > 0:
+		return fmt.Sprintf("падает и перезапускается: %d раз за 15 мин", c.RecentRestarts)
+	case c.OOMKilled:
+		return "убит из-за нехватки памяти"
 	case c.ExitCode == 137:
 		return "убит (код 137, возможно нехватка памяти)"
+	case c.ExitCode == 139:
+		return "аварийно завершился (код 139)"
 	case c.ExitCode >= 0:
 		return fmt.Sprintf("код выхода %d", c.ExitCode)
 	}
@@ -285,6 +291,9 @@ type subResult struct {
 	Subject string
 	evalResult
 }
+
+// restarts spots crash loops across daemon checks.
+var restarts restartTracker
 
 // evaluateAll evaluates a rule; a "*" container rule yields one result per
 // container (Subject = name). known=false: the data isn't available this time.
@@ -365,6 +374,18 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 	case "load1":
 		v = s.Load1
 	case "container_down":
+		if s.Docker != nil {
+			c, ok := s.findContainer(r.Target)
+			if !ok {
+				return evalResult{Known: true, Cond: true, Value: 1, Detail: "not found"}
+			}
+			bad := c.crashed()
+			detail := c.State
+			if bad {
+				detail = crashReason(c)
+			}
+			return evalResult{Known: true, Cond: bad, Value: b2f(bad), Detail: detail}
+		}
 		if s.Containers == nil {
 			return evalResult{}
 		}
@@ -692,6 +713,8 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 	}
 	if need["container_down"] || need["container_unhealthy"] || need["container_cpu"] || need["container_memory"] {
 		if cs, err := listContainers(); err == nil {
+			inspectContainers(cs)
+			restarts.observe(cs, time.Now().Unix())
 			s.Docker = cs
 			s.Containers = map[string]string{}
 			for _, c := range cs {

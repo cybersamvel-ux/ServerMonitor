@@ -20,6 +20,16 @@ type container struct {
 	Health string `json:"health,omitempty"`
 	// Exit code of a stopped container, -1 if unknown / running.
 	ExitCode int `json:"exitCode"`
+
+	// From docker inspect (filled for alerts; zero values when unknown).
+	RestartPolicy string `json:"restartPolicy,omitempty"` // no | always | unless-stopped | on-failure
+	RestartCount  int    `json:"restartCount,omitempty"`
+	OOMKilled     bool   `json:"oomKilled,omitempty"`
+	// Labelled monitor.oneshot=true (or smagent.oneshot): a job that is
+	// expected to stop; never reported as crashed.
+	OneShot bool `json:"oneShot,omitempty"`
+	// Restarts seen within restartWindow while running (set by the daemon).
+	RecentRestarts int `json:"-"`
 }
 
 var (
@@ -52,17 +62,121 @@ func exitCodeFromStatus(status string) int {
 	return n
 }
 
+// cleanExit: the process ended on its own without an error, or was stopped
+// (SIGTERM 143, SIGINT 130) — e.g. `docker stop` / `compose stop`.
+func cleanExit(code int) bool { return code == 0 || code == 143 || code == 130 }
+
+// restartLoopMin restarts within restartWindow count as a crash loop.
+const restartLoopMin = 3
+
 // crashed reports a container that stopped because something went wrong:
-// it keeps restarting, is dead, or exited with an error code. A clean stop
-// (0, SIGTERM 143, SIGINT 130) is not a crash.
+// it keeps restarting, is dead, was OOM-killed, exited with an error code or
+// keeps crashing and coming back. Not a crash: a finished one-shot job
+// (exit 0), a manual stop, or anything labelled monitor.oneshot=true.
 func (c container) crashed() bool {
+	if c.OneShot {
+		return false
+	}
 	switch c.State {
 	case "restarting", "dead":
 		return true
 	case "exited":
-		return c.ExitCode != -1 && c.ExitCode != 0 && c.ExitCode != 143 && c.ExitCode != 130
+		if c.OOMKilled {
+			return true
+		}
+		return c.ExitCode != -1 && !cleanExit(c.ExitCode)
+	case "running":
+		return c.RecentRestarts >= restartLoopMin
 	}
 	return false
+}
+
+// inspectLine: id|exit code|oom|restart count|restart policy|labels
+const inspectFormat = `{{.Id}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.HostConfig.RestartPolicy.Name}}|{{index .Config.Labels "monitor.oneshot"}}{{index .Config.Labels "smagent.oneshot"}}`
+
+// parseInspect merges `docker inspect -f inspectFormat` output into cs.
+func parseInspect(cs []container, out string) {
+	byID := map[string]int{}
+	for i, c := range cs {
+		byID[c.ID] = i
+	}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(strings.TrimSpace(line), "|")
+		if len(f) < 6 || len(f[0]) < 12 {
+			continue
+		}
+		i, ok := byID[f[0][:12]]
+		if !ok {
+			continue
+		}
+		c := &cs[i]
+		if c.State == "exited" {
+			if n, err := strconv.Atoi(f[1]); err == nil {
+				c.ExitCode = n
+			}
+		}
+		c.OOMKilled = f[2] == "true"
+		c.RestartCount, _ = strconv.Atoi(f[3])
+		c.RestartPolicy = f[4]
+		label := strings.ToLower(strings.ReplaceAll(f[5], "<no value>", ""))
+		c.OneShot = strings.Contains(label, "true") || strings.Contains(label, "1") || strings.Contains(label, "yes")
+	}
+}
+
+// inspectContainers adds restart policy, OOM, restart count and the
+// one-shot label. Errors leave the containers as they are.
+func inspectContainers(cs []container) {
+	if len(cs) == 0 {
+		return
+	}
+	args := []string{"inspect", "-f", inspectFormat}
+	for _, c := range cs {
+		args = append(args, c.ID)
+	}
+	out, _, err := runCmd("docker", args...)
+	if err != nil && out == "" {
+		return
+	}
+	parseInspect(cs, out)
+}
+
+// restartTracker remembers restart counts to spot crash loops of containers
+// that come back up between checks.
+type restartTracker struct {
+	seen map[string][]restartMark
+}
+
+type restartMark struct {
+	at    int64
+	count int
+}
+
+const restartWindow = 15 * 60 // seconds
+
+// observe records counts at time now (unix s) and sets RecentRestarts.
+func (t *restartTracker) observe(cs []container, now int64) {
+	if t.seen == nil {
+		t.seen = map[string][]restartMark{}
+	}
+	alive := map[string]bool{}
+	for i := range cs {
+		c := &cs[i]
+		key := c.ID
+		alive[key] = true
+		marks := append(t.seen[key], restartMark{now, c.RestartCount})
+		for len(marks) > 1 && now-marks[0].at > restartWindow {
+			marks = marks[1:]
+		}
+		t.seen[key] = marks
+		if d := c.RestartCount - marks[0].count; d > 0 {
+			c.RecentRestarts = d
+		}
+	}
+	for k := range t.seen {
+		if !alive[k] {
+			delete(t.seen, k)
+		}
+	}
 }
 
 // dockerPsLine mirrors `docker ps --format '{{json .}}'`.

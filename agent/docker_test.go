@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const dockerPsOut = `{"Command":"\"/docker-entrypoint.…\"","CreatedAt":"2024-12-01 10:00:00 +0000 UTC","ID":"abc123def4567890abcdef","Image":"nginx:1.27","Labels":"","LocalVolumes":"0","Mounts":"","Names":"web","Networks":"bridge","Ports":"0.0.0.0:80->80/tcp","RunningFor":"2 weeks ago","Size":"0B","State":"running","Status":"Up 3 hours"}
 {"CreatedAt":"2024-11-01 09:00:00 +0000 UTC","ID":"0123456789ab","Image":"redis:7","Names":"cache","Ports":"","State":"exited","Status":"Exited (0) 2 days ago"}
@@ -50,5 +53,60 @@ func TestValidators(t *testing.T) {
 		if validService(bad) {
 			t.Errorf("service %q should be invalid", bad)
 		}
+	}
+}
+
+func TestCrashedWithInspect(t *testing.T) {
+	cs := []container{
+		{ID: "aaaaaaaaaaaa", Name: "job", State: "exited", ExitCode: 0},
+		{ID: "bbbbbbbbbbbb", Name: "web", State: "exited", ExitCode: 143},
+		{ID: "cccccccccccc", Name: "oom", State: "exited", ExitCode: 0},
+		{ID: "dddddddddddd", Name: "seg", State: "exited", ExitCode: 139},
+		{ID: "eeeeeeeeeeee", Name: "task", State: "exited", ExitCode: 1},
+		{ID: "ffffffffffff", Name: "api", State: "running", ExitCode: -1},
+	}
+	out := strings.Join([]string{
+		"aaaaaaaaaaaa1111|0|false|0|no|<no value><no value>",
+		"bbbbbbbbbbbb2222|143|false|0|always|<no value><no value>",
+		"cccccccccccc3333|137|true|0|unless-stopped|<no value><no value>",
+		"dddddddddddd4444|139|false|0|no|<no value><no value>",
+		"eeeeeeeeeeee5555|1|false|0|no|true<no value>",
+		"ffffffffffff6666|0|false|4|always|<no value><no value>",
+	}, "\n")
+	parseInspect(cs, out)
+	if cs[0].RestartPolicy != "no" || cs[5].RestartCount != 4 || !cs[2].OOMKilled || !cs[4].OneShot {
+		t.Fatalf("inspect: %+v", cs)
+	}
+	if cs[2].ExitCode != 137 {
+		t.Fatalf("exit code from inspect: %d", cs[2].ExitCode)
+	}
+	want := map[string]bool{"job": false, "web": false, "oom": true, "seg": true, "task": false, "api": false}
+	for _, c := range cs {
+		if c.crashed() != want[c.Name] {
+			t.Errorf("%s: crashed=%v", c.Name, c.crashed())
+		}
+	}
+	if r := crashReason(cs[2]); r != "убит из-за нехватки памяти" {
+		t.Errorf("oom reason %q", r)
+	}
+
+	// Crash loop: restart count grows while the container is up again.
+	var tr restartTracker
+	run := []container{{ID: "ffffffffffff", Name: "api", State: "running", RestartCount: 4}}
+	tr.observe(run, 0)
+	if run[0].crashed() {
+		t.Fatal("first look is not a loop")
+	}
+	run[0].RestartCount = 7
+	tr.observe(run, 300)
+	if !run[0].crashed() || run[0].RecentRestarts != 3 {
+		t.Fatalf("loop: %+v", run[0])
+	}
+	// Quiet for longer than the window: no longer a loop.
+	run[0].RecentRestarts = 0
+	tr.observe(run, 300+restartWindow+1)
+	tr.observe(run, 300+2*restartWindow+2)
+	if run[0].crashed() {
+		t.Fatalf("stale loop: %+v", run[0])
 	}
 }
