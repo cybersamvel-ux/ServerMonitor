@@ -55,9 +55,12 @@ type Event struct {
 	Subject string `json:"subject,omitempty"`
 }
 
-var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "swap": true}
+var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "swap": true, "net_usage": true, "traffic_quota": true}
 
-func isNumericMetric(m string) bool { return percentMetrics[m] || m == "load1" }
+// netMetrics come from the daemon's traffic accounting (traffic.go).
+var netMetrics = map[string]bool{"net_in": true, "net_out": true, "net_usage": true, "traffic_quota": true}
+
+func isNumericMetric(m string) bool { return percentMetrics[m] || m == "load1" || netMetrics[m] }
 
 // Container rules take a container name/id in Target, or "*" for every container.
 var containerMetrics = map[string]bool{
@@ -74,6 +77,7 @@ func defaultRules() []Rule {
 		{ID: "default-memory", Name: "Заканчивается память", Enabled: true, Metric: "memory", Op: ">", Threshold: 90, ForSeconds: 300},
 		{ID: "default-disk", Name: "Диск почти заполнен", Enabled: true, Metric: "disk", Op: ">", Threshold: 90},
 		{ID: "default-container-down", Name: "Контейнер упал", Enabled: true, Metric: "container_down", Target: AnyContainer},
+		{ID: "default-traffic-quota", Name: "Заканчивается трафик", Enabled: true, Metric: "traffic_quota", Op: ">", Threshold: 90},
 		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
 	}
 }
@@ -255,6 +259,7 @@ type Snapshot struct {
 	Services                       map[string]string         // normalized unit name -> active state
 	Docker                         []container               // all containers; nil = unknown
 	Usage                          map[string]containerUsage // running containers by name; nil = unknown
+	Net                            *netSnap                  // speeds and quota; nil = unknown
 }
 
 func (s Snapshot) findContainer(target string) (container, bool) {
@@ -373,6 +378,24 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 		v = s.Swap
 	case "load1":
 		v = s.Load1
+	case "net_in", "net_out", "net_usage", "traffic_quota":
+		if s.Net == nil {
+			return evalResult{}
+		}
+		switch r.Metric {
+		case "net_in":
+			v = s.Net.InMbit
+		case "net_out":
+			v = s.Net.OutMbit
+		case "net_usage":
+			v = s.Net.UsagePct
+		case "traffic_quota":
+			v = s.Net.QuotaPct
+		}
+		if v < 0 {
+			return evalResult{} // no port speed / limit configured
+		}
+		return evalResult{Known: true, Cond: compare(r.Op, v, r.Threshold), Value: round1(v), Detail: s.Net.Detail}
 	case "container_down":
 		if s.Docker != nil {
 			c, ok := s.findContainer(r.Target)
@@ -550,6 +573,8 @@ func lastStates(ev []Event) map[string]Event {
 var metricLabels = map[string]string{
 	"cpu": "CPU", "memory": "RAM", "disk": "Диск", "swap": "Swap", "load1": "Нагрузка",
 	"container_cpu": "CPU", "container_memory": "RAM",
+	"net_in": "Входящий трафик", "net_out": "Исходящий трафик", "net_usage": "Канал загружен на",
+	"traffic_quota": "Израсходовано трафика",
 }
 
 func formatDuration(sec int) string {
@@ -565,6 +590,9 @@ func formatDuration(sec int) string {
 }
 
 func formatValue(metric string, v float64) string {
+	if metric == "net_in" || metric == "net_out" {
+		return strconv.FormatFloat(math.Round(v), 'f', -1, 64) + " Мбит/с"
+	}
 	if percentMetrics[metric] || metric == "container_cpu" || metric == "container_memory" {
 		return strconv.FormatFloat(math.Round(v), 'f', -1, 64) + "%"
 	}
@@ -608,6 +636,9 @@ func eventMessage(r Rule, state string, res evalResult) string {
 	thr := formatValue(r.Metric, r.Threshold)
 	if state == "firing" {
 		msg := fmt.Sprintf("%s %s %s %s", label, val, r.Op, thr)
+		if r.Metric == "traffic_quota" && res.Detail != "" {
+			msg = fmt.Sprintf("%s %s (%s)", label, val, res.Detail)
+		}
 		if r.ForSeconds > 0 {
 			msg += " уже " + formatDuration(r.ForSeconds)
 		}
@@ -703,6 +734,9 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 		if t, u, err := diskUsage("/"); err == nil {
 			s.Disk = pct(u, t)
 		}
+	}
+	if need["net_in"] || need["net_out"] || need["net_usage"] || need["traffic_quota"] {
+		s.Net = freshNet(time.Now())
 	}
 	if need["load1"] {
 		if c, err := readFileString(procPath("loadavg")); err == nil {
