@@ -4,6 +4,8 @@ export type SshSecret = {
   password?: string;
   privateKey?: string;
   passphrase?: string;
+  /** Log in with this phone's own key (lib/device-key) instead of `privateKey`. */
+  deviceKey?: boolean;
 };
 
 const keyFor = (serverId: string) => `ssh_secret_${serverId}`;

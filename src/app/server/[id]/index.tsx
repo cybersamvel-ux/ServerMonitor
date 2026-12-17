@@ -6,6 +6,7 @@ import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { AgentCard } from '@/components/agent-card';
 import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
+import { KeyLoginSection } from '@/components/key-login-row';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
 import { Screen } from '@/components/screen';
@@ -312,6 +313,8 @@ export default function ServerDashboard() {
       </ListSection>
 
       <AgentCard server={server} onChange={setAgent} />
+
+      <KeyLoginSection server={server} />
 
       {m && (
         <ListSection header="Система" plain>

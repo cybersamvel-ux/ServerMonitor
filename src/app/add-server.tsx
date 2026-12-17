@@ -20,6 +20,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { metricsCommand, parseMetrics } from '@/lib/metrics';
 import { suspendServer } from '@/lib/monitor';
 import { usePrivacy } from '@/lib/privacy';
+import { createDeviceKey, useDeviceKey } from '@/lib/device-key';
 import { loadSecret, saveSecret, type SshSecret } from '@/lib/secrets';
 import {
   addServer,
@@ -89,6 +90,10 @@ export default function AddServerScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [privateKey, setPrivateKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
+  // SSH key: this phone's own (lib/device-key) or one pasted by the user.
+  const [keySource, setKeySource] = useState<'phone' | 'own'>('phone');
+  const { key: phoneKey } = useDeviceKey();
+  const [creatingKey, setCreatingKey] = useState(false);
   const [fingerprint, setFingerprint] = useState(existing?.hostKeyFingerprint);
   const [saving, setSaving] = useState(false);
   const [test, setTest] = useState<Test>({ state: 'idle' });
@@ -102,6 +107,7 @@ export default function AddServerScreen() {
       setPassword(secret.password ?? '');
       setPrivateKey(secret.privateKey ?? '');
       setPassphrase(secret.passphrase ?? '');
+      setKeySource(secret.deviceKey || !secret.privateKey ? 'phone' : 'own');
     });
     return () => {
       cancelled = true;
@@ -112,8 +118,19 @@ export default function AddServerScreen() {
   const isDemo = trimmedHost === 'demo';
   const portNum = Number(port);
   const portValid = Number.isInteger(portNum) && portNum > 0 && portNum < 65536;
-  const hasSecret = authType === 'password' ? password.length > 0 : privateKey.trim().length > 0;
-  const valid = trimmedHost.length > 0 && (isDemo || (portValid && !!username.trim() && hasSecret));
+  const usePhoneKey = authType === 'key' && keySource === 'phone';
+  const hasSecret =
+    authType === 'password'
+      ? password.length > 0
+      : usePhoneKey
+        ? !!phoneKey
+        : privateKey.trim().length > 0;
+  // Switching to the phone key only after a login with it was proven.
+  const phoneKeyProven =
+    !usePhoneKey || !!existing?.deviceKeyInstalled || test.state === 'ok' || isDemo;
+  const valid =
+    trimmedHost.length > 0 &&
+    (isDemo || (portValid && !!username.trim() && hasSecret && phoneKeyProven));
   const keyLooksValid = /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey);
 
   // "user@host:port" pasted into the address field fills all three.
@@ -134,10 +151,32 @@ export default function AddServerScreen() {
     hostKeyFingerprint: fingerprint,
   });
 
+  // With a key the password stays saved for sudo (non-root users).
   const secret = (): SshSecret =>
     authType === 'password'
       ? { password }
-      : { privateKey: privateKey.trim() + '\n', passphrase: passphrase || undefined };
+      : usePhoneKey
+        ? { deviceKey: true, password: password || undefined }
+        : {
+            privateKey: privateKey.trim() + '\n',
+            passphrase: passphrase || undefined,
+            password: password || undefined,
+          };
+
+  const makePhoneKey = async () => {
+    setCreatingKey(true);
+    try {
+      await createDeviceKey();
+    } catch (e) {
+      setTest({
+        state: 'error',
+        title: 'Не удалось создать ключ',
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setCreatingKey(false);
+    }
+  };
 
   // One-off connection to validate the settings; closed right after.
   const onTest = async () => {
@@ -261,7 +300,9 @@ export default function AddServerScreen() {
           footer={
             authType === 'password'
               ? 'Пароль хранится только на этом телефоне, в защищённом хранилище iOS.'
-              : 'Нужен приватный ключ целиком, вместе со строками BEGIN и END. Лучше ed25519. Ключ хранится только на этом телефоне.'
+              : usePhoneKey
+                ? 'Ключ этого телефона создаётся один раз и хранится в защищённом хранилище. На сервер его добавляет кнопка «Добавить SSH-ключ на сервер» на экране сервера.'
+                : 'Нужен приватный ключ целиком, вместе со строками BEGIN и END. Лучше ed25519. Ключ хранится только на этом телефоне.'
           }>
           <FormRow label="Пользователь">
             <FormInput value={username} onChangeText={setUsername} placeholder="root" mono />
@@ -297,55 +338,120 @@ export default function AddServerScreen() {
             </FormRow>
           ) : (
             <>
-              <View style={styles.keyBlock}>
-                <View style={styles.keyHead}>
-                  <ThemedText style={styles.label}>Приватный ключ</ThemedText>
-                  {privateKey ? (
-                    <ThemedText
-                      style={[
-                        styles.small,
-                        { color: keyLooksValid ? theme.success : theme.warning },
-                      ]}>
-                      {keyLooksValid ? 'похоже на ключ' : 'не похоже на ключ'}
-                    </ThemedText>
-                  ) : null}
-                  <Pressable onPress={pasteKey} hitSlop={6} style={styles.pasteBtn}>
-                    <SymbolView
-                      name={{
-                        ios: 'doc.on.clipboard',
-                        android: 'content_paste',
-                        web: 'content_paste',
-                      }}
-                      size={14}
-                      tintColor={theme.accent}
-                    />
-                    <ThemedText style={[styles.small, styles.bold, { color: theme.accent }]}>
-                      Вставить
-                    </ThemedText>
-                  </Pressable>
-                </View>
-                <TextInput
-                  value={privateKey}
-                  onChangeText={setPrivateKey}
-                  multiline
-                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                  placeholderTextColor={theme.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[
-                    styles.keyInput,
-                    { backgroundColor: theme.backgroundSelected, color: theme.text },
+              <View style={styles.segmentRow}>
+                <SegmentedControl
+                  value={keySource}
+                  onChange={setKeySource}
+                  options={[
+                    { value: 'phone', label: 'Ключ телефона' },
+                    { value: 'own', label: 'Свой ключ' },
                   ]}
                 />
               </View>
-              <FormRow label="Пароль ключа">
-                <FormInput
-                  value={passphrase}
-                  onChangeText={setPassphrase}
-                  secureTextEntry
-                  placeholder="если есть"
-                />
-              </FormRow>
+              {keySource === 'phone' ? (
+                <View style={styles.keyBlock}>
+                  {phoneKey ? (
+                    <>
+                      <ThemedText style={styles.label}>Ed25519</ThemedText>
+                      <ThemedText
+                        style={[styles.small, { color: theme.textSecondary }]}
+                        numberOfLines={1}>
+                        {phoneKey.fingerprint}
+                      </ThemedText>
+                      {existing?.deviceKeyInstalled ? (
+                        <ThemedText style={[styles.small, { color: theme.success }]}>
+                          Добавлен на этот сервер, вход проверен
+                        </ThemedText>
+                      ) : (
+                        <ThemedText style={[styles.small, { color: theme.warning }]}>
+                          {existing
+                            ? 'Ключ ещё не добавлен на этот сервер. Добавьте его кнопкой на экране сервера или проверьте подключение ниже.'
+                            : 'Если ключ уже есть на сервере, проверьте подключение ниже. Иначе добавьте сервер по паролю и потом нажмите «Добавить SSH-ключ на сервер».'}
+                        </ThemedText>
+                      )}
+                    </>
+                  ) : (
+                    <Pressable
+                      onPress={makePhoneKey}
+                      disabled={creatingKey}
+                      style={({ pressed }) => [
+                        styles.createKey,
+                        { backgroundColor: theme.backgroundSelected, opacity: pressed ? 0.7 : 1 },
+                      ]}>
+                      {creatingKey ? (
+                        <ActivityIndicator />
+                      ) : (
+                        <ThemedText style={[styles.bold, { color: theme.accent }]}>
+                          Создать ключ этого телефона
+                        </ThemedText>
+                      )}
+                    </Pressable>
+                  )}
+                </View>
+              ) : (
+                <>
+                  <View style={styles.keyBlock}>
+                    <View style={styles.keyHead}>
+                      <ThemedText style={styles.label}>Приватный ключ</ThemedText>
+                      {privateKey ? (
+                        <ThemedText
+                          style={[
+                            styles.small,
+                            { color: keyLooksValid ? theme.success : theme.warning },
+                          ]}>
+                          {keyLooksValid ? 'похоже на ключ' : 'не похоже на ключ'}
+                        </ThemedText>
+                      ) : null}
+                      <Pressable onPress={pasteKey} hitSlop={6} style={styles.pasteBtn}>
+                        <SymbolView
+                          name={{
+                            ios: 'doc.on.clipboard',
+                            android: 'content_paste',
+                            web: 'content_paste',
+                          }}
+                          size={14}
+                          tintColor={theme.accent}
+                        />
+                        <ThemedText style={[styles.small, styles.bold, { color: theme.accent }]}>
+                          Вставить
+                        </ThemedText>
+                      </Pressable>
+                    </View>
+                    <TextInput
+                      value={privateKey}
+                      onChangeText={setPrivateKey}
+                      multiline
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                      placeholderTextColor={theme.textSecondary}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={[
+                        styles.keyInput,
+                        { backgroundColor: theme.backgroundSelected, color: theme.text },
+                      ]}
+                    />
+                  </View>
+                  <FormRow label="Пароль ключа">
+                    <FormInput
+                      value={passphrase}
+                      onChangeText={setPassphrase}
+                      secureTextEntry
+                      placeholder="если есть"
+                    />
+                  </FormRow>
+                </>
+              )}
+              {username.trim() !== 'root' && (
+                <FormRow label="Пароль sudo">
+                  <FormInput
+                    value={password}
+                    onChangeText={setPassword}
+                    secureTextEntry={!showPassword}
+                    placeholder="если sudo просит"
+                    textContentType="password"
+                  />
+                </FormRow>
+              )}
             </>
           )}
         </Section>
@@ -458,7 +564,11 @@ export default function AddServerScreen() {
                 ? 'Проверьте порт'
                 : authType === 'password'
                   ? 'Введите пароль'
-                  : 'Вставьте приватный ключ'}
+                  : usePhoneKey && !phoneKey
+                    ? 'Создайте ключ этого телефона'
+                    : usePhoneKey
+                      ? 'Проверьте подключение с ключом телефона'
+                      : 'Вставьте приватный ключ'}
         </ThemedText>
       )}
     </Screen>
@@ -552,6 +662,7 @@ function IconButton({
 }
 
 const styles = StyleSheet.create({
+  createKey: { height: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1 },
   bold: { fontWeight: '600' },
   center: { textAlign: 'center' },

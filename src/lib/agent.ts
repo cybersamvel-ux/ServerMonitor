@@ -43,7 +43,8 @@ export function shq(value: string) {
 export async function withSudo(server: Server, command: string) {
   if (server.username === 'root' || server.host === 'demo') return command;
   const secret = await loadSecret(server.id);
-  if (server.authType === 'password' && secret?.password) {
+  // With key login a saved password is still there for sudo.
+  if (secret?.password) {
     return `printf '%s\\n' ${shq(secret.password)} | sudo -S -p '' sh -c ${shq(command)}`;
   }
   return `sudo -n sh -c ${shq(command)}`;

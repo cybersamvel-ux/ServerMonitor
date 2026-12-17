@@ -41,7 +41,14 @@ function entryFor(server: Server): Entry {
     entry = undefined;
   }
   if (!entry) {
-    entry = { key, conn: null, connecting: null, refs: 0, idleTimer: null, queue: Promise.resolve() };
+    entry = {
+      key,
+      conn: null,
+      connecting: null,
+      refs: 0,
+      idleTimer: null,
+      queue: Promise.resolve(),
+    };
     entries.set(server.id, entry);
   }
   return entry;
@@ -63,7 +70,11 @@ function closeEntry(serverId: string) {
 function toAuth(server: Server, secret: SshSecret | null): SshAuth {
   if (server.authType === 'key') {
     if (!secret?.privateKey) throw new SshClientError('NO_CREDENTIALS', 'Не задан приватный ключ');
-    return { type: 'privateKey', privateKey: secret.privateKey, passphrase: secret.passphrase || undefined };
+    return {
+      type: 'privateKey',
+      privateKey: secret.privateKey,
+      passphrase: secret.passphrase || undefined,
+    };
   }
   if (!secret?.password) throw new SshClientError('NO_CREDENTIALS', 'Не задан пароль');
   return { type: 'password', password: secret.password };
@@ -79,6 +90,14 @@ export async function connectTo(
   } = {},
 ): Promise<Connection> {
   if (server.host === 'demo') return createDemoConnection();
+  if (server.authType === 'key' && secret?.deviceKey) {
+    // Required here: device-key imports this module.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { loadDeviceKey } = require('../device-key') as typeof import('../device-key');
+    const key = await loadDeviceKey();
+    if (!key) throw new SshClientError('NO_CREDENTIALS', 'Ключ этого телефона не найден');
+    secret = { ...secret, privateKey: key.privateKey, passphrase: undefined };
+  }
   return openConnection({
     host: server.host,
     port: server.port,

@@ -19,6 +19,8 @@ export type Server = {
   agentHostname?: string;
   /** Alerts from this server don't notify the phone (no push, no background alerts). */
   alertsMuted?: boolean;
+  /** When this phone's SSH key was added to the server and a login with it checked. */
+  deviceKeyInstalled?: number;
   /** History before this moment is hidden (for agents that can't clear it). */
   eventsClearedAt?: number;
   createdAt: number;

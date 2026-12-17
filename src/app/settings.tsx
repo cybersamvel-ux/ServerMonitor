@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState, useSyncExternalStore } from 'react';
@@ -9,6 +10,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   useColorScheme,
@@ -24,6 +26,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { AGENT_REPO } from '@/lib/agent';
 import { describeResults, updateAgents, useLatestAgentVersion } from '@/lib/agent-update';
 import { lockSupported } from '@/lib/app-lock';
+import { createDeviceKey, useDeviceKey } from '@/lib/device-key';
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
@@ -331,6 +334,8 @@ export default function SettingsScreen() {
         />
       </ListSection>
 
+      <PhoneKeySection />
+
       <ListSection
         header="Конфиденциальность"
         footer="Удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.">
@@ -575,3 +580,77 @@ const styles = StyleSheet.create({
   segmentText: { fontSize: 13, lineHeight: 18, fontWeight: '500' },
   segmentTextActive: { fontWeight: '600' },
 });
+
+/** This phone's SSH key: create it once, copy or share the public half. */
+function PhoneKeySection() {
+  const theme = useTheme();
+  const { key, ready } = useDeviceKey();
+  const [creating, setCreating] = useState(false);
+  if (!ready || Platform.OS === 'web') return null;
+
+  const create = async () => {
+    setCreating(true);
+    try {
+      await createDeviceKey();
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (e) {
+      notify('Не удалось создать ключ', e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!key) return;
+    await Clipboard.setStringAsync(key.publicKey);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  };
+
+  const share = () => key && Share.share({ message: key.publicKey });
+
+  return (
+    <ListSection
+      header="SSH-ключ этого телефона"
+      footer={
+        key
+          ? 'На сервер ключ добавляется кнопкой «Добавить SSH-ключ на сервер» на экране сервера. Приватная часть не покидает телефон; копируется и отправляется только публичная.'
+          : 'Ключ Ed25519 создаётся на телефоне и хранится в защищённом хранилище. Им можно входить на серверы вместо пароля.'
+      }>
+      {key ? (
+        <>
+          <ListRow
+            icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
+            iconColor="#FF9500"
+            title="Ed25519"
+            subtitle={`${key.fingerprint} · создан ${new Date(key.createdAt).toLocaleDateString('ru-RU')}`}
+          />
+          <ListRow
+            icon={{ ios: 'doc.on.doc', android: 'content_copy', web: 'content_copy' }}
+            iconColor="#007AFF"
+            title="Скопировать публичный ключ"
+            titleColor={theme.accent}
+            onPress={copy}
+          />
+          <ListRow
+            icon={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
+            iconColor="#34C759"
+            title="Отправить публичный ключ"
+            titleColor={theme.accent}
+            onPress={share}
+          />
+        </>
+      ) : (
+        <ListRow
+          icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
+          iconColor="#FF9500"
+          title="Создать ключ"
+          titleColor={theme.accent}
+          subtitle={creating ? 'создаю…' : 'один раз для всех серверов'}
+          onPress={creating ? undefined : create}
+          right={creating ? <ActivityIndicator /> : undefined}
+        />
+      )}
+    </ListSection>
+  );
+}
