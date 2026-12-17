@@ -399,7 +399,7 @@ function ChartCard({
 
 const styles = StyleSheet.create({
   missing: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  headerAction: { fontSize: 17, lineHeight: 22 },
+  headerAction: { fontSize: 15, lineHeight: 20, fontWeight: '500', paddingHorizontal: 4 },
   card: { borderRadius: 16, padding: 16, gap: 10, overflow: 'hidden' },
   accent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 4 },
   statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

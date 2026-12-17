@@ -25,7 +25,11 @@ export default function RootLayout() {
   return (
     <KeyboardProvider>
       <ThemeProvider value={colorScheme === 'dark' ? navDark : navLight}>
-        <Stack screenOptions={{ headerBackTitle: 'Назад' }}>
+        <Stack
+          screenOptions={{
+            headerBackButtonDisplayMode: 'minimal',
+            headerTitleStyle: { fontSize: 16, fontWeight: '600' },
+          }}>
           <Stack.Screen name="index" options={{ title: 'Серверы' }} />
           <Stack.Screen name="settings" options={{ title: 'Настройки' }} />
           <Stack.Screen name="add-server" options={{ presentation: 'modal', title: 'Сервер' }} />
