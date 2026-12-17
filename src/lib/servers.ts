@@ -17,6 +17,8 @@ export type Server = {
   hostKeyFingerprint?: string;
   /** `hostname` reported by the server; maps agent push notifications back to this server. */
   agentHostname?: string;
+  /** Alerts from this server don't notify the phone (no push, no background alerts). */
+  alertsMuted?: boolean;
   createdAt: number;
 };
 

@@ -19,6 +19,8 @@ export type AlertRule = {
   threshold: number;
   forSeconds: number;
   target?: string;
+  /** Containers a "*" rule skips. */
+  exclude?: string[];
 };
 
 export type AlertEvent = {
@@ -91,4 +93,126 @@ export function describeRule(r: AlertRule) {
 
 export function newRuleId() {
   return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+}
+
+// ---------- toggles on top of the rule list ----------
+
+export const SERVER_METRICS = ['cpu', 'memory', 'disk', 'swap', 'load1'] as const;
+export type ServerMetric = (typeof SERVER_METRICS)[number];
+export const CONTAINER_METRICS = [
+  'container_down',
+  'container_unhealthy',
+  'container_cpu',
+  'container_memory',
+] as const;
+export type ContainerMetric = (typeof CONTAINER_METRICS)[number];
+
+export const SHORT_LABELS: Record<ContainerMetric, string> = {
+  container_down: 'Упал',
+  container_unhealthy: 'Нездоров',
+  container_cpu: 'CPU',
+  container_memory: 'Память',
+};
+
+const blank = (metric: AlertMetric, patch: Partial<AlertRule>): AlertRule => {
+  const r: AlertRule = {
+    id: newRuleId(),
+    name: '',
+    enabled: true,
+    metric,
+    op: '>',
+    threshold: 0,
+    forSeconds: 0,
+    ...patch,
+  };
+  r.name = describeRule(r);
+  return r;
+};
+
+/** The rule behind a server metric toggle (first one for the metric). */
+export const serverRule = (rules: AlertRule[], metric: ServerMetric) =>
+  rules.find((r) => r.metric === metric && !r.target);
+
+export function setServerRule(
+  rules: AlertRule[],
+  metric: ServerMetric,
+  patch: Partial<Pick<AlertRule, 'enabled' | 'threshold' | 'forSeconds'>>,
+): AlertRule[] {
+  const current = serverRule(rules, metric);
+  if (!current) {
+    return [
+      ...rules,
+      blank(metric, { threshold: metric === 'load1' ? 4 : 90, forSeconds: 300, ...patch }),
+    ];
+  }
+  return rules.map((r) => {
+    if (r !== current) return r;
+    const next = { ...r, ...patch };
+    // Keep auto-generated names in sync; leave the user's own names alone.
+    if (r.name === describeRule(r) || r.id.startsWith('default-')) next.name = describeRule(next);
+    return next;
+  });
+}
+
+export const anyRule = (rules: AlertRule[], metric: ContainerMetric) =>
+  rules.find((r) => r.metric === metric && r.target === ANY_CONTAINER);
+export const ownRule = (rules: AlertRule[], metric: ContainerMetric, name: string) =>
+  rules.find((r) => r.metric === metric && r.target === name);
+
+/** Whether a container is watched for a metric, and by which rule. */
+export function containerAlert(rules: AlertRule[], metric: ContainerMetric, name: string) {
+  const own = ownRule(rules, metric, name);
+  if (own) return { on: own.enabled, rule: own, viaAny: false };
+  const any = anyRule(rules, metric);
+  const on = !!any?.enabled && !any.exclude?.includes(name);
+  return { on, rule: on ? any : undefined, viaAny: on };
+}
+
+/**
+ * Turns one container alert on/off. "Упал" and "Нездоров" use the shared
+ * "*" rule when there is one (the container is just excluded or not);
+ * thresholds get a rule of the container's own.
+ */
+export function setContainerAlert(
+  rules: AlertRule[],
+  metric: ContainerMetric,
+  name: string,
+  on: boolean,
+  threshold?: number,
+): AlertRule[] {
+  const any = anyRule(rules, metric);
+  const own = ownRule(rules, metric, name);
+  const withThreshold = metric === 'container_cpu' || metric === 'container_memory';
+  let next = rules.filter((r) => r !== own);
+  const exclude = (yes: boolean) => {
+    if (!any) return;
+    next = next.map((r) => {
+      if (r !== any) return r;
+      const set = new Set(r.exclude ?? []);
+      if (yes) set.add(name);
+      else set.delete(name);
+      return { ...r, exclude: set.size ? [...set].sort() : undefined };
+    });
+  };
+  if (!on) {
+    exclude(true);
+    return next;
+  }
+  if (any?.enabled && !withThreshold) {
+    exclude(false);
+    return next;
+  }
+  exclude(true);
+  return [
+    ...next,
+    blank(metric, {
+      target: name,
+      threshold: withThreshold ? (threshold ?? own?.threshold ?? 90) : 0,
+      forSeconds: withThreshold
+        ? (own?.forSeconds ?? 120)
+        : metric === 'container_unhealthy'
+          ? 60
+          : 0,
+    }),
+  ];
 }

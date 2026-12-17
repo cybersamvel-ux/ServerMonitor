@@ -186,6 +186,9 @@ export default function DockerScreen() {
           working={!!busy?.includes(c.id)}
           disabled={!!busy}
           onAction={(action, confirm) => act(c, action, confirm)}
+          onAlerts={() =>
+            router.push({ pathname: '/server/[id]/alerts', params: { id, container: c.name } })
+          }
           onLogs={() =>
             router.push({
               pathname: '/server/[id]/logs',
@@ -209,6 +212,7 @@ function ContainerCard({
   working,
   disabled,
   onAction,
+  onAlerts,
   onLogs,
 }: {
   c: Container;
@@ -221,6 +225,7 @@ function ContainerCard({
   working: boolean;
   disabled: boolean;
   onAction: (action: string, confirm?: [string, string]) => void;
+  onAlerts: () => void;
   onLogs: () => void;
 }) {
   const theme = useTheme();
@@ -380,6 +385,21 @@ function ContainerCard({
           label="Логи"
           onPress={onLogs}
         />
+        <Pressable
+          accessibilityLabel="Алерты контейнера"
+          onPress={onAlerts}
+          style={({ pressed }) => [
+            styles.iconAction,
+            { backgroundColor: theme.backgroundSelected },
+            pressed && styles.dim,
+          ]}>
+          <SymbolView
+            name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
+            size={15}
+            weight="semibold"
+            tintColor={theme.text}
+          />
+        </Pressable>
       </View>
     </View>
   );
@@ -512,6 +532,13 @@ function splitImage(image: string): [string, string | null] {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  iconAction: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   center: { textAlign: 'center' },
   loader: { marginTop: 24 },

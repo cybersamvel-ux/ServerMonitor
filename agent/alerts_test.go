@@ -243,3 +243,21 @@ func TestContainerStatusParsing(t *testing.T) {
 		t.Fatalf("db %+v", u["db"])
 	}
 }
+
+func TestWildcardExclude(t *testing.T) {
+	snap := Snapshot{Docker: []container{{Name: "a", State: "dead"}, {Name: "b", State: "dead"}}}
+	tr := NewTracker()
+	r := Rule{ID: "d", Enabled: true, Metric: "container_down", Target: "*"}
+	if ev := stepRule(tr, r, snap, 1); len(ev) != 2 {
+		t.Fatalf("%+v", ev)
+	}
+	// Excluding "a" later resolves its alert and stops tracking it.
+	r.Exclude = []string{"a"}
+	ev := stepRule(tr, r, snap, 2)
+	if len(ev) != 1 || ev[0].Subject != "a" || ev[0].State != "resolved" {
+		t.Fatalf("%+v", ev)
+	}
+	if err := validateRules([]Rule{{ID: "x", Name: "x", Metric: "container_down", Target: "web", Exclude: []string{"a"}}}); err == nil {
+		t.Fatal("exclude needs *")
+	}
+}

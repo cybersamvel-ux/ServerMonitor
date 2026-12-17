@@ -41,6 +41,11 @@ async function doCheck(): Promise<number> {
       allServers()
         .filter((s) => s.host !== 'demo')
         .map(async (server) => {
+          if (server.alertsMuted) {
+            // Muted: skip, and don't replay what happened while muted after unmuting.
+            lastSeen[server.id] = Date.now();
+            return;
+          }
           const since = lastSeen[server.id] ?? Date.now() - 60 * 60 * 1000;
           try {
             const events = await runAgent<AlertEvent[]>(server, [

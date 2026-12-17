@@ -26,6 +26,17 @@ type Rule struct {
 	Threshold  float64 `json:"threshold"`
 	ForSeconds int     `json:"forSeconds"`
 	Target     string  `json:"target,omitempty"`
+	// Containers a "*" rule skips (they have their own settings or are muted).
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+func (r Rule) excludes(name string) bool {
+	for _, x := range r.Exclude {
+		if x == name {
+			return true
+		}
+	}
+	return false
 }
 
 type rulesFile struct {
@@ -102,6 +113,17 @@ func validateRules(rules []Rule) error {
 		case containerMetrics[r.Metric]:
 			if r.Target != AnyContainer && !validContainer(r.Target) {
 				return badArgs("%s: укажите имя контейнера или * в target", where)
+			}
+			if len(r.Exclude) > 0 && r.Target != AnyContainer {
+				return badArgs("%s: exclude работает только с target *", where)
+			}
+			if len(r.Exclude) > 500 {
+				return badArgs("%s: слишком много исключений", where)
+			}
+			for _, x := range r.Exclude {
+				if !validContainer(x) {
+					return badArgs("%s: некорректное имя контейнера в exclude: %q", where, x)
+				}
 			}
 			if r.Metric == "container_cpu" || r.Metric == "container_memory" {
 				if r.Op != ">" && r.Op != "<" {
@@ -277,6 +299,9 @@ func evaluateAll(r Rule, s Snapshot) (res []subResult, known bool) {
 			return nil, false
 		}
 		for _, c := range s.Docker {
+			if r.excludes(c.Name) {
+				continue
+			}
 			if r.Metric == "container_down" {
 				bad := c.crashed()
 				detail := c.State
@@ -294,6 +319,9 @@ func evaluateAll(r Rule, s Snapshot) (res []subResult, known bool) {
 			return nil, false
 		}
 		for name, u := range s.Usage {
+			if r.excludes(name) {
+				continue
+			}
 			v := u.CPU
 			if r.Metric == "container_memory" {
 				v = u.Memory

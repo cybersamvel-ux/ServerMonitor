@@ -2,15 +2,24 @@ import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { allServers } from './servers';
+
 export const ALERTS_CHANNEL = 'alerts';
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
+  handleNotification: async (n) => {
+    // A push from a muted server (e.g. its token removal failed) stays silent.
+    const data = n.request.content.data as { serverHostname?: string } | undefined;
+    const muted =
+      !!data?.serverHostname &&
+      allServers().some((s) => s.alertsMuted && s.agentHostname === data.serverHostname);
+    return {
+      shouldPlaySound: !muted,
+      shouldSetBadge: false,
+      shouldShowBanner: !muted,
+      shouldShowList: !muted,
+    };
+  },
 });
 
 async function ensureChannel() {
