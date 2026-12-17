@@ -440,7 +440,13 @@ export const ISSUE_PRECHECK = String.raw`export LC_ALL=C
 command -v certbot >/dev/null 2>&1 && echo certbot=1
 certbot plugins 2>/dev/null | grep -oE '^\* (nginx|apache|standalone)' | sed 's/^\* /plugin=/'
 ls /etc/letsencrypt/accounts/*/directory/* >/dev/null 2>&1 && echo account=1
-${LISTEN_ADDRS} | grep -qE '[:.]80$' && echo port80=1
+if ${LISTEN_ADDRS} | grep -qE '[:.]80$'; then
+  echo port80=1
+  by=$(ss -ltnpH 'sport = :80' 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n 1 | sed 's/users:(("//')
+  [ -n "$by" ] || by=$(sockstat -46l -p 80 2>/dev/null | awk 'NR>1 {print $2; exit}')
+  [ -n "$by" ] && echo "port80by=$by"
+  command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}} {{.Image}} {{.Ports}}' 2>/dev/null | grep -E ':80->' | head -n 1 | awk '{print "port80docker=" $1 " " $2}'
+fi
 for p in apk pacman zypper dnf yum apt-get pkg; do if command -v $p >/dev/null 2>&1; then echo "pm=$p" | sed 's/apt-get/apt/'; break; fi; done
 echo __PRE_OK__`;
 
@@ -449,6 +455,10 @@ export type IssuePrecheck = {
   plugins: IssuePlugin[];
   account: boolean;
   port80: boolean;
+  /** Process that listens on :80 (docker-proxy, caddy, traefik…). */
+  port80By: string | null;
+  /** Container that publishes :80, with its image. */
+  port80Docker: { name: string; image: string } | null;
   pm: 'apt' | 'dnf' | 'yum' | 'apk' | 'pacman' | 'zypper' | 'pkg' | null;
 };
 
@@ -460,8 +470,24 @@ export function parsePrecheck(stdout: string): IssuePrecheck {
     plugins: [...stdout.matchAll(/^plugin=(\w+)/gm)].map((m) => m[1] as IssuePlugin),
     account: /^account=1/m.test(stdout),
     port80: /^port80=1/m.test(stdout),
+    port80By: stdout.match(/^port80by=(.+)$/m)?.[1]?.trim() || null,
+    port80Docker: (() => {
+      const m = stdout.match(/^port80docker=(\S+) (\S+)/m);
+      return m ? { name: m[1], image: m[2] } : null;
+    })(),
     pm: (stdout.match(/^pm=(\w+)/m)?.[1] as IssuePrecheck['pm']) ?? null,
   };
+}
+
+/** A reverse proxy that gets its own certificates: then certbot is the wrong tool. */
+export function selfTlsProxy(pc: IssuePrecheck): string | null {
+  const what =
+    `${pc.port80Docker?.image ?? ''} ${pc.port80Docker?.name ?? ''} ${pc.port80By ?? ''}`.toLowerCase();
+  if (/traefik/.test(what)) return 'Traefik';
+  if (/caddy/.test(what)) return 'Caddy';
+  if (/nginx-proxy-manager|jc21/.test(what)) return 'Nginx Proxy Manager';
+  if (/swag|acme-companion|nginx-proxy/.test(what)) return 'nginx-proxy';
+  return null;
 }
 
 const DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;

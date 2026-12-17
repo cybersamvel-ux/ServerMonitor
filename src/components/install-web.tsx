@@ -1,0 +1,90 @@
+import { useState } from 'react';
+import { ActivityIndicator, Alert } from 'react-native';
+
+import { ListRow, ListSection } from '@/components/grouped-list';
+import { confirmAction } from '@/components/ui';
+import { tr } from '@/lib/i18n';
+import { getServer } from '@/lib/servers';
+import { INSTALL_WEB_TEXT, installWebServer, type InstallableWeb } from '@/lib/webserver';
+
+const ROWS: { web: InstallableWeb; color: string; about: string }[] = [
+  {
+    web: 'nginx',
+    color: '#34C759',
+    about: tr(
+      'Самый популярный. HTTPS через certbot — приложение настроит',
+      'The most popular. HTTPS via certbot, set up by the app',
+    ),
+  },
+  {
+    web: 'caddy',
+    color: '#007AFF',
+    about: tr(
+      'Сам получает и продлевает HTTPS, простой конфиг',
+      'Gets and renews HTTPS itself, simple config',
+    ),
+  },
+  {
+    web: 'apache',
+    color: '#FF9500',
+    about: tr('Нужен для .htaccess и старых сайтов на PHP', 'For .htaccess and older PHP sites'),
+  },
+];
+
+/** "No web server": offers to install nginx, Caddy or Apache from the system's packages. */
+export function InstallWebServer({
+  serverId,
+  header,
+  footer,
+  onDone,
+}: {
+  serverId: string;
+  header?: string;
+  footer?: string;
+  onDone: (web: InstallableWeb) => void;
+}) {
+  const [busy, setBusy] = useState<InstallableWeb | null>(null);
+
+  const install = async (web: InstallableWeb) => {
+    const s = getServer(serverId);
+    if (!s || busy) return;
+    const ok = await confirmAction(
+      tr(`Установить ${INSTALL_WEB_TEXT[web]}?`, `Install ${INSTALL_WEB_TEXT[web]}?`),
+      tr(
+        'Пакет из репозитория системы; сервис включится и запустится. Займёт до пары минут.',
+        'A package from the system repositories; the service is enabled and started. Takes up to a couple of minutes.',
+      ),
+      tr('Установить', 'Install'),
+      false,
+    );
+    if (!ok) return;
+    setBusy(web);
+    try {
+      await installWebServer(s, web);
+      onDone(web);
+    } catch (e) {
+      Alert.alert(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <ListSection
+      header={header ?? tr('Установить веб-сервер', 'Install a web server')}
+      footer={footer}>
+      {ROWS.map((r) => (
+        <ListRow
+          key={r.web}
+          icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+          iconColor={r.color}
+          title={INSTALL_WEB_TEXT[r.web]}
+          subtitle={r.about}
+          right={busy === r.web ? <ActivityIndicator /> : undefined}
+          onPress={busy ? undefined : () => install(r.web)}
+          chevron={false}
+        />
+      ))}
+    </ListSection>
+  );
+}

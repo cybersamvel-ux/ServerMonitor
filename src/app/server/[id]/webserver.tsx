@@ -4,6 +4,7 @@ import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, View } from '
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { InstallWebServer } from '@/components/install-web';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
@@ -159,17 +160,27 @@ export default function WebServerScreen() {
       <ErrorText error={q.error} />
       {q.loading && !info && <ActivityIndicator style={styles.loader} />}
       {info && !info.servers.length && (
-        <ListSection
-          footer={tr(
-            'Не нашёл nginx, Apache или Caddy. Если сайты работают в Docker (Traefik, Nginx Proxy Manager), смотрите экран «Docker».',
-            'No nginx, Apache or Caddy found. If your sites run in Docker (Traefik, Nginx Proxy Manager), see the Docker screen.',
-          )}>
-          <ListRow
-            icon={{ ios: 'globe', android: 'public', web: 'public' }}
-            iconColor="#8E8E93"
-            title={tr('Веб-сервер не установлен', 'No web server installed')}
+        <>
+          <ListSection
+            footer={tr(
+              'На сервере нет nginx, Apache или Caddy. Если сайты работают в Docker (Traefik, Nginx Proxy Manager), смотрите раздел «Docker».',
+              'No nginx, Apache or Caddy on the server. If your sites run in Docker (Traefik, Nginx Proxy Manager), see the Docker section.',
+            )}>
+            <ListRow
+              icon={{ ios: 'globe', android: 'public', web: 'public' }}
+              iconColor="#8E8E93"
+              title={tr('Веб-сервер не установлен', 'No web server installed')}
+            />
+          </ListSection>
+          <InstallWebServer
+            serverId={id}
+            footer={tr(
+              'Не знаете, что выбрать, — берите nginx: с ним работают все функции приложения.',
+              'Not sure? Pick nginx: every feature of the app works with it.',
+            )}
+            onDone={() => q.refresh()}
           />
-        </ListSection>
+        </>
       )}
 
       {info?.servers.map((w) => (

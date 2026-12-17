@@ -689,3 +689,72 @@ export function removeApp(
     return r.stdout.replace('__RM_OK__', '').trim();
   });
 }
+
+// ---------- Caddy: domains it already serves ----------
+
+/** Site addresses of the host and the Docker Caddyfile: "file\taddress". */
+export const CADDY_SITES_COMMAND = String.raw`for f in /etc/caddy/Caddyfile /opt/caddy/Caddyfile; do
+  [ -f "$f" ] && awk -v f="$f" '{ l=$0; sub(/#.*/,"",l) }
+    depth==0 && l ~ /\{[[:space:]]*$/ && l !~ /^[[:space:]]*[({]/ { x=l; sub(/\{[[:space:]]*$/,"",x); gsub(/,/," ",x); n=split(x,a," "); for(i=1;i<=n;i++) print f "\t" a[i] }
+    { o=gsub(/\{/,"{",l); c=gsub(/\}/,"}",l); depth+=o-c }' "$f"
+done
+echo __CADDY_OK__`;
+
+export type CaddySite = { file: string; https: boolean };
+
+export function parseCaddySites(stdout: string): Record<string, CaddySite> {
+  if (!stdout.includes('__CADDY_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const out: Record<string, CaddySite> = {};
+  for (const line of stdout.split('\n')) {
+    const [file, addr] = line.split('\t');
+    if (!file || !addr) continue;
+    const http = /^http:\/\//i.test(addr);
+    const host = addr
+      .replace(/^https?:\/\//i, '')
+      .replace(/[:/].*$/, '')
+      .toLowerCase();
+    if (!validDomain(host)) continue;
+    // https wins when a domain has both an http:// and a plain block.
+    if (!out[host] || !http) out[host] = { file, https: !http };
+  }
+  return out;
+}
+
+/** Turns "http://domain" into "domain" in a Caddyfile: Caddy then gets a certificate itself. */
+export function caddyHttpsOn(server: Server, domain: string, file: string) {
+  if (!validDomain(domain) || !/^\/(etc|opt)\/caddy\/Caddyfile$/.test(file))
+    throw new Error('bad domain');
+  const d = domain.replace(/\./g, '\\.');
+  const docker = file.startsWith('/opt/');
+  const check = docker
+    ? `docker exec ${SM_CADDY} caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`
+    : 'caddy validate --config "$F" --adapter caddyfile';
+  const reload = docker
+    ? `docker exec ${SM_CADDY} caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`
+    : 'systemctl reload caddy 2>/dev/null || caddy reload --config "$F" --adapter caddyfile';
+  return logged(
+    server,
+    tr(`HTTPS для ${domain} (Caddy)`, `HTTPS for ${domain} (Caddy)`),
+    async () => {
+      const r = await runShell(
+        server,
+        `F=${shq(file)}; cp "$F" "$F.sm-bak"
+sed -E 's#(^|[ ,])http://${d}([ ,{]|$)#\\1${domain}\\2#' "$F.sm-bak" > /tmp/sm-cf.$$ && cat /tmp/sm-cf.$$ > "$F"; rm -f /tmp/sm-cf.$$
+if ! ${check} >/tmp/sm-cv.$$ 2>&1; then cat "$F.sm-bak" > "$F"; tail -n 3 /tmp/sm-cv.$$; rm -f /tmp/sm-cv.$$; exit 1; fi
+rm -f /tmp/sm-cv.$$
+${reload} 2>&1 | tail -n 2
+echo __OK__`,
+        { root: true },
+      );
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(
+          r.stdout.trim() ||
+            tr(
+              'Caddyfile не прошёл проверку — оставлен прежний',
+              'The Caddyfile failed validation — kept the old one',
+            ),
+        );
+    },
+  );
+}

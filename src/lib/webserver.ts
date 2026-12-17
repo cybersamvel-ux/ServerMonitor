@@ -10,7 +10,7 @@
  */
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
-import { apacheService, svc } from './os-packages';
+import { apacheService, installScript, svc, type PkgSpec } from './os-packages';
 import { ensurePlatform, type ServerPlatform } from './platform';
 import type { Server } from './servers';
 import { tr } from './i18n';
@@ -405,3 +405,69 @@ export const WEB_NAMES: Record<WebKind, string> = {
   httpd: 'Apache',
   caddy: 'Caddy',
 };
+
+// ---------- install ----------
+
+export type InstallableWeb = 'nginx' | 'apache' | 'caddy';
+
+const WEB_PKGS: Record<InstallableWeb, PkgSpec> = {
+  nginx: {
+    apt: 'nginx',
+    dnf: 'nginx',
+    yum: 'nginx',
+    apk: 'nginx',
+    pacman: 'nginx',
+    zypper: 'nginx',
+    pkg: 'nginx',
+  },
+  apache: {
+    apt: 'apache2',
+    dnf: 'httpd',
+    yum: 'httpd',
+    apk: 'apache2',
+    pacman: 'apache',
+    zypper: 'apache2',
+    pkg: 'apache24',
+  },
+  // Debian 12+ / Ubuntu 24.04+, Fedora, Alpine, Arch, SUSE, FreeBSD carry it.
+  caddy: {
+    apt: 'caddy',
+    dnf: 'caddy',
+    yum: 'caddy',
+    apk: 'caddy',
+    pacman: 'caddy',
+    zypper: 'caddy',
+    pkg: 'caddy',
+  },
+};
+
+export const INSTALL_WEB_TEXT: Record<InstallableWeb, string> = {
+  nginx: 'nginx',
+  apache: 'Apache',
+  caddy: 'Caddy',
+};
+
+/** Installs the web server from the system's repositories, enables and starts it. */
+export function installWebServer(server: Server, web: InstallableWeb) {
+  return logged(
+    server,
+    tr(`Установлен ${INSTALL_WEB_TEXT[web]}`, `Installed ${INSTALL_WEB_TEXT[web]}`),
+    async () => {
+      const p = (await ensurePlatform(server)) ?? undefined;
+      const name = web === 'apache' ? apacheService(p, 'httpd') : web;
+      const r = await runShell(
+        server,
+        `{ ${installScript(p, WEB_PKGS[web], { what: INSTALL_WEB_TEXT[web], epel: web !== 'apache' })}; } 2>&1 | tail -n 6 && { ${svc(p, 'enable-now', name)}; } 2>&1 | tail -n 3; ${web === 'apache' ? '{ command -v apachectl || command -v apache2ctl || command -v httpd || [ -x /usr/sbin/apache2 ]; }' : `command -v ${web}`} >/dev/null 2>&1 && echo __OK__`,
+        { root: true },
+      );
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(
+          r.stdout.trim().split('\n').slice(-6).join('\n') ||
+            tr(
+              `${INSTALL_WEB_TEXT[web]} не установился`,
+              `${INSTALL_WEB_TEXT[web]} wasn’t installed`,
+            ),
+        );
+    },
+  );
+}
