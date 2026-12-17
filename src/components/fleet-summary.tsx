@@ -14,17 +14,10 @@ import {
   WARN_PERCENT,
   type Severity,
 } from '@/lib/levels';
+import { formatCores } from '@/lib/format';
 import { formatBytes, percent } from '@/lib/metrics';
 import { serverHealth, type MonitorState } from '@/lib/monitor';
 import type { Server } from '@/lib/servers';
-
-export function plural(n: number, one: string, few: string, many: string) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-}
 
 type Issue = { server: Server; text: string; severity: 'offline' | 'critical' | 'warn' };
 type Counts = Record<Severity, number>;
@@ -113,7 +106,7 @@ export function FleetSummary({
             )}
           />
           <ThemedText type="small" themeColor="textSecondary" style={styles.meta}>
-            {cores ? `${cores} ${plural(cores, 'ядро', 'ядра', 'ядер')} · ` : ''}
+            {cores ? `${formatCores(cores)} · ` : ''}
             SSH-соединений: {connections}
           </ThemedText>
         </View>
@@ -206,13 +199,7 @@ export function FleetSummary({
   );
 }
 
-function StatusRing({
-  counts,
-  total,
-}: {
-  counts: Counts;
-  total: number;
-}) {
+function StatusRing({ counts, total }: { counts: Counts; total: number }) {
   const theme = useTheme();
   const severityColor = useSeverityColor();
   const size = 76;

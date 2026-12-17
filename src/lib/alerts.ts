@@ -33,7 +33,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   memory: 'Память, %',
   disk: 'Диск /, %',
   swap: 'Swap, %',
-  load1: 'Load average (1 мин)',
+  load1: 'Средняя нагрузка (1 мин)',
   container_down: 'Контейнер остановлен',
   service_down: 'Сервис не активен',
 };

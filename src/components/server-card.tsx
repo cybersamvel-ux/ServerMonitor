@@ -8,6 +8,7 @@ import { LineChart } from '@/components/line-chart';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { formatCores, formatNumber } from '@/lib/format';
 import { formatUptime, percent } from '@/lib/metrics';
 import { useServerMonitor, type ConnectionStatus } from '@/lib/monitor';
 import { deleteSecret } from '@/lib/secrets';
@@ -97,13 +98,13 @@ export function ServerCard({ server }: { server: Server }) {
               <Ring label="Диск" value={disk} color={levelColor(disk ?? 0)} />
               <View style={styles.loadBox}>
                 <ThemedText type="small" themeColor="textSecondary" style={styles.caption}>
-                  Load
+                  Нагрузка
                 </ThemedText>
                 <ThemedText type="smallBold" style={styles.tabular}>
-                  {m && status === 'online' ? m.load[0].toFixed(2) : '—'}
+                  {m && status === 'online' ? formatNumber(m.load[0], 2) : '—'}
                 </ThemedText>
                 <ThemedText type="small" themeColor="textSecondary" style={styles.caption}>
-                  {m ? `${m.cpu.cores} ядер` : ' '}
+                  {m ? formatCores(m.cpu.cores) : ' '}
                 </ThemedText>
               </View>
             </View>

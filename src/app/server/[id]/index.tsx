@@ -15,6 +15,7 @@ import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { AgentStatus } from '@/lib/agent';
 import { useLevelColor, useSeverityColor } from '@/lib/levels';
+import { formatCores, formatNumber } from '@/lib/format';
 import { formatBytes, formatUptime, percent } from '@/lib/metrics';
 import { HISTORY, refreshServer, serverHealth, useServerMonitor } from '@/lib/monitor';
 import { usePrivacy } from '@/lib/privacy';
@@ -162,7 +163,7 @@ export default function ServerDashboard() {
         </ThemedText>
         {m && (
           <ThemedText type="small" themeColor="textSecondary">
-            {m.platform} · работает {formatUptime(m.uptime)}
+            {m.platform} · без перезагрузки {formatUptime(m.uptime)}
           </ThemedText>
         )}
         {status === 'offline' && (
@@ -180,11 +181,7 @@ export default function ServerDashboard() {
       {/* Gauges */}
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
         <View style={styles.rings}>
-          <Gauge
-            label="CPU"
-            value={cpu}
-            detail={m ? `${m.cpu.cores} ${m.cpu.cores === 1 ? 'ядро' : 'ядер'}` : ' '}
-          />
+          <Gauge label="CPU" value={cpu} detail={m ? formatCores(m.cpu.cores) : ' '} />
           <Gauge
             label="RAM"
             value={ram}
@@ -271,8 +268,8 @@ export default function ServerDashboard() {
           <InfoRow label="Хост" value={privacy.host(m.hostname)} />
           <InfoRow label="ОС" value={m.platform} />
           <InfoRow label="Процессор" value={m.cpu.model || '—'} />
-          <InfoRow label="Аптайм" value={formatUptime(m.uptime)} />
-          <InfoRow label="Данные" value={m.viaAgent ? 'от агента smagent' : 'из /proc'} />
+          <InfoRow label="Без перезагрузки" value={formatUptime(m.uptime)} />
+          <InfoRow label="Источник данных" value={m.viaAgent ? 'агент smagent' : 'файлы /proc'} />
           <InfoRow label="Обновлено" value={new Date(m.timestamp).toLocaleTimeString('ru-RU')} />
         </ListSection>
       )}
@@ -317,12 +314,12 @@ function LoadBlock({ load, cores }: { load: [number, number, number]; cores: num
   const now = perCore(load[0]);
   const summary =
     now >= 100
-      ? 'перегружен: процессы ждут очереди'
+      ? 'перегрузка: процессы ждут в очереди'
       : now >= 75
-        ? 'загружен почти полностью'
+        ? 'высокая нагрузка'
         : now >= 30
-          ? 'умеренная загрузка'
-          : 'почти простаивает';
+          ? 'умеренная нагрузка'
+          : 'процессор почти свободен';
   return (
     <View style={styles.loadBlock}>
       <View style={styles.swapRow}>
@@ -337,7 +334,7 @@ function LoadBlock({ load, cores }: { load: [number, number, number]; cores: num
         {(['за 1 мин', 'за 5 мин', 'за 15 мин'] as const).map((label, i) => (
           <View key={label} style={styles.loadCol}>
             <ThemedText style={[styles.loadValue, { color: levelColor(perCore(load[i])) }]}>
-              {load[i].toFixed(2)}
+              {formatNumber(load[i], 2)}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary" style={styles.loadLabel}>
               {label}
@@ -346,8 +343,8 @@ function LoadBlock({ load, cores }: { load: [number, number, number]; cores: num
         ))}
       </View>
       <ThemedText type="small" themeColor="textSecondary" style={styles.loadHint}>
-        Сколько процессов в среднем хотели процессор. У сервера {cores}{' '}
-        {cores === 1 ? 'ядро' : cores < 5 ? 'ядра' : 'ядер'}: до {cores} — норма, выше — очередь.
+        Среднее число процессов, которые выполнялись или ждали процессор. У сервера{' '}
+        {formatCores(cores)}: значение до {cores} — норма, выше — процессы встают в очередь.
       </ThemedText>
     </View>
   );
@@ -379,7 +376,7 @@ function ChartCard({
             {title}
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary" style={styles.chartSub}>
-            за {minutes} мин
+            последние {minutes} мин
           </ThemedText>
         </View>
         <ThemedText style={[styles.chartValue, { color }]}>
@@ -429,7 +426,12 @@ const styles = StyleSheet.create({
   loadValue: { fontSize: 22, lineHeight: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
   loadLabel: { fontSize: 12, lineHeight: 16 },
   loadHint: { fontSize: 12, lineHeight: 16 },
-  swapRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
+  swapRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+    gap: 8,
+  },
   swapText: { fontSize: 13, lineHeight: 18, flexShrink: 1, textAlign: 'right' },
   track: { height: 6, borderRadius: 3, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 3 },
