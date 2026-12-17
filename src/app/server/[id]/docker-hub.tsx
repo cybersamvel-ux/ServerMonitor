@@ -1,6 +1,7 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
+import { SymbolView } from 'expo-symbols';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
@@ -19,10 +20,17 @@ import {
   type HubRepo,
   type HubTag,
 } from '@/lib/docker-hub';
+import { showSheet } from '@/lib/action-sheet';
 import { when } from '@/lib/history';
 import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import { useServerPlatform } from '@/lib/platform';
+
+const FILTERS: [HubFilter, string][] = [
+  ['all', tr('Все образы', 'All images')],
+  ['official', tr('Официальные ✓', 'Official ✓')],
+  ['verified', tr('Проверенные издатели ◆', 'Verified publishers ◆')],
+];
 
 /** Search Docker Hub, pick a tag, open the run form with it. */
 export default function DockerHubScreen() {
@@ -128,7 +136,7 @@ export default function DockerHubScreen() {
   if (repo)
     return (
       <Screen>
-        <Stack.Screen options={{ title: repo.name }} />
+        <Stack.Screen options={{ title: repo.name, headerRight: () => null }} />
         <ListSection>
           <ListRow
             icon={
@@ -212,7 +220,46 @@ export default function DockerHubScreen() {
 
   return (
     <Screen onEndReached={loadMore}>
-      <Stack.Screen options={{ title: 'Docker Hub' }} />
+      <Stack.Screen
+        options={{
+          title: filter === 'all' ? 'Docker Hub' : FILTERS.find(([f]) => f === filter)![1],
+          headerRight: () => (
+            <Pressable
+              hitSlop={8}
+              accessibilityLabel={tr('Фильтр', 'Filter')}
+              onPress={() =>
+                showSheet(
+                  tr('Показывать', 'Show'),
+                  undefined,
+                  FILTERS.map(([f, label]) => ({
+                    text: `${filter === f ? '✓ ' : ''}${label}`,
+                    run: () => setFilter(f),
+                  })),
+                )
+              }
+              style={styles.headerButton}>
+              <SymbolView
+                name={
+                  filter === 'all'
+                    ? {
+                        ios: 'line.3.horizontal.decrease.circle',
+                        android: 'filter_list',
+                        web: 'filter_list',
+                      }
+                    : {
+                        ios: 'line.3.horizontal.decrease.circle.fill',
+                        android: 'filter_alt',
+                        web: 'filter_alt',
+                      }
+                }
+                size={20}
+                weight="medium"
+                tintColor={filter === 'all' ? theme.text : theme.accent}
+              />
+            </Pressable>
+          ),
+        }}
+      />
       <Input
         value={query}
         onChangeText={setQuery}
@@ -225,17 +272,6 @@ export default function DockerHubScreen() {
         autoCorrect={false}
         clearButtonMode="while-editing"
       />
-      <View style={styles.row}>
-        {(
-          [
-            ['all', tr('Все', 'All')],
-            ['official', tr('Официальные ✓', 'Official ✓')],
-            ['verified', tr('Проверенные издатели ◆', 'Verified publishers ◆')],
-          ] as [HubFilter, string][]
-        ).map(([f, label]) => (
-          <Chip key={f} label={label} active={filter === f} onPress={() => setFilter(f)} />
-        ))}
-      </View>
       {repos.length > 0 && (
         <ListSection
           header={
@@ -292,4 +328,5 @@ export default function DockerHubScreen() {
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   spinner: { paddingVertical: Spacing.three },
+  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
 });
