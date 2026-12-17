@@ -18,17 +18,50 @@ Expo Go больше не подходит: SSH, клавиатура и push �
 ### Android
 
 1. Собрать и поставить dev client — один раз и после добавления нативных модулей:
-   - локально (нужен Android SDK + телефон с USB-отладкой или эмулятор): `npm run android`
+   - локально (нужен Android SDK с платформой **API 37** + телефон с USB-отладкой или эмулятор): `npm run android`
    - или готовый APK: `cd android && ./gradlew assembleDebug` → `android/app/build/outputs/apk/debug/app-debug.apk`
    - или в облаке: `npx eas-cli@latest build --profile development --platform android`
 2. Запустить dev-сервер: `npm start` (телефон и ПК в одной Wi‑Fi сети), открыть приложение и
    отсканировать QR / выбрать сервер из списка. Если сеть не пускает — `npm run start:tunnel`.
 
-### iPhone
+### iPhone — сборка dev client на Mac
 
-Локальная сборка для iOS требует Mac с Xcode. С Windows — только облачная сборка EAS и
-Apple Developer аккаунт: `npx eas-cli@latest build --profile development --platform ios`
-(устройство нужно зарегистрировать: `npx eas-cli@latest device:create`).
+Все нативные модули уже установлены, поэтому dev client достаточно собрать один раз —
+дальше разработка идёт только в JS (быстрый перезапуск через dev-сервер).
+
+Нужно на Mac: Xcode (+ Command Line Tools), Node.js LTS, CocoaPods (`brew install cocoapods`),
+iPhone по кабелю с включённым «Режимом разработчика» (Настройки → Конфиденциальность и безопасность).
+Rust не нужен — SSH-модуль поставляется собранным.
+
+```bash
+git clone https://github.com/cybersamvel-ux/ServerMonitor.git && cd ServerMonitor
+npm ci
+npx expo run:ios --device        # prebuild + pod install + сборка и установка на iPhone
+```
+
+- При первом запуске Xcode попросит выбрать Team для подписи (Signing & Capabilities у таргета).
+- **Push и бесплатный Apple ID:** приложение запрашивает entitlement `aps-environment`, а с
+  бесплатной Personal Team push недоступен — подпись упадёт. Варианты: платный Apple Developer
+  аккаунт, либо на время удалить capability Push Notifications в Xcode (фоновая проверка алертов
+  и локальные уведомления продолжат работать).
+- Приложение с бесплатной подписью живёт 7 дней, потом пересобрать той же командой.
+
+После установки dev client Mac больше не нужен: на Windows запускайте `npm start`, открывайте
+приложение на iPhone и подключайтесь к dev-серверу (одна Wi‑Fi сеть или `npm run start:tunnel`).
+
+Без Mac — облачная сборка EAS (нужен Apple Developer аккаунт):
+`npx eas-cli@latest build --profile development --platform ios`, устройство регистрируется
+командой `npx eas-cli@latest device:create`.
+
+### Когда нужно пересобирать dev client
+
+Только при изменении нативной части: новый нативный пакет, плагин или правка `app.json`
+(разрешения, plugins). Изменения в `src/` подхватываются сразу без пересборки.
+
+Предустановленные модули «на вырост»: Face ID (`expo-local-authentication`), выбор файлов
+(`expo-document-picker`, `expo-file-system`), терминал (`react-native-webview`), графики
+(`react-native-svg`, `@shopify/react-native-skia`), QR (`expo-camera`), `expo-sharing`,
+`expo-network`, `expo-keep-awake`, `expo-screen-orientation`, OTA (`expo-updates`).
 
 ### Push-уведомления от агента
 
