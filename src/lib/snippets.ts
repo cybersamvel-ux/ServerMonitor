@@ -1,0 +1,165 @@
+/**
+ * Saved commands («сниппеты»), kept on the phone, run on one or several
+ * servers at once with each server's output and exit code.
+ */
+import { useSyncExternalStore } from 'react';
+
+import { logAction } from './action-log';
+import { runShell, shq } from './agent';
+import { loadItem, saveItem } from './storage';
+import type { Server } from './servers';
+
+export type Snippet = {
+  id: string;
+  name: string;
+  command: string;
+  /** Run with sudo. */
+  root: boolean;
+  /** Ask before running (stops, deletes…). */
+  confirm?: boolean;
+};
+
+const KEY = 'snippets';
+
+const DEFAULTS: Snippet[] = [
+  { id: 'd-uptime', name: 'Аптайм и нагрузка', command: 'uptime', root: false },
+  {
+    id: 'd-df',
+    name: 'Место на дисках',
+    command: 'df -h -x tmpfs -x devtmpfs -x overlay',
+    root: false,
+  },
+  { id: 'd-free', name: 'Память', command: 'free -h', root: false },
+  {
+    id: 'd-docker',
+    name: 'Контейнеры',
+    command: "docker ps --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}'",
+    root: true,
+  },
+  {
+    id: 'd-failed',
+    name: 'Упавшие сервисы',
+    command: 'systemctl --failed --no-pager --no-legend || true',
+    root: false,
+  },
+  {
+    id: 'd-nginx',
+    name: 'Проверить и перезагрузить nginx',
+    command: 'nginx -t && systemctl reload nginx && echo "nginx перезагружен"',
+    root: true,
+    confirm: true,
+  },
+];
+
+let list: Snippet[] | null = null;
+let loading: Promise<Snippet[]> | null = null;
+const listeners = new Set<() => void>();
+
+function load() {
+  if (list) return Promise.resolve(list);
+  loading ??= loadItem(KEY)
+    .then((raw) => (raw ? (JSON.parse(raw) as Snippet[]) : DEFAULTS))
+    .catch(() => DEFAULTS)
+    .then((v) => (list = Array.isArray(v) ? v : DEFAULTS));
+  return loading;
+}
+
+function set(next: Snippet[]) {
+  list = next;
+  saveItem(KEY, JSON.stringify(next)).catch(() => {});
+  listeners.forEach((l) => l());
+}
+
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  if (!list) load().then(() => listeners.forEach((x) => x()));
+  return () => listeners.delete(l);
+};
+
+export function useSnippets() {
+  return useSyncExternalStore(subscribe, () => list);
+}
+
+export async function saveSnippet(s: Omit<Snippet, 'id'> & { id?: string }) {
+  const cur = await load();
+  const item: Snippet = {
+    ...s,
+    id: s.id ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name: s.name.trim() || s.command.trim().slice(0, 40),
+    command: s.command.trim(),
+  };
+  set(
+    cur.some((x) => x.id === item.id)
+      ? cur.map((x) => (x.id === item.id ? item : x))
+      : [...cur, item],
+  );
+  return item;
+}
+
+export async function deleteSnippet(id: string) {
+  set((await load()).filter((x) => x.id !== id));
+}
+
+export async function moveSnippet(id: string, dir: -1 | 1) {
+  const cur = [...(await load())];
+  const i = cur.findIndex((x) => x.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= cur.length) return;
+  [cur[i], cur[j]] = [cur[j], cur[i]];
+  set(cur);
+}
+
+// ---------- running ----------
+
+export const RUN_TIMEOUT_SEC = 120;
+const MAX_OUTPUT = 30_000;
+
+export type RunResult = {
+  status: 'running' | 'ok' | 'failed' | 'error';
+  output: string;
+  code?: number;
+  ms?: number;
+};
+
+export function snippetScript(command: string) {
+  return `out=$(timeout ${RUN_TIMEOUT_SEC} sh -c ${shq(command)} 2>&1 </dev/null); rc=$?; printf '%s\\n' "$out" | tail -c ${MAX_OUTPUT}; echo "__RC__ $rc"`;
+}
+
+export function parseRun(stdout: string, stderr: string): Omit<RunResult, 'ms'> {
+  const m = stdout.match(/__RC__ (\d+)\s*$/);
+  if (!m) return { status: 'error', output: (stderr || stdout).trim() || 'Нет ответа' };
+  const code = Number(m[1]);
+  const output = stdout.slice(0, m.index).replace(/\n$/, '');
+  return {
+    status: code === 0 ? 'ok' : 'failed',
+    code,
+    output:
+      code === 124 ? `${output}\n\n(остановлено: дольше ${RUN_TIMEOUT_SEC} с)`.trim() : output,
+  };
+}
+
+export async function runOn(
+  server: Server,
+  s: Pick<Snippet, 'name' | 'command' | 'root'>,
+): Promise<RunResult> {
+  const started = Date.now();
+  const title = `Команда: ${s.name || s.command.slice(0, 40)}`;
+  let res: Omit<RunResult, 'ms'>;
+  try {
+    const r = await runShell(server, snippetScript(s.command), { root: s.root });
+    res = parseRun(r.stdout, r.stderr);
+  } catch (e) {
+    res = { status: 'error', output: e instanceof Error ? e.message : String(e) };
+  }
+  logAction(server, title, {
+    detail: s.command.slice(0, 300),
+    ok: res.status === 'ok',
+    error:
+      res.status === 'ok'
+        ? undefined
+        : res.status === 'failed'
+          ? `код выхода ${res.code}`
+          : res.output.slice(0, 200),
+  });
+  return { ...res, ms: Date.now() - started };
+}

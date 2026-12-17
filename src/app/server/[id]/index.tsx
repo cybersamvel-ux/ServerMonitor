@@ -78,6 +78,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'cpu.fill', android: 'memory', web: 'memory' },
   },
   {
+    path: 'snippets',
+    title: 'Команды',
+    hint: 'Сохранённые команды, запуск на серверах',
+    color: '#34C759',
+    icon: { ios: 'terminal.fill', android: 'terminal', web: 'terminal' },
+  },
+  {
     path: 'schedule',
     title: 'Расписание',
     hint: 'Cron и таймеры systemd',
@@ -445,7 +452,11 @@ export default function ServerDashboard() {
                   : t.hint
             }
             chevron
-            onPress={() => router.push(`/server/${server.id}/${t.path}` as Href)}
+            onPress={() =>
+              t.path === 'snippets'
+                ? router.push({ pathname: '/snippets', params: { servers: server.id } })
+                : router.push(`/server/${server.id}/${t.path}` as Href)
+            }
           />
         ))}
       </ListSection>

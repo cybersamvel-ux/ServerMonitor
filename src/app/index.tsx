@@ -493,6 +493,17 @@ export default function ServersScreen() {
                 />
               )}
               <BarAction
+                icon={{ ios: 'terminal', android: 'terminal', web: 'terminal' }}
+                label="Команда"
+                disabled={!n}
+                onPress={() =>
+                  router.push({
+                    pathname: '/snippets',
+                    params: { servers: chosen.map((s) => s.id).join(',') },
+                  })
+                }
+              />
+              <BarAction
                 icon={{ ios: 'moon', android: 'bedtime', web: 'bedtime' }}
                 label="Тишина"
                 disabled={!n}

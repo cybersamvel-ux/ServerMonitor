@@ -33,6 +33,7 @@ export default function RootLayout() {
           <Stack.Screen name="index" options={{ title: 'Серверы' }} />
           <Stack.Screen name="settings" options={{ title: 'Настройки' }} />
           <Stack.Screen name="action-log" options={{ title: 'Журнал действий' }} />
+          <Stack.Screen name="snippets" options={{ title: 'Команды' }} />
           <Stack.Screen name="add-server" options={{ presentation: 'modal', title: 'Сервер' }} />
           <Stack.Screen name="server/[id]/index" options={{ title: 'Сервер' }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />

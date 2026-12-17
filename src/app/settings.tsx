@@ -321,6 +321,14 @@ export default function SettingsScreen() {
 
       <ListSection footer="Что и когда делалось с этого телефона на серверах.">
         <ListRow
+          icon={{ ios: 'terminal.fill', android: 'terminal', web: 'terminal' }}
+          iconColor="#34C759"
+          title="Команды"
+          subtitle="сохранённые команды для серверов"
+          chevron
+          onPress={() => router.push('/snippets')}
+        />
+        <ListRow
           icon={{ ios: 'list.bullet.rectangle.fill', android: 'list_alt', web: 'list_alt' }}
           iconColor="#5856D6"
           title="Журнал действий"
