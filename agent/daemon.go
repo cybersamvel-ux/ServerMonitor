@@ -16,6 +16,9 @@ type daemon struct {
 	prevCPU cpuSample
 	hasPrev bool
 	host    string
+	lastCPU float64
+	// Alerts firing now, for reminders (see notify.go).
+	firing map[string]*firingAlert
 }
 
 func runDaemon() error {
@@ -38,6 +41,7 @@ func runDaemon() error {
 		for id, e := range lastStates(ev) {
 			if e.State == "firing" {
 				d.tracker.SetFiring(id)
+				d.track([]Event{e}, nowMs())
 			}
 		}
 	}
@@ -87,6 +91,7 @@ func (d *daemon) sampleCPU() float64 {
 func (d *daemon) tick() {
 	now := nowMs()
 	usage := d.sampleCPU()
+	d.lastCPU = usage
 	if usage >= 0 {
 		if err := writeJSONAtomic(cpuPath(), cpuFile{Usage: usage, TS: now}, 0o644); err != nil {
 			logf("запись %s: %v", cpuPath(), err)
@@ -114,6 +119,9 @@ func (d *daemon) tick() {
 	}
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
 	newEvents = append(newEvents, secUpdatesTick(rules, time.Now())...)
+	d.track(newEvents, now)
+	d.remind(rules, time.Now())
+	d.digestTick(time.Now())
 	if len(newEvents) == 0 {
 		return
 	}
@@ -141,8 +149,10 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 		return // maintenance mode: events are in the log, no pushes
 	}
 	metric := map[string]string{}
+	byID := map[string]Rule{}
 	for _, r := range rules {
 		metric[r.ID] = r.Metric
+		byID[r.ID] = r
 	}
 	var msgs []pushMessage
 	for _, e := range events {
@@ -154,7 +164,9 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 			title = d.host + ": " + e.RuleName
 		}
 		critical := e.State == "firing" && criticalMetrics[metric[e.RuleID]]
-		msgs = append(msgs, alertMessages(f, now, title, e.Message, ruleKey(e.RuleID, e.Subject), critical)...)
+		m := alertMessages(f, now, title, e.Message, ruleKey(e.RuleID, e.Subject), critical)
+		decorate(m, metric[e.RuleID], eventTarget(e, byID[e.RuleID]), e.State)
+		msgs = append(msgs, m...)
 	}
 	_, dead, err := sendPush(msgs)
 	if err != nil {
