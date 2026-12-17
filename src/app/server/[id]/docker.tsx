@@ -3,6 +3,7 @@ import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
+import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
@@ -11,7 +12,11 @@ import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
 import { describeContainer, parsePorts, type ContainerKind } from '@/lib/docker-format';
-import { plural } from '@/lib/format';
+import { useDockerStats, type ContainerStats } from '@/lib/docker-stats';
+import { useLevelColor } from '@/lib/levels';
+import { formatBytes, percent } from '@/lib/metrics';
+import { useServerMonitor } from '@/lib/monitor';
+import { formatNumber, plural } from '@/lib/format';
 import { usePrivacy } from '@/lib/privacy';
 
 type Container = {
@@ -46,6 +51,9 @@ export default function DockerScreen() {
   const { run, busy } = useAgentAction(id);
   const [filter, setFilter] = useState<Filter>('all');
   const theme = useTheme();
+  const monitor = useServerMonitor(id, 10_000);
+  const cores = monitor.metrics?.cpu.cores ?? 1;
+  const hostMem = monitor.metrics?.memory.total ?? 0;
 
   const act = (c: Container, action: string, confirm?: [string, string]) =>
     run(['docker', 'action', action, c.id], { confirm, onDone: q.refresh });
@@ -61,6 +69,11 @@ export default function DockerScreen() {
   const problems = items.filter(
     (x) => x.d.kind === 'failed' || x.d.kind === 'unhealthy' || x.d.kind === 'restarting',
   ).length;
+  const { stats, error: statsError } = useDockerStats(id, upCount > 0);
+  const statOf = (c: Container) => stats.get(c.id) ?? stats.get(c.name);
+  const running = items.map((x) => statOf(x.c)).filter((x) => x != null);
+  const totalCpu = running.reduce((a, x) => a + x.cpu, 0) / cores;
+  const totalMem = running.reduce((a, x) => a + x.memUsed, 0);
   const shown = items.filter((x) =>
     filter === 'all' ? true : filter === 'running' ? isUp(x.d.kind) : !isUp(x.d.kind),
   );
@@ -89,6 +102,13 @@ export default function DockerScreen() {
                 ? ` · ${downCount} ${plural(downCount, 'остановлен', 'остановлено', 'остановлено')}`
                 : ''}
             </ThemedText>
+            {running.length > 0 && (
+              <ThemedText type="small" themeColor="textSecondary" style={styles.summaryText}>
+                Вместе: CPU {formatNumber(totalCpu, totalCpu < 10 ? 1 : 0)}% · память{' '}
+                {formatBytes(totalMem)}
+                {hostMem ? ` (${Math.round(percent(totalMem, hostMem))}% сервера)` : ''}
+              </ThemedText>
+            )}
           </View>
           {problems > 0 && (
             <View style={[styles.problemPill, { backgroundColor: theme.danger }]}>
@@ -125,6 +145,11 @@ export default function DockerScreen() {
           </ThemedText>
         </View>
       )}
+      {statsError && (
+        <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
+          Нагрузка контейнеров недоступна: {statsError}
+        </ThemedText>
+      )}
       {items.length > 0 && shown.length === 0 && (
         <ThemedText type="small" themeColor="textSecondary" style={[styles.center, styles.loader]}>
           {filter === 'running' ? 'Нет работающих контейнеров' : 'Нет остановленных контейнеров'}
@@ -138,6 +163,9 @@ export default function DockerScreen() {
           kind={d.kind}
           label={d.label}
           detail={d.detail}
+          stats={isUp(d.kind) ? statOf(c) : undefined}
+          cores={cores}
+          hostMem={hostMem}
           working={!!busy?.includes(c.id)}
           disabled={!!busy}
           onAction={(action, confirm) => act(c, action, confirm)}
@@ -158,6 +186,9 @@ function ContainerCard({
   kind,
   label,
   detail,
+  stats,
+  cores,
+  hostMem,
   working,
   disabled,
   onAction,
@@ -167,6 +198,9 @@ function ContainerCard({
   kind: ContainerKind;
   label: string;
   detail: string;
+  stats?: ContainerStats;
+  cores: number;
+  hostMem: number;
   working: boolean;
   disabled: boolean;
   onAction: (action: string, confirm?: [string, string]) => void;
@@ -256,6 +290,8 @@ function ContainerCard({
         </View>
       )}
 
+      {stats && <Usage stats={stats} cores={cores} hostMem={hostMem} />}
+
       <View style={[styles.divider, { backgroundColor: theme.border }]} />
       <View style={styles.actions}>
         {kind === 'paused' ? (
@@ -328,6 +364,87 @@ function ContainerCard({
           onPress={onLogs}
         />
       </View>
+    </View>
+  );
+}
+
+/** Live CPU / memory of a running container plus totals since its start. */
+function Usage({
+  stats,
+  cores,
+  hostMem,
+}: {
+  stats: ContainerStats;
+  cores: number;
+  hostMem: number;
+}) {
+  const theme = useTheme();
+  const levelColor = useLevelColor();
+  // docker counts 100% per core; show the share of the whole server like everywhere else.
+  const cpu = stats.cpu / Math.max(1, cores);
+  const history = stats.cpuHistory.map((v) => v / Math.max(1, cores));
+  // Without a memory limit docker reports the host's RAM as the limit.
+  const limited = hostMem > 0 && stats.memLimit > 0 && stats.memLimit < hostMem * 0.95;
+  const memBase = limited ? stats.memLimit : hostMem || stats.memLimit;
+  const mem = percent(stats.memUsed, memBase);
+
+  return (
+    <View style={[styles.usage, { backgroundColor: theme.backgroundSelected }]}>
+      <View style={styles.usageRow}>
+        <View style={styles.usageCol}>
+          <View style={styles.usageHead}>
+            <ThemedText style={styles.usageLabel}>CPU</ThemedText>
+            <ThemedText style={[styles.usageValue, { color: levelColor(cpu) }]}>
+              {formatNumber(cpu, cpu < 10 ? 1 : 0)}%
+            </ThemedText>
+          </View>
+          <LineChart values={history} slots={24} height={26} color={levelColor(cpu)} />
+        </View>
+        <View style={styles.usageCol}>
+          <View style={styles.usageHead}>
+            <ThemedText style={styles.usageLabel}>Память</ThemedText>
+            <ThemedText style={[styles.usageValue, { color: levelColor(mem) }]}>
+              {formatBytes(stats.memUsed)}
+            </ThemedText>
+          </View>
+          <View style={[styles.track, { backgroundColor: theme.backgroundElement }]}>
+            <View
+              style={[
+                styles.fill,
+                { width: `${Math.max(2, Math.min(100, mem))}%`, backgroundColor: levelColor(mem) },
+              ]}
+            />
+          </View>
+          <ThemedText style={[styles.usageNote, { color: theme.textSecondary }]} numberOfLines={1}>
+            {Math.round(mem)}% {limited ? `лимита ${formatBytes(memBase)}` : 'памяти сервера'}
+          </ThemedText>
+        </View>
+      </View>
+      <View style={styles.usageRow}>
+        <MiniStat
+          label="Сеть с запуска"
+          value={`↓ ${formatBytes(stats.netRx)}  ↑ ${formatBytes(stats.netTx)}`}
+        />
+        <MiniStat
+          label="Диск с запуска"
+          value={`чт ${formatBytes(stats.blockRead)}  зп ${formatBytes(stats.blockWrite)}`}
+        />
+        <MiniStat label="Процессы" value={String(stats.pids)} narrow />
+      </View>
+    </View>
+  );
+}
+
+function MiniStat({ label, value, narrow }: { label: string; value: string; narrow?: boolean }) {
+  const theme = useTheme();
+  return (
+    <View style={narrow ? styles.miniNarrow : styles.usageCol}>
+      <ThemedText style={[styles.usageNote, { color: theme.textSecondary }]} numberOfLines={1}>
+        {label}
+      </ThemedText>
+      <ThemedText style={styles.miniValue} numberOfLines={1}>
+        {value}
+      </ThemedText>
     </View>
   );
 }
@@ -415,6 +532,17 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   portText: { fontSize: 12, lineHeight: 16, fontFamily: 'Menlo' },
+  usage: { borderRadius: 12, padding: 10, gap: 10 },
+  usageRow: { flexDirection: 'row', gap: 12 },
+  usageCol: { flex: 1, gap: 4 },
+  usageHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
+  usageLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  usageValue: { fontSize: 15, lineHeight: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  usageNote: { fontSize: 11, lineHeight: 14 },
+  track: { height: 6, borderRadius: 3, overflow: 'hidden', marginTop: 4 },
+  fill: { height: '100%', borderRadius: 3 },
+  miniNarrow: { gap: 2, alignItems: 'flex-end' },
+  miniValue: { fontSize: 12, lineHeight: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth, marginTop: 2 },
   actions: { flexDirection: 'row', gap: 6 },
   action: {
