@@ -19,6 +19,8 @@ export type Server = {
   agentHostname?: string;
   /** Alerts from this server don't notify the phone (no push, no background alerts). */
   alertsMuted?: boolean;
+  /** History before this moment is hidden (for agents that can't clear it). */
+  eventsClearedAt?: number;
   createdAt: number;
 };
 
@@ -67,8 +69,16 @@ function subscribe(listener: () => void) {
 }
 
 export function useServers() {
-  const list = useSyncExternalStore(subscribe, () => servers, () => servers);
-  const isLoaded = useSyncExternalStore(subscribe, () => loaded, () => loaded);
+  const list = useSyncExternalStore(
+    subscribe,
+    () => servers,
+    () => servers,
+  );
+  const isLoaded = useSyncExternalStore(
+    subscribe,
+    () => loaded,
+    () => loaded,
+  );
   return { servers: list, loaded: isLoaded };
 }
 

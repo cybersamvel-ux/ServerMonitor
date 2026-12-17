@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from 'expo-router';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
@@ -159,7 +159,6 @@ export default function AlertsScreen() {
   const toggleOpen = (key: string) => setOpen((o) => (o === key ? null : key));
   const [picking, setPicking] = useState(!!serviceParam);
   const [search, setSearch] = useState(serviceParam ? shortService(serviceParam) : '');
-  const [allEvents, setAllEvents] = useState(false);
 
   const [bg, setBg] = useState<{ enabled: boolean; available: boolean } | null>(null);
   useEffect(() => {
@@ -287,7 +286,8 @@ export default function AlertsScreen() {
   // ---------- status ----------
 
   const enabledCount = rules.filter((r) => r.enabled).length;
-  const evs = (events.data ?? []).slice().sort((a, b) => b.ts - a.ts);
+  const clearedAt = server?.eventsClearedAt ?? 0;
+  const evs = (events.data ?? []).filter((e) => e.ts > clearedAt).sort((a, b) => b.ts - a.ts);
   const lastByKey = new Map<string, AlertEvent>();
   for (const e of evs) {
     const k = `${e.ruleId}|${e.subject ?? ''}`;
@@ -308,6 +308,31 @@ export default function AlertsScreen() {
           docker.refresh();
           systemd.refresh();
         }}>
+        <Stack.Screen
+          options={{
+            headerRight: () => (
+              <Pressable
+                hitSlop={8}
+                accessibilityLabel="История срабатываний"
+                onPress={() => router.push({ pathname: '/server/[id]/history', params: { id } })}
+                style={styles.headerButton}>
+                <SymbolView
+                  name={{
+                    ios: 'clock.arrow.circlepath',
+                    android: 'history',
+                    web: 'history',
+                  }}
+                  size={19}
+                  weight="medium"
+                  tintColor={theme.text}
+                />
+                {firing.length > 0 && (
+                  <View style={[styles.headerBadge, { backgroundColor: theme.danger }]} />
+                )}
+              </Pressable>
+            ),
+          }}
+        />
         {/* Status */}
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
           <View style={styles.cardRow}>
@@ -337,6 +362,7 @@ export default function AlertsScreen() {
                       : 'Всё спокойно'}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {evs[0] && !firing.length ? `последнее событие ${ago(evs[0].ts)} · ` : ''}
                 {q.data
                   ? `${enabledCount} ${plural(enabledCount, 'правило включено', 'правила включено', 'правил включено')}${q.data.default && !dirty ? ' · по умолчанию' : ''}`
                   : 'загрузка правил…'}
@@ -704,65 +730,6 @@ export default function AlertsScreen() {
             )}
           </>
         )}
-
-        {/* History */}
-        <Group header="История">
-          {events.error ? (
-            <View style={styles.row}>
-              <ErrorText error={events.error} />
-            </View>
-          ) : !events.data ? (
-            <View style={styles.row}>
-              <ActivityIndicator />
-            </View>
-          ) : evs.length === 0 ? (
-            <View style={styles.row}>
-              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                Пока ничего не срабатывало
-              </ThemedText>
-            </View>
-          ) : (
-            [
-              ...evs.slice(0, allEvents ? 50 : 5).map((e) => (
-                <View key={e.id} style={styles.row}>
-                  <SymbolView
-                    name={
-                      e.state === 'firing'
-                        ? {
-                            ios: 'exclamationmark.triangle.fill',
-                            android: 'warning',
-                            web: 'warning',
-                          }
-                        : {
-                            ios: 'checkmark.circle.fill',
-                            android: 'check_circle',
-                            web: 'check_circle',
-                          }
-                    }
-                    size={18}
-                    tintColor={e.state === 'firing' ? theme.danger : theme.success}
-                  />
-                  <View style={styles.flex}>
-                    <ThemedText style={styles.title}>{e.message}</ThemedText>
-                    <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                      {e.state === 'firing' ? 'сработало' : 'прошло'} · {ago(e.ts)}
-                    </ThemedText>
-                  </View>
-                </View>
-              )),
-              evs.length > 5 && (
-                <Pressable
-                  key="more"
-                  onPress={() => setAllEvents((v) => !v)}
-                  style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
-                  <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                    {allEvents ? 'Свернуть' : `Показать все (${Math.min(evs.length, 50)})`}
-                  </ThemedText>
-                </Pressable>
-              ),
-            ]
-          )}
-        </Group>
 
         {/* Phone */}
         <Group
@@ -1174,6 +1141,8 @@ function ContainerToggle({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  headerBadge: { position: 'absolute', top: 4, right: 3, width: 8, height: 8, borderRadius: 4 },
   bold: { fontWeight: '600' },
   loader: { marginTop: 16 },
   card: { borderRadius: 16, padding: 16, gap: 12 },

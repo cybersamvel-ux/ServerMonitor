@@ -107,6 +107,7 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 - `smagent alerts events [--since <unixMs>]` → `[{ "id": "e1", "ruleId": "r1", "ruleName": "CPU > 90%",
    "state": "firing" | "resolved", "value": 93.1, "ts": 1734430000000, "message": "CPU 93% > 90% уже 2 мин",
    "subject"?: "web" }]` (храним последние 200 событий)
+- `smagent alerts events clear` (root, с 0.2.2) — очищает историю событий. → `{}`
 - `smagent alerts check` → `{ "firing": [Event] }` — текущие сработавшие правила (по состоянию демона;
   если демон не запущен — оценка «сейчас», без учёта forSeconds).
 
