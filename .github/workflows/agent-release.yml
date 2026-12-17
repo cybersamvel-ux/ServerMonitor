@@ -1,0 +1,83 @@
+name: agent-release
+
+on:
+  push:
+    tags:
+      - "agent-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # Pinned to match garble below (garble v0.17.0 needs Go 1.26; newer
+          # garble needs Go 1.27+). Bump both together.
+          go-version: "1.26"
+          cache: false
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Install garble
+        run: |
+          go install mvdan.cc/garble@v0.17.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#agent-v}"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${GITHUB_SHA}"
+          mkdir -p dist
+          # os/arch[/arm version] -> asset name. garble -literals obfuscates the
+          # binary; -ldflags -X still injects version/commit (garble maps them).
+          for T in linux/amd64 linux/arm64 linux/arm/7 linux/arm/6 linux/386 \
+                   freebsd/amd64 freebsd/arm64 windows/amd64 windows/arm64; do
+            IFS=/ read -r OS ARCH ARM <<< "$T"
+            NAME="smagent-${OS}-${ARCH}"
+            EXTRA=""
+            if [ -n "$ARM" ]; then NAME="smagent-${OS}-armv${ARM}"; EXTRA="-X main.goarm=${ARM}"; fi
+            if [ "$OS" = windows ]; then NAME="${NAME}.exe"; fi
+            GOOS="$OS" GOARCH="$ARCH" GOARM="$ARM" garble -tiny -literals build \
+              -ldflags "${LDFLAGS} ${EXTRA}" -o "dist/${NAME}" .
+          done
+          cp install.sh install.ps1 dist/
+          chmod 0755 dist/smagent-* dist/install.sh
+          ./dist/smagent-linux-amd64 version
+          (cd dist && sha256sum smagent-* install.sh install.ps1 > SHA256SUMS)
+
+      - name: Sign
+        env:
+          SMAGENT_SIGNING_KEY: ${{ secrets.SMAGENT_SIGNING_KEY }}
+        run: |
+          # Without the key there is no release: agents and the app refuse unsigned ones.
+          test -n "$SMAGENT_SIGNING_KEY" || { echo "secret SMAGENT_SIGNING_KEY is not set"; exit 1; }
+          go run ./cmd/signsums dist/SHA256SUMS
+          # The key must match the one built into the agent.
+          ./dist/smagent-linux-amd64 update verify dist/SHA256SUMS dist/SHA256SUMS.sig
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: smagent ${{ github.ref_name }}
+          make_latest: "true"
+          files: |
+            agent/dist/smagent-*
+            agent/dist/install.sh
+            agent/dist/install.ps1
+            agent/dist/SHA256SUMS
+            agent/dist/SHA256SUMS.sig

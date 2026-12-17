@@ -1,0 +1,165 @@
+package main
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func TestValidateRules(t *testing.T) {
+	good := []Rule{
+		{ID: "r1", Name: "CPU > 90%", Enabled: true, Metric: "cpu", Op: ">", Threshold: 90, ForSeconds: 120},
+		{ID: "r2", Name: "Load", Enabled: true, Metric: "load1", Op: ">", Threshold: 8},
+		{ID: "r3", Name: "web down", Enabled: true, Metric: "container_down", Target: "web"},
+		{ID: "r4", Name: "nginx down", Enabled: false, Metric: "service_down", Target: "nginx"},
+	}
+	if err := validateRules(good); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]Rule{
+		"bad id":     {ID: "", Name: "x", Metric: "cpu", Op: ">", Threshold: 1},
+		"no name":    {ID: "a", Name: " ", Metric: "cpu", Op: ">", Threshold: 1},
+		"bad metric": {ID: "a", Name: "x", Metric: "gpu", Op: ">", Threshold: 1},
+		"bad op":     {ID: "a", Name: "x", Metric: "cpu", Op: ">=", Threshold: 1},
+		"pct > 100":  {ID: "a", Name: "x", Metric: "disk", Op: ">", Threshold: 101},
+		"negative":   {ID: "a", Name: "x", Metric: "load1", Op: ">", Threshold: -1},
+		"for":        {ID: "a", Name: "x", Metric: "cpu", Op: ">", Threshold: 1, ForSeconds: -5},
+		"no target":  {ID: "a", Name: "x", Metric: "container_down"},
+		"bad target": {ID: "a", Name: "x", Metric: "service_down", Target: "--now"},
+	}
+	for name, r := range bad {
+		if err := validateRules([]Rule{r}); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+	dup := []Rule{good[0], good[0]}
+	if err := validateRules(dup); err == nil {
+		t.Error("duplicate ids must fail")
+	}
+}
+
+func TestDecodeRulesArg(t *testing.T) {
+	js := `{"rules":[{"id":"r1","name":"CPU","enabled":true,"metric":"cpu","op":">","threshold":90,"forSeconds":60}]}`
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
+		rules, err := decodeRulesArg(enc.EncodeToString([]byte(js)))
+		if err != nil || len(rules) != 1 || rules[0].Threshold != 90 {
+			t.Fatal(rules, err)
+		}
+	}
+	if rules, err := decodeRulesArg(base64.StdEncoding.EncodeToString([]byte(`{"rules":[]}`))); err != nil || rules == nil {
+		t.Fatal(rules, err)
+	}
+	for _, bad := range []string{"!!!", base64.StdEncoding.EncodeToString([]byte("{}")), base64.StdEncoding.EncodeToString([]byte("[1]"))} {
+		if _, err := decodeRulesArg(bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}
+
+func TestEvaluateRule(t *testing.T) {
+	s := Snapshot{CPU: 93.14, Memory: 50, Disk: 85, Swap: 0, Load1: 2.5,
+		Containers: map[string]string{"web": "running", "db": "exited"},
+		Services:   map[string]string{"nginx.service": "active", "redis.service": "failed"}}
+	cases := []struct {
+		r          Rule
+		known, cnd bool
+	}{
+		{Rule{Metric: "cpu", Op: ">", Threshold: 90}, true, true},
+		{Rule{Metric: "memory", Op: ">", Threshold: 90}, true, false},
+		{Rule{Metric: "disk", Op: "<", Threshold: 90}, true, true},
+		{Rule{Metric: "load1", Op: ">", Threshold: 2}, true, true},
+		{Rule{Metric: "container_down", Target: "web"}, true, false},
+		{Rule{Metric: "container_down", Target: "db"}, true, true},
+		{Rule{Metric: "container_down", Target: "gone"}, true, true},
+		{Rule{Metric: "service_down", Target: "nginx"}, true, false},
+		{Rule{Metric: "service_down", Target: "redis.service"}, true, true},
+		{Rule{Metric: "service_down", Target: "unknown"}, false, false},
+	}
+	for i, c := range cases {
+		res := evaluateRule(c.r, s)
+		if res.Known != c.known || res.Cond != c.cnd {
+			t.Errorf("case %d (%+v): got %+v", i, c.r, res)
+		}
+	}
+	if res := evaluateRule(Rule{Metric: "container_down", Target: "web"}, Snapshot{}); res.Known {
+		t.Error("nil containers map must be unknown")
+	}
+	if res := evaluateRule(Rule{Metric: "cpu", Op: ">", Threshold: 90}, s); res.Value != 93.1 {
+		t.Errorf("value rounding: %v", res.Value)
+	}
+}
+
+func TestTrackerForSeconds(t *testing.T) {
+	tr := NewTracker()
+	r := Rule{ID: "r1", ForSeconds: 120}
+	const s = int64(1000)
+	steps := []struct {
+		at   int64
+		cond bool
+		want string
+	}{
+		{0, true, ""},       // pending starts
+		{60 * s, true, ""},  // still pending
+		{90 * s, false, ""}, // condition cleared: timer reset, nothing fired
+		{100 * s, true, ""}, // pending again from 100s
+		{205 * s, true, ""}, // 105s elapsed
+		{220 * s, true, "firing"},
+		{235 * s, true, ""}, // already firing
+		{250 * s, false, "resolved"},
+		{265 * s, false, ""},
+	}
+	for i, st := range steps {
+		if got := tr.Step(r, st.cond, st.at); got != st.want {
+			t.Fatalf("step %d at %d: got %q want %q", i, st.at, got, st.want)
+		}
+	}
+	// forSeconds = 0 fires immediately.
+	r0 := Rule{ID: "r0"}
+	if got := tr.Step(r0, true, 1); got != "firing" {
+		t.Fatalf("immediate: %q", got)
+	}
+	// Prune drops disabled/removed rules.
+	tr.Prune([]Rule{{ID: "r1", Enabled: true}})
+	if tr.IsFiring("r0") {
+		t.Fatal("r0 should be pruned")
+	}
+	// Restored firing state does not re-fire.
+	tr.SetFiring("r1")
+	if got := tr.Step(r, true, 300*s); got != "" {
+		t.Fatalf("restored: %q", got)
+	}
+}
+
+func TestEventsHelpers(t *testing.T) {
+	var ev []Event
+	for i := 0; i < 250; i++ {
+		ev = appendEvents(ev, []Event{{ID: "e", RuleID: "r", TS: int64(i)}})
+	}
+	if len(ev) != maxEvents || ev[0].TS != 50 || ev[len(ev)-1].TS != 249 {
+		t.Fatalf("cap: len=%d first=%d", len(ev), ev[0].TS)
+	}
+	if f := filterEventsSince(ev, 240); len(f) != 9 {
+		t.Fatalf("since: %d", len(f))
+	}
+	last := lastStates([]Event{{RuleID: "a", State: "firing", TS: 1}, {RuleID: "a", State: "resolved", TS: 2}, {RuleID: "b", State: "firing", TS: 3}})
+	if last["a"].State != "resolved" || last["b"].State != "firing" {
+		t.Fatalf("%+v", last)
+	}
+}
+
+func TestEventMessage(t *testing.T) {
+	r := Rule{Name: "CPU > 90%", Metric: "cpu", Op: ">", Threshold: 90, ForSeconds: 120}
+	if m := eventMessage(r, "firing", evalResult{Value: 93.1}); m != "CPU 93% > 90% уже 2 мин" {
+		t.Fatalf("%q", m)
+	}
+	if m := eventMessage(r, "resolved", evalResult{Value: 40}); !strings.HasPrefix(m, "CPU 40%") {
+		t.Fatalf("%q", m)
+	}
+	rc := Rule{Metric: "container_down", Target: "web"}
+	if m := eventMessage(rc, "firing", evalResult{Detail: "exited"}); m != "Контейнер web не работает (exited)" {
+		t.Fatalf("%q", m)
+	}
+	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}); m != "Load 5.25 > 4" {
+		t.Fatalf("%q", m)
+	}
+}

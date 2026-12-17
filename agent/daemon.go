@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"time"
+)
+
+const daemonInterval = 15 * time.Second
+
+type daemon struct {
+	tracker *Tracker
+	prevCPU cpuSample
+	hasPrev bool
+	host    string
+}
+
+func runDaemon() error {
+	if runtime.GOOS != "linux" {
+		return newErr(codeNotSupported, "Демон работает только на Linux")
+	}
+	if err := requireRoot(); err != nil {
+		return err
+	}
+	if err := ensureStateDir(); err != nil {
+		return failed("Не удалось создать %s: %v", stateDir, err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	d := &daemon{tracker: NewTracker()}
+	d.host, _ = os.Hostname()
+	// Restore firing state from the event log so a restart does not re-notify.
+	if ev, err := loadEvents(); err == nil {
+		for id, e := range lastStates(ev) {
+			if e.State == "firing" {
+				d.tracker.SetFiring(id)
+			}
+		}
+	}
+	logf("демон запущен (версия %s), интервал %s", version, daemonInterval)
+
+	ticker := time.NewTicker(daemonInterval)
+	defer ticker.Stop()
+	for {
+		d.safeTick()
+		select {
+		case <-ctx.Done():
+			logf("получен сигнал, завершение")
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// safeTick runs one iteration; a panic is logged and never crashes the daemon.
+func (d *daemon) safeTick() {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("паника в цикле демона: %v", r)
+		}
+	}()
+	d.tick()
+}
+
+func (d *daemon) sampleCPU() float64 {
+	s, _, err := readCPUSample()
+	if err != nil {
+		logf("чтение /proc/stat: %v", err)
+		return -1
+	}
+	if !d.hasPrev {
+		time.Sleep(300 * time.Millisecond)
+		d.prevCPU, d.hasPrev = s, true
+		if s, _, err = readCPUSample(); err != nil {
+			return -1
+		}
+	}
+	u := cpuUsagePercent(d.prevCPU, s)
+	d.prevCPU = s
+	return u
+}
+
+func (d *daemon) tick() {
+	now := nowMs()
+	usage := d.sampleCPU()
+	if usage >= 0 {
+		if err := writeJSONAtomic(cpuPath(), cpuFile{Usage: usage, TS: now}, 0o644); err != nil {
+			logf("запись %s: %v", cpuPath(), err)
+		}
+	}
+
+	rules, err := loadRules()
+	if err != nil {
+		logf("чтение правил: %v", err)
+		return
+	}
+	d.tracker.Prune(rules)
+	snap := collectSnapshot(rules, usage)
+
+	var newEvents []Event
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		res := evaluateRule(r, snap)
+		if !res.Known {
+			continue
+		}
+		if tr := d.tracker.Step(r, res.Cond, now); tr != "" {
+			newEvents = append(newEvents, makeEvent(r, tr, res, now))
+		}
+	}
+	if len(newEvents) == 0 {
+		return
+	}
+	ev, err := loadEvents()
+	if err != nil {
+		ev = []Event{}
+	}
+	if err := saveEvents(appendEvents(ev, newEvents)); err != nil {
+		logf("запись событий: %v", err)
+	}
+	d.notify(newEvents)
+}
+
+func (d *daemon) notify(events []Event) {
+	tokens, err := loadTokens()
+	if err != nil {
+		logf("чтение токенов: %v", err)
+		return
+	}
+	if len(tokens) == 0 {
+		return
+	}
+	var msgs []pushMessage
+	for _, e := range events {
+		title := d.host + ": " + e.RuleName
+		if e.State == "resolved" {
+			title = d.host + ": решено — " + e.RuleName
+		}
+		msgs = append(msgs, buildMessages(tokens, title, e.Message, e.RuleID)...)
+	}
+	_, dead, err := sendPush(msgs)
+	if err != nil {
+		logf("отправка push: %v", err)
+	}
+	pruneDeadTokens(dead)
+}

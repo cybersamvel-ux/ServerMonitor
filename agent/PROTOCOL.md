@@ -1,0 +1,119 @@
+# smagent — протокол агента ServerMonitor
+
+Агент — один статический бинарник на Go (`/usr/local/bin/smagent`), без открытых портов.
+Приложение вызывает его **через то же SSH-соединение** (`exec`), никаких отдельных подключений.
+
+## Общие правила
+
+- Каждая команда печатает в stdout **ровно один JSON-объект** и завершается:
+  - успех: `{"ok":true,"data":<...>}`, код выхода 0;
+  - ошибка: `{"ok":false,"error":"<текст для человека, по-русски>","code":"<CODE>"}`, код выхода 1.
+  Коды: `NOT_ROOT`, `NOT_SUPPORTED`, `NOT_FOUND`, `BAD_ARGS`, `FAILED`.
+- Команды, меняющие систему (docker action, firewall *, swap create/remove/swappiness, service action,
+  alerts set, push add/remove), требуют root. Приложение само добавляет `sudo`, если пользователь не root.
+  Агент проверяет euid и возвращает `NOT_ROOT`.
+- Чтение (`metrics`, `info`, `docker ps`, `ports`, ...) работает и без root там, где это возможно
+  (например, `ports` без root покажет порты без имён процессов).
+- Аргументы со сложным содержимым передаются как base64(JSON) — так не нужно экранировать кавычки.
+- Конфиг: `/etc/smagent/` (`alerts.json`, `push.json`), состояние: `/var/lib/smagent/` (`events.json`, `cpu.json`).
+
+## Команды
+
+### `smagent version`
+`data: { "version": "0.1.0", "commit": "abc123" }`
+
+### `smagent info`
+```json
+{ "hostname": "vps", "os": "Ubuntu 24.04.1 LTS", "kernel": "6.8.0-45-generic", "arch": "amd64",
+  "isRoot": false, "docker": true, "firewall": "ufw" | "none", "systemd": true,
+  "daemonRunning": true, "agentVersion": "0.1.0" }
+```
+
+### `smagent metrics`
+Та же форма, что `Metrics` в приложении, плюс `swap`:
+```json
+{ "hostname": "vps", "platform": "Linux 6.8.0", "uptime": 123456.7,
+  "cpu": { "usage": 12.5, "cores": 4, "model": "AMD EPYC" },
+  "load": [0.1, 0.2, 0.3],
+  "memory": { "total": 8589934592, "used": 2147483648 },
+  "swap": { "total": 2147483648, "used": 0 },
+  "disk": { "total": 85899345920, "used": 33714345984 },
+  "timestamp": 1734430000000 }
+```
+`cpu.usage`: если демон пишет `/var/lib/smagent/cpu.json` (свежее 30 с) — берём оттуда,
+иначе меряем два сэмпла `/proc/stat` с паузой 300 мс. `memory.used = MemTotal - MemAvailable`. `disk` — для `/`.
+
+### Docker
+- `smagent docker ps` → `[{ "id": "abc123def456", "name": "web", "image": "nginx:1.27", "state": "running",
+  "status": "Up 3 hours", "ports": "0.0.0.0:80->80/tcp", "createdAt": "2024-12-01 10:00:00 +0000 UTC" }]`
+  Без Docker — `NOT_SUPPORTED`.
+- `smagent docker action <start|stop|restart|pause|unpause|rm> <id>` → `{}`
+- `smagent docker logs <id> [--tail N]` (по умолчанию 200) → `{ "logs": "..." }` (stdout+stderr, последние N строк)
+
+### Порты
+- `smagent ports` → `[{ "proto": "tcp", "address": "0.0.0.0", "port": 22, "process": "sshd", "pid": 812 }]`
+  Только слушающие сокеты, данные из `ss -tulpnH` (fallback — `/proc/net/{tcp,tcp6,udp,udp6}`).
+
+### Файрвол (ufw)
+- `smagent firewall status` →
+  `{ "backend": "ufw" | "none", "active": true, "defaultIncoming": "deny", "defaultOutgoing": "allow",
+     "rules": [{ "num": 1, "to": "22/tcp", "action": "ALLOW IN", "from": "Anywhere", "v6": false }] }`
+- `smagent firewall allow <port>[/tcp|/udp] [--from <ip/cidr>]` → `{}`
+- `smagent firewall deny <port>[/tcp|/udp] [--from <ip/cidr>]` → `{}`
+- `smagent firewall delete <num>` → `{}`
+- `smagent firewall enable` → перед включением **обязательно** разрешает текущий порт SSH
+  (берём из `$SSH_CONNECTION`, иначе 22), чтобы не отрезать себе доступ. `{ "sshPortAllowed": 22 }`
+- `smagent firewall disable` → `{}`
+
+### Swap
+- `smagent swap status` → `{ "total": 0, "used": 0, "swappiness": 60,
+   "devices": [{ "path": "/swapfile", "type": "file", "size": 2147483648, "used": 0 }] }`
+- `smagent swap create <sizeMB>` — создаёт `/swapfile` (fallocate, иначе dd), chmod 600, mkswap, swapon,
+  строка в `/etc/fstab`. Если `/swapfile` уже есть — `FAILED`. → `{}`
+- `smagent swap remove` — swapoff `/swapfile`, удаляет файл и строку из fstab. → `{}`
+- `smagent swap swappiness <0-100>` — `sysctl vm.swappiness=N` + `/etc/sysctl.d/99-smagent.conf`. → `{}`
+
+### Сервисы systemd
+- `smagent services` → `[{ "name": "nginx.service", "active": "active", "sub": "running", "description": "..." }]`
+  (только `type=service`, `--all` не нужен: загруженные юниты)
+- `smagent service action <start|stop|restart> <name>` → `{}`
+
+### Алерты
+Правило:
+```json
+{ "id": "r1", "name": "CPU > 90%", "enabled": true,
+  "metric": "cpu" | "memory" | "disk" | "swap" | "load1" | "container_down" | "service_down",
+  "op": ">" | "<", "threshold": 90, "forSeconds": 120, "target": "web" }
+```
+`cpu/memory/disk/swap` — проценты, `load1` — абсолютное значение, `container_down`/`service_down` —
+срабатывает, если контейнер/сервис `target` не в состоянии running/active (op и threshold игнорируются).
+
+- `smagent alerts get` → `{ "rules": [Rule] }`
+- `smagent alerts set <base64(JSON {"rules":[...]})>` → `{}` (валидация, запись `/etc/smagent/alerts.json`)
+- `smagent alerts events [--since <unixMs>]` → `[{ "id": "e1", "ruleId": "r1", "ruleName": "CPU > 90%",
+   "state": "firing" | "resolved", "value": 93.1, "ts": 1734430000000, "message": "CPU 93% > 90% уже 2 мин" }]`
+  (храним последние 200 событий)
+- `smagent alerts check` → `{ "firing": [Event] }` — текущие сработавшие правила (по состоянию демона;
+  если демон не запущен — оценка «сейчас», без учёта forSeconds).
+
+### Push
+- `smagent push add <ExponentPushToken[...]>` / `smagent push remove <token>` → `{}` (`/etc/smagent/push.json`)
+- `smagent push test` → отправляет тестовое уведомление на все токены → `{ "sent": 1 }`
+
+### Демон
+`smagent daemon` (systemd unit `smagent.service`, `Restart=always`):
+каждые 15 с — сэмпл CPU (пишет `cpu.json`), оценка правил с учётом `forSeconds`, на переходах
+firing/resolved — запись события и POST на `https://exp.host/--/api/v2/push/send`
+(`[{to, title, body, data:{serverHostname, ruleId}, sound:"default"}]`) для всех токенов.
+
+## Установка
+
+```sh
+curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh | sudo sh
+```
+`install.sh`: определяет arch (`x86_64→amd64`, `aarch64→arm64`), качает
+`smagent-linux-<arch>` из последнего релиза (`SMAGENT_REPO` переопределяет репозиторий,
+`SMAGENT_VERSION` — тег), ставит в `/usr/local/bin`, создаёт и включает `smagent.service`.
+Последняя строка вывода — результат `smagent version` (JSON). `install.sh --uninstall` — удаление.
+
+Релизы собирает GitHub Actions по тегу `agent-v*`.

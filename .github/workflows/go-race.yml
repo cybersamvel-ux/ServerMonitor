@@ -1,0 +1,30 @@
+name: go-race
+
+# The race detector needs a C compiler, so it runs here and not on every PC.
+on:
+  push:
+    branches: [main]
+    paths: ["agent/**", ".github/workflows/go-race.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [agent]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+      - run: go vet ./...
+      - run: go test -race -count=2 ./...
