@@ -11,7 +11,7 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
-import { CONTAINER_METRICS, SHORT_LABELS, containerAlert, type AlertRule } from '@/lib/alerts';
+import { CONTAINER_METRICS, containerAlert, type AlertRule } from '@/lib/alerts';
 import { describeContainer, parsePorts, type ContainerKind } from '@/lib/docker-format';
 import { useDockerStats, type ContainerStats } from '@/lib/docker-stats';
 import { useLevelColor } from '@/lib/levels';
@@ -81,17 +81,11 @@ export default function DockerScreen() {
     (x) => x.d.kind === 'failed' || x.d.kind === 'unhealthy' || x.d.kind === 'restarting',
   ).length;
   const { stats, error: statsError } = useDockerStats(id, upCount > 0);
-  const alertSummary = (name: string) => {
-    if (!alerts.data) return alerts.error ? 'настроить' : '…';
-    const on = CONTAINER_METRICS.map((m) => ({ m, ...containerAlert(alerts.data!.rules, m, name) }))
-      .filter((x) => x.on)
-      .map((x) =>
-        x.m === 'container_cpu' || x.m === 'container_memory'
-          ? `${SHORT_LABELS[x.m]} > ${x.rule?.threshold}%`
-          : SHORT_LABELS[x.m].toLowerCase(),
-      );
-    return on.length ? on.join(' · ') : 'выключены';
-  };
+  /** null = unknown (old agent or no access). */
+  const alertsOn = (name: string) =>
+    alerts.data
+      ? CONTAINER_METRICS.some((m) => containerAlert(alerts.data!.rules, m, name).on)
+      : null;
   const statOf = (c: Container) => stats.get(c.id) ?? stats.get(c.name);
   const running = items.map((x) => statOf(x.c)).filter((x) => x != null);
   const totalCpu = running.reduce((a, x) => a + x.cpu, 0) / cores;
@@ -208,10 +202,7 @@ export default function DockerScreen() {
           working={!!busy?.includes(c.id)}
           disabled={!!busy}
           onAction={(action, confirm) => act(c, action, confirm)}
-          alertsText={alertSummary(c.name)}
-          onAlerts={() =>
-            router.push({ pathname: '/server/[id]/alerts', params: { id, container: c.name } })
-          }
+          alertsOn={alertsOn(c.name)}
           onLogs={() =>
             router.push({
               pathname: '/server/[id]/logs',
@@ -235,11 +226,10 @@ function ContainerCard({
   working,
   disabled,
   onAction,
-  alertsText,
-  onAlerts,
+  alertsOn,
   onLogs,
 }: {
-  alertsText: string;
+  alertsOn: boolean | null;
   c: Container;
   kind: ContainerKind;
   label: string;
@@ -250,7 +240,6 @@ function ContainerCard({
   working: boolean;
   disabled: boolean;
   onAction: (action: string, confirm?: [string, string]) => void;
-  onAlerts: () => void;
   onLogs: () => void;
 }) {
   const theme = useTheme();
@@ -271,9 +260,27 @@ function ContainerCard({
       <View style={[styles.accent, { backgroundColor: color }]} />
       <View style={styles.head}>
         <View style={styles.flex}>
-          <ThemedText style={styles.name} numberOfLines={1}>
-            {c.name}
-          </ThemedText>
+          <View style={styles.nameRow}>
+            <ThemedText style={[styles.name, styles.shrink]} numberOfLines={1}>
+              {c.name}
+            </ThemedText>
+            {alertsOn != null && (
+              <SymbolView
+                name={
+                  alertsOn
+                    ? {
+                        ios: 'bell.fill',
+                        android: 'notifications_active',
+                        web: 'notifications_active',
+                      }
+                    : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
+                }
+                size={13}
+                tintColor={alertsOn ? theme.accent : theme.textSecondary}
+                accessibilityLabel={alertsOn ? 'Алерты включены' : 'Алерты выключены'}
+              />
+            )}
+          </View>
           <ThemedText
             type="small"
             themeColor="textSecondary"
@@ -338,27 +345,6 @@ function ContainerCard({
       )}
 
       {stats && <Usage stats={stats} cores={cores} hostMem={hostMem} />}
-
-      <Pressable
-        accessibilityLabel="Алерты контейнера"
-        onPress={onAlerts}
-        style={({ pressed }) => [styles.alertRow, pressed && styles.dim]}>
-        <SymbolView
-          name={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
-          size={14}
-          tintColor={alertsText === 'выключены' ? theme.textSecondary : theme.accent}
-        />
-        <ThemedText style={styles.alertLabel}>Алерты</ThemedText>
-        <ThemedText style={[styles.alertValue, { color: theme.textSecondary }]} numberOfLines={1}>
-          {alertsText}
-        </ThemedText>
-        <SymbolView
-          name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-          size={12}
-          weight="semibold"
-          tintColor={theme.textSecondary}
-        />
-      </Pressable>
 
       <View style={[styles.divider, { backgroundColor: theme.border }]} />
       <View style={styles.actions}>
@@ -563,9 +549,8 @@ function splitImage(image: string): [string, string | null] {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  alertRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28 },
-  alertLabel: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
-  alertValue: { flex: 1, fontSize: 13, lineHeight: 18, textAlign: 'right' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  shrink: { flexShrink: 1 },
   headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   center: { textAlign: 'center' },
   loader: { marginTop: 24 },
