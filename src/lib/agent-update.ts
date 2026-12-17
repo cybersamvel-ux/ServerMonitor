@@ -2,6 +2,9 @@
  * Updating smagent on many servers at once, and the optional automatic update.
  * The newest version comes from the GitHub release; servers already on it are skipped.
  */
+import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
+
 import { AGENT_REPO, agentAtLeast, agentStatus, installAgent, runAgent } from './agent';
 import { refreshServer } from './monitor';
 import { getPushToken } from './notifications';
@@ -9,29 +12,65 @@ import { allServers, updateServer, type Server } from './servers';
 import { getSettings } from './settings';
 import { loadItem, saveItem } from './storage';
 
-const CACHE_MS = 60 * 60 * 1000; // GitHub allows 60 anonymous requests an hour
+// GitHub allows 60 anonymous requests an hour per IP.
+const CACHE_MS = 10 * 60 * 1000;
 const AUTO_EVERY_MS = 6 * 60 * 60 * 1000;
 const AUTO_KEY = 'agent.autoUpdate.lastRun';
 const PARALLEL = 3;
 
 let cached: { version: string; at: number } | null = null;
+let inflight: Promise<string | null> | null = null;
+const latestListeners = new Set<() => void>();
 
 /** Newest released agent version ("0.2.1"), or null if GitHub can't be reached. */
-export async function latestAgentVersion(force = false): Promise<string | null> {
-  if (!force && cached && Date.now() - cached.at < CACHE_MS) return cached.version;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${AGENT_REPO}/releases/latest`, {
-      headers: { Accept: 'application/vnd.github+json' },
+export function latestAgentVersion(force = false): Promise<string | null> {
+  if (!force && cached && Date.now() - cached.at < CACHE_MS) return Promise.resolve(cached.version);
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${AGENT_REPO}/releases/latest`, {
+        headers: { Accept: 'application/vnd.github+json', 'Cache-Control': 'no-cache' },
+        cache: 'no-store',
+      });
+      if (!res.ok) return cached?.version ?? null;
+      const body = (await res.json()) as { tag_name?: string };
+      const m = body.tag_name?.match(/(\d+\.\d+\.\d+)/);
+      if (!m) return cached?.version ?? null;
+      const changed = cached?.version !== m[1];
+      cached = { version: m[1], at: Date.now() };
+      if (changed) latestListeners.forEach((fn) => fn());
+      return m[1];
+    } catch {
+      return cached?.version ?? null;
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
+}
+
+/** Latest agent version for UI; rechecks when the app comes back to the front. */
+export function useLatestAgentVersion() {
+  const [version, setVersion] = useState(cached?.version ?? null);
+  useEffect(() => {
+    const sync = () => setVersion(cached?.version ?? null);
+    latestListeners.add(sync);
+    latestAgentVersion().then(sync);
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') latestAgentVersion().then(sync);
     });
-    if (!res.ok) return cached?.version ?? null;
-    const body = (await res.json()) as { tag_name?: string };
-    const m = body.tag_name?.match(/(\d+\.\d+\.\d+)/);
-    if (!m) return cached?.version ?? null;
-    cached = { version: m[1], at: Date.now() };
-    return m[1];
-  } catch {
-    return cached?.version ?? null;
-  }
+    return () => {
+      latestListeners.delete(sync);
+      sub.remove();
+    };
+  }, []);
+  return version;
+}
+
+/** True when `installed` is a real version older than `latest`. */
+export function agentOutdated(installed: string | undefined, latest: string | null) {
+  if (!installed || !latest || installed === 'dev' || installed === 'demo') return false;
+  return !agentAtLeast(installed, latest);
 }
 
 export type UpdateOutcome =

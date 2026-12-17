@@ -1,9 +1,10 @@
 import { router, Stack, useLocalSearchParams, type Href } from 'expo-router';
 import { type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { AgentCard } from '@/components/agent-card';
+import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
@@ -14,6 +15,7 @@ import { confirmAction } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { AgentStatus } from '@/lib/agent';
+import { agentOutdated, updateAgents, useLatestAgentVersion } from '@/lib/agent-update';
 import { useLevelColor, useSeverityColor } from '@/lib/levels';
 import { formatCores, formatNumber } from '@/lib/format';
 import { formatBytes, formatUptime, percent } from '@/lib/metrics';
@@ -100,6 +102,8 @@ export default function ServerDashboard() {
   const severityColor = useSeverityColor();
   const privacy = usePrivacy();
   const [agent, setAgent] = useState<AgentStatus | null>(null);
+  const latestAgent = useLatestAgentVersion();
+  const [updatingAgent, setUpdatingAgent] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   if (!server) {
@@ -164,6 +168,23 @@ export default function ServerDashboard() {
           ),
         }}
       />
+
+      {agentOutdated(
+        agent?.installed ? agent.version : state.metrics?.agentVersion,
+        latestAgent,
+      ) && (
+        <AgentUpdateBanner
+          title={`Доступен агент ${latestAgent}`}
+          subtitle={`На сервере ${agent?.installed ? agent.version : state.metrics?.agentVersion}. Обновление займёт несколько секунд.`}
+          busy={updatingAgent ? 'Обновляю агент…' : null}
+          onPress={async () => {
+            setUpdatingAgent(true);
+            const [r] = await updateAgents([server]);
+            setUpdatingAgent(false);
+            if (r?.outcome.kind === 'error') Alert.alert('Не удалось обновить', r.outcome.message);
+          }}
+        />
+      )}
 
       {/* Status */}
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>

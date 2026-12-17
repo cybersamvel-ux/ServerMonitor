@@ -13,7 +13,7 @@ import {
   runAgent,
   type AgentStatus,
 } from '@/lib/agent';
-import { latestAgentVersion } from '@/lib/agent-update';
+import { useLatestAgentVersion } from '@/lib/agent-update';
 import { refreshServer } from '@/lib/monitor';
 import { usePrivacy } from '@/lib/privacy';
 import type { Server } from '@/lib/servers';
@@ -38,7 +38,7 @@ export function AgentCard({
   const privacy = usePrivacy();
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [daemon, setDaemon] = useState<boolean | null>(null);
-  const [latest, setLatest] = useState<string | null>(null);
+  const latest = useLatestAgentVersion();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'install' | 'remove' | null>(null);
   const [log, setLog] = useState<string | null>(null);
@@ -46,10 +46,6 @@ export function AgentCard({
   const [nonce, setNonce] = useState(0);
 
   useEffect(() => onAgentChanged(server.id, () => setNonce((n) => n + 1)), [server.id]);
-
-  useEffect(() => {
-    latestAgentVersion().then(setLatest);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;

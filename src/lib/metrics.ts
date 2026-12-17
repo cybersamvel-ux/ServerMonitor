@@ -12,6 +12,8 @@ export type Metrics = {
   timestamp: number;
   /** true when the numbers came from smagent rather than raw /proc parsing */
   viaAgent?: boolean;
+  /** smagent version, when the numbers came from it */
+  agentVersion?: string;
 };
 
 export type CpuSample = { idle: number; total: number };
@@ -26,11 +28,13 @@ const SEP = '__SM__';
  */
 export function metricsCommand(withWarmup: boolean) {
   // Prefer the agent when it's installed; fall back to reading /proc directly.
-  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; else ${procCommand(withWarmup)}; fi`;
+  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi`;
 }
 
 function procCommand(withWarmup: boolean) {
-  const stat = withWarmup ? 'head -1 /proc/stat; sleep 0.5; head -1 /proc/stat' : 'head -1 /proc/stat';
+  const stat = withWarmup
+    ? 'head -1 /proc/stat; sleep 0.5; head -1 /proc/stat'
+    : 'head -1 /proc/stat';
   return [
     stat,
     'cat /proc/meminfo',
@@ -65,9 +69,17 @@ export function parseMetrics(
 ): { metrics: Metrics; cpuSample: CpuSample | null } {
   const trimmed = stdout.trim();
   if (trimmed.startsWith('{')) {
-    const res = JSON.parse(trimmed) as { ok: boolean; data?: Metrics; error?: string };
+    // `smagent metrics`, then `smagent version` on the next line.
+    const [first, second] = trimmed.split('\n').filter((l) => l.trim().startsWith('{'));
+    const res = JSON.parse(first) as { ok: boolean; data?: Metrics; error?: string };
     if (!res.ok || !res.data) throw new Error(res.error ?? 'Агент вернул ошибку');
-    return { metrics: { ...res.data, viaAgent: true }, cpuSample: null };
+    let agentVersion: string | undefined;
+    try {
+      agentVersion = second ? (JSON.parse(second)?.data?.version ?? undefined) : undefined;
+    } catch {
+      agentVersion = undefined;
+    }
+    return { metrics: { ...res.data, viaAgent: true, agentVersion }, cpuSample: null };
   }
   const sections = stdout.split(new RegExp(`^${SEP}$`, 'm')).map((s) => s.trim());
   const [statS, memS, loadS, uptimeS, nprocS, hostS, unameS, dfS, modelS] = sections;
@@ -77,7 +89,10 @@ export function parseMetrics(
     const m = line.match(/^(\w+):\s+(\d+)/);
     if (m) meminfo[m[1]] = Number(m[2]) * 1024;
   }
-  const cpuLines = (statS ?? '').split('\n').map(parseCpuLine).filter((x) => x != null);
+  const cpuLines = (statS ?? '')
+    .split('\n')
+    .map(parseCpuLine)
+    .filter((x) => x != null);
   if (!meminfo.MemTotal || cpuLines.length === 0) {
     throw new SshClientError('UNSUPPORTED_OS', 'Пока поддерживаются только Linux-серверы (/proc)');
   }
@@ -105,7 +120,8 @@ export function parseMetrics(
       },
       load: [loadParts[0] || 0, loadParts[1] || 0, loadParts[2] || 0],
       memory: { total: meminfo.MemTotal, used: meminfo.MemTotal - memAvailable },
-      disk: Number.isFinite(diskTotal) && diskTotal > 0 ? { total: diskTotal, used: diskUsed } : null,
+      disk:
+        Number.isFinite(diskTotal) && diskTotal > 0 ? { total: diskTotal, used: diskUsed } : null,
       timestamp: Date.now(),
     },
   };
@@ -113,7 +129,13 @@ export function parseMetrics(
 
 // ---------- demo server: fakes the shell output of a Linux box ----------
 
-const demoState = { idle: 1_000_000, total: 2_000_000, cpu: 30, mem: 0.45, bootedAt: Date.now() - 1.06e9 };
+const demoState = {
+  idle: 1_000_000,
+  total: 2_000_000,
+  cpu: 30,
+  mem: 0.45,
+  bootedAt: Date.now() - 1.06e9,
+};
 
 export function demoExecOutput(command: string): string {
   const GB = 1024 ** 3;

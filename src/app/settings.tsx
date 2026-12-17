@@ -22,7 +22,7 @@ import { confirmAction, notify } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { AGENT_REPO } from '@/lib/agent';
-import { describeResults, latestAgentVersion, updateAgents } from '@/lib/agent-update';
+import { describeResults, updateAgents, useLatestAgentVersion } from '@/lib/agent-update';
 import { lockSupported } from '@/lib/app-lock';
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
@@ -51,11 +51,10 @@ export default function SettingsScreen() {
   const [lockLabel, setLockLabel] = useState<string | null>(null);
   const [pinFlow, setPinFlow] = useState<PinFlowMode | null>(null);
 
-  const [latest, setLatest] = useState<string | null>(null);
+  const latest = useLatestAgentVersion();
   const [updating, setUpdating] = useState<string | null>(null);
 
   useEffect(() => {
-    latestAgentVersion().then(setLatest);
     loadAlertSettings().then((s) => setBackground(s.background));
     biometricLabel()
       .then(setLockLabel)

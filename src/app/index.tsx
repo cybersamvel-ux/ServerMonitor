@@ -23,6 +23,7 @@ import Animated, {
   useSharedValue,
 } from 'react-native-reanimated';
 
+import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { EmptyServers } from '@/components/empty-servers';
 import { HomeHeader, LargeTitle, useHeaderHeight } from '@/components/home-header';
 import { FleetSummary } from '@/components/fleet-summary';
@@ -36,7 +37,9 @@ import {
   latestAgentVersion,
   maybeAutoUpdateAgents,
   setServerMuted,
+  agentOutdated,
   updateAgents,
+  useLatestAgentVersion,
 } from '@/lib/agent-update';
 import { plural } from '@/lib/format';
 import { refreshMonitors, serverHealth, useFleetStates, useWatchServers } from '@/lib/monitor';
@@ -99,6 +102,23 @@ export default function ServersScreen() {
   const allMuted = chosen.length > 0 && chosen.every((s) => s.alertsMuted);
   const n = chosen.length;
   const nServers = `${n} ${plural(n, 'сервер', 'сервера', 'серверов')}`;
+
+  const latestAgent = useLatestAgentVersion();
+  const outdated = servers.filter((s, i) =>
+    agentOutdated(states[i]?.metrics?.agentVersion, latestAgent),
+  );
+  const updateOutdated = async () => {
+    const total = outdated.length;
+    setBulk(`Обновляю агент: 0 из ${total}`);
+    const results = await updateAgents(outdated, {
+      onProgress: (done, all) => setBulk(`Обновляю агент: ${done} из ${all}`),
+    });
+    setBulk(null);
+    const failed = results.filter((r) => r.outcome.kind === 'error');
+    if (failed.length) Alert.alert('Агент', describeResults(results) || 'Готово');
+    else if (Platform.OS !== 'web')
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
 
   const bulkUpdate = async () => {
     const latest = await latestAgentVersion(true);
@@ -185,6 +205,18 @@ export default function ServersScreen() {
 
       {servers.length > 0 && (
         <FleetSummary servers={servers} states={states} connections={openConnections} />
+      )}
+
+      {outdated.length > 0 && !selecting && (
+        <AgentUpdateBanner
+          title={`Доступен агент ${latestAgent}`}
+          subtitle={`Старая версия на ${outdated.length} ${plural(outdated.length, 'сервере', 'серверах', 'серверах')}: ${outdated
+            .slice(0, 3)
+            .map((s) => s.name)
+            .join(', ')}${outdated.length > 3 ? '…' : ''}`}
+          busy={bulk}
+          onPress={updateOutdated}
+        />
       )}
 
       {showTools && (

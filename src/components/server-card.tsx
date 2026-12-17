@@ -9,6 +9,7 @@ import { LineChart } from '@/components/line-chart';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { agentOutdated, useLatestAgentVersion } from '@/lib/agent-update';
 import { formatCores, formatNumber } from '@/lib/format';
 import { formatUptime, percent } from '@/lib/metrics';
 import { useServerMonitor, type ConnectionStatus } from '@/lib/monitor';
@@ -36,6 +37,7 @@ export function ServerCard({
   const levelColor = useLevelColor();
   const { refreshSeconds } = useSettings();
   const privacy = usePrivacy();
+  const latestAgent = useLatestAgentVersion();
   const {
     status,
     metrics: m,
@@ -123,6 +125,17 @@ export function ServerCard({
               <ThemedText style={[styles.name, styles.shrink]} numberOfLines={1}>
                 {server.name}
               </ThemedText>
+              {agentOutdated(m?.agentVersion, latestAgent) && (
+                <SymbolView
+                  name={{
+                    ios: 'arrow.down.circle.fill',
+                    android: 'system_update',
+                    web: 'system_update',
+                  }}
+                  size={14}
+                  tintColor={theme.accent}
+                />
+              )}
               {server.alertsMuted && (
                 <SymbolView
                   name={{
