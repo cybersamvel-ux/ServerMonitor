@@ -57,6 +57,49 @@ const parseExisting = (r: { stdout: string }) =>
     .map((l) => l.trim())
     .filter((l) => l.startsWith('/'));
 
+const PLACES_COMMAND = `for d in /etc /var/log /var/www /srv /opt /home; do [ -d "$d" ] && echo "$d"; done; echo __OK__`;
+
+const PLACE_INFO: Record<string, { title: string; icon: SymbolViewProps['name']; color: string }> =
+  {
+    '/': {
+      title: tr('Весь диск', 'Whole disk'),
+      icon: { ios: 'internaldrive.fill', android: 'storage', web: 'storage' },
+      color: '#8E8E93',
+    },
+    '/etc': {
+      title: tr('Настройки системы', 'System settings'),
+      icon: { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' },
+      color: '#636366',
+    },
+    '/var/log': {
+      title: tr('Логи', 'Logs'),
+      icon: { ios: 'doc.plaintext.fill', android: 'receipt_long', web: 'receipt_long' },
+      color: '#FF9500',
+    },
+    '/var/www': {
+      title: tr('Сайты', 'Websites'),
+      icon: { ios: 'globe', android: 'language', web: 'language' },
+      color: '#34C759',
+    },
+    '/srv': {
+      title: tr('Данные сервисов', 'Service data'),
+      icon: { ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' },
+      color: '#A2845E',
+    },
+    '/opt': {
+      title: tr('Программы', 'Applications'),
+      icon: { ios: 'square.stack.3d.up.fill', android: 'apps', web: 'apps' },
+      color: '#5856D6',
+    },
+    '/home': {
+      title: tr('Пользователи', 'Users'),
+      icon: { ios: 'person.2.fill', android: 'group', web: 'group' },
+      color: '#30B0C7',
+    },
+  };
+
+const CONFIGS_SHOWN = 5;
+
 const TEXT_EXT =
   /\.(conf|cfg|ini|ya?ml|json|toml|env|txt|md|log|sh|bash|py|js|ts|php|rb|go|service|timer|socket|xml|html?|css|sql|properties|rules|list|lua|caddyfile)$/i;
 const TEXT_NAMES =
@@ -117,6 +160,10 @@ export default function FilesScreen() {
   const configs = useShellQuery(id, atTop && ready && !win ? EXISTING_COMMAND : '', parseExisting, {
     root: true,
   });
+  const places = useShellQuery(id, atTop && ready && !win ? PLACES_COMMAND : '', parseExisting, {
+    root: true,
+  });
+  const [allConfigs, setAllConfigs] = useState(false);
   const [sort, setSort] = useState<Sort>('name');
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -364,7 +411,100 @@ export default function FilesScreen() {
         }}
       />
 
-      {/* Path + options */}
+      <ErrorText error={q.error} />
+      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+
+      {atTop && !win && (
+        <ListSection header={tr('Папки', 'Folders')}>
+          {['/', ...(places.data ?? [])].map((p) => {
+            const info = PLACE_INFO[p];
+            return (
+              <ListRow
+                key={p}
+                icon={info?.icon ?? { ios: 'folder.fill', android: 'folder', web: 'folder' }}
+                iconColor={info?.color ?? '#007AFF'}
+                title={info?.title ?? p}
+                subtitle={p}
+                chevron
+                onPress={() => go(p)}
+              />
+            );
+          })}
+        </ListSection>
+      )}
+
+      {atTop && (configs.data?.length ?? 0) > 0 && (
+        <ListSection
+          header={tr(`Конфиги · ${configs.data!.length}`, `Configs · ${configs.data!.length}`)}
+          footer={tr(
+            'Перед сохранением приложение делает копию и проверяет файл (nginx -t, sshd -t…).',
+            'Before saving, the app makes a backup and checks the file (nginx -t, sshd -t…).',
+          )}>
+          {(allConfigs ? configs.data! : configs.data!.slice(0, CONFIGS_SHOWN)).map((p) => {
+            const file =
+              /\.[a-z]+$|Caddyfile|hosts|fstab|crontab|environment|sshd_config$|jail\.local$/.test(
+                p,
+              );
+            const check = checkerFor(p)?.label;
+            return (
+              <ListRow
+                key={p}
+                icon={
+                  file
+                    ? { ios: 'doc.badge.gearshape.fill', android: 'settings', web: 'settings' }
+                    : {
+                        ios: 'folder.badge.gearshape',
+                        android: 'folder_special',
+                        web: 'folder_special',
+                      }
+                }
+                iconColor={file ? '#8E8E93' : '#007AFF'}
+                title={p.split('/').pop() || p}
+                subtitle={[
+                  p.replace(/\/[^/]*$/, '') || '/',
+                  check ? tr(`проверка ${check}`, `${check} check`) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                chevron
+                onPress={() =>
+                  file
+                    ? router.push({
+                        pathname: '/server/[id]/edit-file',
+                        params: { id, path: p, root: '1' },
+                      })
+                    : router.push({
+                        pathname: '/server/[id]/files',
+                        params: { id, path: p, root: '1' },
+                      })
+                }
+              />
+            );
+          })}
+          {configs.data!.length > CONFIGS_SHOWN && (
+            <ListRow
+              icon={
+                allConfigs
+                  ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                  : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+              }
+              iconColor={theme.accent}
+              title={
+                allConfigs
+                  ? tr('Свернуть', 'Show less')
+                  : tr(
+                      `Все конфиги · ещё ${configs.data!.length - CONFIGS_SHOWN}`,
+                      `All configs · ${configs.data!.length - CONFIGS_SHOWN} more`,
+                    )
+              }
+              titleColor={theme.accent}
+              onPress={() => setAllConfigs((v) => !v)}
+            />
+          )}
+        </ListSection>
+      )}
+
+      {/* Path + options: they apply to the listing below */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -429,48 +569,13 @@ export default function FilesScreen() {
         )}
       </View>
 
-      <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
-
-      {atTop && (configs.data?.length ?? 0) > 0 && (
-        <ListSection
-          header={tr('Конфиги', 'Configs')}
-          footer={tr(
-            'Перед сохранением приложение делает копию и проверяет файл (nginx -t, sshd -t…).',
-            'Before saving, the app makes a backup and checks the file (nginx -t, sshd -t…).',
-          )}>
-          {configs.data!.map((p) => (
-            <ListRow
-              key={p}
-              icon={{ ios: 'gearshape.fill', android: 'settings', web: 'settings' }}
-              iconColor="#8E8E93"
-              title={p}
-              subtitle={
-                checkerFor(p)?.label
-                  ? tr(`проверка: ${checkerFor(p)?.label}`, `check: ${checkerFor(p)?.label}`)
-                  : undefined
-              }
-              chevron
-              onPress={() =>
-                /\.[a-z]+$|Caddyfile|hosts|fstab|crontab|environment|sshd_config$|jail\.local$/.test(
-                  p,
-                )
-                  ? router.push({
-                      pathname: '/server/[id]/edit-file',
-                      params: { id, path: p, root: '1' },
-                    })
-                  : router.push({
-                      pathname: '/server/[id]/files',
-                      params: { id, path: p, root: '1' },
-                    })
-              }
-            />
-          ))}
-        </ListSection>
-      )}
-
       {q.data && (
         <ListSection
+          header={
+            atTop
+              ? tr(`Домашняя папка · ${dir}`, `Home folder · ${dir}`)
+              : tr(`Содержимое · ${list.length}`, `Contents · ${list.length}`)
+          }
           footer={
             q.data.truncated
               ? tr(

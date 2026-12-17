@@ -1,23 +1,29 @@
 import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams, usePreventRemove } from 'expo-router';
 import { useEffect, useState } from 'react';
+import { SymbolView } from 'expo-symbols';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { useKeyboardState } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Button } from '@/components/button';
 import { ThemedText } from '@/components/themed-text';
+import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { CheckError, applyFile, checkerFor, fileStamp, saveFile } from '@/lib/config-edit';
 import { readText } from '@/lib/files';
-import { tr } from '@/lib/i18n';
+import { pl, tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
 
 type Loaded = { text: string; stamp: string };
@@ -35,6 +41,8 @@ export default function EditFileScreen() {
   const server = useServer(id);
   const root = rootParam === '1' || server?.username === 'root';
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const checker = checkerFor(path);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -149,118 +157,258 @@ export default function EditFileScreen() {
     }
   };
 
-  const lines = text ? text.split('\n').length : 0;
+  const textLines = text ? text.split('\n') : [];
+  const lines = textLines.length;
+  const longest = textLines.reduce((m, l) => Math.max(m, l.length), 0);
+  const dir = path.replace(/\/[^/]*$/, '') || '/';
+  const name = path.split('/').pop() || tr('Файл', 'File');
+  const kb = useKeyboardState();
+  const keyboard = kb.isVisible ? kb.height : 0;
+  const tint = (c: string) => `${c}22`;
+
+  const editor = (
+    <TextInput
+      value={text}
+      onChangeText={setText}
+      multiline
+      scrollEnabled={wrap}
+      autoCapitalize="none"
+      autoCorrect={false}
+      spellCheck={false}
+      autoComplete="off"
+      textAlignVertical="top"
+      selectionColor={theme.accent}
+      style={[
+        styles.editor,
+        { color: theme.text },
+        wrap ? styles.flex : { minWidth: Math.max(width - 24, longest * 7.9 + 32) },
+      ]}
+    />
+  );
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.flex, { backgroundColor: theme.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}>
-      <Stack.Screen
-        options={{
-          title: path.split('/').pop() || tr('Файл', 'File'),
-          headerRight: () =>
-            saving ? (
-              <ActivityIndicator />
-            ) : (
-              <Pressable onPress={save} disabled={!dirty} hitSlop={10}>
-                <ThemedText
-                  style={[styles.save, { color: dirty ? theme.accent : theme.textSecondary }]}>
-                  {tr('Сохранить', 'Save')}
-                </ThemedText>
-              </Pressable>
-            ),
-        }}
-      />
+    <View style={[styles.flex, { backgroundColor: theme.background }]}>
+      <Stack.Screen options={{ title: name }} />
 
-      <View style={[styles.info, { borderColor: theme.backgroundSelected }]}>
-        <ThemedText style={[styles.small, { color: theme.textSecondary }]} numberOfLines={1}>
-          {path}
-        </ThemedText>
-        <View style={styles.infoRow}>
-          <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
-            {loaded
-              ? `${lines} ${lines === 1 ? tr('строка', 'line') : tr('строк', 'lines')}${checker?.check || checker?.precheck ? tr(` · проверка: ${checker.label}`, ` · check: ${checker.label}`) : ''}${root ? ' · root' : ''}`
-              : ' '}
+      {/* File: folder, facts, warnings */}
+      <View style={styles.head}>
+        <View style={styles.pathRow}>
+          <SymbolView
+            name={{ ios: 'folder', android: 'folder', web: 'folder' }}
+            size={14}
+            tintColor={theme.textSecondary}
+          />
+          <ThemedText
+            style={[styles.path, { color: theme.textSecondary }]}
+            numberOfLines={1}
+            ellipsizeMode="head">
+            {dir}
           </ThemedText>
-          <Pressable onPress={() => setWrap((w) => !w)} hitSlop={8}>
-            <ThemedText style={[styles.small, { color: theme.accent }]}>
-              {wrap ? tr('Без переноса', 'No wrap') : tr('С переносом', 'Wrap')}
+        </View>
+        <View style={styles.badges}>
+          {loaded && (
+            <Badge
+              text={`${lines} ${pl(lines, 'строка', 'строки', 'строк', 'line', 'lines')}`}
+              color={theme.textSecondary}
+              bg={theme.backgroundElement}
+            />
+          )}
+          {(checker?.check || checker?.precheck) && (
+            <Badge
+              text={tr(`проверка ${checker.label}`, `${checker.label} check`)}
+              color={theme.success}
+              bg={tint(theme.success)}
+            />
+          )}
+          {root && <Badge text="root" color={theme.warning} bg={tint(theme.warning)} />}
+          <View style={styles.flex} />
+          <Pressable
+            onPress={() => setWrap((w) => !w)}
+            hitSlop={8}
+            style={[styles.wrapBtn, { backgroundColor: theme.backgroundElement }]}>
+            <SymbolView
+              name={
+                wrap
+                  ? { ios: 'text.alignleft', android: 'wrap_text', web: 'wrap_text' }
+                  : { ios: 'arrow.left.and.right', android: 'swap_horiz', web: 'swap_horiz' }
+              }
+              size={13}
+              tintColor={theme.accent}
+            />
+            <ThemedText style={[styles.badgeText, { color: theme.accent }]}>
+              {wrap ? tr('Перенос строк', 'Wrap lines') : tr('Без переноса', 'No wrap')}
             </ThemedText>
           </Pressable>
         </View>
         {checker?.warning && (
-          <ThemedText style={[styles.small, { color: theme.warning }]}>
-            {checker.warning}
-          </ThemedText>
+          <Banner text={checker.warning} color={theme.warning} bg={tint(theme.warning)} />
         )}
         {loaded?.stamp === 'none' && (
-          <ThemedText style={[styles.small, { color: theme.warning }]}>
-            {tr(
+          <Banner
+            text={tr(
               'Файла ещё нет — он будет создан при сохранении.',
               'The file doesn’t exist yet — it will be created when you save.',
             )}
-          </ThemedText>
+            color={theme.accent}
+            bg={tint(theme.accent)}
+          />
         )}
       </View>
 
+      {/* Text */}
       {error ? (
         <View style={styles.center}>
           <ThemedText style={[styles.body, { color: theme.danger }]}>{error}</ThemedText>
-          <Pressable onPress={load} hitSlop={8}>
-            <ThemedText style={[styles.body, { color: theme.accent }]}>
-              {tr('Повторить', 'Retry')}
-            </ThemedText>
-          </Pressable>
+          <Button title={tr('Повторить', 'Retry')} variant="secondary" onPress={load} />
         </View>
       ) : !loaded ? (
         <ActivityIndicator style={styles.loader} />
       ) : (
-        <ScrollView
-          horizontal={!wrap}
-          style={styles.flex}
-          contentContainerStyle={!wrap ? styles.noWrap : styles.flexGrow}
-          keyboardShouldPersistTaps="handled">
-          <TextInput
-            value={text}
-            onChangeText={setText}
-            multiline
-            scrollEnabled={wrap}
-            autoCapitalize="none"
-            autoCorrect={false}
-            spellCheck={false}
-            autoComplete="off"
-            textAlignVertical="top"
-            style={[styles.editor, { color: theme.text }, !wrap && styles.editorNoWrap]}
-          />
-        </ScrollView>
+        <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+          {wrap ? (
+            editor
+          ) : (
+            <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled">
+              <ScrollView horizontal keyboardShouldPersistTaps="handled">
+                {editor}
+              </ScrollView>
+            </ScrollView>
+          )}
+        </View>
       )}
-    </KeyboardAvoidingView>
+
+      {/* Save bar: above the keyboard */}
+      {loaded && (
+        <View
+          style={[
+            styles.bar,
+            {
+              borderTopColor: theme.border,
+              backgroundColor: theme.background,
+              paddingBottom: keyboard ? Spacing.two : Math.max(insets.bottom, Spacing.two),
+              marginBottom: keyboard,
+            },
+          ]}>
+          <View style={styles.flex}>
+            <ThemedText
+              style={[styles.status, { color: dirty ? theme.warning : theme.textSecondary }]}
+              numberOfLines={1}>
+              {dirty ? tr('Есть изменения', 'Unsaved changes') : tr('Без изменений', 'No changes')}
+            </ThemedText>
+          </View>
+          {kb.isVisible && (
+            <Pressable onPress={() => Keyboard.dismiss()} hitSlop={10} style={styles.iconBtn}>
+              <SymbolView
+                name={{
+                  ios: 'keyboard.chevron.compact.down',
+                  android: 'keyboard_hide',
+                  web: 'keyboard_hide',
+                }}
+                size={22}
+                tintColor={theme.accent}
+              />
+            </Pressable>
+          )}
+          {dirty && !saving && (
+            <Pressable
+              onPress={() => setText(loaded.text)}
+              hitSlop={8}
+              style={[styles.revert, { backgroundColor: theme.backgroundElement }]}>
+              <ThemedText style={[styles.badgeText, { color: theme.text }]}>
+                {tr('Отменить', 'Revert')}
+              </ThemedText>
+            </Pressable>
+          )}
+          <Pressable
+            onPress={save}
+            disabled={!dirty || saving}
+            style={[
+              styles.saveBtn,
+              { backgroundColor: dirty ? theme.accent : theme.backgroundSelected },
+            ]}>
+            {saving ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <ThemedText
+                style={[styles.saveText, { color: dirty ? '#fff' : theme.textSecondary }]}>
+                {tr('Сохранить', 'Save')}
+              </ThemedText>
+            )}
+          </Pressable>
+        </View>
+      )}
+    </View>
   );
 }
 
+function Badge({ text, color, bg }: { text: string; color: string; bg: string }) {
+  return (
+    <View style={[styles.badge, { backgroundColor: bg }]}>
+      <ThemedText style={[styles.badgeText, { color }]} numberOfLines={1}>
+        {text}
+      </ThemedText>
+    </View>
+  );
+}
+
+function Banner({ text, color, bg }: { text: string; color: string; bg: string }) {
+  return (
+    <View style={[styles.banner, { backgroundColor: bg }]}>
+      <ThemedText style={[styles.bannerText, { color }]}>{text}</ThemedText>
+    </View>
+  );
+}
+
+const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  flexGrow: { flexGrow: 1 },
   loader: { marginTop: 40 },
-  center: { padding: 24, gap: 12, alignItems: 'center' },
-  save: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
-  info: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    gap: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  infoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  small: { fontSize: 12, lineHeight: 16 },
+  center: { padding: 24, gap: 16, alignItems: 'center' },
   body: { fontSize: 15, lineHeight: 20, textAlign: 'center' },
-  editor: {
-    flex: 1,
-    padding: 12,
-    fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
-    fontSize: 12.5,
-    lineHeight: 18,
+  head: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 10, gap: 8 },
+  pathRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  path: { flex: 1, fontFamily: MONO, fontSize: 12, lineHeight: 16 },
+  badges: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  badge: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3 },
+  badgeText: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
+  wrapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
-  editorNoWrap: { minWidth: 2000 },
-  noWrap: { flexGrow: 1 },
+  banner: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  bannerText: { fontSize: 13, lineHeight: 18 },
+  card: { flex: 1, marginHorizontal: 12, marginBottom: 8, borderRadius: 14, overflow: 'hidden' },
+  editor: {
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 24,
+    fontFamily: MONO,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  status: { fontSize: 13, lineHeight: 18, fontWeight: '500' },
+  iconBtn: { padding: 4 },
+  revert: { borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
+  saveBtn: {
+    minWidth: 112,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+  },
+  saveText: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
 });
