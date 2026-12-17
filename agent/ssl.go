@@ -6,10 +6,13 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +43,11 @@ const sslCacheFor = time.Hour
 var sslRoots = struct {
 	letsencrypt, nginx, apache, httpd string
 	caddy                             []string
+	tlsPorts                          []string // probed on 127.0.0.1
+	docker                            bool
 }{
+	tlsPorts:    []string{"443", "8443"},
+	docker:      true,
 	letsencrypt: "/etc/letsencrypt/live",
 	nginx:       "/etc/nginx",
 	apache:      "/etc/apache2",
@@ -97,24 +104,204 @@ func scanCerts() []sslCert {
 		})
 	}
 
+	var domains []string
+	if sslRoots.docker {
+		files, doms := dockerCertSources()
+		for _, p := range files {
+			paths[p] = true
+		}
+		domains = append(domains, doms...)
+	}
+	domains = append(domains, configDomains(sslRoots.nginx, "server_name")...)
+
 	seen := map[string]bool{}
 	var out []sslCert
-	for p := range paths {
-		c, ok := readCert(p)
-		if !ok || c.Subject.String() == c.Issuer.String() { // skip self-signed
-			continue
+	add := func(c *x509.Certificate, path string) {
+		if c.Subject.String() == c.Issuer.String() || c.IsCA { // self-signed, CA bundles
+			return
 		}
 		key := string(c.Raw)
 		if seen[key] {
-			continue
+			return
 		}
 		seen[key] = true
+		domains = append(domains, c.DNSNames...)
 		name := c.Subject.CommonName
 		if len(c.DNSNames) > 0 {
 			name = c.DNSNames[0]
 		}
-		out = append(out, sslCert{Path: p, Name: name, NotAfter: c.NotAfter})
+		out = append(out, sslCert{Path: path, Name: name, NotAfter: c.NotAfter})
 	}
+	for p := range paths {
+		if c, ok := readCert(p); ok {
+			add(c, p)
+		}
+	}
+	// What the server actually serves: certificates kept inside containers
+	// (Traefik, nginx-proxy, Nginx Proxy Manager…) show up here.
+	for _, c := range probeServed(sslRoots.tlsPorts, uniqueDomains(domains), 40) {
+		add(c, "served")
+	}
+	return out
+}
+
+var reDomain = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+
+func uniqueDomains(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, d := range in {
+		d = strings.ToLower(strings.Trim(d, " \t\"'`;,"))
+		if !reDomain.MatchString(d) || seen[d] || strings.HasPrefix(d, "localhost") ||
+			strings.HasSuffix(d, ".local") || strings.HasSuffix(d, ".internal") {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	if len(out) > 30 {
+		out = out[:30]
+	}
+	return out
+}
+
+// probeServed connects to local TLS ports (without SNI, then per domain)
+// and returns the distinct leaf certificates; at most max handshakes.
+func probeServed(ports, domains []string, max int) []*x509.Certificate {
+	var out []*x509.Certificate
+	seen := map[string]bool{}
+	n := 0
+	for _, port := range ports {
+		addr := net.JoinHostPort("127.0.0.1", port)
+		// A closed port: skip it without spending handshakes.
+		if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err != nil {
+			continue
+		} else {
+			c.Close()
+		}
+		for _, d := range append([]string{""}, domains...) {
+			if n >= max {
+				return out
+			}
+			n++
+			dialer := &net.Dialer{Timeout: 4 * time.Second}
+			conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: d, InsecureSkipVerify: true}) //nolint:gosec // reading the certificate only
+			if err != nil {
+				continue
+			}
+			certs := conn.ConnectionState().PeerCertificates
+			conn.Close()
+			if len(certs) == 0 || seen[string(certs[0].Raw)] {
+				continue
+			}
+			seen[string(certs[0].Raw)] = true
+			out = append(out, certs[0])
+		}
+	}
+	return out
+}
+
+var reHostRule = regexp.MustCompile("Host(?:SNI)?\\(([^)]*)\\)")
+
+// dockerCertSources: certificate files in running containers' volumes and
+// domains from their labels (Traefik Host rules) and env (VIRTUAL_HOST…).
+func dockerCertSources() (files, domains []string) {
+	if !hasCmd("docker") {
+		return nil, nil
+	}
+	ids, _, err := runCmd("docker", "ps", "-q")
+	if err != nil || strings.TrimSpace(ids) == "" {
+		return nil, nil
+	}
+	idList := strings.Fields(ids)
+	if len(idList) > 60 {
+		idList = idList[:60]
+	}
+	format := `{{range .Mounts}}M {{.Source}}{{"\n"}}{{end}}{{range $k, $v := .Config.Labels}}L {{$v}}{{"\n"}}{{end}}{{range .Config.Env}}E {{.}}{{"\n"}}{{end}}`
+	out, _, err := runCmd("docker", append([]string{"inspect", "--format", format}, idList...)...)
+	if err != nil {
+		return nil, nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "M "):
+			files = append(files, certFilesIn(strings.TrimPrefix(line, "M "))...)
+		case strings.HasPrefix(line, "L "):
+			for _, m := range reHostRule.FindAllStringSubmatch(line, -1) {
+				for _, d := range strings.Split(m[1], ",") {
+					domains = append(domains, d)
+				}
+			}
+		case strings.HasPrefix(line, "E "):
+			kv := strings.SplitN(strings.TrimPrefix(line, "E "), "=", 2)
+			if len(kv) == 2 && (kv[0] == "VIRTUAL_HOST" || kv[0] == "LETSENCRYPT_HOST") {
+				domains = append(domains, strings.Split(kv[1], ",")...)
+			}
+		}
+	}
+	return files, domains
+}
+
+// certFilesIn finds likely site certificates in a mounted directory.
+func certFilesIn(root string) []string {
+	for _, skip := range []string{"/proc", "/sys", "/dev", "/run", "/var/run", "/usr", "/etc/ssl", "/etc/pki", "/etc/ca-certificates"} {
+		if root == skip || strings.HasPrefix(root, skip+"/") {
+			return nil
+		}
+	}
+	if root == "/" {
+		return nil
+	}
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return nil
+	}
+	var out []string
+	base := strings.Count(root, string(os.PathSeparator))
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if strings.Count(p, string(os.PathSeparator))-base >= 7 || d.Name() == "archive" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		n := d.Name()
+		if (n == "cert.pem" || n == "fullchain.pem" || strings.HasSuffix(n, ".crt") || strings.HasSuffix(n, ".cer")) &&
+			!strings.HasPrefix(n, "ca.") {
+			out = append(out, p)
+		}
+		if len(out) >= 30 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return out
+}
+
+// configDomains collects the arguments of a directive (server_name) under root.
+func configDomains(root, directive string) []string {
+	var out []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			fields := strings.Fields(strings.TrimSuffix(strings.TrimSpace(sc.Text()), ";"))
+			if len(fields) > 1 && fields[0] == directive {
+				out = append(out, fields[1:]...)
+			}
+		}
+		return nil
+	})
 	return out
 }
 

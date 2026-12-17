@@ -6,7 +6,8 @@
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
 
-export type CertSource = 'certbot' | 'nginx' | 'apache' | 'caddy';
+/** docker: a file in a container's volume; served: what a TLS port answers with. */
+export type CertSource = 'certbot' | 'nginx' | 'apache' | 'caddy' | 'docker' | 'served';
 
 export type Cert = {
   path: string;
@@ -24,6 +25,10 @@ export type Cert = {
   fingerprint: string;
   /** The web server answers with an older copy of this certificate. */
   staleServed?: { notAfter: number };
+  /** Containers whose volumes hold the file. */
+  containers?: string[];
+  /** TLS port of this server that answers with it. */
+  servedPort?: number;
 };
 
 export type SslInfo = {
@@ -34,6 +39,11 @@ export type SslInfo = {
   /** Which timer to enable, if any exists. */
   timerUnit: string | null;
   webServer: 'nginx' | 'apache2' | 'httpd' | 'caddy' | null;
+  docker: boolean;
+  /** Running containers that look like TLS proxies (Traefik, nginx-proxy, Caddy…). */
+  proxies: { name: string; image: string }[];
+  /** What the live check looked at. */
+  probe: { count: number; ports: string[]; domains: number } | null;
 };
 
 export const SCAN_COMMAND = [
@@ -43,28 +53,81 @@ export const SCAN_COMMAND = [
   'for u in certbot.timer snap.certbot.renew.timer certbot-renew.timer; do st=$(systemctl is-enabled "$u" 2>/dev/null); [ -n "$st" ] && echo "timer=$u $st"; done',
   'grep -qs certbot /etc/cron.d/certbot /etc/crontab /var/spool/cron/crontabs/root /var/spool/cron/root 2>/dev/null && echo cron=1',
   'for w in nginx apache2 httpd caddy; do [ "$(systemctl is-active "$w" 2>/dev/null)" = active ] && echo "web=$w"; done',
+  // Docker: TLS proxies, certificate files in mounted volumes, domains from labels/env.
+  'DK=0; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && DK=1',
+  ': > /tmp/sm-lab.$$; : > /tmp/sm-dk.$$',
+  'if [ $DK = 1 ]; then',
+  '  echo docker=1',
+  "  docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -iE 'traefik|nginx-proxy|acme|caddy|swag|letsencrypt|haproxy|certbot' | head -10 | sed 's/^/proxy /'",
+  '  ids=$(docker ps -q 2>/dev/null | head -60)',
+  '  if [ -n "$ids" ]; then',
+  "    docker inspect --format '{{.Name}}{{range .Mounts}} {{.Source}}{{end}}' $ids 2>/dev/null | while read -r name srcs; do",
+  '      name=${name#/}',
+  '      for m in $srcs; do',
+  '        case "$m" in /|/proc*|/sys*|/dev*|/run*|/var/run*|/usr*|/etc/ssl*|/etc/ca-certificates*|/etc/pki*) continue;; esac',
+  '        [ -d "$m" ] || continue',
+  '        find "$m" -maxdepth 7 -type f \\( -name cert.pem -o -name fullchain.pem -o -name "*.crt" -o -name "*.cer" \\) -size -64k 2>/dev/null | grep -v -e /archive/ -e ca-certificates -e "/ca\\." | head -30 | sed "s|^|docker:$name |"',
+  '      done',
+  '    done > /tmp/sm-dk.$$',
+  '    docker inspect --format \'{{range $k, $v := .Config.Labels}}{{$k}}={{$v}}{{"\\n"}}{{end}}{{range .Config.Env}}{{.}}{{"\\n"}}{{end}}\' $ids 2>/dev/null > /tmp/sm-lab.$$',
+  '  fi',
+  'fi',
   'list() {',
   '  for f in /etc/letsencrypt/live/*/cert.pem; do [ -f "$f" ] && echo "certbot $f"; done',
   '  grep -rhsE "^[[:space:]]*ssl_certificate[[:space:]]" /etc/nginx 2>/dev/null | awk \'{print $2}\' | tr -d \'";\' | sed "s/^/nginx /"',
   '  grep -rhsiE "^[[:space:]]*SSLCertificateFile[[:space:]]" /etc/apache2 /etc/httpd 2>/dev/null | awk \'{print $2}\' | tr -d \'"\' | sed "s/^/apache /"',
   '  find /var/lib/caddy/.local/share/caddy/certificates /root/.local/share/caddy/certificates -name "*.crt" 2>/dev/null | sed "s/^/caddy /"',
+  '  cat /tmp/sm-dk.$$',
   '}',
   // Paths with nginx variables ($ssl_server_name…) can't be read.
-  "list | grep -vF '$' | sort -u | head -60 > /tmp/sm-certs.$$",
+  "list | grep -vF '$' | sort -u | head -80 > /tmp/sm-certs.$$",
+  // Domains to ask the web server about (SNI).
+  '{',
+  "  grep -oE 'Host(SNI)?\\([^)]*\\)' /tmp/sm-lab.$$ 2>/dev/null | grep -oE '[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+'",
+  "  grep -E '^(VIRTUAL_HOST|LETSENCRYPT_HOST|DOMAIN|DOMAINS|SITE_ADDRESS)=' /tmp/sm-lab.$$ 2>/dev/null | cut -d= -f2- | tr ', ' '\\n\\n'",
+  "  grep -rhsE '^[[:space:]]*server_name[[:space:]]' /etc/nginx 2>/dev/null | sed 's/server_name//; s/;//' | tr ' \\t' '\\n\\n'",
+  "  grep -rhsiE '^[[:space:]]*Server(Name|Alias)[[:space:]]' /etc/apache2 /etc/httpd 2>/dev/null | awk '{for (i = 2; i <= NF; i++) print $i}'",
+  "} 2>/dev/null | tr -d ' \"`' | sed 's#^https\\?://##; s#[:/].*##' > /tmp/sm-dom.$$",
   'listen443=0; ss -ltnH 2>/dev/null | awk \'{print $4}\' | grep -qE ":443$" && listen443=1',
   'n=0',
   "for p in $(awk '{print $2}' /tmp/sm-certs.$$ | sort -u); do",
   '  [ -r "$p" ] || continue',
+  '  src=$(awk -v p="$p" \'$2==p {print $1}\' /tmp/sm-certs.$$ | tr "\\n" " ")',
+  // CA certificates found in container volumes (ca.crt…) aren't site certificates.
+  '  case "$src" in docker:*) openssl x509 -in "$p" -noout -text 2>/dev/null | grep -q "CA:TRUE" && continue;; esac',
   '  echo "== $p"',
-  '  echo "src=$(awk -v p="$p" \'$2==p {print $1}\' /tmp/sm-certs.$$ | tr "\\n" " ")"',
+  '  echo "src=$src"',
   '  openssl x509 -in "$p" -noout -subject -issuer -startdate -enddate -fingerprint -sha256 2>/dev/null',
-  '  echo "san=$(openssl x509 -in "$p" -noout -text 2>/dev/null | grep -A1 "Subject Alternative Name" | tail -1 | tr -d " ")"',
+  '  san=$(openssl x509 -in "$p" -noout -text 2>/dev/null | grep -A1 "Subject Alternative Name" | tail -1 | tr -d " ")',
+  '  echo "san=$san"',
+  '  echo "$san" | tr "," "\\n" | sed -n "s/^DNS://p" >> /tmp/sm-dom.$$',
   '  if [ $listen443 = 1 ] && [ $n -lt 15 ]; then',
-  '    d=$(openssl x509 -in "$p" -noout -text 2>/dev/null | grep -A1 "Subject Alternative Name" | tail -1 | tr "," "\\n" | sed -n "s/^ *DNS://p" | grep -v "^\\*" | head -1)',
+  '    d=$(echo "$san" | tr "," "\\n" | sed -n "s/^DNS://p" | grep -v "^\\*" | head -1)',
   '    if [ -n "$d" ]; then n=$((n+1)); echo "served=$(echo | timeout 6 openssl s_client -connect 127.0.0.1:443 -servername "$d" 2>/dev/null | openssl x509 -noout -enddate -fingerprint -sha256 2>/dev/null | tr "\\n" "|")"; fi',
   '  fi',
   'done',
-  'rm -f /tmp/sm-certs.$$',
+  // What the server actually serves on its TLS ports (covers certificates
+  // kept inside containers: Traefik, nginx-proxy, Nginx Proxy Manager…).
+  "ports=$( { ss -ltnH 2>/dev/null | awk '{print $4}' | sed 's/.*://'; [ $DK = 1 ] && docker ps --format '{{.Ports}}' 2>/dev/null | tr ',' '\\n' | grep -E -- '->(443|8443)/tcp' | sed -E 's/.*:([0-9]+)->.*/\\1/'; } | grep -xE '443|8443|9443' | sort -un)",
+  "doms=$(grep -E '^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$' /tmp/sm-dom.$$ | grep -v -e '^localhost' -e '\\.local$' -e '\\.internal$' | sort -u | head -30)",
+  ': > /tmp/sm-fp.$$; k=0',
+  'for port in $ports; do',
+  '  for d in _ $doms; do',
+  '    [ $k -ge 40 ] && break 2',
+  '    k=$((k+1))',
+  '    sni=; [ "$d" != _ ] && sni="-servername $d"',
+  '    echo | timeout 5 openssl s_client -connect 127.0.0.1:$port $sni 2>/dev/null | openssl x509 > /tmp/sm-pem.$$ 2>/dev/null || continue',
+  '    fp=$(openssl x509 -in /tmp/sm-pem.$$ -noout -fingerprint -sha256 2>/dev/null); [ -n "$fp" ] || continue',
+  '    grep -qxF "$fp" /tmp/sm-fp.$$ && continue',
+  '    echo "$fp" >> /tmp/sm-fp.$$',
+  '    echo "== served:$port:$d"',
+  '    echo "src=served"',
+  '    openssl x509 -in /tmp/sm-pem.$$ -noout -subject -issuer -startdate -enddate -fingerprint -sha256 2>/dev/null',
+  '    echo "san=$(openssl x509 -in /tmp/sm-pem.$$ -noout -text 2>/dev/null | grep -A1 "Subject Alternative Name" | tail -1 | tr -d " ")"',
+  '  done',
+  'done',
+  'echo "probed=$k ports=$(echo $ports | tr " " ",") domains=$(echo $doms | wc -w)"',
+  'rm -f /tmp/sm-certs.$$ /tmp/sm-dk.$$ /tmp/sm-lab.$$ /tmp/sm-dom.$$ /tmp/sm-fp.$$ /tmp/sm-pem.$$',
   'echo __SSL_OK__',
 ].join('\n');
 
@@ -107,6 +170,9 @@ export function parseScan(stdout: string): SslInfo {
     autoRenew: false,
     timerUnit: null,
     webServer: null,
+    docker: false,
+    proxies: [],
+    probe: null,
   };
   let cur: Partial<Cert> & { path?: string } = {};
   const flush = () => {
@@ -117,6 +183,7 @@ export function parseScan(stdout: string): SslInfo {
       const cn = dnField(subject, 'CN');
       const domains = cur.domains?.length ? cur.domains : cn ? [cn] : [];
       const certbotName = cur.path.match(/^\/etc\/letsencrypt\/live\/([^/]+)\//)?.[1];
+      const servedPort = Number(cur.path.match(/^served:(\d+):/)?.[1]) || undefined;
       info.certs.push({
         path: cur.path,
         sources: cur.sources ?? [],
@@ -130,6 +197,8 @@ export function parseScan(stdout: string): SslInfo {
         notAfter: cur.notAfter,
         fingerprint: cur.fingerprint ?? '',
         staleServed: cur.staleServed,
+        containers: cur.containers?.length ? cur.containers : undefined,
+        servedPort,
       });
     }
     cur = {};
@@ -150,22 +219,35 @@ export function parseScan(stdout: string): SslInfo {
       }
     } else if (line.startsWith('web=') && !info.webServer)
       info.webServer = line.slice(4) as SslInfo['webServer'];
-    else if (!cur.path) continue;
+    else if (line === 'docker=1') info.docker = true;
+    else if (line.startsWith('proxy ')) {
+      const [, name, image] = line.split(/\s+/);
+      if (name) info.proxies.push({ name, image: image ?? '' });
+    } else if (line.startsWith('probed=')) {
+      const m = line.match(/^probed=(\d+) ports=(\S*) domains=(\d+)/);
+      if (m)
+        info.probe = {
+          count: Number(m[1]),
+          ports: m[2].split(',').filter(Boolean),
+          domains: Number(m[3]),
+        };
+    } else if (!cur.path) continue;
     else if (line.startsWith('src=')) {
       const map: Record<string, CertSource> = {
         certbot: 'certbot',
         nginx: 'nginx',
         apache: 'apache',
         caddy: 'caddy',
+        served: 'served',
       };
+      const tokens = line.slice(4).split(/\s+/).filter(Boolean);
+      const containers = tokens.filter((t) => t.startsWith('docker:')).map((t) => t.slice(7));
+      cur.containers = [...new Set(containers)];
       cur.sources = [
-        ...new Set(
-          line
-            .slice(4)
-            .split(/\s+/)
-            .map((s) => map[s])
-            .filter(Boolean),
-        ),
+        ...new Set([
+          ...tokens.map((t) => map[t]).filter(Boolean),
+          ...(containers.length ? (['docker'] as const) : []),
+        ]),
       ];
     } else if (line.startsWith('subject=')) cur.subject = line.slice(8).trim();
     else if (line.startsWith('issuer=')) cur.issuer = line.slice(7).trim();
@@ -196,6 +278,11 @@ export function parseScan(stdout: string): SslInfo {
       prev.sources = [...new Set([...prev.sources, ...c.sources])];
       prev.certbotName ??= c.certbotName;
       prev.staleServed ??= c.staleServed;
+      prev.servedPort ??= c.servedPort;
+      if (c.containers)
+        prev.containers = [...new Set([...(prev.containers ?? []), ...c.containers])];
+      // A file path reads better than "served:443:…".
+      if (prev.path.startsWith('served:') && !c.path.startsWith('served:')) prev.path = c.path;
     } else seen.set(c.fingerprint || c.path, c);
   }
   info.certs = [...seen.values()].sort((a, b) => a.notAfter - b.notAfter);

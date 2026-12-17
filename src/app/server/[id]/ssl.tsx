@@ -36,7 +36,38 @@ import {
 
 const parse = (r: { stdout: string }) => parseScan(r.stdout);
 
-const SOURCE_LABEL = { certbot: 'certbot', nginx: 'nginx', apache: 'Apache', caddy: 'Caddy' };
+const SOURCE_LABEL = {
+  certbot: 'certbot',
+  nginx: 'nginx',
+  apache: 'Apache',
+  caddy: 'Caddy',
+  docker: 'Docker',
+  served: 'сайт',
+};
+
+/** «certbot, nginx», «Docker: traefik», «порт 443». */
+function sourcesText(c: Cert) {
+  const parts = c.sources
+    .filter((s) => s !== 'served' || c.sources.length === 1)
+    .map((s) =>
+      s === 'docker' && c.containers?.length
+        ? `Docker: ${c.containers.slice(0, 2).join(', ')}`
+        : s === 'served'
+          ? `порт ${c.servedPort ?? 443}`
+          : SOURCE_LABEL[s],
+    );
+  return parts.join(', ');
+}
+
+/** Who renews a certificate the app can't renew with certbot. */
+function renewNote(c: Cert, i: SslInfo) {
+  if (c.certbotName && i.certbot) return '';
+  if (c.selfSigned) return 'Самоподписанный: браузеры ему не доверяют, продлевать некому.';
+  const who = c.containers?.[0] ?? (i.proxies.length === 1 ? i.proxies[0].name : null);
+  if (who) return `Продлевает контейнер «${who}» — приложение его не трогает.`;
+  if (c.sources.includes('caddy')) return 'Caddy продлевает его сам.';
+  return 'Выпущен не через certbot на этом сервере — продлевается там, где его выпустили.';
+}
 const WEB_LABEL: Record<string, string> = {
   nginx: 'nginx',
   apache2: 'Apache',
@@ -170,7 +201,11 @@ export default function SslScreen() {
       },
     });
     const title = c.domains[0] ?? c.path;
-    const message = `${c.issuerLabel} · до ${dateText(c.notAfter)}\n${c.path}`;
+    const note = renewNote(c, i);
+    const where = c.path.startsWith('served:')
+      ? `отдаётся на порту ${c.servedPort ?? 443}`
+      : c.path;
+    const message = `${c.issuerLabel} · до ${dateText(c.notAfter)}\n${where}${note ? `\n\n${note}` : ''}`;
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
@@ -222,7 +257,9 @@ export default function SslScreen() {
                   ? `ближайший истекает ${daysLeft(nearest, now) < 0 ? '' : 'через '}${daysText(daysLeft(nearest, now))} · ${nearest.domains[0] ?? ''}`
                   : certs.length
                     ? 'только самоподписанные'
-                    : 'В /etc/letsencrypt, конфигах nginx/Apache и у Caddy ничего нет'}
+                    : info.probe?.ports.length
+                      ? `Порт ${info.probe.ports.join(', ')} не отвечает по TLS`
+                      : 'Сервер не принимает HTTPS-соединения (порт 443 не открыт)'}
             </ThemedText>
           </View>
         </View>
@@ -341,7 +378,7 @@ export default function SslScreen() {
                   <ThemedText
                     style={[styles.small, { color: theme.textSecondary }]}
                     numberOfLines={1}>
-                    {`${c.issuerLabel} · ${c.sources.map((s) => SOURCE_LABEL[s]).join(', ')} · до ${dateText(c.notAfter)}`}
+                    {`${c.issuerLabel} · ${sourcesText(c)} · до ${dateText(c.notAfter)}`}
                   </ThemedText>
                   {c.staleServed && (
                     <ThemedText style={[styles.small, { color: theme.warning }]}>
@@ -366,9 +403,7 @@ export default function SslScreen() {
 
       {info && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
-          {
-            'Нажмите на сертификат, чтобы продлить его или проверить продление. Уведомление за 14 дней до истечения присылает агент — правило «SSL-сертификат» на экране алертов.'
-          }
+          {`Ищутся сертификаты Let’s Encrypt (certbot), из конфигов nginx и Apache, Caddy, из томов Docker-контейнеров, а также то, что сервер реально отдаёт на портах ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (проверено доменов: ${info.probe.domains})` : ''}. Уведомление за 14 дней до истечения присылает агент — правило «SSL-сертификат» на экране алертов.`}
         </ThemedText>
       )}
     </Screen>
