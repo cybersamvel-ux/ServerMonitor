@@ -10,10 +10,15 @@ import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
 import { initSync } from '@/lib/sync';
+import { endOrphanActivities } from '@/lib/live-activity';
+import { initWidgetData } from '@/lib/widget-data';
+import { SiriIntents } from '@/lib/siri';
 
 SplashScreen.preventAutoHideAsync();
 initPurchases();
 initSync();
+initWidgetData();
+endOrphanActivities();
 
 const navTheme = (base: typeof DefaultTheme, c: (typeof Colors)['light' | 'dark']) => ({
   ...base,
@@ -168,6 +173,7 @@ export default function RootLayout() {
           />
           <Stack.Screen name="server/[id]/backups" options={{ title: tr('Бэкапы', 'Backups') }} />
         </Stack>
+        <SiriIntents />
         <AnimatedSplashOverlay />
         <AppLock />
       </ThemeProvider>

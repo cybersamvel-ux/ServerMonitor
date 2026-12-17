@@ -1,3 +1,4 @@
+import { activityDone, activityProgress } from '@/lib/live-activity';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
@@ -101,6 +102,20 @@ function useJob(serverId: string, onFinished: (st: JobStatus) => void) {
         if (cancelled) return;
         const seenAt = Date.now();
         setJob(st ? { ...st, seenAt } : null);
+        const key = `upd:${serverId}`;
+        if (st?.running && st.kind !== 'refresh') {
+          activityProgress(key, {
+            title: JOB_LABEL[st.kind],
+            server: s.name,
+            serverId,
+            step: st.log
+              .split('\n')
+              .filter((l) => l.trim())
+              .at(-1),
+          });
+        } else if (st && !st.running) {
+          activityDone(key, st.exit === 0);
+        }
         if (st?.running) {
           sawRunning.current = true;
           timer = setTimeout(tick, 2000);

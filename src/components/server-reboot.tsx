@@ -1,3 +1,4 @@
+import { withActivity } from '@/lib/live-activity';
 import { tr, locale } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
@@ -25,7 +26,11 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
     const s = getServer(serverId);
     if (!s) return;
     try {
-      const sec = await rebootAndWait(s);
+      const sec = await withActivity(
+        `reboot:${s.id}`,
+        { title: tr('Перезагрузка', 'Reboot'), server: s.name, serverId: s.id },
+        (progress) => rebootAndWait(s, (text) => progress(text)),
+      );
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       Alert.alert(

@@ -26,6 +26,7 @@ import { removeServer, updateServer, type Server } from '@/lib/servers';
 import { useSettings } from '@/lib/settings';
 import { usePrivacy } from '@/lib/privacy';
 import { tr } from '@/lib/i18n';
+import { selectServer, useSelectedServer, useWideLayout } from '@/lib/wide-layout';
 
 export function ServerCard({
   server,
@@ -43,6 +44,8 @@ export function ServerCard({
   onStartSelect?: () => void;
 }) {
   const theme = useTheme();
+  const wide = useWideLayout();
+  const current = useSelectedServer() === server.id;
   const levelColor = useLevelColor();
   const { refreshSeconds } = useSettings();
   const privacy = usePrivacy();
@@ -71,7 +74,10 @@ export function ServerCard({
         ? theme.textSecondary
         : levelColor(worst);
 
-  const open = () => router.push({ pathname: '/server/[id]', params: { id: server.id } });
+  const open = () =>
+    wide
+      ? selectServer(server.id)
+      : router.push({ pathname: '/server/[id]', params: { id: server.id } });
 
   const menu = () => {
     if (Platform.OS === 'web') return;
@@ -122,9 +128,9 @@ export function ServerCard({
         style={[
           styles.card,
           { backgroundColor: theme.backgroundElement },
-          selecting && {
+          (selecting || wide) && {
             borderWidth: 2,
-            borderColor: selected ? theme.accent : 'transparent',
+            borderColor: (selecting ? selected : current) ? theme.accent : 'transparent',
           },
         ]}>
         <View style={[styles.accent, { backgroundColor: accent }]} />

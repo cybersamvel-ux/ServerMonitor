@@ -1,3 +1,11 @@
+import { ServerDashboard } from '@/components/server-dashboard';
+import {
+  LIST_COLUMN_WIDTH,
+  selectServer,
+  useSelectedServer,
+  useWideLayout,
+} from '@/lib/wide-layout';
+import { withActivity } from '@/lib/live-activity';
 import * as Haptics from 'expo-haptics';
 import { router, Stack } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
@@ -54,6 +62,7 @@ import {
 import { deleteSecret } from '@/lib/secrets';
 import {
   allTags,
+  getServer,
   ordered,
   removeServer,
   serversReady,
@@ -75,6 +84,8 @@ const isIOS = Platform.OS === 'ios';
 export default function ServersScreen() {
   const { servers, loaded } = useServers();
   const theme = useTheme();
+  const wide = useWideLayout();
+  const selectedId = useSelectedServer();
   const openConnections = useSyncExternalStore(
     subscribeConnections,
     openConnectionCount,
@@ -259,11 +270,24 @@ export default function ServersScreen() {
           text: tr('Обновить', 'Update'),
           onPress: async () => {
             setBulk(tr(`Пакеты: 0 из ${n}`, `Packages: 0 of ${n}`));
-            const results = await upgradeMany(chosen, kind, {
-              safe,
-              onProgress: (done, total) =>
-                setBulk(tr(`Пакеты: ${done} из ${total}`, `Packages: ${done} of ${total}`)),
-            });
+            const title = tr('Обновление пакетов', 'Package update');
+            const results = await withActivity(
+              'bulk-upgrade',
+              {
+                title,
+                server: `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+                step: tr(`0 из ${n}`, `0 of ${n}`),
+                progress: 0,
+              },
+              (progress) =>
+                upgradeMany(chosen, kind, {
+                  safe,
+                  onProgress: (done, total) => {
+                    setBulk(tr(`Пакеты: ${done} из ${total}`, `Packages: ${done} of ${total}`));
+                    progress(tr(`${done} из ${total}`, `${done} of ${total}`), done / total);
+                  },
+                }),
+            );
             setBulk(null);
             setSelected(null);
             Alert.alert(
@@ -350,6 +374,11 @@ export default function ServersScreen() {
       (!activeTag || !!s.tags?.includes(activeTag)) &&
       (!q || `${s.name} ${s.host} ${s.username}`.toLowerCase().includes(q)),
   );
+  const firstVisible = visible[0]?.id;
+  useEffect(() => {
+    // Wide layout: the right column is never empty while there are servers.
+    if (wide && firstVisible && !getServer(selectedId ?? '')) selectServer(firstVisible);
+  }, [wide, firstVisible, selectedId]);
 
   const headerHeight = useHeaderHeight();
   // 0 when the list is at the top (iOS offsets start at -inset).
@@ -441,7 +470,7 @@ export default function ServersScreen() {
     </View>
   );
 
-  return (
+  const list = (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <HomeHeader
@@ -610,6 +639,29 @@ export default function ServersScreen() {
       )}
     </>
   );
+
+  if (!wide) return list;
+  const shown = selectedId && servers.some((x) => x.id === selectedId) ? selectedId : null;
+  return (
+    <View style={[styles.split, { backgroundColor: theme.background }]}>
+      <View style={[styles.listColumn, { borderRightColor: theme.backgroundSelected }]}>
+        {list}
+      </View>
+      <View style={styles.detailColumn}>
+        {shown ? (
+          <ServerDashboard key={shown} id={shown} embedded />
+        ) : (
+          <View style={styles.detailEmpty}>
+            <ThemedText themeColor="textSecondary" style={styles.center}>
+              {servers.length
+                ? tr('Выберите сервер слева', 'Choose a server on the left')
+                : tr('Добавьте первый сервер', 'Add your first server')}
+            </ThemedText>
+          </View>
+        )}
+      </View>
+    </View>
+  );
 }
 
 function BarAction({
@@ -645,6 +697,10 @@ function Separator() {
 }
 
 const styles = StyleSheet.create({
+  split: { flex: 1, flexDirection: 'row' },
+  listColumn: { width: LIST_COLUMN_WIDTH, borderRightWidth: StyleSheet.hairlineWidth },
+  detailColumn: { flex: 1 },
+  detailEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.four },
   tags: { gap: 6, paddingVertical: 2 },
   compareLink: { alignSelf: 'flex-start', paddingVertical: 2 },
   content: {

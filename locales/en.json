@@ -1,0 +1,7 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "ServerMonitor",
+    "NSFaceIDUsageDescription": "Face ID protects access to your servers.",
+    "NSCameraUsageDescription": "The camera is used to scan a QR code with server settings."
+  }
+}

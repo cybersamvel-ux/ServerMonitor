@@ -4,6 +4,7 @@
  * dropped connection or a network change doesn't kill an apt install halfway:
  * the app just picks the log up again.
  */
+import { activityDone, activityProgress } from './live-activity';
 import { logAction } from './action-log';
 import { base64Encode, runShell } from './agent';
 import { tr } from './i18n';
@@ -65,7 +66,15 @@ export async function runJob(
   onProgress?: (p: JobProgress) => void,
   opts: { maxMinutes?: number } = {},
 ): Promise<JobProgress> {
-  const id = await startJob(server, script);
+  const key = `job:${server.id}:${title}`;
+  activityProgress(key, { title, server: server.name, serverId: server.id });
+  let id: string;
+  try {
+    id = await startJob(server, script);
+  } catch (e) {
+    activityDone(key, false);
+    throw e;
+  }
   const until = Date.now() + (opts.maxMinutes ?? 30) * 60_000;
   let misses = 0;
   let last: JobProgress = { lines: [], done: false, rc: null };
@@ -75,18 +84,27 @@ export async function runJob(
       last = await jobProgress(server, id);
       misses = 0;
       onProgress?.(last);
+      activityProgress(key, {
+        title,
+        server: server.name,
+        serverId: server.id,
+        step: last.lines.filter((l) => l.trim()).at(-1),
+      });
       if (last.done) break;
     } catch {
-      if (++misses > 30)
+      if (++misses > 30) {
+        activityDone(key, false);
         throw new Error(
           tr(
             'Связь с сервером пропала — задача продолжается на сервере',
             'Lost connection to the server. The task keeps running there',
           ),
         );
+      }
     }
   }
   const ok = last.done && last.rc === 0;
+  activityDone(key, ok);
   logAction(server, title, {
     ok,
     detail: last.lines.slice(-3).join('\n'),

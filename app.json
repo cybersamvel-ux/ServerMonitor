@@ -17,7 +17,9 @@
       },
       "entitlements": {
         "com.apple.developer.ubiquity-kvstore-identifier": "$(TeamIdentifierPrefix)$(CFBundleIdentifier)"
-      }
+      },
+      "supportsTablet": true,
+      "requireFullScreen": false
     },
     "android": {
       "adaptiveIcon": {
@@ -97,14 +99,49 @@
         }
       ],
       "expo-sharing",
-      "expo-updates"
+      "expo-updates",
+      [
+        "expo-widgets",
+        {
+          "groupIdentifier": "group.com.servermonitor.app",
+          "widgets": [
+            {
+              "name": "ServersWidget",
+              "displayName": "ServerMonitor",
+              "description": "Состояние серверов, проблемные сверху",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "systemLarge",
+                  "systemExtraLarge",
+                  "accessoryCircular",
+                  "accessoryRectangular",
+                  "accessoryInline"
+                ],
+                "initialLayout": "src/widgets/servers-widget.tsx"
+              }
+            }
+          ]
+        }
+      ],
+      "expo-app-intents"
     ],
     "experiments": {
       "typedRoutes": true,
-      "reactCompiler": true
+      "reactCompiler": true,
+      "inlineModules": {
+        "watchedDirectories": [
+          "app-intents"
+        ]
+      }
     },
     "runtimeVersion": {
       "policy": "fingerprint"
+    },
+    "locales": {
+      "ru": "./locales/ru.json",
+      "en": "./locales/en.json"
     }
   }
 }

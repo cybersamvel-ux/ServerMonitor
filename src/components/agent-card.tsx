@@ -1,3 +1,4 @@
+import { withActivity } from '@/lib/live-activity';
 import { tr } from '@/lib/i18n';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
@@ -80,7 +81,16 @@ export function AgentCard({
     setLog(null);
     try {
       // installAgent tells every open screen of this server to refresh.
-      setLog(await installAgent(server, uninstall));
+      const title = uninstall
+        ? tr('Удаление агента', 'Removing the agent')
+        : tr('Установка агента', 'Installing the agent');
+      setLog(
+        await withActivity(
+          `agent:${server.id}`,
+          { title, server: server.name, serverId: server.id },
+          () => installAgent(server, uninstall),
+        ),
+      );
       refreshServer(server.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

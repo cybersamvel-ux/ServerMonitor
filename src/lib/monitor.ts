@@ -221,6 +221,11 @@ function subscribeFleet(listener: () => void) {
 }
 const getFleet = () => fleetSnapshot;
 
+/** Every state change of any polled server (widget data, etc.). */
+export function onFleetChange(listener: (fleet: ReadonlyMap<string, MonitorState>) => void) {
+  return subscribeFleet(() => listener(fleetSnapshot));
+}
+
 /** Re-poll one server now (pull-to-refresh on its screen). */
 export async function refreshServer(serverId: string) {
   await monitors.get(serverId)?.refreshNow();

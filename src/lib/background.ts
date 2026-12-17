@@ -1,6 +1,7 @@
 import * as BackgroundTask from 'expo-background-task';
 import * as TaskManager from 'expo-task-manager';
 
+import { flushWidget, setWidgetHealth } from './widget-data';
 import { AgentError, runAgent } from './agent';
 import { eventMessage, type AlertEvent } from './alerts';
 import { showLocalNotification } from './notifications';
@@ -69,7 +70,16 @@ async function doCheck(): Promise<number> {
               '--since',
               String(since),
             ]);
-            for (const ev of events.filter((e) => e.ts > since)) {
+            const fresh = events.filter((e) => e.ts > since);
+            const last = fresh.filter((e) => e.state !== 'info').at(-1);
+            if (last)
+              setWidgetHealth(
+                server.id,
+                last.state === 'firing' ? 'critical' : 'ok',
+                last.state === 'firing' ? eventMessage(last) : '',
+              );
+            else if ((down[server.id] ?? 0) < 0) setWidgetHealth(server.id, 'ok', '');
+            for (const ev of fresh) {
               const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
               await showLocalNotification(
                 `${prefix} ${server.name}`,
@@ -123,10 +133,12 @@ async function doCheck(): Promise<number> {
           'alert',
         );
         down[server.id] = -1;
+        setWidgetHealth(server.id, 'offline', tr('нет связи', 'offline'));
         shown++;
       }
     }
   } finally {
+    await flushWidget().catch(() => {});
     await saveItem(LAST_SEEN_KEY, JSON.stringify(lastSeen));
     await saveItem(DOWN_KEY, JSON.stringify(down));
   }

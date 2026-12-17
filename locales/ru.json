@@ -1,0 +1,7 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "ServerMonitor",
+    "NSFaceIDUsageDescription": "Face ID защищает доступ к вашим серверам.",
+    "NSCameraUsageDescription": "Камера нужна, чтобы сканировать QR-код с настройками сервера."
+  }
+}
