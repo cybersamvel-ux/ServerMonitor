@@ -1,6 +1,6 @@
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { LineChart } from '@/components/line-chart';
@@ -11,6 +11,7 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
+import { CONTAINER_METRICS, SHORT_LABELS, containerAlert, type AlertRule } from '@/lib/alerts';
 import { describeContainer, parsePorts, type ContainerKind } from '@/lib/docker-format';
 import { useDockerStats, type ContainerStats } from '@/lib/docker-stats';
 import { useLevelColor } from '@/lib/levels';
@@ -49,6 +50,16 @@ export default function DockerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const q = useAgentQuery<Container[]>(id, ['docker', 'ps'], { pollMs: 10_000 });
   const { run, busy } = useAgentAction(id);
+  const alerts = useAgentQuery<{ rules: AlertRule[] }>(id, ['alerts', 'get'], { root: true });
+  // Coming back from the alerts screen: show what was just saved.
+  const focusedOnce = useRef(false);
+  const refreshAlerts = alerts.refresh;
+  useFocusEffect(
+    useCallback(() => {
+      if (focusedOnce.current) refreshAlerts();
+      focusedOnce.current = true;
+    }, [refreshAlerts]),
+  );
   const [filter, setFilter] = useState<Filter>('all');
   const theme = useTheme();
   const monitor = useServerMonitor(id, 10_000);
@@ -70,6 +81,17 @@ export default function DockerScreen() {
     (x) => x.d.kind === 'failed' || x.d.kind === 'unhealthy' || x.d.kind === 'restarting',
   ).length;
   const { stats, error: statsError } = useDockerStats(id, upCount > 0);
+  const alertSummary = (name: string) => {
+    if (!alerts.data) return alerts.error ? 'настроить' : '…';
+    const on = CONTAINER_METRICS.map((m) => ({ m, ...containerAlert(alerts.data!.rules, m, name) }))
+      .filter((x) => x.on)
+      .map((x) =>
+        x.m === 'container_cpu' || x.m === 'container_memory'
+          ? `${SHORT_LABELS[x.m]} > ${x.rule?.threshold}%`
+          : SHORT_LABELS[x.m].toLowerCase(),
+      );
+    return on.length ? on.join(' · ') : 'выключены';
+  };
   const statOf = (c: Container) => stats.get(c.id) ?? stats.get(c.name);
   const running = items.map((x) => statOf(x.c)).filter((x) => x != null);
   const totalCpu = running.reduce((a, x) => a + x.cpu, 0) / cores;
@@ -186,6 +208,7 @@ export default function DockerScreen() {
           working={!!busy?.includes(c.id)}
           disabled={!!busy}
           onAction={(action, confirm) => act(c, action, confirm)}
+          alertsText={alertSummary(c.name)}
           onAlerts={() =>
             router.push({ pathname: '/server/[id]/alerts', params: { id, container: c.name } })
           }
@@ -212,9 +235,11 @@ function ContainerCard({
   working,
   disabled,
   onAction,
+  alertsText,
   onAlerts,
   onLogs,
 }: {
+  alertsText: string;
   c: Container;
   kind: ContainerKind;
   label: string;
@@ -314,6 +339,27 @@ function ContainerCard({
 
       {stats && <Usage stats={stats} cores={cores} hostMem={hostMem} />}
 
+      <Pressable
+        accessibilityLabel="Алерты контейнера"
+        onPress={onAlerts}
+        style={({ pressed }) => [styles.alertRow, pressed && styles.dim]}>
+        <SymbolView
+          name={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
+          size={14}
+          tintColor={alertsText === 'выключены' ? theme.textSecondary : theme.accent}
+        />
+        <ThemedText style={styles.alertLabel}>Алерты</ThemedText>
+        <ThemedText style={[styles.alertValue, { color: theme.textSecondary }]} numberOfLines={1}>
+          {alertsText}
+        </ThemedText>
+        <SymbolView
+          name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+          size={12}
+          weight="semibold"
+          tintColor={theme.textSecondary}
+        />
+      </Pressable>
+
       <View style={[styles.divider, { backgroundColor: theme.border }]} />
       <View style={styles.actions}>
         {kind === 'paused' ? (
@@ -385,21 +431,6 @@ function ContainerCard({
           label="Логи"
           onPress={onLogs}
         />
-        <Pressable
-          accessibilityLabel="Алерты контейнера"
-          onPress={onAlerts}
-          style={({ pressed }) => [
-            styles.iconAction,
-            { backgroundColor: theme.backgroundSelected },
-            pressed && styles.dim,
-          ]}>
-          <SymbolView
-            name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
-            size={15}
-            weight="semibold"
-            tintColor={theme.text}
-          />
-        </Pressable>
       </View>
     </View>
   );
@@ -532,13 +563,9 @@ function splitImage(image: string): [string, string | null] {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  iconAction: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  alertRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28 },
+  alertLabel: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
+  alertValue: { flex: 1, fontSize: 13, lineHeight: 18, textAlign: 'right' },
   headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   center: { textAlign: 'center' },
   loader: { marginTop: 24 },
