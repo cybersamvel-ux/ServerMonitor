@@ -36,6 +36,7 @@ type histAcc struct {
 	start         time.Time
 	n             int
 	cpuSum, cpuMx float64
+	memN          int
 	memSum        float64
 	loadMx        float64
 	rx0, tx0      uint64
@@ -75,6 +76,7 @@ func historyTick(now time.Time, cpu float64) {
 	if c, err := readFileString(procPath("meminfo")); err == nil {
 		mem, _ := memFromMeminfo(parseMeminfo(c))
 		hist.memSum += pct(mem.Used, mem.Total)
+		hist.memN++
 	}
 	if c, err := readFileString(procPath("loadavg")); err == nil {
 		if l, err := parseLoadavg(c); err == nil {
@@ -85,7 +87,8 @@ func historyTick(now time.Time, cpu float64) {
 		return
 	}
 	samples := math.Max(1, float64(hist.n))
-	p := histPoint{float64(now.Unix()), round1(hist.cpuSum / samples), round1(hist.cpuMx), round1(hist.memSum / samples)}
+	// Memory is averaged over its own samples: a tick without a CPU sample still reads it.
+	p := histPoint{float64(now.Unix()), round1(hist.cpuSum / samples), round1(hist.cpuMx), round1(hist.memSum / math.Max(1, float64(hist.memN)))}
 	if t, u, err := diskUsage("/"); err == nil {
 		p[4] = round1(pct(u, t))
 	}

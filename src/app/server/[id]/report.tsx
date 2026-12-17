@@ -18,6 +18,7 @@ import {
   coverage,
   duration,
   eventCounts,
+  eventsTruncated,
   reportText,
   uptimeColor,
   when,
@@ -43,12 +44,14 @@ export default function ReportScreen() {
   const h = q.data;
   const s = h?.summary;
   const pts = h?.points ?? [];
-  const events = h ? eventCounts(ev.data ?? [], (h.now - p.hours * 3600) * 1000) : [];
+  const fromMs = h ? (h.now - p.hours * 3600) * 1000 : 0;
+  const events = h ? eventCounts(ev.data ?? [], fromMs) : [];
+  const eventsPartial = !!h && eventsTruncated(ev.data ?? [], fromMs);
   const cover = h && s ? coverage(s, h.now, p.hours) : 0;
 
   const share = () => {
     if (!s || !server) return;
-    Share.share({ message: reportText(server.name, p.label, s, events) });
+    Share.share({ message: reportText(server.name, p.title, s, events, eventsPartial) });
   };
 
   const chart = (title: string, values: number[], color: string, right: string, full = true) => (
@@ -234,7 +237,16 @@ export default function ReportScreen() {
             />
           </ListSection>
 
-          <ListSection header={tr('События', 'Events')}>
+          <ListSection
+            header={tr('События', 'Events')}
+            footer={
+              eventsPartial
+                ? tr(
+                    'Агент хранит последние 200 событий — за этот период их было больше, показаны не все.',
+                    'The agent keeps the last 200 events — there were more in this period, not all are shown.',
+                  )
+                : undefined
+            }>
             {events.length ? (
               events
                 .slice(0, 8)

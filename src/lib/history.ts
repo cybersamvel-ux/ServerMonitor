@@ -34,10 +34,20 @@ export type HistSummary = {
 export type History = { now: number; step: number; summary: HistSummary; points?: HistPoint[] };
 
 export const PERIODS = [
-  { key: '24', label: tr('Сутки', 'Day'), hours: 24 },
-  { key: '168', label: tr('Неделя', 'Week'), hours: 168 },
-  { key: '720', label: tr('Месяц', 'Month'), hours: 720 },
+  { key: '24', label: tr('Сутки', 'Day'), hours: 24, title: tr('за сутки', 'daily') },
+  { key: '168', label: tr('Неделя', 'Week'), hours: 168, title: tr('за неделю', 'weekly') },
+  { key: '720', label: tr('Месяц', 'Month'), hours: 720, title: tr('за месяц', 'monthly') },
 ] as const;
+
+/** The agent keeps this many alert events: older ones of a long period are gone. */
+export const EVENTS_KEPT = 200;
+
+/** True when the event log was full and starts after the period: counts are a minimum. */
+export function eventsTruncated(events: AlertEvent[], fromMs: number) {
+  if (events.length < EVENTS_KEPT) return false;
+  const oldest = Math.min(...events.map((e) => e.ts));
+  return oldest > fromMs;
+}
 
 export function when(ts: number) {
   return new Date(ts * 1000).toLocaleString(locale, {
@@ -100,15 +110,14 @@ export function eventCounts(events: AlertEvent[], fromMs: number) {
 /** Plain-text report to share (messenger, e-mail). */
 export function reportText(
   name: string,
-  periodLabel: string,
+  periodTitle: string,
   s: HistSummary,
   events: [string, number][],
+  eventsPartial = false,
 ) {
   const lines = [
-    tr(
-      `${name} — отчёт за ${periodLabel.toLowerCase()}`,
-      `${name} — ${periodLabel.toLowerCase()} report`,
-    ),
+    tr(`${name} — отчёт ${periodTitle}`, `${name} — ${periodTitle} report`),
+    tr(`с ${when(s.from)} по ${when(s.to)}`, `${when(s.from)} – ${when(s.to)}`),
     '',
   ];
   lines.push(
@@ -142,7 +151,7 @@ export function reportText(
   const total = events.reduce((a, [, n]) => a + n, 0);
   lines.push(
     total
-      ? `${tr('Алерты', 'Alerts')}: ${total} ${pl(total, 'раз', 'раза', 'раз', 'time', 'times')} — ${events
+      ? `${tr('Алерты', 'Alerts')}: ${eventsPartial ? tr('не меньше ', 'at least ') : ''}${total} ${pl(total, 'раз', 'раза', 'раз', 'time', 'times')} — ${events
           .map(([r, n]) => `${r} ×${n}`)
           .join(', ')}`
       : tr('Алертов не было', 'No alerts'),
