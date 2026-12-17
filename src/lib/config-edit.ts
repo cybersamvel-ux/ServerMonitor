@@ -85,6 +85,46 @@ export function checkerFor(path: string): Checker | null {
       reloadLabel: tr('Перезагрузить Caddy', 'Reload Caddy'),
       reload: reloadSvc('caddy'),
     };
+  // PostgreSQL: pg_reload_conf() re-reads both files with no downtime.
+  if (/\/(postgresql\.conf|pg_hba\.conf)$/.test(path))
+    return {
+      label: 'PostgreSQL',
+      reloadLabel: tr('Применить (без перезапуска)', 'Apply (no restart)'),
+      reload: `su postgres -s /bin/sh -c "cd / && psql -AtXq -c 'select pg_reload_conf()'" | grep -q t && su postgres -s /bin/sh -c "cd / && psql -AtXq -c 'select count(*) from pg_hba_file_rules where error is not null'" 2>/dev/null | grep -qx 0`,
+      warning: tr(
+        'Большинство настроек применяются без перезапуска. listen_addresses, port, shared_buffers и max_connections — только после перезапуска базы (экран «Базы данных» → база → «Перезапустить»).',
+        'Most settings apply without a restart. listen_addresses, port, shared_buffers and max_connections need a database restart (Databases → the database → Restart).',
+      ),
+    };
+  // MySQL / MariaDB, Redis, MongoDB: settings apply on a restart.
+  const dbRestart = (names: string) =>
+    `sm_rs() { for u in ${names}; do if [ -d /run/systemd/system ]; then systemctl cat "$u" >/dev/null 2>&1 && { systemctl restart "$u"; return $?; }; elif command -v rc-service >/dev/null 2>&1; then [ -x "/etc/init.d/$u" ] && { rc-service "$u" restart; return $?; }; elif [ -x "/usr/local/etc/rc.d/$u" ]; then service "$u" restart; return $?; elif [ -x "/etc/init.d/$u" ]; then "/etc/init.d/$u" restart; return $?; fi; done; return 1; }; sm_rs`;
+  if (/^\/(usr\/local\/)?etc\/(mysql\/|my\.cnf)/.test(path))
+    return {
+      label: 'MySQL / MariaDB',
+      reloadLabel: tr('Перезапустить базу', 'Restart the database'),
+      reload: dbRestart('mariadb mysql mysqld mysql-server'),
+      warning: tr(
+        'Настройки применяются перезапуском базы: подключения оборвутся на несколько секунд. Если в файле ошибка, база не запустится — тогда верните прошлую версию.',
+        'Settings apply on a database restart: connections drop for a few seconds. With an error in the file the database won’t start — then restore the previous version.',
+      ),
+    };
+  if (/^\/(usr\/local\/)?etc\/(redis\/|redis\.conf|valkey\/)/.test(path))
+    return {
+      label: 'Redis',
+      reloadLabel: tr('Перезапустить Redis', 'Restart Redis'),
+      reload: dbRestart('redis-server redis valkey'),
+      warning: tr(
+        'Настройки применяются перезапуском Redis. Данные в памяти сохранятся, только если включено сохранение на диск (save / appendonly).',
+        'Settings apply on a Redis restart. In-memory data survives only if persistence is on (save / appendonly).',
+      ),
+    };
+  if (/^\/(etc\/mongod\.conf|usr\/local\/etc\/mongodb\.conf)$/.test(path))
+    return {
+      label: 'MongoDB',
+      reloadLabel: tr('Перезапустить MongoDB', 'Restart MongoDB'),
+      reload: dbRestart('mongod mongodb'),
+    };
   // Our Caddy container: /opt/caddy is mounted as /etc/caddy.
   if (/^\/opt\/caddy\//.test(path))
     return {
@@ -397,12 +437,21 @@ export function applyFile(server: Server, path: string, c: Checker, backup: stri
   return logged(server, `${c.reloadLabel ?? tr('Применено', 'Applied')}: ${path}`, async () => {
     const r = await runShell(
       server,
-      `F=${shq(path)}\n{ ${c.reload}; } 2>&1 | tail -n 20; echo "__RC__ $?"`,
+      `F=${shq(path)}\n{ ${c.reload}; } > /tmp/sm-rl.$$ 2>&1; rc=$?; tail -n 20 /tmp/sm-rl.$$; rm -f /tmp/sm-rl.$$; echo "__RC__ $rc"`,
       {
         root: true,
       },
     );
-    if (!c.sshd) return r.stdout.replace(/__RC__.*$/s, '').trim();
+    const out = r.stdout.replace(/__RC__.*$/s, '').trim();
+    if (!c.sshd) {
+      // A reload that failed (service didn't come back, config rejected) is an error, not "Applied".
+      if (!/__RC__ 0\b/.test(r.stdout))
+        throw new Error(
+          out ||
+            tr('Не применилось — посмотрите журнал сервиса', 'Not applied — check the service log'),
+        );
+      return out;
+    }
     try {
       await verifyLogin(getServer(server.id) ?? server);
       return '';

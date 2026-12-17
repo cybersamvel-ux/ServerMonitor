@@ -6,7 +6,7 @@
  */
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
-import { svc } from './os-packages';
+import { installScript, svc, type PkgSpec } from './os-packages';
 import { ensurePlatform } from './platform';
 import type { Server } from './servers';
 import { tr } from './i18n';
@@ -339,4 +339,237 @@ export function deleteDump(server: Server, file: string) {
   return logged(server, tr(`Удалён дамп ${file}`, `Deleted dump ${file}`), () =>
     runShell(server, `rm -f ${DUMPS_DIR}/${file}`, { root: true }),
   );
+}
+
+// ---------- configs ----------
+
+/** Config files that exist: "kind\tpath". */
+export const DB_CONFIGS_COMMAND = String.raw`for f in /etc/postgresql/*/main/postgresql.conf /etc/postgresql/*/main/pg_hba.conf /var/lib/pgsql/data/postgresql.conf /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/*/data/postgresql.conf /var/lib/pgsql/*/data/pg_hba.conf /var/lib/postgres/data/postgresql.conf /var/lib/postgres/data/pg_hba.conf /var/lib/postgresql/*/data/postgresql.conf /var/lib/postgresql/*/data/pg_hba.conf /var/db/postgres/data*/postgresql.conf /var/db/postgres/data*/pg_hba.conf; do [ -f "$f" ] && printf 'postgres\t%s\n' "$f"; done
+for f in /etc/mysql/my.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/mysql.conf.d/mysqld.cnf /etc/my.cnf /etc/my.cnf.d/mariadb-server.cnf /etc/my.cnf.d/server.cnf /etc/my.cnf.d/mysql-server.cnf /usr/local/etc/mysql/my.cnf; do [ -f "$f" ] && printf 'mysql\t%s\n' "$f"; done
+for f in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf /usr/local/etc/redis.conf; do [ -f "$f" ] && printf 'redis\t%s\n' "$f"; done
+for f in /etc/mongod.conf /usr/local/etc/mongodb.conf; do [ -f "$f" ] && printf 'mongo\t%s\n' "$f"; done
+echo __DBCONF_OK__`;
+
+export function parseDbConfigs(stdout: string): Record<DbKind, string[]> {
+  if (!stdout.includes('__DBCONF_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const out: Record<DbKind, string[]> = { postgres: [], mysql: [], redis: [], mongo: [] };
+  for (const line of stdout.split('\n')) {
+    const [k, f] = line.trim().split('\t');
+    if (f && k in out && !out[k as DbKind].includes(f)) out[k as DbKind].push(f);
+  }
+  return out;
+}
+
+// ---------- install / remove ----------
+
+export type InstallableDb = 'postgres' | 'mysql' | 'redis';
+
+const DB_PKGS: Record<InstallableDb, PkgSpec> = {
+  postgres: {
+    apt: 'postgresql',
+    dnf: 'postgresql-server',
+    yum: 'postgresql-server',
+    apk: 'postgresql',
+    pacman: 'postgresql',
+    zypper: 'postgresql-server',
+    pkg: ['postgresql17-server', 'postgresql16-server', 'postgresql15-server'],
+  },
+  mysql: {
+    apt: 'mariadb-server',
+    dnf: 'mariadb-server',
+    yum: 'mariadb-server',
+    apk: 'mariadb mariadb-client',
+    pacman: 'mariadb',
+    zypper: 'mariadb',
+    pkg: ['mariadb114-server', 'mariadb1011-server', 'mariadb106-server'],
+  },
+  redis: {
+    apt: 'redis-server',
+    dnf: ['valkey', 'redis'],
+    yum: 'redis',
+    apk: ['redis', 'valkey'],
+    pacman: ['valkey', 'redis'],
+    zypper: ['redis', 'valkey'],
+    pkg: ['redis', 'valkey'],
+  },
+};
+
+/** First-run setup some systems need, then enable+start whichever unit exists. */
+const DB_INIT: Record<InstallableDb, string> = {
+  postgres: `if command -v postgresql-setup >/dev/null 2>&1; then postgresql-setup --initdb >/dev/null 2>&1 || postgresql-setup initdb >/dev/null 2>&1; fi
+if [ -d /var/lib/postgres ] && [ ! -f /var/lib/postgres/data/PG_VERSION ] && command -v initdb >/dev/null 2>&1; then su postgres -s /bin/sh -c "initdb -D /var/lib/postgres/data" >/dev/null 2>&1; fi
+[ "$(uname -s)" = FreeBSD ] && { sysrc postgresql_enable=YES >/dev/null; service postgresql oneinitdb >/dev/null 2>&1; }
+NAMES="postgresql"`,
+  mysql: `if [ ! -d /var/lib/mysql/mysql ] && command -v mariadb-install-db >/dev/null 2>&1; then mariadb-install-db --user=mysql --datadir=/var/lib/mysql >/dev/null 2>&1; fi
+[ "$(uname -s)" = FreeBSD ] && sysrc mysql_enable=YES >/dev/null
+NAMES="mariadb mysql mysqld mysql-server"`,
+  redis: `[ "$(uname -s)" = FreeBSD ] && sysrc redis_enable=YES >/dev/null
+NAMES="redis-server redis valkey"`,
+};
+
+const START_ANY = `for u in $NAMES; do
+  if [ -d /run/systemd/system ]; then systemctl cat "$u" >/dev/null 2>&1 && { systemctl enable --now "$u" >/dev/null 2>&1; break; }
+  elif command -v rc-service >/dev/null 2>&1; then [ -x "/etc/init.d/$u" ] && { rc-update add "$u" default >/dev/null 2>&1; rc-service "$u" start >/dev/null 2>&1; break; }
+  elif [ -x "/usr/local/etc/rc.d/$u" ]; then service "$u" start >/dev/null 2>&1; break
+  elif [ -x "/etc/init.d/$u" ]; then "/etc/init.d/$u" start >/dev/null 2>&1; break; fi
+done`;
+
+export const INSTALL_DB_TEXT: Record<InstallableDb, string> = {
+  postgres: 'PostgreSQL',
+  mysql: 'MariaDB',
+  redis: 'Redis',
+};
+
+/** Installs the database from the system packages, initialises it, enables and starts it. */
+export function installDb(server: Server, kind: InstallableDb) {
+  return logged(
+    server,
+    tr(`Установлен ${INSTALL_DB_TEXT[kind]}`, `Installed ${INSTALL_DB_TEXT[kind]}`),
+    async () => {
+      const p = (await ensurePlatform(server)) ?? undefined;
+      const bin =
+        kind === 'postgres'
+          ? 'command -v psql'
+          : kind === 'mysql'
+            ? '{ command -v mariadb || command -v mysql; }'
+            : '{ command -v redis-cli || command -v valkey-cli; }';
+      const r = await runShell(
+        server,
+        `{ ${installScript(p, DB_PKGS[kind], { what: INSTALL_DB_TEXT[kind], epel: kind === 'redis' })}; } 2>&1 | tail -n 6
+${DB_INIT[kind]}
+${START_ANY}
+${bin} >/dev/null 2>&1 && echo __OK__`,
+        { root: true },
+      );
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(
+          r.stdout.trim().split('\n').slice(-6).join('\n') ||
+            tr(
+              `${INSTALL_DB_TEXT[kind]} не установился`,
+              `${INSTALL_DB_TEXT[kind]} wasn’t installed`,
+            ),
+        );
+    },
+  );
+}
+
+/** Installed packages of a database (no *-common: client libraries of other apps depend on them). */
+const DB_PKG_RE: Record<DbKind, string> = {
+  postgres:
+    '^postgresql([0-9]+)?(-server|-contrib|-client|-[0-9]+)?$|^postgresql[0-9]+-(server|client|contrib)$',
+  mysql:
+    '^(mariadb|mysql)([0-9]+)?(-server|-client)(-core)?(-[0-9.]+)?$|^mariadb$|^mysql-community-server$',
+  redis: '^(redis|redis-server|redis-tools|valkey|valkey-server|valkey-tools|valkey-compat-redis)$',
+  mongo:
+    '^mongodb-(org|org-server|org-shell|org-mongos|org-tools|org-database|mongosh|database-tools)$|^mongodb-org$',
+};
+
+const DB_DATA: Record<DbKind, string> = {
+  postgres: '/var/lib/postgresql /var/lib/pgsql /var/lib/postgres /etc/postgresql /var/db/postgres',
+  mysql: '/var/lib/mysql /etc/mysql /etc/my.cnf.d /var/db/mysql /var/log/mysql',
+  redis: '/var/lib/redis /etc/redis /var/lib/valkey /etc/valkey /var/db/redis',
+  mongo: '/var/lib/mongodb /var/lib/mongo /var/log/mongodb',
+};
+
+/**
+ * Removes a host database: stops it, removes its packages; with data also the
+ * data directory and configs (everything in it is lost).
+ */
+export function uninstallDb(server: Server, db: Db, withData: boolean) {
+  if (db.where !== 'host' || !/^[\w@.:-]+$/.test(db.name)) throw new Error('bad db');
+  return logged(
+    server,
+    tr(`${DB_NAMES[db.kind]} удалён`, `${DB_NAMES[db.kind]} removed`),
+    async () => {
+      const p = (await ensurePlatform(server)) ?? undefined;
+      const cmd = `{ ${svc(p, 'stop', db.name)}; } >/dev/null 2>&1; { ${svc(p, 'disable', db.name)}; } >/dev/null 2>&1
+RE='${DB_PKG_RE[db.kind]}'
+if command -v dpkg-query >/dev/null 2>&1; then L=$(dpkg-query -W -f '\${db:Status-Abbrev} \${Package}\\n' 2>/dev/null | awk '$1 ~ /^ii/ {print $2}' | grep -E "$RE"); [ -n "$L" ] && DEBIAN_FRONTEND=noninteractive apt-get ${withData ? 'purge' : 'remove'} -y -qq $L >/dev/null 2>&1
+elif command -v rpm >/dev/null 2>&1; then L=$(rpm -qa --qf '%{NAME}\\n' | grep -E "$RE"); [ -n "$L" ] && { if command -v dnf >/dev/null 2>&1; then dnf remove -y -q $L; elif command -v yum >/dev/null 2>&1; then yum remove -y -q $L; else zypper -n rm $L; fi; } >/dev/null 2>&1
+elif command -v apk >/dev/null 2>&1; then L=$(apk info 2>/dev/null | grep -E "$RE"); [ -n "$L" ] && apk del -q $L
+elif command -v pacman >/dev/null 2>&1; then L=$(pacman -Qq | grep -E "$RE"); [ -n "$L" ] && pacman -R --noconfirm $L >/dev/null
+elif command -v pkg >/dev/null 2>&1; then L=$(pkg query '%n' | grep -E "$RE"); [ -n "$L" ] && pkg delete -y $L >/dev/null; fi
+${withData ? `rm -rf ${DB_DATA[db.kind]}` : ''}
+echo "pkgs=$L"
+echo __RM_OK__`;
+      const r = await runShell(server, cmd, { root: true });
+      if (!r.stdout.includes('__RM_OK__'))
+        throw new Error(
+          r.stdout.trim().split('\n').slice(-3).join('\n') ||
+            tr('Не удалось удалить', 'Could not remove'),
+        );
+      if (/^pkgs=\s*$/m.test(r.stdout))
+        throw new Error(
+          tr(
+            'Пакеты базы не нашлись — возможно, она поставлена не из репозитория системы.',
+            'No packages of this database found — maybe it wasn’t installed from the system repositories.',
+          ),
+        );
+    },
+  );
+}
+
+// ---------- web panel ----------
+
+export const SM_ADMINER = 'sm-adminer';
+/** Our Adminer listens on loopback only: reached through the SSH tunnel. */
+export const ADMINER_PORT = 8089;
+
+/** Database web panels running in Docker: "name\timage\tport" (the host port, if published). */
+export const DB_PANELS_COMMAND = String.raw`command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}	{{.Image}}	{{.Ports}}' 2>/dev/null | grep -iE 'adminer|pgadmin|phpmyadmin|redisinsight|redis-commander|mongo-express|cloudbeaver' | head -n 10
+echo __PANELS_OK__`;
+
+export type DbPanel = { name: string; image: string; port: number | null };
+
+export function parseDbPanels(stdout: string): DbPanel[] {
+  if (!stdout.includes('__PANELS_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  return stdout
+    .split('\n')
+    .map((l) => l.split('\t'))
+    .filter((x) => x.length >= 2 && x[0])
+    .map(([name, image, ports = '']) => ({
+      name,
+      image,
+      port: name === SM_ADMINER ? ADMINER_PORT : Number(ports.match(/:(\d+)->/)?.[1]) || null,
+    }));
+}
+
+export function panelTitle(p: DbPanel) {
+  const i = p.image.toLowerCase();
+  if (i.includes('adminer')) return 'Adminer';
+  if (i.includes('pgadmin')) return 'pgAdmin';
+  if (i.includes('phpmyadmin')) return 'phpMyAdmin';
+  if (i.includes('redisinsight')) return 'RedisInsight';
+  if (i.includes('redis-commander')) return 'Redis Commander';
+  if (i.includes('mongo-express')) return 'mongo-express';
+  if (i.includes('cloudbeaver')) return 'CloudBeaver';
+  return p.name;
+}
+
+/**
+ * Adminer in Docker: host network (sees databases on 127.0.0.1), listening on
+ * 127.0.0.1 only — nothing opens to the internet.
+ */
+export function installAdminer(server: Server) {
+  return logged(server, tr('Запущен Adminer', 'Started Adminer'), async () => {
+    const r = await runShell(
+      server,
+      `command -v docker >/dev/null 2>&1 || { echo "${tr('Нужен Docker — установите его в разделе «Docker»', 'Docker is needed — install it in the Docker section')}"; exit 1; }
+docker rm -f ${SM_ADMINER} >/dev/null 2>&1
+docker run -d --name ${SM_ADMINER} --restart unless-stopped --network host adminer php -S 127.0.0.1:${ADMINER_PORT} -t /var/www/html >/dev/null 2>/tmp/sm-ad.$$ || { tail -n 3 /tmp/sm-ad.$$; rm -f /tmp/sm-ad.$$; exit 1; }
+rm -f /tmp/sm-ad.$$; sleep 2
+docker ps --format '{{.Names}}' | grep -qx ${SM_ADMINER} && echo __OK__ || docker logs --tail 5 ${SM_ADMINER} 2>&1`,
+      { root: true },
+    );
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(r.stdout.trim() || tr('Adminer не запустился', 'Adminer didn’t start'));
+  });
+}
+
+export function removeAdminer(server: Server) {
+  return logged(server, tr('Удалён Adminer', 'Removed Adminer'), async () => {
+    await runShell(server, `docker rm -f ${SM_ADMINER} >/dev/null 2>&1; true`, { root: true });
+  });
 }
