@@ -15,6 +15,8 @@ export type Server = {
   authType: AuthType;
   /** SHA256 host key fingerprint, remembered on first connect (trust on first use). */
   hostKeyFingerprint?: string;
+  /** `hostname` reported by the server; maps agent push notifications back to this server. */
+  agentHostname?: string;
   createdAt: number;
 };
 

@@ -24,7 +24,15 @@ export async function loadAlertSettings(): Promise<AlertSettings> {
  * notifications. Uses the pooled connection (one per server) and closes
  * everything afterwards, since the OS gives background tasks only ~30 s.
  */
-export async function checkAlertsNow(): Promise<number> {
+let inFlight: Promise<number> | null = null;
+
+export function checkAlertsNow(): Promise<number> {
+  // The background task and the on-open catch-up may overlap: never notify twice.
+  inFlight ??= doCheck().finally(() => (inFlight = null));
+  return inFlight;
+}
+
+async function doCheck(): Promise<number> {
   await serversReady;
   const lastSeen: Record<string, number> = JSON.parse((await loadItem(LAST_SEEN_KEY)) ?? '{}');
   let shown = 0;

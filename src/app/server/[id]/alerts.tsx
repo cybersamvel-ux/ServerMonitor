@@ -8,7 +8,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Badge, Card, Chip, ErrorText, Field, Input, Row, SectionTitle, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
-import { base64Encode, useAgentQuery } from '@/lib/agent';
+import { base64Encode, runAgent, useAgentQuery } from '@/lib/agent';
 import {
   METRIC_LABELS,
   describeRule,
@@ -23,8 +23,14 @@ import {
   checkAlertsNow,
   loadAlertSettings,
   setBackgroundChecks,
+  triggerBackgroundForTesting,
 } from '@/lib/background';
-import { getPushToken, requestNotificationPermission } from '@/lib/notifications';
+import {
+  getPushToken,
+  requestNotificationPermission,
+  showLocalNotification,
+} from '@/lib/notifications';
+import { getServer, updateServer } from '@/lib/servers';
 
 const METRICS = Object.keys(METRIC_LABELS) as AlertMetric[];
 
@@ -32,6 +38,7 @@ export default function AlertsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const q = useAgentQuery<{ rules: AlertRule[] }>(id, ['alerts', 'get'], { root: true });
   const events = useAgentQuery<AlertEvent[]>(id, ['alerts', 'events']);
+  const info = useAgentQuery<{ daemonRunning: boolean }>(id, ['info']);
   const { run, busy } = useAgentAction(id);
 
   // Local edits; null = show what the server has.
@@ -86,8 +93,22 @@ export default function AlertsScreen() {
       );
       return;
     }
-    await run(['push', 'add', token]);
-    await run(['push', 'test']);
+    const server = getServer(id);
+    if (!server) return;
+    // Agent pushes carry the server hostname; remember it to open the right server on tap.
+    const info = await runAgent<{ hostname: string }>(server, ['info']).catch(() => null);
+    if (info?.hostname) updateServer(server.id, { agentHostname: info.hostname });
+    if (await run(['push', 'add', token])) await run(['push', 'test']);
+  };
+
+  const testLocal = async () => {
+    if (!(await requestNotificationPermission())) {
+      notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
+      return;
+    }
+    await showLocalNotification('🔔 Проверка уведомлений', 'Если вы это видите, уведомления работают.', {
+      serverId: id,
+    });
   };
 
   const toggleBackground = async (enabled: boolean) => {
@@ -103,6 +124,15 @@ export default function AlertsScreen() {
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={() => (q.refresh(), events.refresh())}>
+      {info.data && !info.data.daemonRunning && (
+        <Card>
+          <ThemedText type="smallBold">Демон агента не запущен</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Правила никто не проверяет. Перезапустите сервис smagent в разделе «Сервисы» или
+            переустановите агент.
+          </ThemedText>
+        </Card>
+      )}
       <SectionTitle
         right={dirty ? <Button title="Сохранить на сервер" onPress={save} loading={busy?.startsWith('alerts set')} /> : null}>
         Правила
@@ -185,6 +215,16 @@ export default function AlertsScreen() {
             onPress={async () => notify('Готово', `Новых алертов: ${await checkAlertsNow()}`)}
           />
           <Chip label="Push от сервера" tone="accent" disabled={!!busy} onPress={enablePush} />
+          <Chip label="Тест уведомления" onPress={testLocal} />
+          {__DEV__ && Platform.OS !== 'web' && (
+            <Chip
+              label="Запустить фон (dev)"
+              onPress={async () => {
+                const ok = await triggerBackgroundForTesting();
+                notify('Фоновая задача', ok ? 'Запущена — смотрите уведомления' : 'Не удалось запустить');
+              }}
+            />
+          )}
         </Row>
         <ThemedText type="small" themeColor="textSecondary">
           Push приходит сразу, без участия телефона: агент сам шлёт его через Expo Push.

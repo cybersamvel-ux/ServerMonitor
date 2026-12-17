@@ -1,11 +1,10 @@
-import '@/lib/background'; // registers the background alerts task at startup
-
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useColorScheme } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
 
 SplashScreen.preventAutoHideAsync();
@@ -13,6 +12,7 @@ initPurchases();
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
+  useAlertNotifications();
   return (
     <KeyboardProvider>
       <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>

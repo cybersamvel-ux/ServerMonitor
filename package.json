@@ -1,7 +1,7 @@
 {
   "name": "servermonitor",
   "version": "1.0.0",
-  "main": "expo-router/entry",
+  "main": "index.ts",
   "dependencies": {
     "@expo/ui": "~58.2.0",
     "@osuki-dev/react-native-ssh": "^0.3.1",
