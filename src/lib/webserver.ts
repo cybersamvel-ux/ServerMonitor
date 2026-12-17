@@ -408,9 +408,9 @@ export const WEB_NAMES: Record<WebKind, string> = {
 
 // ---------- install ----------
 
-export type InstallableWeb = 'nginx' | 'apache' | 'caddy';
+export type InstallableWeb = 'nginx' | 'apache' | 'caddy' | 'traefik';
 
-const WEB_PKGS: Record<InstallableWeb, PkgSpec> = {
+const WEB_PKGS: Record<Exclude<InstallableWeb, 'traefik'>, PkgSpec> = {
   nginx: {
     apt: 'nginx',
     dnf: 'nginx',
@@ -445,10 +445,11 @@ export const INSTALL_WEB_TEXT: Record<InstallableWeb, string> = {
   nginx: 'nginx',
   apache: 'Apache',
   caddy: 'Caddy',
+  traefik: 'Traefik',
 };
 
 /** Installs the web server from the system's repositories, enables and starts it. */
-export function installWebServer(server: Server, web: InstallableWeb) {
+export function installWebServer(server: Server, web: Exclude<InstallableWeb, 'traefik'>) {
   return logged(
     server,
     tr(`Установлен ${INSTALL_WEB_TEXT[web]}`, `Installed ${INSTALL_WEB_TEXT[web]}`),

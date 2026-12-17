@@ -11,6 +11,7 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { getServer } from '@/lib/servers';
+import { parseWebDetect, WEB_DETECT } from '@/lib/docker-extras';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   errorLogCommand,
@@ -30,6 +31,9 @@ import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parseWeb(r.stdout);
 const text = (r: { stdout: string }) => r.stdout;
+const detect = (r: { stdout: string }) => parseWebDetect(r.stdout);
+
+const DOCKER_NAMES = { caddy: 'Caddy', traefik: 'Traefik', npm: 'Nginx Proxy Manager' } as const;
 
 export default function WebServerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -39,6 +43,8 @@ export default function WebServerScreen() {
   const [test, setTest] = useState<{ kind: WebKind; ok: boolean; output: string } | null>(null);
   const [logLines, setLogLines] = useState(40);
   const info = q.data;
+  const det = useShellQuery(id, WEB_DETECT, detect, { root: true });
+  const proxies = det.data?.docker ?? [];
   const main = info?.servers.find((s) => s.active) ?? info?.servers[0];
   const kind = main?.kind;
   const log = useShellQuery(id, kind ? errorLogCommand(kind, logLines) : '', text, { root: true });
@@ -156,10 +162,11 @@ export default function WebServerScreen() {
       onRefresh={() => {
         q.refresh();
         log.refresh();
+        det.refresh();
       }}>
       <ErrorText error={q.error} />
       {q.loading && !info && <ActivityIndicator style={styles.loader} />}
-      {info && !info.servers.length && (
+      {info && !info.servers.length && !proxies.length && (
         <>
           <ListSection
             footer={tr(
@@ -184,12 +191,30 @@ export default function WebServerScreen() {
       )}
 
       {info?.servers.map((w) => (
-        <ListSection key={w.kind} header={WEB_NAMES[w.kind]}>
+        <ListSection
+          key={w.kind}
+          header={info.servers.length > 1 ? WEB_NAMES[w.kind] : tr('Веб-сервер', 'Web server')}
+          footer={tr(
+            '«Проверить конфиг» ищет ошибки, ничего не меняя. «Применить» перечитывает конфиги без обрыва соединений — после правок. Нажмите на строку, чтобы перезапустить или открыть журнал.',
+            '“Test config” looks for errors without changing anything. “Apply” rereads configs without dropping connections — after edits. Tap the row to restart or open the log.',
+          )}>
           <ListRow
             icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
             iconColor={w.active ? '#34C759' : '#FF3B30'}
             title={`${WEB_NAMES[w.kind]}${w.version ? ` ${w.version}` : ''}`}
-            subtitle={w.active ? tr('работает', 'running') : tr('остановлен', 'stopped')}
+            subtitle={[
+              w.active ? tr('работает', 'running') : tr('остановлен', 'stopped'),
+              (() => {
+                const mine = sites.filter((x) => x.kind === w.kind && x.enabled);
+                const https = mine.filter((x) => x.ssl).length;
+                return mine.length
+                  ? tr(
+                      `сайтов: ${mine.length}, с HTTPS: ${https}`,
+                      `sites: ${mine.length}, HTTPS: ${https}`,
+                    )
+                  : tr('сайтов нет', 'no sites');
+              })(),
+            ].join(' · ')}
             right={busy === `restart-${w.kind}` ? <ActivityIndicator /> : undefined}
             onPress={() =>
               showSheet(WEB_NAMES[w.kind], undefined, [
@@ -229,7 +254,7 @@ export default function WebServerScreen() {
             </View>
             <View style={styles.flex}>
               <Button
-                title={tr('Перезагрузить', 'Reload')}
+                title={tr('Применить', 'Apply')}
                 variant="secondary"
                 loading={busy === `reload-${w.kind}`}
                 disabled={!!busy || !w.active}
@@ -261,12 +286,51 @@ export default function WebServerScreen() {
         </ListSection>
       ))}
 
+      {proxies.length > 0 && (
+        <ListSection
+          header={tr('Прокси в Docker', 'Proxies in Docker')}
+          footer={tr(
+            'Эти контейнеры принимают сайты сами и сами получают HTTPS. Сайты в них добавляются через «Добавить сайт» ниже или в их собственной панели.',
+            'These containers serve sites and get HTTPS themselves. Add sites to them with “Add a site” below or in their own panel.',
+          )}>
+          {proxies.map((c) => (
+            <ListRow
+              key={c.name}
+              icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
+              iconColor="#0db7ed"
+              title={DOCKER_NAMES[c.kind]}
+              subtitle={tr(`контейнер ${c.name}`, `container ${c.name}`)}
+              chevron
+              onPress={() =>
+                router.push({ pathname: '/server/[id]/container', params: { id, cid: c.name } })
+              }
+            />
+          ))}
+        </ListSection>
+      )}
+
+      {info && (info.servers.length > 0 || proxies.length > 0) && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+            iconColor="#34C759"
+            title={tr('Добавить сайт', 'Add a site')}
+            subtitle={tr(
+              'Домен → приложение на порту этого сервера, сразу с HTTPS',
+              'Domain → an app on a port of this server, with HTTPS',
+            )}
+            chevron
+            onPress={() => router.push({ pathname: '/server/[id]/docker-site', params: { id } })}
+          />
+        </ListSection>
+      )}
+
       {sites.length > 0 && (
         <ListSection
-          header={tr(`Сайты: ${on.length}`, `Sites: ${on.length}`)}
+          header={tr(`Сайты · ${on.length}`, `Sites · ${on.length}`)}
           footer={tr(
-            'Нажмите на сайт: открыть конфиг (с проверкой и откатом при ошибке), включить или выключить, выпустить сертификат. Выключение для nginx и Apache — убрать из sites-enabled, для conf.d — переименовать в .off.',
-            'Tap a site to open its config (tested, rolled back on error), enable or disable it, or issue a certificate. Disabling removes it from sites-enabled for nginx and Apache, or renames it to .off for conf.d.',
+            'Замок — сайт открывается по HTTPS. Нажмите на сайт, чтобы открыть его, поправить конфиг (с проверкой и откатом), выпустить сертификат или выключить.',
+            'A lock means the site opens over HTTPS. Tap a site to open it, edit its config (tested, rolled back on error), issue a certificate or disable it.',
           )}>
           {on.map((s) => (
             <SiteRow
@@ -279,7 +343,12 @@ export default function WebServerScreen() {
         </ListSection>
       )}
       {off.length > 0 && (
-        <ListSection header={tr(`Выключены: ${off.length}`, `Disabled: ${off.length}`)}>
+        <ListSection
+          header={tr(`Выключены · ${off.length}`, `Disabled · ${off.length}`)}
+          footer={tr(
+            'Конфиг сохранён, но сайт не открывается. Включить — нажмите на сайт.',
+            'The config is kept but the site doesn’t open. Tap a site to enable it.',
+          )}>
           {off.map((s) => (
             <SiteRow key={s.file} site={s} busy={busy === s.file} onPress={() => siteMenu(s)} />
           ))}
@@ -287,19 +356,32 @@ export default function WebServerScreen() {
       )}
 
       {kind && (
-        <ListSection header={tr('Журнал ошибок', 'Error log')}>
-          <View style={styles.log}>
-            {log.loading && !log.data ? (
+        <ListSection
+          header={tr('Последние ошибки', 'Recent errors')}
+          footer={tr(
+            'Хвост журнала ошибок веб-сервера: сюда пишутся упавшие запросы, недоступные приложения за прокси, проблемы с правами.',
+            'The tail of the web server’s error log: failed requests, unreachable apps behind the proxy, permission problems.',
+          )}>
+          {log.loading && !log.data ? (
+            <View style={styles.log}>
               <ActivityIndicator />
-            ) : (
+            </View>
+          ) : !log.data?.trim() ? (
+            <ListRow
+              icon={{ ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }}
+              iconColor="#34C759"
+              title={tr('Ошибок нет', 'No errors')}
+            />
+          ) : (
+            <View style={styles.log}>
               <ThemedText
                 type="code"
                 style={[styles.mono, { color: theme.textSecondary }]}
                 selectable>
-                {log.data?.trim() || tr('Пусто — ошибок нет', 'Empty — no errors')}
+                {log.data.trim()}
               </ThemedText>
-            )}
-          </View>
+            </View>
+          )}
           {logLines < 400 && !!log.data?.trim() && (
             <ListRow
               icon={{ ios: 'arrow.down.circle', android: 'expand_more', web: 'expand_more' }}
@@ -317,6 +399,7 @@ export default function WebServerScreen() {
             icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
             iconColor="#30B0C7"
             title={tr('SSL-сертификаты', 'SSL certificates')}
+            subtitle={tr('Сроки, продление, выпуск новых', 'Expiry, renewal, issuing')}
             chevron
             onPress={() => router.push(`/server/${id}/ssl`)}
           />
@@ -347,7 +430,12 @@ function SiteRow({ site, busy, onPress }: { site: WebSite; busy: boolean; onPres
       }
       iconColor={!site.enabled ? '#8E8E93' : site.ssl ? '#34C759' : '#007AFF'}
       title={siteTitle(site)}
-      subtitle={siteSummary(site) || site.file}
+      subtitle={siteSummary(site) || undefined}
+      extra={
+        <ThemedText type="code" numberOfLines={1} ellipsizeMode="head" style={styles.file}>
+          {site.file}
+        </ThemedText>
+      }
       right={busy ? <ActivityIndicator /> : undefined}
       onPress={onPress}
     />
@@ -362,4 +450,5 @@ const styles = StyleSheet.create({
   testTitle: { fontWeight: '600' },
   mono: { fontSize: 11, lineHeight: 15 },
   log: { padding: 12 },
+  file: { fontSize: 11, lineHeight: 15, opacity: 0.55, marginTop: 2 },
 });

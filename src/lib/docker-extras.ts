@@ -758,3 +758,26 @@ echo __OK__`,
     },
   );
 }
+
+/** Our Traefik container on its own, with no routes yet: sites are added later. */
+export function installTraefik(server: Server) {
+  return logged(server, tr('Запущен Traefik (Docker)', 'Started Traefik (Docker)'), async () => {
+    const r = await runShell(
+      server,
+      [
+        `command -v docker >/dev/null 2>&1 || { echo "${tr('Сначала установите Docker (раздел «Docker»)', 'Install Docker first (the Docker section)')}"; exit 1; }`,
+        'T=/opt/traefik; mkdir -p $T/dynamic',
+        '[ -f $T/acme.json ] || : > $T/acme.json; chmod 600 $T/acme.json',
+        `[ -f $T/traefik.yml ] || printf %s ${base64Encode(traefikStatic())} | base64 -d > $T/traefik.yml`,
+        `if docker ps -a --format '{{.Names}}' | grep -qx ${SM_TRAEFIK}; then docker start ${SM_TRAEFIK} >/dev/null 2>&1; else`,
+        `  docker run -d --name ${SM_TRAEFIK} --restart unless-stopped --network host -v /opt/traefik:/etc/traefik traefik:v3 >/dev/null 2>/tmp/sm-tr.$$ || { tail -n 3 /tmp/sm-tr.$$; rm -f /tmp/sm-tr.$$; exit 1; }`,
+        'fi',
+        'rm -f /tmp/sm-tr.$$; sleep 2',
+        `docker ps --format '{{.Names}}' | grep -qx ${SM_TRAEFIK} && echo __OK__ || docker logs --tail 5 ${SM_TRAEFIK} 2>&1`,
+      ].join('\n'),
+      { root: true },
+    );
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(r.stdout.trim() || tr('Traefik не запустился', 'Traefik didn’t start'));
+  });
+}

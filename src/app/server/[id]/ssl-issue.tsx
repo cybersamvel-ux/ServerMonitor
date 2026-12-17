@@ -482,7 +482,7 @@ export default function SslIssueScreen() {
             'With nginx or Apache certbot adds the certificate to the config itself; Caddy gets HTTPS without certbot.',
           )}
           onDone={(web) => {
-            setPlugin(web === 'caddy' ? 'caddy' : web);
+            setPlugin(web);
             w.refresh();
             det.refresh();
             p.refresh();

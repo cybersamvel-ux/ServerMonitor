@@ -497,8 +497,8 @@ export default function SslScreen() {
             </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {tr(
-                'Let’s Encrypt для нового домена — certbot сам настроит nginx или Apache',
-                'Let’s Encrypt for a new domain — certbot configures nginx or Apache for you',
+                'Бесплатный Let’s Encrypt: через nginx, Apache, Caddy или Traefik — в том числе в Docker',
+                'Free Let’s Encrypt: via nginx, Apache, Caddy or Traefik — Docker included',
               )}
             </ThemedText>
           </View>
@@ -513,7 +513,7 @@ export default function SslScreen() {
       {info && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
           {tr(
-            `Ищутся сертификаты Let’s Encrypt (certbot), из конфигов nginx и Apache, Caddy, из томов Docker-контейнеров, а также то, что сервер реально отдаёт на портах ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (проверено доменов: ${info.probe.domains})` : ''}. Уведомление за 14 дней до истечения присылает агент — правило «SSL-сертификат» на экране алертов.`,
+            `Где искали: certbot, конфиги nginx/Apache/Caddy, тома Docker-контейнеров и что сервер отдаёт на портах ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (доменов: ${info.probe.domains})` : ''}.\nО скором истечении (за 14 дней) напомнит агент — правило «SSL-сертификат» в алертах.`,
             `Looks for Let’s Encrypt (certbot) certificates, those in nginx, Apache and Caddy configs, in Docker container volumes, and what the server actually serves on ports ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (domains checked: ${info.probe.domains})` : ''}. The agent sends an alert 14 days before expiry — the “SSL certificate” rule on the alerts screen.`,
           )}
         </ThemedText>
