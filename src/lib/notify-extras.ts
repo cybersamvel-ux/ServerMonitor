@@ -10,7 +10,7 @@ import { logAction } from './action-log';
 import { AgentError, agentAtLeast, base64Encode, runAgent } from './agent';
 import type { AlertRule } from './alerts';
 import { setMaintenance, syncQuietHours, untilText } from './maintenance';
-import { getPushToken } from './notifications';
+import { getPushToken, previousPushTokens } from './notifications';
 import { allServers, serversReady, type Server } from './servers';
 import { getSettings, type DigestSettings } from './settings';
 import { isEn, tr } from './i18n';
@@ -174,6 +174,13 @@ export async function syncNotifyPrefs(server: Server) {
   if (!token) return false;
   const s = getSettings();
   try {
+    // Provider switch (Expo → Firebase) or reinstall: move the server to the new token.
+    const old = await previousPushTokens(token);
+    if (old.length) {
+      for (const t of old)
+        await runAgent(server, ['push', 'remove', t], { root: true }).catch(() => {});
+      await runAgent(server, ['push', 'add', token], { root: true });
+    }
     await runAgent(server, ['push', 'repeat', String(s.repeatMin)], { root: true });
     // Language of the pushes; older agents don't know the command.
     await runAgent(server, ['push', 'lang', token, isEn ? 'en' : 'ru'], { root: true }).catch(

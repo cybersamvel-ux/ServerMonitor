@@ -125,7 +125,8 @@
           ]
         }
       ],
-      "expo-app-intents"
+      "expo-app-intents",
+      "@bacons/apple-targets"
     ],
     "experiments": {
       "typedRoutes": true,
@@ -142,6 +143,9 @@
     "locales": {
       "ru": "./locales/ru.json",
       "en": "./locales/en.json"
+    },
+    "extra": {
+      "pushProvider": "expo"
     }
   }
 }

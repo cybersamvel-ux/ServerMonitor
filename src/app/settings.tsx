@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { FirebaseSection } from '@/components/firebase-section';
 import { SyncSection } from '@/components/sync-section';
 import { TransferSection } from '@/components/transfer-section';
 import { PinFlow, type PinFlowMode } from '@/components/pin-flow';
@@ -338,6 +339,7 @@ export default function SettingsScreen() {
       <TransferSection />
       <QuietHoursSection />
       <RemindersSection />
+      <FirebaseSection />
       <DigestSection />
 
       {lockSupported && (

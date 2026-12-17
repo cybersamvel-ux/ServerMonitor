@@ -146,6 +146,21 @@ const AGENT_LABELS: [RegExp, (a: string[]) => string][] = [
     (a) => (a[2] === '0' ? tr('Тишина выключена', 'Mute off') : tr('Включена тишина', 'Mute on')),
   ],
   [/^push quiet/, () => tr('Тихие часы', 'Quiet hours')],
+  // Never show the key or the secret: fixed titles only.
+  [
+    /^push fcm/,
+    (a) =>
+      a[2] === 'off'
+        ? tr('Firebase выключен', 'Firebase off')
+        : tr('Ключ Firebase установлен', 'Firebase key set'),
+  ],
+  [
+    /^push relay/,
+    (a) =>
+      a[2] === 'off'
+        ? tr('Push-relay выключен', 'Push relay off')
+        : tr('Push-relay настроен', 'Push relay set'),
+  ],
   [
     /^traffic (set|reset)/,
     (a) =>

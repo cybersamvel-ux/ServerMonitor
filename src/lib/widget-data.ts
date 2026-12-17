@@ -3,10 +3,12 @@
  * problems first. Updated from the live monitors while the app is open and
  * from the background alert check; kept on disk so a restart doesn't blank it.
  */
+import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { pl, tr } from './i18n';
-import { SEVERITY_ORDER } from './levels';
+import { WatchConnect } from '../../modules/watch-connect';
+import { locale, pl, tr } from './i18n';
+import { SEVERITY_LABEL, SEVERITY_ORDER } from './levels';
 import { percent } from './metrics';
 import { onFleetChange, serverHealth, type MonitorState } from './monitor';
 import { allServers, onServerChange, ordered, serversReady } from './servers';
@@ -16,6 +18,10 @@ import type { ServersWidgetProps, WidgetSeverity } from '../widgets/servers-widg
 
 const KEY = 'widget.state.v1';
 type Entry = { sev: WidgetSeverity; text: string; at: number };
+/** Recent alerts per server for the watch: [ts ms, text]. */
+type Alerts = Record<string, [number, string][]>;
+const ALERTS_KEY = 'widget.alerts.v1';
+let alerts: Alerts = {};
 
 let entries: Record<string, Entry> = {};
 let loaded = false;
@@ -43,6 +49,9 @@ async function load() {
   loaded = true;
   try {
     entries = { ...JSON.parse((await loadItem(KEY)) ?? '{}'), ...entries };
+    const saved = JSON.parse((await loadItem(ALERTS_KEY)) ?? '{}') as Alerts;
+    for (const [id, list] of Object.entries(alerts)) saved[id] = [...(saved[id] ?? []), ...list];
+    alerts = saved;
   } catch {
     // keep what we have
   }
@@ -95,6 +104,8 @@ export async function flushWidget() {
   const p = props();
   const hosts = new Map(allServers().map((s) => [s.id, s.host]));
   void publishServerCatalog(p.rows.map((r) => ({ ...r, host: hosts.get(r.id) ?? '' })));
+  sendToWatch(p, hosts);
+  await saveItem(ALERTS_KEY, JSON.stringify(alerts));
   const w = getWidget();
   if (!w) return;
   try {
@@ -108,6 +119,51 @@ export async function flushWidget() {
 function schedule() {
   if (timer) return;
   timer = setTimeout(() => void flushWidget(), 10_000);
+}
+
+/** Remembers an alert for the watch's server screen (last 5 of the past day). */
+export function noteAlert(serverId: string, text: string) {
+  const day = Date.now() - 86_400_000;
+  alerts[serverId] = [...(alerts[serverId] ?? []), [Date.now(), text] as [number, string]]
+    .filter(([ts]) => ts > day)
+    .slice(-5);
+  schedule();
+}
+
+function sendToWatch(p: ServersWidgetProps, hosts: Map<string, string>) {
+  if (!WatchConnect) return;
+  const day = Date.now() - 86_400_000;
+  const time = (ts: number) =>
+    new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  const snapshot = {
+    rows: p.rows.map((r) => ({
+      ...r,
+      host: hosts.get(r.id) ?? '',
+      alerts: (alerts[r.id] ?? [])
+        .filter(([ts]) => ts > day)
+        .reverse()
+        .map(([ts, t]) => `${time(ts)} ${t}`),
+    })),
+    problems: p.problems,
+    updatedAt: p.updatedAt,
+    labels: {
+      title: p.title,
+      allGood: p.okLabel,
+      problems: p.problemsLabel,
+      empty: p.emptyLabel,
+      updated: tr('Обновлено', 'Updated'),
+      refresh: tr('Обновить', 'Refresh'),
+      alerts: tr('Алерты за сутки', 'Alerts, last 24 h'),
+      noAlerts: tr('Не было', 'None'),
+      phoneAway: tr('iPhone не на связи', 'iPhone not reachable'),
+      state: SEVERITY_LABEL,
+    },
+  };
+  try {
+    WatchConnect.updateSnapshot(JSON.stringify(snapshot));
+  } catch (e) {
+    console.warn('watch update failed', e);
+  }
 }
 
 /** Records one server's health; the widget is refreshed shortly after. */
@@ -130,6 +186,21 @@ export function initWidgetData() {
       if (sev === 'unknown') continue;
       setWidgetHealth(id, sev, issueText(st));
     }
+  });
+  // Alerts that arrive while the app is open (agent pushes, local checks).
+  Notifications.addNotificationReceivedListener((n) => {
+    const c = n.request.content;
+    const data = (c.data ?? {}) as { serverId?: string; serverHostname?: string };
+    const server =
+      allServers().find((x) => x.id === data.serverId) ??
+      allServers().find((x) => x.agentHostname && x.agentHostname === data.serverHostname);
+    if (server && c.body && c.categoryIdentifier !== 'digest') noteAlert(server.id, c.body);
+  });
+  // The watch asks for fresh data: poll every server once, then send.
+  WatchConnect?.addListener('onRefreshRequest', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { checkAlertsNow } = require('./background') as typeof import('./background');
+    void checkAlertsNow().finally(() => void flushWidget());
   });
   onServerChange((id, kind) => {
     if (kind === 'removed') delete entries[id];

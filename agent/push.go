@@ -213,7 +213,34 @@ func removeTokens(tokens []string, drop map[string]bool) []string {
 
 // sendPush posts messages to Expo in chunks of 100. Returns number of accepted
 // messages and the set of tokens Expo reported as DeviceNotRegistered.
+// sendPush delivers through Expo or Firebase, by each token's kind.
 func sendPush(msgs []pushMessage) (int, map[string]bool, error) {
+	var expo, fcm []pushMessage
+	for _, m := range msgs {
+		if isFCMToken(m.To) {
+			fcm = append(fcm, m)
+		} else {
+			expo = append(expo, m)
+		}
+	}
+	sent, dead, err := 0, map[string]bool{}, error(nil)
+	if len(expo) > 0 {
+		sent, dead, err = sendExpo(expo)
+	}
+	if len(fcm) > 0 {
+		n, d, ferr := sendFCM(fcm)
+		sent += n
+		for t := range d {
+			dead[t] = true
+		}
+		if ferr != nil {
+			err = ferr
+		}
+	}
+	return sent, dead, err
+}
+
+func sendExpo(msgs []pushMessage) (int, map[string]bool, error) {
 	sent := 0
 	dead := map[string]bool{}
 	var lastErr error
@@ -331,6 +358,9 @@ type pushStatus struct {
 	RepeatMin int         `json:"repeatMin"`
 	Digest    *digestCfg  `json:"digest,omitempty"`
 	Lang      string      `json:"lang,omitempty"`
+	// Firebase delivery set up on this server (project id / relay host).
+	FCMProject string `json:"fcmProject,omitempty"`
+	Relay      string `json:"relay,omitempty"`
 }
 
 func cmdPush(sub string, args []string) (any, error) {
@@ -341,7 +371,7 @@ func cmdPush(sub string, args []string) (any, error) {
 		}
 		tok := args[0]
 		if sub == "add" && !rePushToken.MatchString(tok) {
-			return nil, badArgs("%s", T("Некорректный push-токен: ожидается ExponentPushToken[...]", "Invalid push token: expected ExponentPushToken[...]"))
+			return nil, badArgs("%s", T("Некорректный push-токен: ожидается ExponentPushToken[...] или fcm:<токен>", "Invalid push token: expected ExponentPushToken[...] or fcm:<token>"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -528,6 +558,8 @@ func cmdPush(sub string, args []string) (any, error) {
 			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
+	case "fcm", "relay":
+		return cmdPushTransport(sub, args)
 	case "status":
 		// smagent push status [token]
 		f, err := loadPush()
@@ -535,6 +567,7 @@ func cmdPush(sub string, args []string) (any, error) {
 			return nil, permErr(err, pushPath())
 		}
 		st := pushStatus{MuteUntil: f.MuteUntil, RepeatMin: f.RepeatMin}
+		st.FCMProject, st.Relay = transportStatus()
 		if st.MuteUntil <= time.Now().Unix() {
 			st.MuteUntil = 0
 		}

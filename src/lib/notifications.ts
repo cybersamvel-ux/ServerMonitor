@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 
 import { allServers, isMuted } from './servers';
 import { tr } from './i18n';
+import { loadItem, saveItem } from './storage';
 
 export const ALERTS_CHANNEL = 'alerts';
 
@@ -41,14 +42,70 @@ export async function requestNotificationPermission(): Promise<boolean> {
   return asked.granted;
 }
 
-/** Expo push token, or null when the app isn't linked to an EAS project yet. */
+/**
+ * Where agent pushes come from (app.json → expo.extra.pushProvider):
+ * - "expo": Expo push service, needs the build linked to an EAS project;
+ * - "fcm": Firebase Cloud Messaging. Android gets the FCM token from
+ *   expo-notifications; iOS needs the Firebase SDK
+ *   (@react-native-firebase/messaging + GoogleService-Info.plist) to turn
+ *   the APNs token into an FCM one.
+ */
+export type PushProvider = 'expo' | 'fcm';
+export const pushProvider: PushProvider =
+  Constants.expoConfig?.extra?.pushProvider === 'fcm' ? 'fcm' : 'expo';
+
+const TOKENS_KEY = 'push.tokens.v1';
+
+async function fcmToken(): Promise<string | null> {
+  try {
+    // Optional dependency: present only once Firebase is added to the project.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@react-native-firebase/messaging') as {
+      default: () => { getToken(): Promise<string> };
+    };
+    return await mod.default().getToken();
+  } catch {
+    // No Firebase SDK in this build.
+  }
+  if (Platform.OS === 'android') {
+    const t = await Notifications.getDevicePushTokenAsync();
+    return typeof t.data === 'string' ? t.data : null;
+  }
+  return null;
+}
+
+/** Remembers every token this phone has handed out, to retire old ones on servers. */
+async function rememberToken(token: string) {
+  const list = JSON.parse((await loadItem(TOKENS_KEY)) ?? '[]') as string[];
+  if (!list.includes(token)) await saveItem(TOKENS_KEY, JSON.stringify([...list, token].slice(-5)));
+}
+
+/** Tokens this phone used before (another provider, a reinstall): remove them from agents. */
+export async function previousPushTokens(current: string): Promise<string[]> {
+  const list = JSON.parse((await loadItem(TOKENS_KEY)) ?? '[]') as string[];
+  return list.filter((t) => t !== current);
+}
+
+/**
+ * This phone's push token for the agents: "ExponentPushToken[…]" or
+ * "fcm:<token>"; null when push isn't available in this build.
+ */
 export async function getPushToken(): Promise<string | null> {
+  if (pushProvider === 'fcm') {
+    if (!(await requestNotificationPermission())) return null;
+    const t = await fcmToken();
+    if (!t) return null;
+    const token = `fcm:${t}`;
+    await rememberToken(token);
+    return token;
+  }
   const projectId =
     Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId ?? null;
   if (!projectId) return null;
   if (!(await requestNotificationPermission())) return null;
-  const token = await Notifications.getExpoPushTokenAsync({ projectId });
-  return token.data;
+  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  await rememberToken(token);
+  return token;
 }
 
 export async function showLocalNotification(

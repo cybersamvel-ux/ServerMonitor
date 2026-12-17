@@ -1,7 +1,7 @@
 import * as BackgroundTask from 'expo-background-task';
 import * as TaskManager from 'expo-task-manager';
 
-import { flushWidget, setWidgetHealth } from './widget-data';
+import { flushWidget, noteAlert, setWidgetHealth } from './widget-data';
 import { AgentError, runAgent } from './agent';
 import { eventMessage, type AlertEvent } from './alerts';
 import { showLocalNotification } from './notifications';
@@ -80,6 +80,7 @@ async function doCheck(): Promise<number> {
               );
             else if ((down[server.id] ?? 0) < 0) setWidgetHealth(server.id, 'ok', '');
             for (const ev of fresh) {
+              if (ev.state !== 'resolved') noteAlert(server.id, eventMessage(ev));
               const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
               await showLocalNotification(
                 `${prefix} ${server.name}`,

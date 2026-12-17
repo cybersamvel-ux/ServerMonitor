@@ -203,6 +203,15 @@ curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh
 - `smagent history <часы 1..744> [--summary]` → `{ "now", "step": 300, "summary": {…}, "points": [[ts, cpu, cpuMax, mem, disk, load, rx, tx], …] }` — точки усреднены до ≤300 (cpuMax и load — максимум), `rx`/`tx` — байт/с.
   `summary`: `from`, `to`, `covered` (с), `uptimePct`, `downtimes: [{from, to}]` (разрывы дольше 12 мин, включая молчание до текущего момента), `cpuAvg`, `cpuPeak: {v, ts}`, `memAvg`, `memPeak`, `loadPeak`, `diskFrom`, `diskTo`, `rxBytes`, `txBytes`, `boots`. С `--summary` точек нет.
 
+### Firebase (с 0.3.2)
+
+Телефон может зарегистрировать вместо Expo-токена токен Firebase с префиксом `fcm:` (`push add fcm:<токен>`). Такие пуши агент отправляет одним из двух способов:
+
+- `smagent push relay <https://…> <секрет>` | `off` — через свой сервер (бэкенд). Агент не хранит ключей Firebase. Запрос: `POST <url>`, `Authorization: Bearer <секрет>`, тело `{"messages":[{to, title, body, data, sound, interruptionLevel, categoryId}]}`; ответ 2xx `{"sent": n, "dead": ["fcm:…"]}` (мёртвые токены агент удалит).
+- `smagent push fcm <base64(service-account.json)>` | `off` — напрямую в FCM HTTP v1 по ключу сервисного аккаунта Firebase. Ключ лежит в `push-transport.json` (права 600).
+
+Если заданы оба, используется relay. `push status` показывает `fcmProject` и `relay` (хост), но не ключ и не секрет. Expo-токены продолжают работать как раньше.
+
 ### Язык (с 0.3.2)
 
 - Тексты ошибок (`error`) и человекочитаемые поля ответов CLI — на языке из переменной окружения `SMAGENT_LANG`: значение, начинающееся с `en`, — английский, иначе русский. Приложение с английским интерфейсом вызывает `SMAGENT_LANG=en smagent …` (через sudo — `sudo env SMAGENT_LANG=en smagent …`: `sudo SMAGENT_LANG=en …` без SETENV в sudoers отклоняется). Коды (`code`) не меняются.
