@@ -9,7 +9,12 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.servermonitor.app"
+      "bundleIdentifier": "com.servermonitor.app",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -57,7 +62,8 @@
             "buildArchs": [
               "arm64-v8a",
               "x86_64"
-            ]
+            ],
+            "usesCleartextTraffic": true
           }
         }
       ],

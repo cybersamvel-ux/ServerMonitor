@@ -175,13 +175,86 @@ async function getConnection(server: Server): Promise<Connection> {
   }
 }
 
+// Watchdog: a command can legitimately run for minutes (apt upgrade, du on a
+// big disk), so nothing is killed by time alone. Instead, while a command runs,
+// the connection is probed with a tiny command on a separate channel; when
+// the probe gets no answer the connection is dead (network gone, server hung):
+// the command fails at once and the next call reconnects.
+const FIRST_PROBE_MS = 8_000;
+const PROBE_EVERY_MS = 20_000;
+const PROBE_TIMEOUT_MS = 8_000;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Answers a trivial command within PROBE_TIMEOUT_MS? */
+async function probe(conn: Connection): Promise<boolean> {
+  if (!conn.isConnected) return false;
+  return Promise.race([
+    conn.exec('true').then(
+      () => true,
+      () => false,
+    ),
+    sleep(PROBE_TIMEOUT_MS).then(() => false),
+  ]);
+}
+
+function watched<T>(conn: Connection, work: Promise<T>, onDead: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      done = true;
+      if (timer) clearTimeout(timer);
+    };
+    work.then(
+      (v) => {
+        if (done) return;
+        finish();
+        resolve(v);
+      },
+      (e) => {
+        if (done) return;
+        finish();
+        reject(e);
+      },
+    );
+    const check = async () => {
+      timer = null;
+      if (done) return;
+      const alive = await probe(conn);
+      if (done) return;
+      if (!alive) {
+        finish();
+        onDead();
+        reject(
+          new SshClientError(
+            'TIMEOUT',
+            'Сервер перестал отвечать — соединение оборвалось. Повторите.',
+          ),
+        );
+        return;
+      }
+      timer = setTimeout(check, PROBE_EVERY_MS);
+    };
+    timer = setTimeout(check, FIRST_PROBE_MS);
+  });
+}
+
+/** Forget a dead connection of this entry so the next call reconnects. */
+function dropDead(entry: Entry, conn: Connection) {
+  if (entry.conn !== conn) return;
+  entry.conn = null;
+  conn.disconnect().catch(() => {});
+  emit();
+}
+
 /** Run a command over the server's shared connection (queued, one at a time). */
 export function exec(server: Server, command: string): Promise<ExecResult> {
   const entry = entryFor(server);
   const run = entry.queue.then(async () => {
     const conn = await getConnection(server);
     try {
-      return await conn.exec(command);
+      return await watched(conn, conn.exec(command), () => dropDead(entry, conn));
     } catch (e) {
       // Broken connection: drop it so the next call reconnects.
       if (!conn.isConnected && entry.conn === conn) {

@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 /**
  * Checking a site from outside the server: from this phone, and from
  * check-host.net nodes in several countries (their free public API).
@@ -39,7 +41,9 @@ export async function checkFromPhone(url: string, keyword?: string): Promise<Pho
       error: ctl.signal.aborted
         ? 'не ответил за 15 с'
         : /network|fetch/i.test(msg)
-          ? 'нет соединения'
+          ? Platform.OS === 'ios' && url.startsWith('http://')
+            ? 'не открылся (iOS не пускает приложения на http без шифрования — проверьте https-адрес)'
+            : 'нет соединения'
           : msg,
     };
   } finally {
