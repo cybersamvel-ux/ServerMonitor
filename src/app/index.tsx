@@ -2,18 +2,25 @@ import { router, Stack } from 'expo-router';
 import { useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   Platform,
-  Pressable,
   RefreshControl,
   StyleSheet,
-  useColorScheme,
   View,
 } from 'react-native';
+
+import Animated, {
+  FadeIn,
+  FadeOut,
+  LayoutAnimationConfig,
+  LinearTransition,
+  useAnimatedScrollHandler,
+  useSharedValue,
+} from 'react-native-reanimated';
 
 import { EmptyServers } from '@/components/empty-servers';
 import { HomeHeader, LargeTitle, useHeaderHeight } from '@/components/home-header';
 import { FleetSummary } from '@/components/fleet-summary';
+import { SegmentedControl } from '@/components/segmented-control';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
@@ -33,7 +40,6 @@ const isIOS = Platform.OS === 'ios';
 export default function ServersScreen() {
   const { servers, loaded } = useServers();
   const theme = useTheme();
-  const scheme = useColorScheme();
   const openConnections = useSyncExternalStore(
     subscribeConnections,
     openConnectionCount,
@@ -66,9 +72,11 @@ export default function ServersScreen() {
   );
 
   const headerHeight = useHeaderHeight();
-  const [scrollY] = useState(() => new Animated.Value(isIOS ? -headerHeight : 0));
-  // 0 when the list is at the top, on both platforms.
-  const offsetY = Animated.add(scrollY, isIOS ? headerHeight : 0);
+  // 0 when the list is at the top (iOS offsets start at -inset).
+  const scrollY = useSharedValue(0);
+  const onScroll = useAnimatedScrollHandler((e) => {
+    scrollY.value = e.contentOffset.y + (isIOS ? headerHeight : 0);
+  });
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -76,7 +84,6 @@ export default function ServersScreen() {
     setRefreshing(false);
   };
 
-  const fieldBg = scheme === 'dark' ? 'rgba(118,118,128,0.24)' : 'rgba(118,118,128,0.12)';
 
   const header = (
     <View style={styles.headerBlock}>
@@ -88,35 +95,18 @@ export default function ServersScreen() {
 
       {showTools && (
         <>
-          <View style={[styles.segmented, { backgroundColor: fieldBg }]}>
-            {(
-              [
-                ['all', `Все · ${servers.length}`],
-                ['problems', `Проблемы · ${problemIds.size}`],
-              ] as const
-            ).map(([key, label]) => {
-              const active = filter === key;
-              return (
-                <Pressable
-                  key={key}
-                  onPress={() => setFilter(key)}
-                  style={[
-                    styles.segment,
-                    active && [styles.segmentActive, { backgroundColor: theme.backgroundElement }],
-                  ]}>
-                  <ThemedText
-                    type="small"
-                    style={[
-                      styles.segmentText,
-                      active && styles.segmentTextActive,
-                      key === 'problems' && problemIds.size > 0 && { color: theme.danger },
-                    ]}>
-                    {label}
-                  </ThemedText>
-                </Pressable>
-              );
-            })}
-          </View>
+          <SegmentedControl
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: `Все · ${servers.length}` },
+              {
+                value: 'problems',
+                label: `Проблемы · ${problemIds.size}`,
+                color: problemIds.size > 0 ? theme.danger : undefined,
+              },
+            ]}
+          />
         </>
       )}
 
@@ -132,7 +122,7 @@ export default function ServersScreen() {
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <HomeHeader
-        scrollY={offsetY}
+        scrollY={scrollY}
         title="Серверы"
         onSettings={() => router.push('/settings')}
         onAdd={() => router.push('/add-server')}
@@ -151,61 +141,68 @@ export default function ServersScreen() {
             : null
         }
       />
-      <Animated.FlatList<Server>
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={[styles.content, !isIOS && { paddingTop: headerHeight }]}
-        contentInsetAdjustmentBehavior="never"
-        // iOS: inset keeps pull-to-refresh below the bar; Android uses padding instead.
-        contentInset={isIOS ? { top: headerHeight } : undefined}
-        contentOffset={isIOS ? { x: 0, y: -headerHeight } : undefined}
-        scrollIndicatorInsets={isIOS ? { top: headerHeight } : undefined}
-        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
-          useNativeDriver: true,
-        })}
-        scrollEventThrottle={16}
-        keyboardDismissMode="on-drag"
-        keyboardShouldPersistTaps="handled"
-        data={loaded ? visible : []}
-        keyExtractor={(s) => s.id}
-        renderItem={({ item }) => <ServerCard server={item} />}
-        ItemSeparatorComponent={Separator}
-        ListHeaderComponent={header}
-        ListEmptyComponent={
-          !loaded ? (
-            <ActivityIndicator style={styles.loader} />
-          ) : servers.length === 0 ? (
-            <EmptyServers />
-          ) : (
-            <View style={styles.nothing}>
-              <ThemedText themeColor="textSecondary" style={styles.center}>
-                {filter === 'problems' && !q
-                  ? 'Проблем нет: все проверенные серверы в порядке'
-                  : 'Ничего не найдено'}
+      {/* Cards present at first render don't fade in; later ones (filter, scroll) do. */}
+      <LayoutAnimationConfig skipEntering>
+        <Animated.FlatList<Server>
+          style={{ backgroundColor: theme.background }}
+          contentContainerStyle={[styles.content, !isIOS && { paddingTop: headerHeight }]}
+          contentInsetAdjustmentBehavior="never"
+          // iOS: inset keeps pull-to-refresh below the bar; Android uses padding instead.
+          contentInset={isIOS ? { top: headerHeight } : undefined}
+          contentOffset={isIOS ? { x: 0, y: -headerHeight } : undefined}
+          scrollIndicatorInsets={isIOS ? { top: headerHeight } : undefined}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
+          data={loaded ? visible : []}
+          keyExtractor={(s) => s.id}
+          renderItem={({ item }) => (
+            <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(150)}>
+              <ServerCard server={item} />
+            </Animated.View>
+          )}
+          // Cards that stay slide to their new place instead of jumping.
+          itemLayoutAnimation={LinearTransition.duration(260)}
+          ItemSeparatorComponent={Separator}
+          ListHeaderComponent={header}
+          ListEmptyComponent={
+            !loaded ? (
+              <ActivityIndicator style={styles.loader} />
+            ) : servers.length === 0 ? (
+              <EmptyServers />
+            ) : (
+              <View style={styles.nothing}>
+                <ThemedText themeColor="textSecondary" style={styles.center}>
+                  {filter === 'problems' && !q
+                    ? 'Проблем нет: все проверенные серверы в порядке'
+                    : 'Ничего не найдено'}
+                </ThemedText>
+              </View>
+            )
+          }
+          ListFooterComponent={
+            servers.length > 0 && Platform.OS !== 'web' ? (
+              <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
+                Удерживайте карточку, чтобы изменить или удалить сервер
               </ThemedText>
-            </View>
-          )
-        }
-        ListFooterComponent={
-          servers.length > 0 && Platform.OS !== 'web' ? (
-            <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
-              Удерживайте карточку, чтобы изменить или удалить сервер
-            </ThemedText>
-          ) : undefined
-        }
-        refreshControl={
-          servers.length > 0 ? (
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              progressViewOffset={isIOS ? 0 : headerHeight}
-            />
-          ) : undefined
-        }
-        // Cards off screen unmount and stop polling: only visible servers hold SSH connections.
-        initialNumToRender={6}
-        maxToRenderPerBatch={4}
-        windowSize={5}
-      />
+            ) : undefined
+          }
+          refreshControl={
+            servers.length > 0 ? (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                progressViewOffset={isIOS ? 0 : headerHeight}
+              />
+            ) : undefined
+          }
+          // Cards off screen unmount; their servers are still watched at a slower interval.
+          initialNumToRender={6}
+          maxToRenderPerBatch={4}
+          windowSize={5}
+        />
+      </LayoutAnimationConfig>
     </>
   );
 }
@@ -239,17 +236,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.6 },
-  segmented: { flexDirection: 'row', borderRadius: 9, padding: 2 },
-  segment: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 7 },
-  segmentActive: {
-    shadowColor: '#000',
-    shadowOpacity: 0.12,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 2,
-  },
-  segmentText: { fontSize: 13, lineHeight: 18, fontWeight: '500' },
-  segmentTextActive: { fontWeight: '600' },
   sectionHeader: {
     fontSize: 13,
     lineHeight: 18,

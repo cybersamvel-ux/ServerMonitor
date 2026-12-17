@@ -1,8 +1,16 @@
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, TextInput, useColorScheme, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, StyleSheet, TextInput, useColorScheme, View } from 'react-native';
+import Animated, {
+  Extrapolation,
+  interpolate,
+  useAnimatedReaction,
+  useAnimatedStyle,
+  type SharedValue,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -31,7 +39,7 @@ export function HomeHeader({
   search,
 }: {
   /** Scroll offset where 0 = list at the top. */
-  scrollY: Animated.AnimatedAddition;
+  scrollY: SharedValue<number>;
   title: string;
   onSettings: () => void;
   onAdd: () => void;
@@ -50,25 +58,33 @@ export function HomeHeader({
   const fieldBg = scheme === 'dark' ? 'rgba(118,118,128,0.24)' : 'rgba(118,118,128,0.12)';
   // Glass can't be faded with opacity, so its style switches (natively animated).
   const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    const id = scrollY.addListener(({ value }) => setScrolled(value > 4));
-    return () => scrollY.removeListener(id);
-  }, [scrollY]);
-  const bgOpacity = scrollY.interpolate({
-    inputRange: [0, 24],
-    outputRange: [0, 1],
-    extrapolate: 'clamp',
-  });
-  const titleOpacity = scrollY.interpolate({
-    inputRange: [LARGE_TITLE_HEIGHT - 24, LARGE_TITLE_HEIGHT],
-    outputRange: [0, 1],
-    extrapolate: 'clamp',
-  });
-  const titleShift = scrollY.interpolate({
-    inputRange: [LARGE_TITLE_HEIGHT - 24, LARGE_TITLE_HEIGHT],
-    outputRange: [6, 0],
-    extrapolate: 'clamp',
-  });
+  useAnimatedReaction(
+    () => scrollY.value > 4,
+    (now, prev) => {
+      if (now !== prev) scheduleOnRN(setScrolled, now);
+    },
+  );
+  const bgStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(scrollY.value, [0, 24], [0, 1], Extrapolation.CLAMP),
+  }));
+  const titleStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(
+      scrollY.value,
+      [LARGE_TITLE_HEIGHT - 24, LARGE_TITLE_HEIGHT],
+      [0, 1],
+      Extrapolation.CLAMP,
+    ),
+    transform: [
+      {
+        translateY: interpolate(
+          scrollY.value,
+          [LARGE_TITLE_HEIGHT - 24, LARGE_TITLE_HEIGHT],
+          [6, 0],
+          Extrapolation.CLAMP,
+        ),
+      },
+    ],
+  }));
 
   return (
     <View style={[styles.wrap, { height: insets.top + BAR_HEIGHT }]} pointerEvents="box-none">
@@ -85,15 +101,10 @@ export function HomeHeader({
         />
       ) : (
         <Animated.View
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: theme.background, opacity: bgOpacity },
-          ]}
+          style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }, bgStyle]}
         />
       )}
-      <Animated.View
-        style={[styles.hairline, { backgroundColor: theme.border, opacity: bgOpacity }]}
-      />
+      <Animated.View style={[styles.hairline, { backgroundColor: theme.border }, bgStyle]} />
       {search?.active ? (
         <View style={[styles.bar, { marginTop: insets.top }]}>
           <View style={[styles.field, { backgroundColor: fieldBg }]}>
@@ -126,12 +137,7 @@ export function HomeHeader({
             icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
             onPress={onSettings}
           />
-          <Animated.View
-            style={[
-              styles.centerTitle,
-              { opacity: titleOpacity, transform: [{ translateY: titleShift }] },
-            ]}
-            pointerEvents="none">
+          <Animated.View style={[styles.centerTitle, titleStyle]} pointerEvents="none">
             <ThemedText style={styles.smallTitle}>{title}</ThemedText>
           </Animated.View>
           <View style={styles.right}>
