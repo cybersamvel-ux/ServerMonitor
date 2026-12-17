@@ -27,6 +27,8 @@ import {
 } from '@/lib/agent';
 import { syncQuietHours } from '@/lib/maintenance';
 import { SITES_MIN_AGENT } from '@/lib/sites';
+import { useDeviceKey } from '@/lib/device-key';
+import { SegmentedControl } from '@/components/segmented-control';
 import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
@@ -34,6 +36,9 @@ import {
   SSL_METRICS,
   setSiteRule,
   siteRule,
+  LOGINS_MIN_AGENT,
+  loginRule,
+  setLoginRule,
   SERVER_METRICS,
   SHORT_LABELS,
   anyRule,
@@ -217,6 +222,8 @@ export default function AlertsScreen() {
   const netOk = agentAtLeast(version.data?.version, '0.2.4');
   const sslOk = agentAtLeast(version.data?.version, '0.2.5');
   const sitesOk = agentAtLeast(version.data?.version, SITES_MIN_AGENT);
+  const loginsOk = agentAtLeast(version.data?.version, LOGINS_MIN_AGENT);
+  const phoneKey = useDeviceKey().key;
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
   const muted = !!server?.alertsMuted;
 
@@ -338,6 +345,16 @@ export default function AlertsScreen() {
   watched.forEach((r) => shown.add(r));
   const sr = siteRule(rules);
   if (sr && sitesOk) shown.add(sr);
+  const lr = loginRule(rules);
+  if (lr && loginsOk) shown.add(lr);
+  const phoneExcluded = !!phoneKey && !!lr?.exclude?.includes(phoneKey.fingerprint);
+  const toggleLogin = (on: boolean) => {
+    // The app's own logins (with this phone's key) never alert.
+    const exclude = [
+      ...new Set([...(lr?.exclude ?? []), ...(on && phoneKey ? [phoneKey.fingerprint] : [])]),
+    ];
+    setDraft(setLoginRule(rules, { enabled: on, ...(exclude.length ? { exclude } : {}) }));
+  };
   const other = rules.filter((r) => !shown.has(r));
 
   // ---------- status ----------
@@ -622,6 +639,54 @@ export default function AlertsScreen() {
                 <Notice title="Алерт по SSL-сертификатам">
                   Чтобы получать уведомление до истечения сертификата, обновите агент до 0.2.5 или
                   новее.
+                </Notice>
+              )
+            )}
+
+            {/* Logins */}
+            {loginsOk ? (
+              <Group
+                header="Безопасность"
+                footer={`Агент следит за успешными входами по SSH и сообщит о входе с адреса, которого раньше не было. Первые 30 дней истории он запоминает молча.${phoneExcluded ? ' Входы самого приложения (ключом этого телефона) не считаются.' : server?.authType === 'password' ? ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.' : ''}`}>
+                <ToggleRow
+                  icon={{ ios: 'person.badge.key.fill', android: 'key', web: 'key' }}
+                  iconColor="#AF52DE"
+                  title="Вход с нового адреса"
+                  subtitle={
+                    lr?.enabled
+                      ? lr.threshold >= 1
+                        ? 'новая подсеть (/24)'
+                        : 'каждый новый IP'
+                      : 'не следим'
+                  }
+                  on={!!lr?.enabled}
+                  onToggle={toggleLogin}
+                  expanded={open === 'login' && !!lr?.enabled}
+                  onPress={lr?.enabled ? () => toggleOpen('login') : undefined}>
+                  {lr && (
+                    <View style={styles.loginEditor}>
+                      <SegmentedControl<number>
+                        value={lr.threshold >= 1 ? 1 : 0}
+                        options={[
+                          { value: 1, label: 'Новая подсеть' },
+                          { value: 0, label: 'Каждый новый IP' },
+                        ]}
+                        onChange={(v) => setDraft(setLoginRule(rules, { threshold: v }))}
+                      />
+                      <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                        «Подсеть» не тревожит, когда у домашнего или рабочего интернета меняется
+                        последняя цифра IP.
+                      </ThemedText>
+                    </View>
+                  )}
+                </ToggleRow>
+              </Group>
+            ) : (
+              version.data &&
+              sitesOk && (
+                <Notice title="Вход с нового адреса">
+                  Чтобы получать уведомление о входе по SSH с незнакомого адреса, обновите агент до{' '}
+                  {LOGINS_MIN_AGENT}.
                 </Notice>
               )
             )}
@@ -1315,6 +1380,7 @@ function ContainerToggle({
 }
 
 const styles = StyleSheet.create({
+  loginEditor: { gap: 8, paddingTop: 4 },
   flex: { flex: 1 },
   headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   headerBadge: { position: 'absolute', top: 4, right: 3, width: 8, height: 8, borderRadius: 4 },

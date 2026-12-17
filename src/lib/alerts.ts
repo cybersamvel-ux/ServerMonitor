@@ -10,6 +10,7 @@ export type AlertMetric =
   | 'traffic_quota'
   | 'ssl_days'
   | 'site_down'
+  | 'login_new'
   | 'service_down'
   | 'container_down'
   | 'container_unhealthy'
@@ -33,7 +34,8 @@ export type AlertEvent = {
   id: string;
   ruleId: string;
   ruleName: string;
-  state: 'firing' | 'resolved';
+  /** info = a one-off event (a login), nothing to resolve. */
+  state: 'firing' | 'resolved' | 'info';
   value: number;
   ts: number;
   message: string;
@@ -56,6 +58,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   traffic_quota: 'Лимит трафика',
   ssl_days: 'SSL-сертификат',
   site_down: 'Сайт не отвечает',
+  login_new: 'Вход с нового адреса',
   service_down: 'Сервис не активен',
   container_down: 'Контейнер упал',
   container_unhealthy: 'Контейнер нездоров',
@@ -78,7 +81,7 @@ export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
 export const needsTarget = (m: AlertMetric) =>
   isContainerMetric(m) || m === 'service_down' || m === 'site_down';
 export const hasThreshold = (m: AlertMetric) =>
-  !needsTarget(m) || m === 'container_cpu' || m === 'container_memory';
+  (!needsTarget(m) && m !== 'login_new') || m === 'container_cpu' || m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
 const isPercent = (m: AlertMetric) => m !== 'load1' && m !== 'ssl_days' && !isMbit(m);
 /** Unit shown after a threshold. */
@@ -107,6 +110,8 @@ export function describeRule(r: AlertRule) {
       return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
     case 'ssl_days':
       return `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`;
+    case 'login_new':
+      return r.threshold >= 1 ? 'Вход из новой подсети' : 'Вход с нового адреса';
     case 'site_down':
       return `${r.target === ANY_CONTAINER ? 'Любой сайт' : `Сайт ${r.target ?? '?'}`} не отвечает${minutes(r.forSeconds)}`;
   }
@@ -278,4 +283,24 @@ export function setSiteRule(
     if (r.name === describeRule(r) || r.id.startsWith('default-')) next.name = describeRule(next);
     return next;
   });
+}
+
+// ---------- logins from new addresses (agent 0.2.9+) ----------
+
+export const LOGINS_MIN_AGENT = '0.2.9';
+
+export const loginRule = (rules: AlertRule[]) => rules.find((r) => r.metric === 'login_new');
+
+/** Turns the login alert on/off; `keep` = key fingerprints / networks that never alert. */
+export function setLoginRule(
+  rules: AlertRule[],
+  patch: Partial<Pick<AlertRule, 'enabled' | 'threshold' | 'exclude'>>,
+): AlertRule[] {
+  const current = loginRule(rules);
+  if (!current) {
+    const r = blank('login_new', { threshold: 1, forSeconds: 0, enabled: true, ...patch });
+    r.name = 'Вход с нового адреса';
+    return [...rules, r];
+  }
+  return rules.map((r) => (r === current ? { ...r, ...patch } : r));
 }

@@ -82,6 +82,7 @@ func defaultRules() []Rule {
 		{ID: "default-traffic-quota", Name: "Заканчивается трафик", Enabled: true, Metric: "traffic_quota", Op: ">", Threshold: 90},
 		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
 		{ID: "default-ssl", Name: "Истекает SSL-сертификат", Enabled: true, Metric: "ssl_days", Op: "<", Threshold: 14},
+		{ID: "default-login-new", Name: "Вход с нового адреса", Enabled: false, Metric: "login_new", Threshold: 1},
 		{ID: "default-site-down", Name: "Сайт не отвечает", Enabled: true, Metric: "site_down", Target: AnyContainer, ForSeconds: 120},
 	}
 }
@@ -144,6 +145,18 @@ func validateRules(rules []Rule) error {
 		case r.Metric == "service_down":
 			if !validService(r.Target) {
 				return badArgs("%s: укажите корректное имя сервиса в target", where)
+			}
+		case r.Metric == "login_new":
+			if r.Threshold != 0 && r.Threshold != 1 {
+				return badArgs("%s: threshold — 0 (адрес) или 1 (подсеть)", where)
+			}
+			if len(r.Exclude) > 100 {
+				return badArgs("%s: слишком много исключений", where)
+			}
+			for _, x := range r.Exclude {
+				if len(x) > 100 || strings.ContainsAny(x, " \n\r") {
+					return badArgs("%s: некорректное исключение %q", where, x)
+				}
 			}
 		case r.Metric == "site_down":
 			if r.Target == "" || len(r.Target) > 200 || strings.ContainsAny(r.Target, "\n\r") {

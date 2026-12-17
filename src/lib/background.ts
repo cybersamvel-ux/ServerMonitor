@@ -55,7 +55,7 @@ async function doCheck(): Promise<number> {
               String(since),
             ]);
             for (const ev of events.filter((e) => e.ts > since)) {
-              const prefix = ev.state === 'firing' ? '🔴' : '✅';
+              const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
               await showLocalNotification(`${prefix} ${server.name}`, ev.message, {
                 serverId: server.id,
               });

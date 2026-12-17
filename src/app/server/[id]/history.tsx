@@ -142,6 +142,7 @@ export default function AlertHistoryScreen() {
               <View style={[styles.groupBody, { backgroundColor: theme.backgroundElement }]}>
                 {d.items.map((e, i) => {
                   const firing = e.state === 'firing';
+                  const info = e.state === 'info';
                   return (
                     <View key={e.id}>
                       {i > 0 && (
@@ -150,27 +151,29 @@ export default function AlertHistoryScreen() {
                       <View style={styles.row}>
                         <SymbolView
                           name={
-                            firing
-                              ? {
-                                  ios: 'exclamationmark.triangle.fill',
-                                  android: 'warning',
-                                  web: 'warning',
-                                }
-                              : {
-                                  ios: 'checkmark.circle.fill',
-                                  android: 'check_circle',
-                                  web: 'check_circle',
-                                }
+                            info
+                              ? { ios: 'person.badge.key.fill', android: 'key', web: 'key' }
+                              : firing
+                                ? {
+                                    ios: 'exclamationmark.triangle.fill',
+                                    android: 'warning',
+                                    web: 'warning',
+                                  }
+                                : {
+                                    ios: 'checkmark.circle.fill',
+                                    android: 'check_circle',
+                                    web: 'check_circle',
+                                  }
                           }
                           size={18}
-                          tintColor={firing ? theme.danger : theme.success}
+                          tintColor={info ? theme.accent : firing ? theme.danger : theme.success}
                         />
                         <View style={styles.flex}>
                           <ThemedText style={styles.title}>{e.message}</ThemedText>
                           <ThemedText
                             style={[styles.sub, { color: theme.textSecondary }]}
                             numberOfLines={1}>
-                            {firing ? 'сработало' : 'прошло'}
+                            {info ? 'событие' : firing ? 'сработало' : 'прошло'}
                             {e.ruleName ? ` · ${e.ruleName}` : ''}
                           </ThemedText>
                         </View>
