@@ -26,7 +26,14 @@ import { useTheme } from '@/hooks/use-theme';
 import { AGENT_REPO } from '@/lib/agent';
 import { describeResults, updateAgents, useLatestAgentVersion } from '@/lib/agent-update';
 import { lockSupported } from '@/lib/app-lock';
-import { createDeviceKey, useDeviceKey } from '@/lib/device-key';
+import {
+  createDeviceKey,
+  deleteDeviceKey,
+  describeKeyResults,
+  phoneKeyUsage,
+  rotateDeviceKey,
+  useDeviceKey,
+} from '@/lib/device-key';
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
@@ -585,8 +592,103 @@ const styles = StyleSheet.create({
 function PhoneKeySection() {
   const theme = useTheme();
   const { key, ready } = useDeviceKey();
+  const { servers } = useServers();
   const [creating, setCreating] = useState(false);
+  const [working, setWorking] = useState<string | null>(null);
+  const [usage, setUsage] = useState<{ login: number; installed: number } | null>(null);
+
+  useEffect(() => {
+    if (!key) return;
+    let cancelled = false;
+    phoneKeyUsage(servers).then(
+      (u) => !cancelled && setUsage({ login: u.login.length, installed: u.installed.length }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [key, servers]);
+
   if (!ready || Platform.OS === 'web') return null;
+
+  const ask = (
+    title: string,
+    message: string,
+    buttons: { text: string; value: string; destructive?: boolean }[],
+  ) =>
+    new Promise<string | null>((resolve) =>
+      Alert.alert(title, message, [
+        ...buttons.map((b) => ({
+          text: b.text,
+          style: b.destructive ? ('destructive' as const) : ('default' as const),
+          onPress: () => resolve(b.value),
+        })),
+        { text: 'Отмена', style: 'cancel' as const, onPress: () => resolve(null) },
+      ]),
+    );
+
+  const replace = async () => {
+    const n = usage?.installed ?? 0;
+    const choice = await ask(
+      'Заменить ключ?',
+      n
+        ? `Новый ключ добавится на ${n} ${plural(n, 'сервер', 'сервера', 'серверов')}, где есть текущий, и вход с ним будет проверен. Если на каком-то сервере не получится, он продолжит входить со старым ключом — доступ не пропадёт.`
+        : 'Создастся новый ключ. Текущий ни на один сервер не добавлен.',
+      n
+        ? [
+            { text: 'Заменить и отозвать старый', value: 'revoke' },
+            { text: 'Заменить, старый оставить', value: 'keep' },
+          ]
+        : [{ text: 'Заменить', value: 'keep' }],
+    );
+    if (!choice) return;
+    setWorking('Создаю новый ключ…');
+    try {
+      const results = await rotateDeviceKey(servers, {
+        revokeOld: choice === 'revoke',
+        onProgress: setWorking,
+      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      if (results.length) notify('Ключ заменён', describeKeyResults(results));
+    } catch (e) {
+      notify('Не удалось заменить ключ', e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const remove = async () => {
+    if (usage?.login) {
+      notify(
+        'Ключ используется',
+        `Этим ключом приложение входит на ${usage.login} ${plural(usage.login, 'сервер', 'сервера', 'серверов')}. Сначала переключите там вход на пароль («Изменить» → Вход) или замените ключ.`,
+      );
+      return;
+    }
+    const n = usage?.installed ?? 0;
+    const choice = await ask(
+      'Удалить ключ?',
+      'Приватная часть исчезнет с телефона навсегда, восстановить её нельзя.' +
+        (n
+          ? ` Ключ добавлен на ${n} ${plural(n, 'сервер', 'сервера', 'серверов')} — его можно сразу отозвать там.`
+          : ''),
+      n
+        ? [
+            { text: `Удалить и отозвать с ${n}`, value: 'revoke', destructive: true },
+            { text: 'Удалить только с телефона', value: 'local', destructive: true },
+          ]
+        : [{ text: 'Удалить', value: 'local', destructive: true }],
+    );
+    if (!choice) return;
+    setWorking(choice === 'revoke' ? 'Отзываю ключ с серверов…' : 'Удаляю…');
+    try {
+      const results = await deleteDeviceKey(servers, { revoke: choice === 'revoke' });
+      if (results.length) notify('Ключ удалён', describeKeyResults(results));
+    } catch (e) {
+      notify('Не удалось удалить ключ', e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(null);
+    }
+  };
 
   const create = async () => {
     setCreating(true);
@@ -623,7 +725,11 @@ function PhoneKeySection() {
             icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
             iconColor="#FF9500"
             title="Ed25519"
-            subtitle={`${key.fingerprint} · создан ${new Date(key.createdAt).toLocaleDateString('ru-RU')}`}
+            subtitle={`${key.fingerprint.replace('SHA256:', '').slice(0, 16)}… · создан ${new Date(key.createdAt).toLocaleDateString('ru-RU')}${
+              usage
+                ? ` · на ${usage.installed} ${plural(usage.installed, 'сервере', 'серверах', 'серверах')}${usage.login ? `, вход на ${usage.login}` : ''}`
+                : ''
+            }`}
           />
           <ListRow
             icon={{ ios: 'doc.on.doc', android: 'content_copy', web: 'content_copy' }}
@@ -638,6 +744,22 @@ function PhoneKeySection() {
             title="Отправить публичный ключ"
             titleColor={theme.accent}
             onPress={share}
+          />
+          <ListRow
+            icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
+            iconColor="#5856D6"
+            title="Заменить ключ"
+            titleColor={theme.accent}
+            subtitle={working ?? 'новый ключ на все серверы, где есть этот'}
+            onPress={working ? undefined : replace}
+            right={working ? <ActivityIndicator /> : undefined}
+          />
+          <ListRow
+            icon={{ ios: 'trash.fill', android: 'delete', web: 'delete' }}
+            iconColor="#FF3B30"
+            title="Удалить ключ"
+            titleColor={theme.danger}
+            onPress={working ? undefined : remove}
           />
         </>
       ) : (

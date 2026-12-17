@@ -43,6 +43,12 @@ import {
 } from '@/lib/agent-update';
 import { plural } from '@/lib/format';
 import { refreshMonitors, serverHealth, useFleetStates, useWatchServers } from '@/lib/monitor';
+import {
+  describeKeyResults,
+  installDeviceKeyMany,
+  loadDeviceKey,
+  switchManyToDeviceKey,
+} from '@/lib/device-key';
 import { deleteSecret } from '@/lib/secrets';
 import { removeServer, serversReady, useServers, type Server } from '@/lib/servers';
 import { settingsReady, useSettings } from '@/lib/settings';
@@ -141,6 +147,58 @@ export default function ServersScreen() {
         { text: 'Отмена', style: 'cancel' },
       ],
     );
+  };
+
+  const bulkKey = async () => {
+    const targets = chosen.filter((s) => s.host !== 'demo');
+    if (!targets.length) return;
+    const t = `${targets.length} ${plural(targets.length, 'сервер', 'сервера', 'серверов')}`;
+    const hasKey = !!(await loadDeviceKey());
+    const ok = await new Promise<boolean>((resolve) =>
+      Alert.alert(
+        `Добавить SSH-ключ на ${t}?`,
+        `${hasKey ? '' : 'Сначала будет создан ключ этого телефона (Ed25519). '}Публичная часть допишется в ~/.ssh/authorized_keys, существующие ключи не меняются. На каждом сервере вход с ключом будет проверен. Как приложение входит сейчас — не изменится.`,
+        [
+          { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Добавить', onPress: () => resolve(true) },
+        ],
+      ),
+    );
+    if (!ok) return;
+    setBulk(`SSH-ключ: 0 из ${targets.length}`);
+    try {
+      const results = await installDeviceKeyMany(targets, (done, all) =>
+        setBulk(`SSH-ключ: ${done} из ${all}`),
+      );
+      setBulk(null);
+      setSelected(null);
+      const onPassword = results.filter((r) => r.ok && r.server.authType === 'password');
+      const summary = describeKeyResults(results);
+      if (!onPassword.length) {
+        Alert.alert('SSH-ключ', summary);
+        return;
+      }
+      const m = `${onPassword.length} ${plural(onPassword.length, 'сервер', 'сервера', 'серверов')}`;
+      Alert.alert(
+        'SSH-ключ',
+        `${summary}\n\nПерейти на вход по ключу на ${m}, где сейчас пароль? Пароль останется сохранённым для sudo.`,
+        [
+          { text: 'Позже', style: 'cancel' },
+          {
+            text: 'Перейти',
+            onPress: async () => {
+              setBulk('Переключаю вход…');
+              const sw = await switchManyToDeviceKey(onPassword.map((r) => r.server));
+              setBulk(null);
+              Alert.alert('Вход по ключу', describeKeyResults(sw));
+            },
+          },
+        ],
+      );
+    } catch (e) {
+      setBulk(null);
+      Alert.alert('SSH-ключ', e instanceof Error ? e.message : String(e));
+    }
   };
 
   const bulkMute = async () => {
@@ -366,17 +424,25 @@ export default function ServersScreen() {
             <>
               <BarAction
                 icon={{ ios: 'arrow.down.circle', android: 'system_update', web: 'system_update' }}
-                label="Обновить агент"
+                label="Обновить"
                 disabled={!n}
                 onPress={bulkUpdate}
               />
+              {Platform.OS !== 'web' && (
+                <BarAction
+                  icon={{ ios: 'key', android: 'key', web: 'key' }}
+                  label="SSH-ключ"
+                  disabled={!n}
+                  onPress={bulkKey}
+                />
+              )}
               <BarAction
                 icon={
                   allMuted
                     ? { ios: 'bell', android: 'notifications', web: 'notifications' }
                     : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
                 }
-                label={allMuted ? 'Включить уведомл.' : 'Без уведомлений'}
+                label={allMuted ? 'Уведомлять' : 'Заглушить'}
                 disabled={!n}
                 onPress={bulkMute}
               />
