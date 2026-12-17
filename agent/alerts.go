@@ -82,6 +82,7 @@ func defaultRules() []Rule {
 		{ID: "default-traffic-quota", Name: "Заканчивается трафик", Enabled: true, Metric: "traffic_quota", Op: ">", Threshold: 90},
 		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
 		{ID: "default-ssl", Name: "Истекает SSL-сертификат", Enabled: true, Metric: "ssl_days", Op: "<", Threshold: 14},
+		{ID: "default-site-down", Name: "Сайт не отвечает", Enabled: true, Metric: "site_down", Target: AnyContainer, ForSeconds: 120},
 	}
 }
 
@@ -143,6 +144,13 @@ func validateRules(rules []Rule) error {
 		case r.Metric == "service_down":
 			if !validService(r.Target) {
 				return badArgs("%s: укажите корректное имя сервиса в target", where)
+			}
+		case r.Metric == "site_down":
+			if r.Target == "" || len(r.Target) > 200 || strings.ContainsAny(r.Target, "\n\r") {
+				return badArgs("%s: укажите сайт или * в target", where)
+			}
+			if len(r.Exclude) > maxSites {
+				return badArgs("%s: слишком много исключений", where)
 			}
 		default:
 			return badArgs("%s: неизвестная метрика %q", where, r.Metric)
@@ -264,6 +272,7 @@ type Snapshot struct {
 	Usage                          map[string]containerUsage // running containers by name; nil = unknown
 	Net                            *netSnap                  // speeds and quota; nil = unknown
 	SSL                            *sslSnap                  // soonest certificate; nil = none found
+	Sites                          map[string]siteResult     // by site name; nil = no sites
 }
 
 func (s Snapshot) findContainer(target string) (container, bool) {
@@ -307,6 +316,18 @@ var restarts restartTracker
 // evaluateAll evaluates a rule; a "*" container rule yields one result per
 // container (Subject = name). known=false: the data isn't available this time.
 func evaluateAll(r Rule, s Snapshot) (res []subResult, known bool) {
+	if r.Metric == "site_down" && r.Target == AnyContainer {
+		if s.Sites == nil {
+			return nil, false
+		}
+		for name, sr := range s.Sites {
+			if r.excludes(name) {
+				continue
+			}
+			res = append(res, subResult{name, evalResult{Known: true, Cond: !sr.OK, Value: b2f(!sr.OK), Detail: sr.Error}})
+		}
+		return res, true
+	}
 	if !containerMetrics[r.Metric] || r.Target != AnyContainer {
 		er := evaluateRule(r, s)
 		return []subResult{{evalResult: er}}, er.Known
@@ -447,6 +468,12 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 		if r.Metric == "container_memory" {
 			v = u.Memory
 		}
+	case "site_down":
+		sr, ok := s.Sites[r.Target]
+		if !ok {
+			return evalResult{}
+		}
+		return evalResult{Known: true, Cond: !sr.OK, Value: b2f(!sr.OK), Detail: sr.Error}
 	case "service_down":
 		if s.Services == nil {
 			return evalResult{}
@@ -646,6 +673,14 @@ func eventMessage(r Rule, state string, res evalResult) string {
 			return fmt.Sprintf("Сервис %s не активен (%s)", r.Target, res.Detail)
 		}
 		return fmt.Sprintf("Сервис %s снова активен", r.Target)
+	case "site_down":
+		if state == "firing" {
+			if res.Detail != "" {
+				return fmt.Sprintf("Сайт %s не отвечает: %s", r.Target, res.Detail)
+			}
+			return fmt.Sprintf("Сайт %s не отвечает", r.Target)
+		}
+		return fmt.Sprintf("Сайт %s снова работает", r.Target)
 	}
 	label := metricLabels[r.Metric]
 	if r.Metric == "container_cpu" || r.Metric == "container_memory" {
@@ -701,7 +736,7 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 			out = append(out, makeSubjectEvent(r, res.Subject, tr, res.evalResult, now))
 		}
 	}
-	if containerMetrics[r.Metric] && r.Target == AnyContainer {
+	if (containerMetrics[r.Metric] || r.Metric == "site_down") && r.Target == AnyContainer {
 		for _, key := range t.SubjectKeys(r.ID) {
 			if seen[key] {
 				continue
@@ -759,6 +794,9 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 	}
 	if need["ssl_days"] {
 		s.SSL = freshSSL(time.Now())
+	}
+	if need["site_down"] {
+		s.Sites = sitesSnapshot(time.Now())
 	}
 	if need["load1"] {
 		if c, err := readFileString(procPath("loadavg")); err == nil {
