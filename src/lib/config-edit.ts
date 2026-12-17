@@ -8,6 +8,8 @@
 import { logged } from './action-log';
 import { base64Encode, runShell, shq } from './agent';
 import { tr } from './i18n';
+import { isWindowsPath, psq } from './os-packages';
+import { psCommand } from './platform';
 import { RELOAD_SSHD, verifyLogin } from './security';
 import { getServer, type Server } from './servers';
 
@@ -28,14 +30,28 @@ export type Checker = {
 const has = (bin: string, cmd: string) =>
   `if command -v ${bin} >/dev/null 2>&1; then ${cmd}; else echo "(${bin} ${tr('не найден — проверка пропущена', 'not found — check skipped')})"; fi`;
 
+/** Reload with whatever init the server has (systemd, OpenRC, FreeBSD rc.d, sysv). */
+const reloadSvc = (name: string) =>
+  `if [ -d /run/systemd/system ]; then systemctl reload ${name}; elif command -v rc-service >/dev/null 2>&1; then rc-service ${name} reload; elif [ "$(uname -s)" = FreeBSD ]; then service ${name} onereload; else service ${name} reload; fi`;
+
+/** Debian's apache2ctl, everyone else's apachectl. */
+const APACHE_TEST =
+  'if command -v apache2ctl >/dev/null 2>&1; then apache2ctl configtest; else apachectl configtest; fi';
+
+/** "Same file" stamp: GNU/BusyBox stat, then BSD stat. */
+const STAT = (f: string) =>
+  `stat -c '%Y %s' -- ${f} 2>/dev/null || stat -f '%m %z' -- ${f} 2>/dev/null || echo none`;
+
 export function checkerFor(path: string): Checker | null {
+  // Windows files: no checkers (they're all Unix tools).
+  if (isWindowsPath(path)) return null;
   const name = path.split('/').pop() ?? '';
-  if (/^\/etc\/nginx\//.test(path))
+  if (/^\/(usr\/local\/)?etc\/nginx\//.test(path))
     return {
       label: 'nginx -t',
       check: has('nginx', 'nginx -t'),
       reloadLabel: tr('Перезагрузить nginx', 'Reload nginx'),
-      reload: 'systemctl reload nginx || nginx -s reload',
+      reload: `{ ${reloadSvc('nginx')}; } || nginx -s reload`,
     };
   if (/^\/etc\/ssh\/sshd_config(\.d\/.*)?$/.test(path))
     return {
@@ -49,35 +65,34 @@ export function checkerFor(path: string): Checker | null {
         'A mistake in SSH settings can lock you out of the server. After applying, the app signs in again and restores the old file if that fails.',
       ),
     };
-  if (/^\/etc\/apache2\//.test(path))
-    return {
-      label: 'apache2ctl configtest',
-      check: has('apache2ctl', 'apache2ctl configtest'),
-      reloadLabel: tr('Перезагрузить Apache', 'Reload Apache'),
-      reload: 'systemctl reload apache2',
-    };
-  if (/^\/etc\/httpd\//.test(path))
+  // /etc/apache2: Debian, Alpine and openSUSE (service apache2); /etc/httpd: RHEL, Arch; FreeBSD apache24.
+  const apache = path.match(/^\/(?:etc\/(apache2|httpd)|usr\/local\/etc\/(apache24))\//);
+  if (apache)
     return {
       label: 'apachectl configtest',
-      check: has('apachectl', 'apachectl configtest'),
+      check: APACHE_TEST,
       reloadLabel: tr('Перезагрузить Apache', 'Reload Apache'),
-      reload: 'systemctl reload httpd',
+      reload: reloadSvc(apache[1] ?? apache[2]),
     };
-  if (/^\/etc\/caddy\//.test(path))
+  const caddy = path.match(/^\/(usr\/local\/)?etc\/caddy\//);
+  if (caddy)
     return {
       label: 'caddy validate',
-      check: has('caddy', 'caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'),
+      check: has(
+        'caddy',
+        `caddy validate --config /${caddy[1] ?? ''}etc/caddy/Caddyfile --adapter caddyfile`,
+      ),
       reloadLabel: tr('Перезагрузить Caddy', 'Reload Caddy'),
-      reload: 'systemctl reload caddy',
+      reload: reloadSvc('caddy'),
     };
   if (/^\/etc\/haproxy\//.test(path))
     return {
       label: 'haproxy -c',
       check: has('haproxy', 'haproxy -c -f /etc/haproxy/haproxy.cfg'),
       reloadLabel: tr('Перезагрузить HAProxy', 'Reload HAProxy'),
-      reload: 'systemctl reload haproxy',
+      reload: reloadSvc('haproxy'),
     };
-  if (/^\/etc\/sudoers(\.d\/.*)?$/.test(path))
+  if (/^\/(usr\/local\/)?etc\/sudoers(\.d\/.*)?$/.test(path))
     return {
       label: 'visudo -c',
       precheck: 'visudo -cf "$N"',
@@ -137,23 +152,32 @@ export const COMMON_CONFIGS = [
   '/etc/nginx/nginx.conf',
   '/etc/nginx/sites-available',
   '/etc/nginx/conf.d',
+  '/etc/nginx/http.d',
+  '/usr/local/etc/nginx/nginx.conf',
   '/etc/ssh/sshd_config',
   '/etc/caddy/Caddyfile',
   '/etc/apache2/sites-available',
+  '/etc/apache2/conf.d',
+  '/etc/apache2/vhosts.d',
   '/etc/httpd/conf.d',
+  '/usr/local/etc/apache24/httpd.conf',
   '/etc/fail2ban/jail.local',
   '/etc/hosts',
   '/etc/fstab',
   '/etc/crontab',
   '/etc/environment',
+  '/etc/rc.conf',
 ];
 
 export const EXISTING_COMMAND = `for f in ${COMMON_CONFIGS.join(' ')}; do [ -e "$f" ] && echo "$f"; done; echo __OK__`;
 
+/** Windows: last write (unix seconds) and size, or none. */
+const WIN_STAMP = (f: string) =>
+  `$i = Get-Item -LiteralPath ${f} -ErrorAction SilentlyContinue; if ($i) { '{0} {1}' -f ([DateTimeOffset]$i.LastWriteTimeUtc).ToUnixTimeSeconds(), $i.Length } else { 'none' }`;
+
 export async function fileStamp(server: Server, root: boolean, path: string) {
-  const r = await runShell(server, `stat -c '%Y %s' -- ${shq(path)} 2>/dev/null || echo none`, {
-    root,
-  });
+  const cmd = isWindowsPath(path) ? psCommand(WIN_STAMP(psq(path))) : STAT(shq(path));
+  const r = await runShell(server, cmd, { root });
   return r.stdout.trim();
 }
 
@@ -169,6 +193,7 @@ async function saveRaw(
   stamp: string,
   c: Checker | null,
 ): Promise<SaveResult> {
+  if (isWindowsPath(path)) return saveWindows(server, root, path, text, stamp);
   const b64 = base64Encode(text);
   const F = shq(path);
   // Large files: the base64 goes in pieces into a side file first.
@@ -194,7 +219,7 @@ async function saveRaw(
     'if [ "$(id -u)" = 0 ]; then BD=/var/backups/servermonitor; else BD="$HOME/.servermonitor-backups"; fi',
     'mkdir -p "$BD" && chmod 700 "$BD"',
     'B="$BD/$(printf %s "$F" | sed \'s|^/||; s|/|__|g\').$(date +%Y%m%d-%H%M%S)-$$"',
-    `cur=$(stat -c '%Y %s' -- "$F" 2>/dev/null || echo none)`,
+    `cur=$(${STAT('"$F"')})`,
     `[ "$cur" = ${shq(stamp)} ] || { rm -f "$F.sm-b64"; echo __CHANGED__; exit 0; }`,
     'if [ -e "$F" ]; then cp -p -- "$F" "$B" && cp -p -- "$F" "$N" || { echo __NOWRITE__; exit 0; }; else B=; fi',
     `${source} || { rm -f "$N"; echo __NOWRITE__; exit 0; }`,
@@ -247,6 +272,80 @@ async function saveRaw(
         tr('Не сохранилось', 'Not saved'),
     );
   return { backup: m[1].trim() || null, checkOutput: m[2].trim() };
+}
+
+/**
+ * cmd.exe takes 8191 characters per command line; -EncodedCommand makes
+ * the script ~2.7× longer, so big files go over in pieces to a side file.
+ */
+const WIN_B64_CHUNK = 2400;
+
+async function saveWindows(
+  server: Server,
+  root: boolean,
+  path: string,
+  text: string,
+  stamp: string,
+): Promise<SaveResult> {
+  const b64 = base64Encode(text);
+  const F = psq(path);
+  const side = psq(`${path}.sm-b64`);
+  let source: string;
+  // The save script itself is ~1.3 KB: only small files ride along inline.
+  if (b64.length <= 800) source = `'${b64}'`;
+  else {
+    await runShell(server, psCommand(`Set-Content -LiteralPath ${side} -Value '' -NoNewline`), {
+      root,
+    });
+    for (let i = 0; i < b64.length; i += WIN_B64_CHUNK) {
+      const r = await runShell(
+        server,
+        psCommand(
+          `Add-Content -LiteralPath ${side} -Value '${b64.slice(i, i + WIN_B64_CHUNK)}' -NoNewline -ErrorAction Stop; '__OK__'`,
+        ),
+        { root },
+      );
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(r.stderr.trim() || tr('Ошибка записи', 'Write error'));
+    }
+    source = `(Get-Content -LiteralPath ${side} -Raw)`;
+  }
+  const script = [
+    `$F = ${F}`,
+    `$cur = & { ${WIN_STAMP('$F')} }`,
+    `if ($cur -ne ${psq(stamp)}) { Remove-Item -LiteralPath ${side} -ErrorAction SilentlyContinue; '__CHANGED__'; exit }`,
+    "$BD = Join-Path $env:ProgramData 'servermonitor\\backups'",
+    'New-Item -ItemType Directory -Force -Path $BD | Out-Null',
+    "$stem = ($F -replace '[:\\\\/]+', '__')",
+    "$B = ''",
+    "if (Test-Path -LiteralPath $F) { $B = Join-Path $BD ($stem + '.' + (Get-Date -Format 'yyyyMMdd-HHmmss')); try { Copy-Item -LiteralPath $F -Destination $B -ErrorAction Stop } catch { '__NOWRITE__'; $_.Exception.Message; exit } }",
+    `try { [IO.File]::WriteAllBytes($F, [Convert]::FromBase64String(${source})) } catch { '__NOWRITE__'; $_.Exception.Message; exit }`,
+    `Remove-Item -LiteralPath ${side} -ErrorAction SilentlyContinue`,
+    // Keep the last 10 backups of this file.
+    "Get-ChildItem -LiteralPath $BD -Filter ($stem + '.*') | Sort-Object LastWriteTime -Descending | Select-Object -Skip 10 | Remove-Item -ErrorAction SilentlyContinue",
+    '"__SAVED__ $B"',
+  ].join('\n');
+  const r = await runShell(server, psCommand(script), { root });
+  const out = r.stdout.replace(/\r/g, '');
+  if (out.includes('__CHANGED__'))
+    throw new Error(
+      tr(
+        'Файл изменился на сервере, пока вы его редактировали. Откройте его заново.',
+        'The file changed on the server while you were editing it. Open it again.',
+      ),
+    );
+  if (out.includes('__NOWRITE__'))
+    throw new Error(
+      out.split('__NOWRITE__')[1]?.trim().split('\n')[0] ||
+        tr('Нет прав на запись', 'No write permission'),
+    );
+  const m = out.match(/__SAVED__ ?(.*)/);
+  if (!m)
+    throw new Error(
+      (r.stderr || out).trim().split('\n').slice(-2).join('\n') ||
+        tr('Не сохранилось', 'Not saved'),
+    );
+  return { backup: m[1].trim() || null, checkOutput: '' };
 }
 
 export class CheckError extends Error {}

@@ -33,16 +33,33 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#agent-v}"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${GITHUB_SHA}"
           mkdir -p dist
-          for ARCH in amd64 arm64; do
-            GOOS=linux GOARCH="$ARCH" go build -trimpath \
-              -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${GITHUB_SHA}" \
-              -o "dist/smagent-linux-${ARCH}" .
+          # os/arch[/arm version] -> asset name
+          for T in linux/amd64 linux/arm64 linux/arm/7 linux/arm/6 linux/386 \
+                   freebsd/amd64 freebsd/arm64 windows/amd64 windows/arm64; do
+            IFS=/ read -r OS ARCH ARM <<< "$T"
+            NAME="smagent-${OS}-${ARCH}"
+            EXTRA=""
+            if [ -n "$ARM" ]; then NAME="smagent-${OS}-armv${ARM}"; EXTRA="-X main.goarm=${ARM}"; fi
+            if [ "$OS" = windows ]; then NAME="${NAME}.exe"; fi
+            GOOS="$OS" GOARCH="$ARCH" GOARM="$ARM" go build -trimpath \
+              -ldflags "${LDFLAGS} ${EXTRA}" -o "dist/${NAME}" .
           done
-          cp install.sh dist/install.sh
-          chmod 0755 dist/*
+          cp install.sh install.ps1 dist/
+          chmod 0755 dist/smagent-* dist/install.sh
           ./dist/smagent-linux-amd64 version
-          (cd dist && sha256sum smagent-linux-* install.sh > SHA256SUMS)
+          (cd dist && sha256sum smagent-* install.sh install.ps1 > SHA256SUMS)
+
+      - name: Sign
+        env:
+          SMAGENT_SIGNING_KEY: ${{ secrets.SMAGENT_SIGNING_KEY }}
+        run: |
+          # Without the key there is no release: agents and the app refuse unsigned ones.
+          test -n "$SMAGENT_SIGNING_KEY" || { echo "secret SMAGENT_SIGNING_KEY is not set"; exit 1; }
+          go run ./cmd/signsums dist/SHA256SUMS
+          # The key must match the one built into the agent.
+          ./dist/smagent-linux-amd64 update verify dist/SHA256SUMS dist/SHA256SUMS.sig
 
       - name: Release
         uses: softprops/action-gh-release@v2
@@ -51,7 +68,8 @@ jobs:
           name: smagent ${{ github.ref_name }}
           make_latest: "true"
           files: |
-            agent/dist/smagent-linux-amd64
-            agent/dist/smagent-linux-arm64
+            agent/dist/smagent-*
             agent/dist/install.sh
+            agent/dist/install.ps1
             agent/dist/SHA256SUMS
+            agent/dist/SHA256SUMS.sig

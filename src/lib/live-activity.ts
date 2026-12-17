@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from 'expo';
 /**
  * Live Activities for long operations: one per key (e.g. "upd:<serverId>"),
  * started on the first progress report and ended when the work finishes.
@@ -21,7 +22,9 @@ let factory: Factory | null | undefined;
 function getFactory(): Factory | null {
   if (factory !== undefined) return factory;
   factory = null;
-  if (Platform.OS !== 'ios') return null;
+  // Builds without expo-widgets have no native module: don't even load the code
+  // (a module that throws while loading shows a red error in development).
+  if (Platform.OS !== 'ios' || !requireOptionalNativeModule('ExpoWidgets')) return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     factory = (require('../widgets/job-activity') as typeof import('../widgets/job-activity'))

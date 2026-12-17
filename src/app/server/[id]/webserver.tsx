@@ -116,7 +116,15 @@ export default function WebServerScreen() {
                 : tr('Включить сайт', 'Enable site'),
               destructive: site.enabled,
               run: () => {
-                const go = () => run(site.file, () => setSiteEnabled(s, site, !site.enabled));
+                const go = () =>
+                  run(site.file, () =>
+                    setSiteEnabled(
+                      s,
+                      site,
+                      !site.enabled,
+                      info?.servers.find((w) => w.kind === site.kind)?.service,
+                    ),
+                  );
                 if (!site.enabled) go();
                 else
                   Alert.alert(
@@ -180,13 +188,20 @@ export default function WebServerScreen() {
                   run: () => {
                     const s = getServer(id);
                     if (s)
-                      run(`restart-${w.kind}`, () => restartWeb(s, w.kind), tr('Готово', 'Done'));
+                      run(
+                        `restart-${w.kind}`,
+                        () => restartWeb(s, w.kind, w.service),
+                        tr('Готово', 'Done'),
+                      );
                   },
                 },
                 {
                   text: tr('Журнал сервиса', 'Service log'),
                   run: () =>
-                    router.push({ pathname: '/server/[id]/syslog', params: { id, unit: w.kind } }),
+                    router.push({
+                      pathname: '/server/[id]/syslog',
+                      params: { id, unit: w.service },
+                    }),
                 },
               ])
             }
@@ -212,7 +227,7 @@ export default function WebServerScreen() {
                   if (s)
                     run(
                       `reload-${w.kind}`,
-                      () => reloadWeb(s, w.kind),
+                      () => reloadWeb(s, w.kind, w.service),
                       tr('Конфиг применён', 'Config applied'),
                     );
                 }}

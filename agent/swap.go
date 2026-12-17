@@ -223,6 +223,9 @@ func createSwapFile(sizeMB int) error {
 }
 
 func cmdSwap(sub string, args []string) (any, error) {
+	if err := requireLinux(); err != nil {
+		return nil, err
+	}
 	switch sub {
 	case "status":
 		if len(args) != 0 {

@@ -104,6 +104,9 @@ func periodStart(now time.Time, resetDay int) time.Time {
 
 // defaultRouteIface reads /proc/net/route; "" if there is none.
 func defaultRouteIface() string {
+	if hostOS != "linux" {
+		return defaultRouteIfaceNative()
+	}
 	c, err := readFileString(procPath("net/route"))
 	if err != nil {
 		return ""
@@ -121,6 +124,9 @@ type ifaceCounters struct{ Rx, Tx uint64 }
 
 // readNetDev parses /proc/net/dev: interface -> received / sent bytes.
 func readNetDev() (map[string]ifaceCounters, error) {
+	if hostOS != "linux" {
+		return netCountersNative()
+	}
 	c, err := readFileString(procPath("net/dev"))
 	if err != nil {
 		return nil, err
@@ -377,7 +383,7 @@ func trafficStatusNow(now time.Time) (*trafficStatus, error) {
 	return st, nil
 }
 
-var reIfaceName = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,32}$`)
+var reIfaceName = regexp.MustCompile(`^[A-Za-z0-9_.:@ ()-]{1,64}$`)
 
 // trafficSet takes key=value pairs: quota=GB resetDay=N count=both|in|out iface=NAME capacity=Mbit.
 func trafficSet(args []string) (any, error) {

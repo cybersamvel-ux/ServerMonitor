@@ -30,6 +30,7 @@ import {
   type JournalEntry,
   type JournalSource,
 } from '@/lib/journal';
+import { useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -62,8 +63,12 @@ export default function SystemLogsScreen() {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [scrolledUp, setScrolledUp] = useState(false);
 
+  const platform = useServerPlatform(id);
   const range = RANGES.find((r) => r.key === rangeKey) ?? RANGES[0];
-  const command = journalCommand({ lines: range.lines, since: range.since, source, unit });
+  const command = journalCommand(
+    { lines: range.lines, since: range.since, source, unit },
+    platform,
+  );
   const q = useShellQuery(id, command, (r) => parseJournal(r.stdout), {
     root: true,
     pollMs: live ? LIVE_MS : 0,

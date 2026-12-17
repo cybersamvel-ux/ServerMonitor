@@ -49,7 +49,64 @@ var pendingSecurity = func() (pkgs []string, ok bool, err error) {
 		}
 		return parseDnfSecurity(out), true, nil
 	}
+	if _, e := exec.LookPath("yum"); e == nil {
+		out, _, err := runCmdTimeout(3*time.Minute, "yum", "-q", "-C", "updateinfo", "list", "security")
+		if err != nil && out == "" {
+			return nil, true, err
+		}
+		return parseDnfSecurity(out), true, nil
+	}
+	if _, e := exec.LookPath("zypper"); e == nil {
+		out, _, err := runCmdTimeout(3*time.Minute, "zypper", "--non-interactive", "--no-refresh", "list-patches", "--category", "security")
+		if err != nil && out == "" {
+			return nil, true, err
+		}
+		return parseZypperPatches(out), true, nil
+	}
+	switch hostOS {
+	case "freebsd":
+		// Vulnerable installed packages, by the local VuXML database (periodic refreshes it).
+		out, _, _ := runCmdTimeout(2*time.Minute, "pkg", "audit", "-q")
+		return parseLines(out), true, nil
+	case "windows":
+		out, _, err := runPowerShell(10*time.Minute,
+			`$s=(New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher(); `+
+				`$s.Search("IsInstalled=0 and IsHidden=0 and Type='Software'").Updates | `+
+				`Where-Object { $_.Categories | Where-Object { $_.Name -eq 'Security Updates' } } | ForEach-Object { $_.Title }`)
+		if err != nil && out == "" {
+			return nil, true, err
+		}
+		return parseLines(out), true, nil
+	}
 	return nil, false, nil
+}
+
+// zypper list-patches: "Repository | Name | Category | Severity | Interactive | Status | Summary".
+func parseZypperPatches(out string) []string {
+	var pkgs []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(line, "|")
+		if len(f) < 6 {
+			continue
+		}
+		name, status := strings.TrimSpace(f[1]), strings.TrimSpace(f[5])
+		if name == "" || name == "Name" || status != "needed" {
+			continue
+		}
+		pkgs = append(pkgs, name)
+	}
+	return pkgs
+}
+
+// parseLines: non-empty trimmed lines (pkg audit -q, Windows update titles).
+func parseLines(out string) []string {
+	var res []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			res = append(res, l)
+		}
+	}
+	return res
 }
 
 // "openssl/jammy-updates,jammy-security 3.0.2-0ubuntu1.18 amd64 [upgradable from: …]"

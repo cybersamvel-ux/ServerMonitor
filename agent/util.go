@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ var (
 	configDir = "/etc/smagent"
 	stateDir  = "/var/lib/smagent"
 	procRoot  = "/proc"
+	agentBin  = "/usr/local/bin/smagent"
+	// hostOS picks OS-specific behaviour; tests pin it to "linux".
+	hostOS = runtime.GOOS
 )
 
 func alertsPath() string { return filepath.Join(configDir, "alerts.json") }
@@ -56,10 +60,19 @@ func failed(format string, args ...any) error  { return newErr(codeFailed, forma
 // empty is serialised as {}.
 type empty struct{}
 
-func isRoot() bool { return os.Geteuid() == 0 }
+// requireLinux: for commands built on Linux-only tools (ufw, swapon, /proc).
+func requireLinux() error {
+	if hostOS != "linux" {
+		return newErr(codeNotSupported, "%s", T("Доступно только на Linux", "Available on Linux only"))
+	}
+	return nil
+}
 
 func requireRoot() error {
 	if !isRoot() {
+		if rootWord == "admin" {
+			return newErr(codeNotRoot, T("Нужны права администратора", "Administrator rights required"))
+		}
 		return newErr(codeNotRoot, T("Нужны права root (запустите через sudo)", "Root privileges required (run with sudo)"))
 	}
 	return nil
@@ -83,6 +96,12 @@ var lookPath = exec.LookPath
 func hasCmd(name string) bool {
 	_, err := lookPath(name)
 	return err == nil
+}
+
+// runPowerShell runs a Windows PowerShell script with UTF-8 output.
+func runPowerShell(timeout time.Duration, script string) (string, string, error) {
+	return runCmdTimeout(timeout, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+		"-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; "+script)
 }
 
 // runCmd runs a binary with explicit args (never via a shell) and returns stdout, stderr.
@@ -199,7 +218,16 @@ var (
 )
 
 func validContainer(s string) bool { return len(s) <= 128 && reContainer.MatchString(s) }
-func validService(s string) bool   { return len(s) <= 256 && reService.MatchString(s) }
+
+// Windows service names may have spaces and parentheses (never quotes).
+var reWinService = regexp.MustCompile(`^[a-zA-Z0-9@_.:][a-zA-Z0-9@_.: ()$-]*$`)
+
+func validService(s string) bool {
+	if hostOS == "windows" {
+		return len(s) <= 256 && reWinService.MatchString(s)
+	}
+	return len(s) <= 256 && reService.MatchString(s)
+}
 
 func parsePort(s string) (int, error) {
 	n, err := strconv.Atoi(s)

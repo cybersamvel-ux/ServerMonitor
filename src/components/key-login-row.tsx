@@ -7,6 +7,8 @@ import { ActivityIndicator, Alert, Platform } from 'react-native';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { useTheme } from '@/hooks/use-theme';
 import { installDeviceKey, switchToDeviceKey, useDeviceKey } from '@/lib/device-key';
+import { keysFileLabel } from '@/lib/authorized-keys';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { loadSecret } from '@/lib/secrets';
 import type { Server } from '@/lib/servers';
 
@@ -31,6 +33,14 @@ export function KeyLoginSection({ server }: { server: Server }) {
   const { key } = useDeviceKey();
   const [usesPhoneKey, setUsesPhoneKey] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const platform = useServerPlatform(server.id);
+  const win = isWindows(platform);
+  const keysFile = win
+    ? tr(
+        'administrators_authorized_keys (для администраторов) или %USERPROFILE%\\.ssh\\authorized_keys',
+        'administrators_authorized_keys (for administrators) or %USERPROFILE%\\.ssh\\authorized_keys',
+      )
+    : keysFileLabel(platform);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,7 +60,7 @@ export function KeyLoginSection({ server }: { server: Server }) {
       done();
       Alert.alert(
         tr('Готово', 'Done'),
-        server.username === 'root'
+        server.username === 'root' || win
           ? tr(
               'Приложение входит на сервер по ключу этого телефона.',
               "The app logs in to the server with this phone's key.",
@@ -74,8 +84,8 @@ export function KeyLoginSection({ server }: { server: Server }) {
     const ok = await ask(
       tr('Добавить ключ на сервер?', 'Add a key to the server?'),
       tr(
-        `${key ? '' : 'Приложение создаст SSH-ключ этого телефона (Ed25519). '}Публичная часть ключа запишется в ~/.ssh/authorized_keys пользователя ${server.username}, затем приложение проверит вход с ним. Пароль продолжит работать, на сервере больше ничего не меняется.`,
-        `${key ? '' : "The app will create this phone's SSH key (Ed25519). "}The public part of the key will be added to ~/.ssh/authorized_keys of user ${server.username}, then the app will test logging in with it. The password keeps working; nothing else changes on the server.`,
+        `${key ? '' : 'Приложение создаст SSH-ключ этого телефона (Ed25519). '}Публичная часть ключа запишется в ${keysFile} пользователя ${server.username}, затем приложение проверит вход с ним. Пароль продолжит работать, на сервере больше ничего не меняется.`,
+        `${key ? '' : "The app will create this phone's SSH key (Ed25519). "}The public part of the key will be added to ${keysFile} of user ${server.username}, then the app will test logging in with it. The password keeps working; nothing else changes on the server.`,
       ),
       tr('Добавить', 'Add'),
     );

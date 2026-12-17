@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from 'expo';
 /**
  * Feeds the Home Screen widget: the last known health of every server,
  * problems first. Updated from the live monitors while the app is open and
@@ -32,7 +33,9 @@ let widget: WidgetHandle | null | undefined;
 function getWidget(): WidgetHandle | null {
   if (widget !== undefined) return widget;
   widget = null;
-  if (Platform.OS !== 'ios') return null;
+  // Builds without expo-widgets have no native module: don't even load the code
+  // (a module that throws while loading shows a red error in development).
+  if (Platform.OS !== 'ios' || !requireOptionalNativeModule('ExpoWidgets')) return null;
   try {
     // Lazy: builds made before expo-widgets was added have no native module.
     // eslint-disable-next-line @typescript-eslint/no-require-imports

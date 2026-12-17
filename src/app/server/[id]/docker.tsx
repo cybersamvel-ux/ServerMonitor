@@ -4,6 +4,7 @@ import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { DockerSetup } from '@/components/docker-setup';
+import { ListRow, ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -102,18 +103,34 @@ export default function DockerScreen() {
       <Stack.Screen
         options={{
           headerRight: () => (
-            <Pressable
-              hitSlop={8}
-              accessibilityLabel={tr('Алерты по контейнерам', 'Container alerts')}
-              onPress={() => router.push({ pathname: '/server/[id]/alerts', params: { id } })}
-              style={styles.headerButton}>
-              <SymbolView
-                name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
-                size={18}
-                weight="medium"
-                tintColor={theme.text}
-              />
-            </Pressable>
+            <View style={styles.navRow}>
+              <Pressable
+                hitSlop={8}
+                accessibilityLabel={tr('Запустить контейнер', 'Start a container')}
+                onPress={() =>
+                  router.push({ pathname: '/server/[id]/docker-apps', params: { id } })
+                }
+                style={styles.headerButton}>
+                <SymbolView
+                  name={{ ios: 'plus', android: 'add', web: 'add' }}
+                  size={18}
+                  weight="medium"
+                  tintColor={theme.text}
+                />
+              </Pressable>
+              <Pressable
+                hitSlop={8}
+                accessibilityLabel={tr('Алерты по контейнерам', 'Container alerts')}
+                onPress={() => router.push({ pathname: '/server/[id]/alerts', params: { id } })}
+                style={styles.headerButton}>
+                <SymbolView
+                  name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
+                  size={18}
+                  weight="medium"
+                  tintColor={theme.text}
+                />
+              </Pressable>
+            </View>
           ),
         }}
       />
@@ -160,6 +177,22 @@ export default function DockerScreen() {
             </Pressable>
           ))}
         </View>
+      )}
+
+      {q.data && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'plus.square.fill', android: 'add_box', web: 'add_box' }}
+            iconColor={theme.accent}
+            title={tr('Запуск в Docker', 'Run in Docker')}
+            subtitle={tr(
+              'Новый контейнер, шаблоны, docker run, Compose, сборка, тома, Docker Hub',
+              'New container, templates, docker run, Compose, build, volumes, Docker Hub',
+            )}
+            onPress={() => router.push({ pathname: '/server/[id]/docker-apps', params: { id } })}
+            chevron
+          />
+        </ListSection>
       )}
 
       {q.data && items.length > 0 && (

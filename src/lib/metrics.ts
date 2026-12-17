@@ -1,5 +1,7 @@
 import { tr, isEn } from '@/lib/i18n';
 import { SshClientError } from './ssh/types';
+import { JOB_DONE_NAME, JOB_RUNNING, REBOOT_FAST, readRunFile } from './job-marker';
+import type { ServerPlatform } from './platform';
 
 export type Metrics = {
   hostname: string;
@@ -30,7 +32,10 @@ const REBOOT_MARK = '__SM_REBOOT__';
 const JOB_PREFIX = '__SM_JOB__';
 const DONE_PREFIX = '__SM_DONE__';
 /** A package job started by the app is running (see lib/updates startJob). */
-const JOB_CHECK = `j=$(cat /run/servermonitor-job 2>/dev/null) && [ -n "$j" ] && [ -d "/proc/\${j##* }" ] && echo "${JOB_PREFIX}\${j%% *}" || true; d=$(cat /run/servermonitor-job-done 2>/dev/null) && [ -n "$d" ] && echo "${DONE_PREFIX}$d $(date +%s)" || true`;
+// /run or /var/run (FreeBSD); /proc or ps -p (no /proc on FreeBSD). See lib/job-marker.
+const JOB_CHECK = `${JOB_RUNNING} && echo "${JOB_PREFIX}\${sm_j%% *}" || true; d=$(${readRunFile(JOB_DONE_NAME)}) && [ -n "$d" ] && echo "${DONE_PREFIX}$d $(date +%s)" || true`;
+/** Reboot needed (Debian flag, zypper flag, FreeBSD kernel, Arch/Alpine kernel) + the job marks. */
+const STATUS_TAIL = `${REBOOT_FAST} && echo ${REBOOT_MARK} || true; ${JOB_CHECK}`;
 
 /**
  * One shell command collects everything, so each poll costs a single SSH
@@ -40,8 +45,24 @@ const JOB_CHECK = `j=$(cat /run/servermonitor-job 2>/dev/null) && [ -n "$j" ] &&
  */
 export function metricsCommand(withWarmup: boolean) {
   // Prefer the agent when it's installed; fall back to reading /proc directly.
-  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi; [ -f /var/run/reboot-required ] && echo ${REBOOT_MARK} || true; ${JOB_CHECK}`;
+  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi; ${STATUS_TAIL}`;
 }
+
+/**
+ * The metrics command for this server's system. Windows and FreeBSD have no
+ * /proc to read: only the agent can measure there.
+ */
+export function metricsCommandFor(p: ServerPlatform | undefined, withWarmup: boolean) {
+  // Same path as agentBinPath() in platform.ts (not imported: that would be a require cycle).
+  if (p?.family === 'windows')
+    return `${p.programData || 'C:\\ProgramData'}\\smagent\\smagent.exe metrics`;
+  if (p?.family === 'freebsd' || p?.family === 'darwin')
+    return `if [ -x ${AGENT_PATH} ]; then ${AGENT_PATH} metrics; echo; ${AGENT_PATH} version 2>/dev/null; else echo ${NO_AGENT}; fi; ${STATUS_TAIL}`;
+  return metricsCommand(withWarmup);
+}
+
+const AGENT_PATH = '/usr/local/bin/smagent';
+const NO_AGENT = '__SM_NO_AGENT__';
 
 function procCommand(withWarmup: boolean) {
   const stat = withWarmup
@@ -106,6 +127,18 @@ function parseMetricsBody(
   prevCpu: CpuSample | null,
 ): { metrics: Metrics; cpuSample: CpuSample | null } {
   const trimmed = stdout.trim();
+  if (
+    trimmed.includes(NO_AGENT) ||
+    /smagent\.exe.{0,40}(is not recognized|не является)/i.test(trimmed)
+  ) {
+    throw new SshClientError(
+      'UNSUPPORTED_OS',
+      tr(
+        'Для этой ОС метрики собирает агент: установите его на экране сервера',
+        'On this OS the agent collects the metrics: install it from the server screen',
+      ),
+    );
+  }
   if (trimmed.startsWith('{')) {
     // `smagent metrics`, then `smagent version` on the next line.
     const [first, second] = trimmed.split('\n').filter((l) => l.trim().startsWith('{'));
@@ -118,7 +151,10 @@ function parseMetricsBody(
     } catch {
       agentVersion = undefined;
     }
-    return { metrics: { ...res.data, viaAgent: true, agentVersion }, cpuSample: null };
+    return {
+      metrics: { ...res.data, viaAgent: true, agentVersion: agentVersion ?? res.data.agentVersion },
+      cpuSample: null,
+    };
   }
   const sections = stdout.split(new RegExp(`^${SEP}$`, 'm')).map((s) => s.trim());
   const [statS, memS, loadS, uptimeS, nprocS, hostS, unameS, dfS, modelS] = sections;
@@ -136,8 +172,8 @@ function parseMetricsBody(
     throw new SshClientError(
       'UNSUPPORTED_OS',
       tr(
-        'Пока поддерживаются только Linux-серверы (/proc)',
-        'Only Linux servers are supported for now (/proc)',
+        'Без агента метрики читаются из /proc (Linux). Установите агент — он работает и на FreeBSD, и на Windows',
+        'Without the agent metrics come from /proc (Linux). Install the agent: it also runs on FreeBSD and Windows',
       ),
     );
   }

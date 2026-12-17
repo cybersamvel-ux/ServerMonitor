@@ -18,7 +18,6 @@ import {
   BANTIMES,
   CLIENT_IP_COMMAND,
   MAXRETRIES,
-  STATUS_COMMAND,
   bantimeLabel,
   installCommand,
   parseClientIp,
@@ -26,11 +25,13 @@ import {
   setOptionCommand,
   setWhitelistCommand,
   startCommand,
+  statusCommand,
   stopCommand,
   unbanCommand,
   validIp,
 } from '@/lib/fail2ban';
 import { pl, tr } from '@/lib/i18n';
+import { useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
 import type { Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -60,7 +61,11 @@ function covered(ip: string, list: string[]) {
 export function Fail2banCard({ server }: { server: Server }) {
   const theme = useTheme();
   const privacy = usePrivacy();
-  const q = useShellQuery(server.id, STATUS_COMMAND, parseStatus, { root: true, pollMs: 30_000 });
+  const platform = useServerPlatform(server.id);
+  const q = useShellQuery(server.id, statusCommand(platform), parseStatus, {
+    root: true,
+    pollMs: 30_000,
+  });
   const ipq = useShellQuery(server.id, CLIENT_IP_COMMAND, parseClientIp);
   const myIp = ipq.data ?? null;
   const [busy, setBusy] = useState<string | null>(null);
@@ -104,7 +109,7 @@ export function Fail2banCard({ server }: { server: Server }) {
     const ip = input.trim();
     if (!validIp(ip)) return;
     if (f?.installed) {
-      if (await act('whitelist', setWhitelistCommand([...f.whitelist, ip]))) setInput('');
+      if (await act('whitelist', setWhitelistCommand([...f.whitelist, ip], platform))) setInput('');
     } else {
       setExtra((l) => [...l, ip]);
       setInput('');
@@ -133,7 +138,14 @@ export function Fail2banCard({ server }: { server: Server }) {
         {
           text: tr('Убрать', 'Remove'),
           style: 'destructive',
-          onPress: () => act('whitelist', setWhitelistCommand(f.whitelist.filter((x) => x !== ip))),
+          onPress: () =>
+            act(
+              'whitelist',
+              setWhitelistCommand(
+                f.whitelist.filter((x) => x !== ip),
+                platform,
+              ),
+            ),
         },
       ],
     );
@@ -152,7 +164,7 @@ export function Fail2banCard({ server }: { server: Server }) {
         {
           text: tr('Установить', 'Install'),
           onPress: async () => {
-            if (await act('install', installCommand(list, server.port))) setExtra([]);
+            if (await act('install', installCommand(list, server.port, platform))) setExtra([]);
           },
         },
       ],
@@ -163,7 +175,10 @@ export function Fail2banCard({ server }: { server: Server }) {
     if (!f?.installed) return;
     if (on && myIp && !covered(myIp, f.whitelist)) {
       // Never start without the user's own address in the whitelist.
-      act('start', `${setWhitelistCommand([...f.whitelist, myIp])}\n${startCommand}`);
+      act(
+        'start',
+        `${setWhitelistCommand([...f.whitelist, myIp], platform)}\n${startCommand(platform)}`,
+      );
       return;
     }
     if (!on) {
@@ -178,13 +193,13 @@ export function Fail2banCard({ server }: { server: Server }) {
           {
             text: tr('Выключить', 'Turn Off'),
             style: 'destructive',
-            onPress: () => act('stop', stopCommand),
+            onPress: () => act('stop', stopCommand(platform)),
           },
         ],
       );
       return;
     }
-    act('start', startCommand);
+    act('start', startCommand(platform));
   };
 
   const banned = f?.installed ? [...new Set(f.jails.flatMap((j) => j.banned))] : [];
@@ -283,7 +298,8 @@ export function Fail2banCard({ server }: { server: Server }) {
             <Pressable
               disabled={!!busy}
               onPress={() =>
-                f?.installed && act('whitelist', setWhitelistCommand([...f.whitelist, myIp!]))
+                f?.installed &&
+                act('whitelist', setWhitelistCommand([...f.whitelist, myIp!], platform))
               }>
               <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
                 {tr('Добавить', 'Add')}
@@ -424,7 +440,7 @@ export function Fail2banCard({ server }: { server: Server }) {
                       label={`${n} ${pl(Number(n), 'ошибки', 'ошибок', 'ошибок', 'failure', 'failures')}`}
                       active={(f.maxretry ?? '5') === n}
                       disabled={!!busy}
-                      onPress={() => act('maxretry', setOptionCommand('maxretry', n))}
+                      onPress={() => act('maxretry', setOptionCommand('maxretry', n, platform))}
                     />
                   ))}
                 </View>
@@ -436,7 +452,7 @@ export function Fail2banCard({ server }: { server: Server }) {
                       label={label}
                       active={(f.bantime ?? '10m') === v}
                       disabled={!!busy}
-                      onPress={() => act('bantime', setOptionCommand('bantime', v))}
+                      onPress={() => act('bantime', setOptionCommand('bantime', v, platform))}
                     />
                   ))}
                 </View>

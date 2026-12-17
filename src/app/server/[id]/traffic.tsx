@@ -25,12 +25,13 @@ import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
 import { KNOWN_PORTS } from '@/lib/firewall';
 import { pl, tr } from '@/lib/i18n';
+import { platformOf } from '@/lib/platform';
 import { useLevelColor } from '@/lib/levels';
 import { formatBytes } from '@/lib/metrics';
 import { usePrivacy } from '@/lib/privacy';
 import { getServer } from '@/lib/servers';
 import {
-  TRAFFIC_COMMAND,
+  trafficCommand,
   formatMbit,
   formatRate,
   isMainIface,
@@ -71,7 +72,7 @@ function useTrafficLive(serverId: string | undefined) {
       }
       if (AppState.currentState === 'active') {
         try {
-          const sample = parseTraffic(await runShell(server, TRAFFIC_COMMAND));
+          const sample = parseTraffic(await runShell(server, trafficCommand(platformOf(server))));
           let rx = 0;
           let tx = 0;
           for (const [name, r] of Object.entries(sample.rates)) {

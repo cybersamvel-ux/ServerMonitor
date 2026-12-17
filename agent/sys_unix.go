@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || freebsd
 
 package main
 
@@ -11,8 +11,8 @@ func diskUsage(path string) (total, used uint64, err error) {
 		return 0, 0, err
 	}
 	bs := uint64(st.Bsize)
-	total = st.Blocks * bs
-	used = (st.Blocks - st.Bfree) * bs
+	total = uint64(st.Blocks) * bs
+	used = (uint64(st.Blocks) - uint64(st.Bfree)) * bs
 	return total, used, nil
 }
 
@@ -22,7 +22,7 @@ func diskAvailable(path string) (uint64, error) {
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, err
 	}
-	return st.Bavail * uint64(st.Bsize), nil
+	return uint64(st.Bavail) * uint64(st.Bsize), nil
 }
 
 // inodeUsage returns total and used inodes of the filesystem at path (like df -i).
@@ -31,5 +31,5 @@ func inodeUsage(path string) (total, used uint64, err error) {
 	if err = syscall.Statfs(path, &st); err != nil {
 		return 0, 0, err
 	}
-	return st.Files, st.Files - st.Ffree, nil
+	return uint64(st.Files), uint64(st.Files) - uint64(st.Ffree), nil
 }

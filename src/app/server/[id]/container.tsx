@@ -11,6 +11,7 @@ import { ErrorText, Input } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { execInContainer, inspectCommand, parseInspect } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -29,7 +30,8 @@ const QUICK = ['env', 'df -h', 'ps aux', 'cat /etc/os-release', 'ls -la'];
 export default function ContainerScreen() {
   const { id, cid } = useLocalSearchParams<{ id: string; cid: string }>();
   const theme = useTheme();
-  const q = useShellQuery(id, cid ? inspectCommand(cid) : '', parse, { root: true });
+  const platform = useServerPlatform(id);
+  const q = useShellQuery(id, cid ? inspectCommand(cid, platform) : '', parse, { root: true });
   const [shown, setShown] = useState<Set<string>>(new Set());
   const [cmd, setCmd] = useState('');
   const [busy, setBusy] = useState(false);
@@ -84,6 +86,71 @@ export default function ContainerScreen() {
                 iconColor="#8E8E93"
                 title={tr('Команда запуска', 'Start command')}
                 subtitle={d.cmd}
+              />
+            )}
+          </ListSection>
+
+          <ListSection header={tr('Управление', 'Manage')}>
+            {!isWindows(platform) && (
+              <ListRow
+                icon={{ ios: 'slider.horizontal.3', android: 'tune', web: 'tune' }}
+                iconColor="#5E5CE6"
+                title={tr('Изменить и пересоздать', 'Edit and re-create')}
+                subtitle={
+                  d.project
+                    ? tr(
+                        'Контейнер из Compose — меняется в docker-compose.yml',
+                        'Compose container — edit docker-compose.yml',
+                      )
+                    : tr(
+                        'Порты, переменные, тома — данные сохранятся',
+                        'Ports, variables, volumes — data is kept',
+                      )
+                }
+                onPress={() =>
+                  router.push({ pathname: '/server/[id]/docker-run', params: { id, cid: d.name } })
+                }
+                chevron
+              />
+            )}
+            {!isWindows(platform) && d.ports.some((p) => p.host) && (
+              <ListRow
+                icon={{ ios: 'globe', android: 'language', web: 'language' }}
+                iconColor="#34C759"
+                title={tr('Сайт для контейнера', 'Website for the container')}
+                subtitle={tr(
+                  'Домен → прокси → HTTPS-сертификат',
+                  'Domain → proxy → HTTPS certificate',
+                )}
+                onPress={() =>
+                  router.push({
+                    pathname: '/server/[id]/docker-site',
+                    params: {
+                      id,
+                      port: d.ports
+                        .find((p) => p.host)!
+                        .host.split(':')
+                        .pop()!,
+                      name: d.name,
+                    },
+                  })
+                }
+                chevron
+              />
+            )}
+            {!isWindows(platform) && d.mounts.some((m) => m.type === 'volume') && (
+              <ListRow
+                icon={{ ios: 'archivebox.fill', android: 'archive', web: 'archive' }}
+                iconColor="#FF9F0A"
+                title={tr('Бэкап томов', 'Back up volumes')}
+                subtitle={d.mounts
+                  .filter((m) => m.type === 'volume')
+                  .map((m) => m.name ?? m.target)
+                  .join(', ')}
+                onPress={() =>
+                  router.push({ pathname: '/server/[id]/docker-volumes', params: { id } })
+                }
+                chevron
               />
             )}
           </ListSection>

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { loadItem, saveItem } from './storage';
+import type { ServerPlatform } from './platform';
 
 export type AuthType = 'password' | 'key';
 
@@ -41,6 +42,13 @@ export type Server = {
   createdAt: number;
   /** Last edit of shared fields (ms): sync between devices keeps the newer copy. */
   updatedAt?: number;
+  /** Detected OS, distribution, service and package manager (see platform.ts). */
+  platform?: ServerPlatform;
+  /**
+   * The login user may run only smagent as root (a sudoers rule the app
+   * added), not everything: agent commands use `sudo -n smagent …` directly.
+   */
+  agentSudo?: boolean;
 };
 
 export type ServerNotes = {
@@ -63,7 +71,7 @@ export function isMuted(s: Server, now = Date.now()) {
 export type NewServer = Omit<Server, 'id' | 'createdAt' | 'updatedAt'>;
 
 /** Fields that only describe this device's view of a server; editing them isn't an edit to sync. */
-const LOCAL_FIELDS = new Set(['poweredOffAt', 'hostKeyMismatch', 'mutedUntil']);
+const LOCAL_FIELDS = new Set(['poweredOffAt', 'hostKeyMismatch', 'mutedUntil', 'platform']);
 
 const STORAGE_KEY = 'servers.v2';
 

@@ -15,10 +15,12 @@ import {
   runAgent,
   type AgentStatus,
 } from '@/lib/agent';
+import { AgentExtras } from '@/components/agent-extras';
 import { useLatestAgentVersion } from '@/lib/agent-update';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { refreshServer } from '@/lib/monitor';
 import { usePrivacy } from '@/lib/privacy';
-import type { Server } from '@/lib/servers';
+import { updateServer, type Server } from '@/lib/servers';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -44,6 +46,7 @@ export function AgentCard({
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [daemon, setDaemon] = useState<boolean | null>(null);
   const latest = useLatestAgentVersion();
+  const platform = useServerPlatform(server.id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'install' | 'remove' | null>(null);
   const [log, setLog] = useState<string | null>(null);
@@ -91,6 +94,8 @@ export function AgentCard({
           () => installAgent(server, uninstall),
         ),
       );
+      // install.sh removes the limited sudo rule along with the agent.
+      if (uninstall) updateServer(server.id, { agentSudo: false });
       refreshServer(server.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -103,8 +108,8 @@ export function AgentCard({
     Alert.alert(
       tr('Удалить агент?', 'Remove the agent?'),
       tr(
-        'Перестанут работать алерты, управление Docker, файрволом, сервисами и swap. Правила алертов будут удалены. Мониторинг нагрузки останется.',
-        'Alerts and management of Docker, firewall, services and swap will stop working. Alert rules will be deleted. Load monitoring stays.',
+        'Агент, его сервис, настройки и правило sudo для него будут удалены с сервера. Перестанут работать алерты, управление Docker, файрволом, сервисами и swap. Мониторинг нагрузки на Linux останется.',
+        'The agent, its service, settings and its sudo rule will be removed from the server. Alerts and management of Docker, firewall, services and swap will stop working. Load monitoring on Linux stays.',
       ),
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
@@ -183,9 +188,18 @@ export function AgentCard({
             </View>
           ))}
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+            {isWindows(platform)
+              ? tr(
+                  `Ставится из релизов github.com/${AGENT_REPO} как служба Windows. Нужна учётная запись администратора.`,
+                  `Installed from github.com/${AGENT_REPO} releases as a Windows service. Requires an administrator account.`,
+                )
+              : tr(
+                  `Ставится из релизов github.com/${AGENT_REPO} как сервис (${platform?.init ?? 'systemd'}). Нужен root, sudo или doas.`,
+                  `Installed from github.com/${AGENT_REPO} releases as a service (${platform?.init ?? 'systemd'}). Requires root, sudo or doas.`,
+                )}{' '}
             {tr(
-              `Ставится из релизов github.com/${AGENT_REPO} как сервис systemd. Нужен root или sudo.`,
-              `Installed from github.com/${AGENT_REPO} releases as a systemd service. Requires root or sudo.`,
+              'Подпись релиза проверяется на телефоне перед установкой.',
+              'The release signature is checked on the phone before installing.',
             )}
           </ThemedText>
         </View>
@@ -244,6 +258,8 @@ export function AgentCard({
           {installed && <ActionButton label={tr('Удалить', 'Remove')} danger onPress={remove} />}
         </View>
       )}
+
+      {installed && !busy && <AgentExtras server={server} version={installed.version} />}
 
       {log && !busy && (
         <Pressable onPress={() => setShowLog((v) => !v)} hitSlop={6}>

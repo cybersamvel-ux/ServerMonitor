@@ -7,12 +7,14 @@ import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { onNetworkChange } from './network-watch';
 import { exec } from './ssh/connection-manager';
+import { agentAsset, agentBinPath, ensurePlatform, isWindows, psCommand } from './platform';
+import { latestVerifiedRelease, releaseUrl } from './release';
 import { describeAgentArgs, logged } from './action-log';
 
 /** GitHub repo that publishes agent releases (install.sh + binaries). */
 export const AGENT_REPO = 'cybersamvel-ux/ServerMonitor';
+/** The agent on Linux and FreeBSD; Windows: see agentBinPath(). */
 export const AGENT_BIN = '/usr/local/bin/smagent';
-const INSTALL_URL = `https://github.com/${AGENT_REPO}/releases/latest/download/install.sh`;
 
 export type AgentErrorCode =
   | 'NOT_ROOT'
@@ -43,9 +45,15 @@ export function shq(value: string) {
  * Wraps a command with sudo when the SSH user isn't root.
  * Password auth: the password goes through `printf` (a shell builtin, so it
  * never shows up in `ps`) into `sudo -S`. Key auth: requires NOPASSWD sudo.
+ * Servers with doas (Alpine, OpenBSD-style) use `doas -n` (doas can't take
+ * a password on stdin, so it needs a nopass rule). Windows has no sudo: an
+ * administrator's SSH session is already elevated.
  */
 export async function withSudo(server: Server, command: string) {
   if (server.username === 'root' || server.host === 'demo') return command;
+  const p = await ensurePlatform(server);
+  if (isWindows(p ?? undefined)) return command;
+  if (p?.sudo === 'doas') return `doas -n sh -c ${shq(command)}`;
   const secret = await loadSecret(server.id);
   // With key login a saved password is still there for sudo.
   if (secret?.password) {
@@ -61,6 +69,15 @@ export function sudoError(stderr: string): AgentError | null {
       tr(
         'Нет прав sudo: для входа по ключу нужен NOPASSWD sudo, либо подключайтесь под root',
         'No sudo rights: key login needs NOPASSWD sudo, or connect as root',
+      ),
+    );
+  }
+  if (/doas: (Authentication|a password is) required|doas: Operation not permitted/i.test(stderr)) {
+    return new AgentError(
+      'SUDO',
+      tr(
+        'doas требует пароль: нужно правило «permit nopass» для этого пользователя, либо подключайтесь под root',
+        'doas wants a password: add a "permit nopass" rule for this user, or connect as root',
       ),
     );
   }
@@ -82,7 +99,12 @@ function parseResponse<T>(stdout: string, stderr: string, exitCode: number): T {
     .reverse()
     .find((l) => l.startsWith('{'));
   if (!line) {
-    if (exitCode === 127 || /smagent: (command )?not found|No such file/.test(stderr)) {
+    if (
+      exitCode === 127 ||
+      /smagent: (command )?not found|No such file|smagent\.exe.{0,40}(is not recognized|не является)|cannot find the path/i.test(
+        stderr,
+      )
+    ) {
       throw new AgentError(
         'NOT_INSTALLED',
         tr('Агент не установлен на сервере', 'The agent is not installed on the server'),
@@ -109,12 +131,31 @@ function parseResponse<T>(stdout: string, stderr: string, exitCode: number): T {
   return res.data;
 }
 
+/** Builds the command line that runs `smagent <args>` on this server. */
+export async function agentCommand(server: Server, args: string[], root: boolean) {
+  const p = (await ensurePlatform(server)) ?? undefined;
+  const bin = agentBinPath(p);
+  if (isWindows(p)) {
+    // One base64 argument: no quoting rules of cmd.exe or PowerShell apply.
+    const list = isEn ? ['--lang=en', ...args] : args;
+    return `${bin} --args64 ${base64Encode(JSON.stringify(list))}`;
+  }
+  // The agent answers errors in the app's language (agents before 0.3.2 ignore it).
+  const base = (isEn ? 'SMAGENT_LANG=en ' : '') + [bin, ...args].map(shq).join(' ');
+  if (!root || server.username === 'root') return base;
+  // A sudoers rule just for smagent: call it directly, sudo keeps SMAGENT_LANG.
+  if (getServer(server.id)?.agentSudo)
+    return (
+      (isEn ? 'SMAGENT_LANG=en ' : '') +
+      [p?.sudo === 'doas' ? 'doas' : 'sudo', '-n', bin, ...args].map(shq).join(' ')
+    );
+  return withSudo(server, base);
+}
+
 /** Runs `smagent <args>` over the server's shared SSH connection. */
 export async function runAgent<T>(server: Server, args: string[], opts: { root?: boolean } = {}) {
   if (server.host === 'demo') return demoAgent<T>(args);
-  // The agent answers errors in the app's language (agents before 0.3.2 ignore it).
-  const base = (isEn ? 'SMAGENT_LANG=en ' : '') + [AGENT_BIN, ...args].map(shq).join(' ');
-  const command = opts.root ? await withSudo(server, base) : base;
+  const command = await agentCommand(server, args, !!opts.root);
   const title = opts.root ? describeAgentArgs(args) : null;
   if (!title) {
     const res = await exec(server, command);
@@ -188,49 +229,111 @@ export async function agentStatus(server: Server): Promise<AgentStatus> {
   }
 }
 
-/** Downloads install.sh from the GitHub release and runs it (as root). */
+/**
+ * Installs, updates or removes the agent. The phone first checks the
+ * release signature (release.ts); the server then gets the installer of
+ * that exact release, runs it only if its checksum matches, and the
+ * installer checks the binary against the same signed checksums.
+ */
 async function installAgentRaw(server: Server, uninstall = false) {
   if (server.host === 'demo')
     return tr('demo: агент уже «установлен»', 'demo: the agent is already “installed”');
-  const bin = shq(AGENT_BIN);
-  const script = uninstall
-    ? [
-        'set -e',
-        'tmp=$(mktemp)',
-        `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
-          `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi`,
-        'sh "$tmp" --uninstall',
-        'rc=$?',
-        'rm -f "$tmp"',
-        'exit $rc',
-      ].join('; ')
-    : // Update safely: keep the current binary, check the new one answers,
-      // otherwise put the old one back and restart it.
-      [
-        'tmp=$(mktemp)',
-        `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
-          `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi || { rm -f "$tmp"; echo "${tr('Не удалось скачать install.sh', "Couldn't download install.sh")}" >&2; exit 1; }`,
-        `if [ -x ${bin} ]; then cp -p ${bin} ${bin}.prev; fi`,
-        'sh "$tmp"; rc=$?; rm -f "$tmp"',
-        `if [ $rc -eq 0 ] && ${bin} version >/dev/null 2>&1; then rm -f ${bin}.prev; exit 0; fi`,
-        `if [ -f ${bin}.prev ]; then mv -f ${bin}.prev ${bin}; (systemctl restart smagent 2>/dev/null || true); echo "${tr('Новая версия агента не заработала — возвращена прежняя', "The new agent version didn't work, the previous one was restored")}" >&2; fi`,
-        'exit 1',
-      ].join('\n');
+  const p = (await ensurePlatform(server)) ?? undefined;
+  const rel = await latestVerifiedRelease();
+  if (!uninstall && p && !agentAsset(p)) {
+    throw new AgentError(
+      'FAILED',
+      tr(
+        `Для ${p.pretty} (${p.arch}) нет сборки агента`,
+        `There is no agent build for ${p.pretty} (${p.arch})`,
+      ),
+    );
+  }
+  const command = isWindows(p)
+    ? windowsInstallCommand(rel, uninstall)
+    : unixInstallScript(rel, uninstall);
   setBusy(
     server.id,
     uninstall ? tr('Удаляю агент…', 'Removing agent…') : tr('Обновляю агент…', 'Updating agent…'),
   );
-  const res = await exec(server, await withSudo(server, script)).finally(() =>
-    setBusy(server.id, null),
+  const res = await exec(server, isWindows(p) ? command : await withSudo(server, command)).finally(
+    () => setBusy(server.id, null),
   );
   const output = `${res.stdout}\n${res.stderr}`.trim();
   if (res.exitCode !== 0) {
-    throw (
-      sudoError(res.stderr) ?? new AgentError('FAILED', output.split('\n').slice(-5).join('\n'))
-    );
+    const json = res.stdout
+      .split(/\r?\n/)
+      .reverse()
+      .find((l) => l.startsWith('{"ok":false'));
+    let msg = output.split('\n').slice(-5).join('\n');
+    try {
+      if (json) msg = (JSON.parse(json) as { error: string }).error;
+    } catch {}
+    throw sudoError(res.stderr) ?? new AgentError('FAILED', msg);
   }
   agentChanged(server.id);
   return output;
+}
+
+function unixInstallScript(
+  rel: { tag: string; sums: string; hashes: Record<string, string> },
+  uninstall: boolean,
+) {
+  const want = rel.hashes['install.sh'];
+  if (!want)
+    throw new AgentError('FAILED', tr('В релизе нет install.sh', 'The release has no install.sh'));
+  const bin = shq(AGENT_BIN);
+  const url = shq(releaseUrl(rel.tag, 'install.sh'));
+  const restart =
+    '(systemctl restart smagent || rc-service smagent restart || service smagent restart) >/dev/null 2>&1';
+  return [
+    'd=$(mktemp -d)',
+    `if command -v curl >/dev/null 2>&1; then curl -fsSL ${url} -o "$d/i.sh"; ` +
+      `elif command -v wget >/dev/null 2>&1; then wget -qO "$d/i.sh" ${url}; else fetch -qo "$d/i.sh" ${url}; fi || ` +
+      `{ rm -rf "$d"; echo "${tr('Не удалось скачать install.sh', "Couldn't download install.sh")}" >&2; exit 1; }`,
+    `h=$( (sha256sum "$d/i.sh" 2>/dev/null || sha256 -r "$d/i.sh" 2>/dev/null || shasum -a 256 "$d/i.sh") | cut -d' ' -f1)`,
+    `if [ "$h" != ${shq(want)} ]; then rm -rf "$d"; echo "${tr('install.sh не совпал с подписанной контрольной суммой', "install.sh doesn't match the signed checksum")}" >&2; exit 1; fi`,
+    `export SMAGENT_VERSION=${shq(rel.tag)} SMAGENT_SUMS=${shq(rel.sums)}`,
+    ...(uninstall
+      ? ['sh "$d/i.sh" --uninstall; rc=$?; rm -rf "$d"; exit $rc']
+      : [
+          // Update safely: keep the current binary, check the new one answers,
+          // otherwise put the old one back and restart it.
+          `if [ -x ${bin} ]; then cp -p ${bin} ${bin}.prev; fi`,
+          'sh "$d/i.sh"; rc=$?; rm -rf "$d"',
+          `if [ $rc -eq 0 ] && ${bin} version >/dev/null 2>&1; then rm -f ${bin}.prev; exit 0; fi`,
+          `if [ -f ${bin}.prev ]; then mv -f ${bin}.prev ${bin}; ${restart}; echo "${tr('Новая версия агента не заработала — возвращена прежняя', "The new agent version didn't work, the previous one was restored")}" >&2; fi`,
+          'exit 1',
+        ]),
+  ].join('\n');
+}
+
+function windowsInstallCommand(
+  rel: { tag: string; hashes: Record<string, string> },
+  uninstall: boolean,
+) {
+  const want = rel.hashes['install.ps1'];
+  if (!want)
+    throw new AgentError(
+      'FAILED',
+      tr('В релизе нет install.ps1', 'The release has no install.ps1'),
+    );
+  const hashes = Object.entries(rel.hashes)
+    .filter(([n]) => n.startsWith('smagent-windows-'))
+    .map(([n, h]) => `${n}=${h}`)
+    .join(';');
+  const script = [
+    "$ProgressPreference='SilentlyContinue'",
+    '[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072',
+    "$f=Join-Path $env:TEMP 'smagent-install.ps1'",
+    `try { Invoke-WebRequest -UseBasicParsing -Uri '${releaseUrl(rel.tag, 'install.ps1')}' -OutFile $f } catch { Write-Output ('{"ok":false,"code":"FAILED","error":"install.ps1: ' + $_.Exception.Message.Replace('"',"'") + '"}'); exit 1 }`,
+    `if ((Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower() -ne '${want}') { Remove-Item $f -Force; Write-Output '{"ok":false,"code":"FAILED","error":"install.ps1: checksum mismatch"}'; exit 1 }`,
+    `& $f -Version '${rel.tag}' -Hashes '${hashes}'${uninstall ? ' -Uninstall' : ''}`,
+    '$c=$LASTEXITCODE',
+    'Remove-Item $f -Force -ErrorAction SilentlyContinue',
+    'exit $c',
+  ].join('; ');
+  return psCommand(script);
 }
 
 // ---------- React helpers ----------

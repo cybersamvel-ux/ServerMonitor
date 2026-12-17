@@ -20,7 +20,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { useDeviceKey } from '@/lib/device-key';
 import { pl, tr } from '@/lib/i18n';
 import {
-  LOGINS_COMMAND,
+  loginsCommand,
   METHOD_LABEL,
   blockIp,
   endSession,
@@ -32,6 +32,8 @@ import {
 } from '@/lib/logins';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { isWindows } from '@/lib/platform';
+import { usePlatformReady } from '@/lib/platform-ready';
 
 const parse = (r: { stdout: string }) => parseLogins(r.stdout);
 
@@ -48,6 +50,10 @@ const BLOCK_TEXT: Record<BlockMethod, string> = {
   iptables: tr(
     'Добавлено правило iptables. Файрвола нет, поэтому после перезагрузки сервера правило пропадёт.',
     'Added an iptables rule. There’s no firewall, so the rule will be gone after the server reboots.',
+  ),
+  windows: tr(
+    'Добавлено правило брандмауэра Windows «ServerMonitor: block …» — блокировка постоянная.',
+    'Added a Windows Firewall rule “ServerMonitor: block …” — the block is permanent.',
   ),
 };
 
@@ -99,7 +105,9 @@ function sheet(
 export default function LoginsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
-  const q = useShellQuery(id, LOGINS_COMMAND, parse, { root: true });
+  const { platform, ready } = usePlatformReady(id);
+  const win = isWindows(platform);
+  const q = useShellQuery(id, ready ? loginsCommand(platform) : null, parse, { root: true });
   const { key: deviceKey } = useDeviceKey();
   const [busy, setBusy] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
@@ -357,7 +365,7 @@ export default function LoginsScreen() {
             title={tr('НЕУДАЧНЫЕ ПОПЫТКИ', 'FAILED ATTEMPTS')}
             footer={
               d.failed7
-                ? `${d.failed7} ${pl(d.failed7, 'попытка', 'попытки', 'попыток', 'attempt', 'attempts')} ${tr('за неделю с', 'this week from')} ${d.attackerCount} ${pl(d.attackerCount, 'адреса', 'адресов', 'адресов', 'address', 'addresses')}. ${d.fail2ban ? tr('fail2ban работает и блокирует подбор сам.', 'fail2ban is running and blocks guessing on its own.') : tr('fail2ban не установлен — его можно включить на экране «Порты и файрвол», он будет блокировать подбор сам.', 'fail2ban isn’t installed — you can turn it on on the Ports & firewall screen, and it will block guessing on its own.')}`
+                ? `${d.failed7} ${pl(d.failed7, 'попытка', 'попытки', 'попыток', 'attempt', 'attempts')} ${tr('за неделю с', 'this week from')} ${d.attackerCount} ${pl(d.attackerCount, 'адреса', 'адресов', 'адресов', 'address', 'addresses')}. ${win ? '' : d.fail2ban ? tr('fail2ban работает и блокирует подбор сам.', 'fail2ban is running and blocks guessing on its own.') : tr('fail2ban не установлен — его можно включить на экране «Порты и файрвол», он будет блокировать подбор сам.', 'fail2ban isn’t installed — you can turn it on on the Ports & firewall screen, and it will block guessing on its own.')}`
                 : undefined
             }>
             {attackers.length === 0 ? (

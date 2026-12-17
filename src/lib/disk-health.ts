@@ -1,7 +1,8 @@
 /**
- * Drive health over SSH: SMART (smartctl JSON), mdadm RAID (/proc/mdstat)
- * and ZFS pools. Virtual disks of a VPS usually have no SMART - that's
- * shown as such, not as a problem.
+ * Drive health over SSH: SMART (smartctl JSON), mdadm RAID (/proc/mdstat,
+ * Linux) and ZFS pools. Virtual disks of a VPS usually have no SMART - that's
+ * shown as such, not as a problem. Disks: lsblk, /sys/block (BusyBox),
+ * kern.disks + diskinfo (FreeBSD).
  */
 import { logged } from './action-log';
 import { runShell } from './agent';
@@ -10,13 +11,31 @@ import type { Server } from './servers';
 
 export const HEALTH_COMMAND = String.raw`export LC_ALL=C
 command -v smartctl >/dev/null 2>&1 && echo smartctl=1
-if command -v apt-get >/dev/null 2>&1; then echo pm=apt; elif command -v dnf >/dev/null 2>&1; then echo pm=dnf; elif command -v yum >/dev/null 2>&1; then echo pm=yum; fi
-lsblk -dn -o NAME,TYPE,SIZE,ROTA,MODEL 2>/dev/null | awk '$2=="disk"' | sed 's/^/D /'
+for p in apt-get dnf yum apk pacman zypper pkg; do if command -v $p >/dev/null 2>&1; then [ $p = pkg ] && [ "$(uname -s)" != FreeBSD ] && continue; echo "pm=$p" | sed 's/apt-get/apt/'; break; fi; done
+hs() { awk -v b="$1" 'BEGIN { split("B K M G T P", u, " "); i = 1; while (b >= 1024 && i < 6) { b /= 1024; i++ } f = (b < 10 && i > 1) ? "%.1f%s" : "%d%s"; printf f, b, u[i] }'; }
+if command -v lsblk >/dev/null 2>&1; then
+  lsblk -dn -o NAME,TYPE,SIZE,ROTA,MODEL 2>/dev/null | awk '$2=="disk"' | sed 's/^/D /'
+elif [ -d /sys/block ]; then
+  for b in /sys/block/*; do n=${'$'}{b##*/}; [ -e "$b/device" ] || continue
+    echo "D $n disk $(hs $(( $(cat "$b/size" 2>/dev/null || echo 0) * 512 ))) $(cat "$b/queue/rotational" 2>/dev/null || echo 0) $(cat "$b/device/model" 2>/dev/null)"; done
+elif command -v diskinfo >/dev/null 2>&1; then
+  for n in $(sysctl -n kern.disks 2>/dev/null); do
+    sz=$(diskinfo "$n" 2>/dev/null | awk '{ print $3 }')
+    v=$(diskinfo -v "$n" 2>/dev/null)
+    rpm=$(printf '%s\n' "$v" | awk '/Rotation rate/ { print $1 }')
+    model=$(printf '%s\n' "$v" | awk -F'\t' '/Disk descr/ { gsub(/^[ \t]+/, "", $2); print $2 }')
+    case "$rpm" in ''|0|*[!0-9]*) rota=0;; *) rota=1;; esac
+    echo "D $n disk $(hs "${'$'}{sz:-0}") $rota $model"
+  done
+fi
 if command -v smartctl >/dev/null 2>&1; then
+  T=; command -v timeout >/dev/null 2>&1 && T="timeout 60"
   smartctl --scan 2>/dev/null | while read -r dev rest; do
     case "$dev" in /dev/*) ;; *) continue;; esac
+    # "-d sat # /dev/sda, ATA device": keep the device type smartctl found.
+    opts=${'$'}{rest%%#*}
     echo "== SMART $dev"
-    timeout 60 smartctl -a -j "$dev" 2>/dev/null | tr -d '\n'; echo
+    $T smartctl -a -j $opts "$dev" 2>/dev/null | tr -d '\n'; echo
   done
 fi
 if [ -r /proc/mdstat ] && grep -q '^md' /proc/mdstat; then echo "== MDSTAT"; cat /proc/mdstat; echo "== END"; fi
@@ -51,7 +70,7 @@ export type Pool = { name: string; health: string; size: string; alloc: string }
 
 export type Health = {
   smartctl: boolean;
-  pm: 'apt' | 'dnf' | 'yum' | null;
+  pm: 'apt' | 'dnf' | 'yum' | 'apk' | 'pacman' | 'zypper' | 'pkg' | null;
   disks: { name: string; size: string; rota: boolean; model: string }[];
   drives: Drive[];
   raids: Raid[];
@@ -168,12 +187,12 @@ export function parseHealth(stdout: string): Health {
     raids: [],
     pools: [],
   };
-  const lines = stdout.split('\n');
+  const lines = stdout.replace(/\r/g, '').split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith('D ')) {
       const [name, , size, rota, ...model] = line.slice(2).trim().split(/\s+/);
-      if (/^(loop|ram|zram|sr)/.test(name)) continue;
+      if (/^(loop|ram|zram|sr|cd|md\d|dm-|nbd)/.test(name)) continue;
       h.disks.push({ name, size, rota: rota === '1', model: model.join(' ') });
     } else if (line.startsWith('== SMART ')) {
       const d = parseDrive(line.slice(9).trim(), lines[i + 1] ?? '');
@@ -199,7 +218,15 @@ export function installSmartmontools(server: Server, pm: Health['pm']) {
   const cmd =
     pm === 'apt'
       ? 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q smartmontools >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q smartmontools >/dev/null; }'
-      : `${pm} install -y -q smartmontools >/dev/null`;
+      : pm === 'apk'
+        ? 'apk add --no-cache smartmontools >/dev/null'
+        : pm === 'pacman'
+          ? 'pacman -Sy --noconfirm --needed smartmontools >/dev/null'
+          : pm === 'zypper'
+            ? 'zypper --non-interactive install smartmontools >/dev/null'
+            : pm === 'pkg'
+              ? 'env ASSUME_ALWAYS_YES=yes pkg install -y smartmontools >/dev/null'
+              : `${pm} install -y -q smartmontools >/dev/null`;
   return logged(server, tr('Установлен smartmontools', 'Installed smartmontools'), async () => {
     const r = await runShell(server, `${cmd} && echo __OK__`, { root: true });
     if (!r.stdout.includes('__OK__'))

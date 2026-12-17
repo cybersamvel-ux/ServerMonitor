@@ -30,7 +30,7 @@ export const TFA_STATUS_COMMAND = [
   'for d in /lib /lib64 /usr/lib /usr/lib64; do find "$d" -name pam_google_authenticator.so 2>/dev/null | head -1; done | head -1 | sed "s/^/module=/"',
   'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)',
   '"$S" -T 2>/dev/null | awk \'tolower($1) ~ /^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|usepam|authenticationmethods)$/ { print "sshd_" tolower($1) "=" tolower($2) }\'',
-  'if command -v apt-get >/dev/null 2>&1; then echo pm=apt; elif command -v dnf >/dev/null 2>&1; then echo pm=dnf; fi',
+  'if command -v apt-get >/dev/null 2>&1; then echo pm=apt; elif command -v dnf >/dev/null 2>&1; then echo pm=dnf; elif command -v yum >/dev/null 2>&1; then echo pm=yum; fi',
   'command -v base32 >/dev/null 2>&1 && echo base32=1',
   'echo __TFA_OK__',
 ].join('\n');
@@ -46,7 +46,7 @@ export type TfaStatus = {
   passwordLogin: boolean;
   kbdKeyword: 'KbdInteractiveAuthentication' | 'ChallengeResponseAuthentication';
   customMethods: boolean;
-  pm: 'apt' | 'dnf' | null;
+  pm: 'apt' | 'dnf' | 'yum' | null;
 };
 
 export function parseTfaStatus(stdout: string): TfaStatus {
@@ -71,7 +71,7 @@ export function parseTfaStatus(stdout: string): TfaStatus {
         ? 'KbdInteractiveAuthentication'
         : 'ChallengeResponseAuthentication',
     customMethods: !!methods && methods !== 'any',
-    pm: pm === 'apt' || pm === 'dnf' ? pm : null,
+    pm: pm === 'apt' || pm === 'dnf' || pm === 'yum' ? pm : null,
   };
 }
 
@@ -100,9 +100,11 @@ export function tfaBlocker(server: Server, st: TfaStatus): string | null {
 const tail = (r: { stdout: string; stderr: string }) =>
   (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
 
-const INSTALL: Record<'apt' | 'dnf', string> = {
-  apt: 'export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q libpam-google-authenticator >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; apt-get install -y -q libpam-google-authenticator >/dev/null; }',
-  dnf: 'dnf install -y -q google-authenticator >/dev/null 2>&1 || { dnf install -y -q epel-release >/dev/null 2>&1 && dnf install -y -q google-authenticator >/dev/null; }',
+/** Debian/Ubuntu: libpam-google-authenticator; RHEL family: google-authenticator from EPEL. */
+const INSTALL: Record<'apt' | 'dnf' | 'yum', string> = {
+  apt: 'export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q libpam-google-authenticator </dev/null >/dev/null 2>&1 || { apt-get update -q </dev/null >/dev/null 2>&1; apt-get install -y -q libpam-google-authenticator </dev/null >/dev/null; }',
+  dnf: 'dnf install -y -q google-authenticator </dev/null >/dev/null 2>&1 || { dnf install -y -q epel-release </dev/null >/dev/null 2>&1 && dnf install -y -q google-authenticator </dev/null >/dev/null; }',
+  yum: 'yum install -y -q google-authenticator </dev/null >/dev/null 2>&1 || { yum install -y -q epel-release </dev/null >/dev/null 2>&1 && yum install -y -q google-authenticator </dev/null >/dev/null; }',
 };
 
 /** Installs the module if needed and makes a new secret, kept aside until activation. */
@@ -129,7 +131,7 @@ export async function prepareSecret(server: Server, st: TfaStatus) {
   const r = await runShell(server, cmd, { root: true });
   if (r.stdout.includes('__INSTALL_FAILED__'))
     throw new Error(
-      st.pm === 'dnf'
+      st.pm === 'dnf' || st.pm === 'yum'
         ? tr(
             'Не удалось установить google-authenticator (на RHEL/Alma/Rocky он в репозитории EPEL).',
             'Couldn’t install google-authenticator (on RHEL/Alma/Rocky it’s in the EPEL repository).',

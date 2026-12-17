@@ -33,7 +33,16 @@ import {
 import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parsePortInfo(r.stdout);
-const FW_LABEL = { ufw: 'ufw', firewalld: 'firewalld', iptables: 'iptables', none: '' } as const;
+const FW_LABEL = {
+  ufw: 'ufw',
+  firewalld: 'firewalld',
+  iptables: 'iptables',
+  pf: 'pf',
+  ipfw: 'ipfw',
+  none: '',
+} as const;
+/** The app opens/closes ports only in these; pf/ipfw (FreeBSD) are left to the admin. */
+const managed = (fw: string) => fw === 'ufw' || fw === 'firewalld' || fw === 'iptables';
 
 export default function SshPortScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -58,8 +67,8 @@ export default function SshPortScreen() {
       tr(`Перевести SSH на порт ${port}?`, `Move SSH to port ${port}?`),
       [
         tr(
-          `Сначала SSH начнёт слушать порт ${port} рядом с ${info.ports.join(', ')}${info.firewall !== 'none' ? ` (он откроется в ${FW_LABEL[info.firewall]})` : ''}, и приложение проверит вход на него. Только если вход прошёл, старый порт закроется. При ошибке всё вернётся как было.`,
-          `First SSH starts listening on port ${port} next to ${info.ports.join(', ')}${info.firewall !== 'none' ? ` (it will be opened in ${FW_LABEL[info.firewall]})` : ''}, and the app checks that it can log in on it. Only if that works is the old port closed. On any error everything is rolled back.`,
+          `Сначала SSH начнёт слушать порт ${port} рядом с ${info.ports.join(', ')}${managed(info.firewall) ? ` (он откроется в ${FW_LABEL[info.firewall]})` : info.firewall !== 'none' ? ` (правила ${FW_LABEL[info.firewall]} приложение не меняет — разрешите порт в нём заранее)` : ''}, и приложение проверит вход на него. Только если вход прошёл, старый порт закроется. При ошибке всё вернётся как было.`,
+          `First SSH starts listening on port ${port} next to ${info.ports.join(', ')}${managed(info.firewall) ? ` (it will be opened in ${FW_LABEL[info.firewall]})` : info.firewall !== 'none' ? ` (the app doesn’t change ${FW_LABEL[info.firewall]} rules — allow the port there first)` : ''}, and the app checks that it can log in on it. Only if that works is the old port closed. On any error everything is rolled back.`,
         ),
         tr(
           'Текущее подключение не прервётся. Другие программы и компьютеры, которые заходят по SSH, нужно будет перенастроить на новый порт.',
@@ -245,15 +254,20 @@ export default function SshPortScreen() {
                         'файрвол не включён — закрывать нечего',
                         'firewall is off — nothing to close',
                       )
-                    : tr(
-                        `правило для ${info.ports.join(', ')} удалится из ${FW_LABEL[info.firewall]}`,
-                        `the rule for ${info.ports.join(', ')} will be removed from ${FW_LABEL[info.firewall]}`,
-                      )}
+                    : !managed(info.firewall)
+                      ? tr(
+                          `правила ${FW_LABEL[info.firewall]} меняются вручную`,
+                          `${FW_LABEL[info.firewall]} rules are changed by hand`,
+                        )
+                      : tr(
+                          `правило для ${info.ports.join(', ')} удалится из ${FW_LABEL[info.firewall]}`,
+                          `the rule for ${info.ports.join(', ')} will be removed from ${FW_LABEL[info.firewall]}`,
+                        )}
                 </ThemedText>
               </View>
               <Switch
-                value={closeOld && info.firewall !== 'none'}
-                disabled={info.firewall === 'none' || !!progress}
+                value={closeOld && managed(info.firewall)}
+                disabled={!managed(info.firewall) || !!progress}
                 onValueChange={setCloseOld}
               />
             </View>

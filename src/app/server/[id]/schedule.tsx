@@ -31,6 +31,7 @@ import {
   runCronNow,
   runTimerNow,
   setTimerEnabled,
+  startCron,
   timerText,
   toggleCronJob,
   validCronSchedule,
@@ -38,6 +39,7 @@ import {
   type Timer,
 } from '@/lib/schedule';
 import { tr } from '@/lib/i18n';
+import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -61,7 +63,11 @@ export default function ScheduleScreen() {
   const { id, tab: tabParam } = useLocalSearchParams<{ id: string; tab?: Tab }>();
   const theme = useTheme();
   const q = useShellQuery(id, SCHEDULE_COMMAND, parse, { root: true });
-  const [tab, setTab] = useState<Tab>(tabParam === 'timers' ? 'timers' : 'cron');
+  const platform = useServerPlatform(id);
+  // systemd timers exist only with systemd (unknown platform: whatever the server reports).
+  const hasTimers = !platform || platform.init === 'systemd';
+  const [tabState, setTab] = useState<Tab>(tabParam === 'timers' ? 'timers' : 'cron');
+  const tab: Tab = hasTimers ? tabState : 'cron';
   const [showSystem, setShowSystem] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -147,7 +153,7 @@ export default function ScheduleScreen() {
       job.kind === 'user'
         ? tr(`crontab пользователя ${job.user}`, `crontab of user ${job.user}`)
         : job.kind === 'dir'
-          ? `/etc/cron.${job.where}`
+          ? job.command.replace(/\/[^/]+$/, '')
           : tr(`${job.where}, от имени ${job.user}`, `${job.where}, as ${job.user}`);
     Alert.alert(
       cronText(job.schedule),
@@ -217,29 +223,53 @@ export default function ScheduleScreen() {
 
       {d && (
         <>
-          <SegmentedControl
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'cron', label: `Cron · ${d.cron.length}` },
-              {
-                value: 'timers',
-                label: `${tr('Таймеры', 'Timers')} · ${d.timers.length}`,
-                color: failedTimers.length ? theme.danger : undefined,
-              },
-            ]}
-          />
+          {hasTimers && (
+            <SegmentedControl
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'cron', label: `Cron · ${d.cron.length}` },
+                {
+                  value: 'timers',
+                  label: `${tr('Таймеры', 'Timers')} · ${d.timers.length}`,
+                  color: failedTimers.length ? theme.danger : undefined,
+                },
+              ]}
+            />
+          )}
 
           {tab === 'cron' && (
             <>
-              {!d.crond && d.cron.length > 0 && (
+              {(!d.crond || !d.crontab) && (d.cron.length > 0 || !d.crontab) && (
                 <View style={[styles.warn, { backgroundColor: theme.backgroundElement }]}>
                   <ThemedText style={[styles.small, { color: theme.warning }]}>
-                    {tr(
-                      'Служба cron не запущена — задачи ниже не выполняются.',
-                      'The cron service is not running — the jobs below do not run.',
-                    )}
+                    {!d.crontab
+                      ? tr(
+                          'На сервере не установлен cron — задачи по расписанию не выполняются.',
+                          'cron is not installed on the server, so scheduled jobs do not run.',
+                        )
+                      : tr(
+                          'Служба cron не запущена — задачи ниже не выполняются.',
+                          'The cron service is not running — the jobs below do not run.',
+                        )}
                   </ThemedText>
+                  <Button
+                    title={
+                      !d.crontab
+                        ? tr('Установить и запустить cron', 'Install and start cron')
+                        : tr('Запустить cron', 'Start cron')
+                    }
+                    variant="secondary"
+                    loading={busy === 'crond'}
+                    disabled={!!busy}
+                    onPress={() => {
+                      const s = getServer(id);
+                      if (s)
+                        act('crond', tr('cron не запустился', 'cron did not start'), () =>
+                          startCron(s),
+                        );
+                    }}
+                  />
                 </View>
               )}
               <ListSection
@@ -550,7 +580,7 @@ const styles = StyleSheet.create({
   loader: { marginTop: 40 },
   chip: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
   chipText: { fontSize: 14, lineHeight: 18, fontWeight: '500' },
-  warn: { borderRadius: 12, padding: 12 },
+  warn: { borderRadius: 12, padding: 12, gap: 10 },
   small: { fontSize: 13, lineHeight: 18 },
   title: { fontSize: 18, lineHeight: 23, fontWeight: '700' },
   label: { fontSize: 15, lineHeight: 20, fontWeight: '600', marginTop: 8 },

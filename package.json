@@ -6,6 +6,7 @@
     "@bacons/apple-targets": "^5.0.0",
     "@expo/ui": "~58.2.0",
     "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
     "@osuki-dev/react-native-ssh": "^0.3.1",
     "@shopify/react-native-skia": "2.14.0",

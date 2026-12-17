@@ -6,6 +6,7 @@ import { runShell, shq } from './agent';
 import type { Server } from './servers';
 import { logged } from './action-log';
 import { tr } from './i18n';
+import { JOB_RUNNING } from './job-marker';
 
 // ---------- filesystems ----------
 
@@ -19,12 +20,43 @@ export type Filesystem = {
   inodesPct?: number;
 };
 
-const SKIP_FS = '-x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs -x nsfs';
+const SKIP_TYPES = ['tmpfs', 'devtmpfs', 'overlay', 'squashfs', 'efivarfs', 'nsfs'];
+const SKIP_FS = SKIP_TYPES.map((t) => `-x ${t}`).join(' ');
+/** Pseudo filesystems hidden in the fallback (BusyBox, FreeBSD): no -x/-T there. */
+const SKIP_AWK = [
+  ...SKIP_TYPES,
+  'devfs',
+  'fdescfs',
+  'procfs',
+  'linprocfs',
+  'linsysfs',
+  'nullfs',
+  'proc',
+  'sysfs',
+  'cgroup',
+  'cgroup2',
+  'autofs',
+]
+  .map((t) => `s["${t}"]=1`)
+  .join('; ');
 
 export const FS_COMMAND = [
   'export LC_ALL=C',
-  `df -kPT ${SKIP_FS} 2>/dev/null | tail -n +2 | sed 's/^/F /'`,
-  `df -iP ${SKIP_FS} 2>/dev/null | tail -n +2 | sed 's/^/I /'`,
+  // GNU df; else plain POSIX df + types from the mount table (BusyBox, FreeBSD).
+  // (GNU df may exit 1 over one unreadable mount and still print the rest.)
+  `out=$(df -kPT ${SKIP_FS} 2>/dev/null); if [ -n "$out" ]; then`,
+  `  echo "$out" | tail -n +2 | sed 's/^/F /'`,
+  'else',
+  `  { if [ -r /proc/mounts ]; then awk '{print "M", $2, $3}' /proc/mounts; else mount -p 2>/dev/null | awk '{print "M", $2, $3}'; fi; df -kP 2>/dev/null | tail -n +2 | sed 's/^/D /'; } |`,
+  `  awk 'BEGIN { ${SKIP_AWK} } $1=="M" {t[$2]=$3; next} $1=="D" {m=$7; for (i=8;i<=NF;i++) m=m " " $i; ty=t[m]; if (ty=="") ty="-"; if (s[ty]) next; print "F", $2, ty, $3, $4, $5, $6, m}'`,
+  'fi',
+  '# inodes',
+  'if [ "$(uname -s)" = FreeBSD ]; then',
+  // FreeBSD: fs blocks used avail cap iused ifree %iused mount
+  `  df -ik 2>/dev/null | awk 'NR>1 {print "I", $1, $6+$7, $6, $7, $8, $9}'`,
+  'else',
+  `  { df -iP ${SKIP_FS} 2>/dev/null || df -iP 2>/dev/null; } | tail -n +2 | sed 's/^/I /'`,
+  'fi',
   'echo __FS_OK__',
 ].join('\n');
 
@@ -75,8 +107,15 @@ export function duCommand(path: string) {
     `P=${shq(path)}`,
     '[ -d "$P" ] || { echo __NODIR__; exit 0; }',
     'NI=; command -v ionice >/dev/null 2>&1 && NI="ionice -c3"',
+    'TO=; command -v timeout >/dev/null 2>&1 && TO="timeout 100"',
     // One filesystem only (-x): other mounts are listed separately.
-    'timeout 100 nice -n 19 $NI du -akx --max-depth=1 -- "$P" 2>/dev/null > /tmp/sm-du.$$; rc=$?',
+    'if du --version >/dev/null 2>&1; then',
+    '  $TO nice -n 19 $NI du -akx --max-depth=1 -- "$P" 2>/dev/null > /tmp/sm-du.$$; rc=$?',
+    'else',
+    // BusyBox and BSD du: -d 1 for folders (BSD refuses -a with -d), files listed separately.
+    '  $TO nice -n 19 $NI du -kx -d 1 "$P" 2>/dev/null > /tmp/sm-du.$$; rc=$?',
+    '  find "$P" -mindepth 1 -maxdepth 1 ! -type d -exec du -k {} + 2>/dev/null >> /tmp/sm-du.$$',
+    'fi',
     'sort -rn /tmp/sm-du.$$ | head -61 | while IFS="$(printf \'\\t\')" read -r k p; do t=f; [ -d "$p" ] && t=d; printf "%s\\t%s\\t%s\\n" "$t" "$k" "$p"; done',
     'rm -f /tmp/sm-du.$$',
     '[ "$rc" = 124 ] && echo __PARTIAL__',
@@ -131,17 +170,22 @@ export type CleanupItem = {
   risky?: boolean;
 };
 
-export type CleanupScan = { items: CleanupItem[]; pm: 'apt' | 'dnf' | null; docker: boolean };
+export type CleanupPm = 'apt' | 'dnf' | 'yum' | 'zypper' | 'pacman' | 'apk' | 'pkg';
+const CLEANUP_PMS: CleanupPm[] = ['apt', 'dnf', 'yum', 'zypper', 'pacman', 'apk', 'pkg'];
+
+export type CleanupScan = { items: CleanupItem[]; pm: CleanupPm | null; docker: boolean };
 
 /** journald keeps this much after cleanup. */
 const JOURNAL_KEEP_MB = 200;
+// Rotated logs: *.1 … *.99 by name (BSD find has no ERE -regex by default).
 const OLD_LOGS =
-  "find /var/log -xdev -type f \\( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -regex '.*\\.[0-9]+' \\)";
+  "find /var/log -xdev -type f \\( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -name '*.[0-9]' -o -name '*.[0-9][0-9]' \\)";
 
 export const CLEANUP_SCAN = [
   'export LC_ALL=C',
   'sz() { du -skx "$@" 2>/dev/null | awk \'{s+=$1} END {print s+0}\'; }',
-  'command -v journalctl >/dev/null 2>&1 && echo "journal $(sz /var/log/journal /run/log/journal)"',
+  // journald only where systemd runs.
+  'command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && echo "journal $(sz /var/log/journal /run/log/journal)"',
   'if command -v apt-get >/dev/null 2>&1; then',
   '  echo "pm apt"; echo "pkgcache $(sz /var/cache/apt/archives)"',
   "  pk=$(apt-get -s autoremove 2>/dev/null | awk '/^Remv /{print $2}' | head -80 | tr '\\n' ' ')",
@@ -150,8 +194,25 @@ export const CLEANUP_SCAN = [
   '  echo "pm dnf"; echo "pkgcache $(sz /var/cache/dnf /var/cache/yum)"',
   "  pk=$(dnf -q repoquery --installonly --latest-limit=-2 2>/dev/null | grep -v \"$(uname -r)\" | head -40 | tr '\\n' ' ')",
   '  [ -n "$pk" ] && echo "autoremove $(rpm -q --qf \'%{SIZE}\\n\' $pk 2>/dev/null | awk \'{s+=$1} END {print int(s/1024)}\') $pk"',
+  'elif command -v yum >/dev/null 2>&1; then',
+  '  echo "pm yum"; echo "pkgcache $(sz /var/cache/yum)"',
+  'elif command -v zypper >/dev/null 2>&1; then',
+  '  echo "pm zypper"; echo "pkgcache $(sz /var/cache/zypp/packages)"',
+  'elif command -v pacman >/dev/null 2>&1; then',
+  '  echo "pm pacman"; echo "pkgcache $(sz /var/cache/pacman/pkg)"',
+  // Orphans: installed as dependencies, needed by nothing.
+  "  pk=$(pacman -Qdtq 2>/dev/null | head -80 | tr '\\n' ' ')",
+  '  [ -n "$pk" ] && echo "autoremove $(LC_ALL=C pacman -Qi $pk 2>/dev/null | awk -F: \'/^Installed Size/ {split($2, a, \" \"); v=a[1]; u=a[2]; m=(u ~ /^M/) ? 1024 : (u ~ /^G/) ? 1048576 : (u ~ /^K/) ? 1 : 1/1024; s+=v*m} END {print int(s)}\') $pk"',
+  'elif command -v apk >/dev/null 2>&1; then',
+  // Only with a local package cache (diskless setups and /etc/apk/cache).
+  '  echo "pm apk"; [ -e /etc/apk/cache ] && echo "pkgcache $(sz /etc/apk/cache/)"',
+  'elif [ "$(uname -s)" = FreeBSD ] && command -v pkg >/dev/null 2>&1; then',
+  '  echo "pm pkg"; echo "pkgcache $(sz /var/cache/pkg)"',
+  "  pk=$(pkg query -e '%a == 1 && %#r == 0' '%n' 2>/dev/null | head -80 | tr '\\n' ' ')",
+  "  [ -n \"$pk\" ] && echo \"autoremove $(pkg query -e '%a == 1 && %#r == 0' '%sb' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}') $pk\"",
   'fi',
-  `echo "oldlogs $(${OLD_LOGS} -printf '%k\\n' 2>/dev/null | awk '{s+=$1} END {print s+0}')"`,
+  // No -printf outside GNU find: sum du -k of the files.
+  `echo "oldlogs $(${OLD_LOGS} -exec du -k {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')"`,
   'echo "cores $(sz /var/lib/systemd/coredump /var/crash)"',
   'if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then',
   '  echo docker=1',
@@ -181,7 +242,7 @@ export function parseCleanup(stdout: string): CleanupScan {
     const [key, ...rest] = line.split(' ');
     switch (key) {
       case 'pm':
-        scan.pm = rest[0] === 'apt' ? 'apt' : rest[0] === 'dnf' ? 'dnf' : null;
+        scan.pm = CLEANUP_PMS.includes(rest[0] as CleanupPm) ? (rest[0] as CleanupPm) : null;
         break;
       case 'docker=1':
         scan.docker = true;
@@ -260,10 +321,20 @@ export function parseCleanup(stdout: string): CleanupScan {
             'Старые ядра, кроме двух последних и текущего',
             'Old kernels, except the two latest and the running one',
           )
-        : tr(
-            'Установлены как зависимости и больше ничему не нужны (apt autoremove). Текущее ядро не трогается',
-            'Installed as dependencies and no longer needed (apt autoremove). The running kernel is kept',
-          );
+        : scan.pm === 'pacman'
+          ? tr(
+              'Установлены как зависимости и больше ничему не нужны (pacman -Rns)',
+              'Installed as dependencies and no longer needed (pacman -Rns)',
+            )
+          : scan.pm === 'pkg'
+            ? tr(
+                'Установлены как зависимости и больше ничему не нужны (pkg autoremove)',
+                'Installed as dependencies and no longer needed (pkg autoremove)',
+              )
+            : tr(
+                'Установлены как зависимости и больше ничему не нужны (apt autoremove). Текущее ядро не трогается',
+                'Installed as dependencies and no longer needed (apt autoremove). The running kernel is kept',
+              );
   }
   if (scan.docker) {
     scan.items.push({
@@ -305,7 +376,23 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
     case 'journal':
       return `journalctl --vacuum-size=${JOURNAL_KEEP_MB}M`;
     case 'pkgcache':
-      return pm === 'apt' ? 'apt-get clean' : 'dnf clean all';
+      switch (pm) {
+        case 'apt':
+          return 'apt-get clean';
+        case 'yum':
+          return 'yum clean all';
+        case 'zypper':
+          return 'zypper --non-interactive clean -a';
+        case 'pacman':
+          // Keeps the installed versions: a downgrade stays possible.
+          return 'pacman -Sc --noconfirm';
+        case 'apk':
+          return 'apk cache clean';
+        case 'pkg':
+          return 'pkg clean -ay';
+        default:
+          return 'dnf clean all';
+      }
     case 'oldlogs':
       return `${OLD_LOGS} -delete`;
     case 'cores':
@@ -313,7 +400,10 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
     case 'autoremove':
       if (pm === 'apt')
         return 'DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=120 autoremove --purge';
+      if (pm === 'pkg') return 'pkg autoremove -y';
       if (!names.length) return 'true';
+      if (pm === 'pacman') return `pacman -Rns --noconfirm ${names.join(' ')}`;
+      if (pm !== 'dnf') return 'true';
       return `dnf -y -q remove ${names.join(' ')}`;
     case 'docker-images':
       return 'docker image prune -af';
@@ -325,8 +415,9 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
   }
 }
 
-/** Free space on all local filesystems, KB. */
-const FREE_KB = "df -kPl 2>/dev/null | awk 'NR>1 {s+=$4} END {print s+0}'";
+/** Free space on all local filesystems, KB (BusyBox df has no -l). */
+const FREE_KB =
+  "{ df -kPl 2>/dev/null || df -kP 2>/dev/null; } | awk 'NR>1 {s+=$4} END {print s+0}'";
 
 /**
  * Runs the chosen cleanups one by one; returns bytes actually freed (from
@@ -347,7 +438,7 @@ async function runCleanupRaw(
   );
   const cmd = [
     'export LC_ALL=C',
-    '[ -s /run/servermonitor-job ] && [ -d "/proc/$(cut -d" " -f2 /run/servermonitor-job)" ] && { echo __BUSY__; exit 0; }',
+    `if ${JOB_RUNNING}; then echo __BUSY__; exit 0; fi`,
     `b=$(${FREE_KB})`,
     ...steps,
     'rm -f /tmp/sm-clean.$$',

@@ -1,9 +1,29 @@
 import { tr } from './i18n';
-/** Listening TCP ports on the server, with hints for well-known web panels. */
+import { isWindows, psCommand, type ServerPlatform } from './platform';
+/**
+ * Listening TCP ports on the server, with hints for well-known web panels.
+ * ss; FreeBSD: sockstat; BusyBox: netstat; Windows: Get-NetTCPConnection.
+ * Every source is printed as "address:port users:((\"process\"".
+ */
 
 export const PORTS_COMMAND = String.raw`export LC_ALL=C
-ss -ltnpH 2>/dev/null | awk '{print $4, $6}'
+if command -v ss >/dev/null 2>&1; then ss -ltnpH 2>/dev/null | awk '{print $4, $6}'
+elif command -v sockstat >/dev/null 2>&1; then sockstat -46l -P tcp 2>/dev/null | awk 'NR > 1 { print $6, "users:((\"" $2 "\"" }'
+else netstat -ltnp 2>/dev/null | awk '$1 ~ /^tcp/ { p = $NF; sub(/^[0-9]+\//, "", p); print $4, "users:((\"" p "\"" }'; fi
 echo __PORTS_OK__`;
+
+const WIN_PORTS = String.raw`[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$n = @{}; Get-Process | ForEach-Object { $n[$_.Id] = $_.ProcessName }
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  $a = $_.LocalAddress; if ($a -match ':') { $a = '[' + $a + ']' }
+  $a + ':' + $_.LocalPort + ' users:(("' + $n[[int]$_.OwningProcess] + '"'
+}
+'__PORTS_OK__'`;
+
+/** The listening-ports command for this server's OS (unknown → Unix). */
+export function portsCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_PORTS) : PORTS_COMMAND;
+}
 
 export type ListenPort = {
   port: number;

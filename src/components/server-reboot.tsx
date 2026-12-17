@@ -7,10 +7,16 @@ import { ActionSheetIOS, ActivityIndicator, Alert, Platform } from 'react-native
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { useTheme } from '@/hooks/use-theme';
 import { useRebooting } from '@/lib/reboot-state';
-import { cancelShutdown, shutdownServer, type ShutdownDelay } from '@/lib/power';
+import {
+  cancelShutdown,
+  rebootAndWait,
+  rebootPreflight,
+  shutdownServer,
+  type ShutdownDelay,
+} from '@/lib/power';
 import { useNow } from '@/lib/maintenance';
+import { isWindows, platformOf } from '@/lib/platform';
 import { getServer, type Server } from '@/lib/servers';
-import { rebootAndWait, rebootPreflight } from '@/lib/updates';
 
 /**
  * Reboot with checks first: sshd config valid, SSH enabled at boot, the
@@ -49,10 +55,15 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
     if (!s) return;
     Alert.alert(
       tr(`Перезагрузить ${s.name}?`, `Reboot ${s.name}?`),
-      tr(
-        'Сервер будет недоступен обычно 30–90 секунд: сайты и контейнеры остановятся и запустятся снова (если включён их автозапуск). Перед перезагрузкой приложение проверит, что SSH поднимется, а после — дождётся сервера.',
-        'The server is usually unavailable for 30–90 seconds: sites and containers will stop and start again (if autostart is on). Before rebooting, the app checks that SSH will come back, and afterwards waits for the server.',
-      ),
+      isWindows(platformOf(s))
+        ? tr(
+            'Windows-сервер будет недоступен обычно 1–5 минут (дольше, если ставятся обновления): службы остановятся и запустятся снова. Перед перезагрузкой приложение проверит, что служба SSH поднимется, а после — дождётся сервера.',
+            'A Windows server is usually unavailable for 1–5 minutes (longer if updates install): services will stop and start again. Before rebooting, the app checks that the SSH service will come back, and afterwards waits for the server.',
+          )
+        : tr(
+            'Сервер будет недоступен обычно 30–90 секунд: сайты и контейнеры остановятся и запустятся снова (если включён их автозапуск). Перед перезагрузкой приложение проверит, что SSH поднимется, а после — дождётся сервера.',
+            'The server is usually unavailable for 30–90 seconds: sites and containers will stop and start again (if autostart is on). Before rebooting, the app checks that SSH will come back, and afterwards waits for the server.',
+          ),
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {

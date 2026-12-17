@@ -217,13 +217,27 @@ export default function AddServerScreen() {
       });
       try {
         const res = await conn.exec(metricsCommand(true));
-        const { metrics } = parseMetrics(res.stdout, null);
         if (seenFingerprint) setFingerprint(seenFingerprint);
-        setTest({
-          state: 'ok',
-          host: privacy.host(metrics.hostname),
-          platform: metrics.platform,
-        });
+        try {
+          const { metrics } = parseMetrics(res.stdout, null);
+          setTest({
+            state: 'ok',
+            host: privacy.host(metrics.hostname),
+            platform: metrics.platform,
+          });
+        } catch (e) {
+          // Not Linux (Windows, FreeBSD without the agent): the login works,
+          // metrics come once the agent is installed.
+          const u = await conn.exec('uname -sr');
+          const win = u.exitCode !== 0 ? await conn.exec('cmd /c ver') : null;
+          const name = (win?.stdout ?? u.stdout).trim().split('\n').pop()?.trim();
+          if (!name) throw e;
+          setTest({
+            state: 'ok',
+            host: privacy.host(win ? 'Windows' : name.split(' ')[0]),
+            platform: `${name} — ${tr('метрики после установки агента', 'metrics after installing the agent')}`,
+          });
+        }
       } finally {
         await conn.disconnect().catch(() => {});
       }

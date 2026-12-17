@@ -22,11 +22,13 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
+import { isWindows, type ServerPlatform } from '@/lib/platform';
+import { usePlatformReady } from '@/lib/platform-ready';
 import {
-  PROC_COMMAND,
   ageText,
   endProcess,
   parseProcs,
+  procCommand,
   protectedReason,
   restartUnit,
   riskyReason,
@@ -44,7 +46,12 @@ export default function ProcessesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const [live, setLive] = useState(true);
-  const q = useShellQuery(id, PROC_COMMAND, parse, { root: true, pollMs: live ? 4000 : 0 });
+  const { platform, ready } = usePlatformReady(id);
+  const win = isWindows(platform);
+  const q = useShellQuery(id, ready ? procCommand(platform) : null, parse, {
+    root: true,
+    pollMs: live ? 4000 : 0,
+  });
   const [sort, setSort] = useState<Sort>('cpu');
   const [query, setQuery] = useState('');
   const [showKernel, setShowKernel] = useState(false);
@@ -82,19 +89,24 @@ export default function ProcessesScreen() {
         ? tr(`Убить «${p.name}» принудительно?`, `Force kill “${p.name}”?`)
         : tr(`Завершить «${p.name}»?`, `End “${p.name}”?`),
       [
-        force
+        win
           ? tr(
-              'Процесс будет остановлен сразу (KILL), без возможности сохранить данные.',
-              'The process will be stopped immediately (KILL) with no chance to save data.',
+              'Процесс будет остановлен сразу, без возможности сохранить данные.',
+              'The process will be stopped immediately with no chance to save data.',
             )
-          : tr(
-              'Процессу отправится просьба завершиться (TERM) — обычно он успевает сохранить данные. Если через 5 секунд он ещё работает, можно будет убить принудительно.',
-              'The process will be asked to exit (TERM) — it usually has time to save data. If it is still running after 5 seconds, you can force kill it.',
-            ),
+          : force
+            ? tr(
+                'Процесс будет остановлен сразу (KILL), без возможности сохранить данные.',
+                'The process will be stopped immediately (KILL) with no chance to save data.',
+              )
+            : tr(
+                'Процессу отправится просьба завершиться (TERM) — обычно он успевает сохранить данные. Если через 5 секунд он ещё работает, можно будет убить принудительно.',
+                'The process will be asked to exit (TERM) — it usually has time to save data. If it is still running after 5 seconds, you can force kill it.',
+              ),
         p.unit
           ? tr(
-              `Он принадлежит сервису ${p.unit} — systemd может сразу запустить его заново. Чтобы остановить насовсем, используйте экран «Сервисы».`,
-              `It belongs to the service ${p.unit} — systemd may start it again right away. To stop it for good, use the Services screen.`,
+              `Он принадлежит сервису ${p.unit} — система может сразу запустить его заново. Чтобы остановить насовсем, используйте экран «Сервисы».`,
+              `It belongs to the service ${p.unit} — the system may start it again right away. To stop it for good, use the Services screen.`,
             )
           : '',
         p.container
@@ -110,14 +122,14 @@ export default function ProcessesScreen() {
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: force ? tr('Убить', 'Kill') : tr('Завершить', 'End'),
+          text: force && !win ? tr('Убить', 'Kill') : tr('Завершить', 'End'),
           style: 'destructive',
           onPress: async () => {
             setBusy(p.pid);
             try {
               const res = await endProcess(s, p.pid, force);
               if (res === 'gone') ok();
-              else if (!force)
+              else if (!force && !win)
                 Alert.alert(
                   tr('Процесс ещё работает', 'Process still running'),
                   tr(
@@ -136,10 +148,15 @@ export default function ProcessesScreen() {
               else
                 Alert.alert(
                   tr('Не получилось', 'Failed'),
-                  tr(
-                    'Процесс не завершается — возможно, он завис в ядре (состояние D).',
-                    'The process will not exit — it may be stuck in the kernel (state D).',
-                  ),
+                  win
+                    ? tr(
+                        'Процесс не завершается — возможно, у вас нет прав на него.',
+                        'The process will not exit — you may lack rights to it.',
+                      )
+                    : tr(
+                        'Процесс не завершается — возможно, он завис в ядре (состояние D).',
+                        'The process will not exit — it may be stuck in the kernel (state D).',
+                      ),
                 );
             } catch (e) {
               Alert.alert(
@@ -189,7 +206,7 @@ export default function ProcessesScreen() {
 
   const actions = (p: Proc) => {
     const items: { label: string; run: () => void; destructive?: boolean }[] = [];
-    const blocked = protectedReason(p);
+    const blocked = protectedReason(p, platform);
     if (p.unit)
       items.push({
         label: tr(`Перезапустить ${p.unit}`, `Restart ${p.unit}`),
@@ -200,7 +217,13 @@ export default function ProcessesScreen() {
         label: tr('Открыть Docker', 'Open Docker'),
         run: () => router.push(`/server/${id}/docker`),
       });
-    if (!blocked) {
+    if (!blocked && win) {
+      items.push({
+        label: tr('Завершить процесс', 'End process'),
+        run: () => kill(p, true),
+        destructive: true,
+      });
+    } else if (!blocked) {
       items.push({
         label: tr('Завершить (TERM)', 'End (TERM)'),
         run: () => kill(p, false),
@@ -400,17 +423,14 @@ export default function ProcessesScreen() {
           <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
             {list.length > SHOWN
               ? tr(
-                  `Показаны ${SHOWN} из ${list.length}. CPU — % одного ядра за последнюю секунду, как в top.`,
-                  `Showing ${SHOWN} of ${list.length}. CPU is % of one core over the last second, as in top.`,
+                  `Показаны ${SHOWN} из ${list.length}. ${cpuNote(platform)}`,
+                  `Showing ${SHOWN} of ${list.length}. ${cpuNote(platform)}`,
                 )
-              : tr(
-                  'CPU — % одного ядра за последнюю секунду, как в top.',
-                  'CPU is % of one core over the last second, as in top.',
-                )}
+              : cpuNote(platform)}
           </ThemedText>
         </View>
       )}
-      {d && (
+      {d && !win && (
         <Pressable onPress={() => setShowKernel((v) => !v)} hitSlop={8}>
           <ThemedText style={[styles.link, { color: theme.accent }]}>
             {showKernel
@@ -420,6 +440,23 @@ export default function ProcessesScreen() {
         </Pressable>
       )}
     </Screen>
+  );
+}
+
+function cpuNote(p: ServerPlatform | undefined) {
+  if (p?.family === 'freebsd')
+    return tr(
+      'CPU — % одного ядра (среднее за последние секунды), как в top.',
+      'CPU is % of one core (recent average), as in top.',
+    );
+  if (p?.family === 'windows')
+    return tr(
+      'CPU — % одного ядра за последнюю секунду. Владелец виден, если SSH-сессия с правами администратора.',
+      'CPU is % of one core over the last second. Owners show when the SSH session is elevated.',
+    );
+  return tr(
+    'CPU — % одного ядра за последнюю секунду, как в top.',
+    'CPU is % of one core over the last second, as in top.',
   );
 }
 

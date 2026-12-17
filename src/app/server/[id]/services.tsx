@@ -12,9 +12,10 @@ import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
 import { pl, tr } from '@/lib/i18n';
+import { useServerPlatform } from '@/lib/platform';
 import {
   SERVICE_STATE as KIND_LABEL,
-  SYSTEM_SERVICE as SYSTEM,
+  isSystemService,
   serviceKind as kindOf,
   shortService as short,
   type Service,
@@ -42,12 +43,18 @@ const CRITICAL: Record<string, string> = {
   ),
   docker: DOCKER_NOTE,
   containerd: DOCKER_NOTE,
+  'com.docker.service': DOCKER_NOTE,
 };
+
+/** OpenRC and FreeBSD give no description: the name stands in. */
+const describe = (s: Service) => s.description || short(s.name);
 
 export default function ServicesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const q = useAgentQuery<Service[]>(id, ['services'], { pollMs: 15_000 });
+  const platform = useServerPlatform(id);
+  const systemd = !platform || platform.init === 'systemd';
   const { run, busy } = useAgentAction(id);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -62,7 +69,11 @@ export default function ServicesScreen() {
           ? theme.warning
           : theme.textSecondary;
 
-  const all = (q.data ?? []).map((s) => ({ s, k: kindOf(s), system: SYSTEM.test(s.name) }));
+  const all = (q.data ?? []).map((s) => ({
+    s,
+    k: kindOf(s),
+    system: isSystemService(s.name, platform),
+  }));
   const failed = all.filter((x) => x.k === 'failed');
   const running = all.filter((x) => x.k === 'running');
   const needle = query.trim().toLowerCase();
@@ -99,12 +110,12 @@ export default function ServicesScreen() {
               ? critical
               : action === 'stop'
                 ? tr(
-                    `${s.description}. Сервис не запустится сам до перезагрузки сервера.`,
-                    `${s.description}. The service will not start by itself until the server reboots.`,
+                    `${describe(s)}. Сервис не запустится сам до перезагрузки сервера.`,
+                    `${describe(s)}. The service will not start by itself until the server reboots.`,
                   )
                 : tr(
-                    `${s.description}. Сервис будет недоступен несколько секунд.`,
-                    `${s.description}. The service will be unavailable for a few seconds.`,
+                    `${describe(s)}. Сервис будет недоступен несколько секунд.`,
+                    `${describe(s)}. The service will be unavailable for a few seconds.`,
                   ),
           ];
     await run(['service', 'action', action, s.name], { confirm, onDone: q.refresh });
@@ -124,6 +135,11 @@ export default function ServicesScreen() {
       if (k === 'failed')
         buttons.push({ text: tr('Перезапустить', 'Restart'), onPress: () => act(s, 'restart') });
     }
+    // journalctl -u with systemd; the service's own log or the system log elsewhere; Windows event logs.
+    buttons.push({
+      text: tr('Журнал', 'Log'),
+      onPress: () => router.push({ pathname: '/server/[id]/syslog', params: { id, unit: s.name } }),
+    });
     buttons.push({
       text: tr('Уведомлять, если упадёт', 'Notify if it fails'),
       onPress: () =>
@@ -132,7 +148,7 @@ export default function ServicesScreen() {
     buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
     Alert.alert(
       short(s.name),
-      `${s.description}\n${tr('Состояние', 'State')}: ${KIND_LABEL[k]} (${s.active}/${s.sub})`,
+      `${describe(s)}\n${tr('Состояние', 'State')}: ${KIND_LABEL[k]} (${s.active}/${s.sub})`,
       buttons,
     );
   };
@@ -244,7 +260,7 @@ export default function ServicesScreen() {
                       <ThemedText
                         style={[styles.sub, { color: theme.textSecondary }]}
                         numberOfLines={1}>
-                        {s.description}
+                        {s.description || ' '}
                       </ThemedText>
                     </View>
                     {working ? (
@@ -272,21 +288,34 @@ export default function ServicesScreen() {
               </ThemedText>
             </Pressable>
           )}
-          <ListSection
-            footer={tr(
-              'Сервисы, которые запускаются по расписанию, а не работают постоянно.',
-              'Services that start on a schedule instead of running all the time.',
-            )}>
-            <ListRow
-              icon={{ ios: 'timer', android: 'timer', web: 'timer' }}
-              iconColor="#FF9500"
-              title={tr('Таймеры systemd', 'systemd timers')}
-              chevron
-              onPress={() =>
-                router.push({ pathname: '/server/[id]/schedule', params: { id, tab: 'timers' } })
-              }
-            />
-          </ListSection>
+          {platform?.family !== 'windows' && (
+            <ListSection
+              footer={
+                systemd
+                  ? tr(
+                      'Сервисы, которые запускаются по расписанию, а не работают постоянно.',
+                      'Services that start on a schedule instead of running all the time.',
+                    )
+                  : tr('Задачи, которые запускаются по расписанию.', 'Jobs that run on a schedule.')
+              }>
+              <ListRow
+                icon={{ ios: 'timer', android: 'timer', web: 'timer' }}
+                iconColor="#FF9500"
+                title={
+                  systemd
+                    ? tr('Таймеры systemd', 'systemd timers')
+                    : tr('Расписание (cron)', 'Schedule (cron)')
+                }
+                chevron
+                onPress={() =>
+                  router.push({
+                    pathname: '/server/[id]/schedule',
+                    params: systemd ? { id, tab: 'timers' } : { id },
+                  })
+                }
+              />
+            </ListSection>
+          )}
         </>
       )}
     </Screen>

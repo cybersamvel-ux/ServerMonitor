@@ -2,13 +2,16 @@
  * Files on the server over the app's one SSH connection (no SFTP in the
  * SSH library, and a second connection is not wanted): listing with stat,
  * transfer as base64 in chunks through exec. Works in Expo Go and in a
- * dev build alike.
+ * dev build alike. GNU/BusyBox stat or BSD stat -f, picked on the server.
+ * Windows: PowerShell; paths are shown SFTP-style ("/C:/Users/me", "/" =
+ * the drives) so joining and breadcrumbs work the same.
  */
 import { File, Paths } from 'expo-file-system';
 
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import { tr } from './i18n';
+import { isWindows, platformOf, psCommand, type ServerPlatform } from './platform';
 import type { Server } from './servers';
 
 export type Entry = {
@@ -33,7 +36,12 @@ export function listCommand(path: string) {
     `${path === '~' ? 'cd' : `cd -- ${p}`} 2>/dev/null || { echo __NODIR__; exit 0; }`,
     'echo "path=$(pwd -P)"',
     '[ -w . ] && echo writable=1',
-    `stat -c '%s|%Y|%A|%U|%F|%n' -- * .[!.]* ..?* 2>/dev/null | head -n ${MAX_ENTRIES + 1}`,
+    // GNU and BusyBox stat take -c; FreeBSD/macOS stat -f (%HT: "Directory", "Regular File").
+    'if stat -c %s / >/dev/null 2>&1; then',
+    `  stat -c '%s|%Y|%A|%U|%F|%n' -- * .[!.]* ..?* 2>/dev/null | head -n ${MAX_ENTRIES + 1}`,
+    'else',
+    `  stat -f '%z|%m|%Sp|%Su|%HT|%N' -- * .[!.]* ..?* 2>/dev/null | head -n ${MAX_ENTRIES + 1}`,
+    'fi',
     'for f in * .[!.]* ..?*; do [ -L "$f" ] && [ -d "$f" ] && printf "LD|%s\\n" "$f"; done',
     'echo __LS_OK__',
   ].join('\n');
@@ -49,17 +57,18 @@ export function parseListing(stdout: string): Listing {
     );
   if (!stdout.includes('__LS_OK__'))
     throw new Error(tr('Сервер не вернул список файлов', 'The server didn’t return a file list'));
-  const path = stdout.match(/^path=(.*)$/m)?.[1] ?? '/';
+  const path = stdout.match(/^path=(.*?)\r?$/m)?.[1] ?? '/';
   const linkDirs = new Set<string>();
   const entries: Entry[] = [];
-  for (const line of stdout.split('\n')) {
+  for (const raw of stdout.split('\n')) {
+    const line = raw.replace(/\r$/, '');
     if (line.startsWith('LD|')) {
       linkDirs.add(line.slice(3));
       continue;
     }
     const m = line.match(/^(\d+)\|(\d+)\|([^|]{10,11})\|([^|]*)\|([^|]+)\|(.+)$/);
     if (!m) continue;
-    const kind = m[5];
+    const kind = m[5].toLowerCase();
     entries.push({
       name: m[6],
       type:
@@ -87,6 +96,59 @@ export function parseListing(stdout: string): Listing {
 }
 
 export const isDir = (e: Entry) => e.type === 'dir' || !!e.linkDir;
+
+// ---------- Windows ----------
+
+/** "/C:/Users/me" → "C:\\Users\\me"; "/" → "" (the drive list); "~" stays. */
+export function winNative(path: string) {
+  if (path === '~') return '~';
+  const p = path.replace(/^\/+/, '').replace(/\//g, '\\');
+  if (!p) return '';
+  return /^[A-Za-z]:$/.test(p) ? `${p}\\` : p;
+}
+
+const psq = (v: string) => `'${v.replace(/'/g, "''")}'`;
+
+const WIN_HEAD =
+  "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$ErrorActionPreference = 'Stop'\n";
+
+function winList(path: string) {
+  const p = winNative(path);
+  return psCommand(
+    WIN_HEAD +
+      `$p = ${psq(p)}
+if ($p -eq '~') { $p = $env:USERPROFILE }
+if ($p -eq '') { 'path=/'; Get-PSDrive -PSProvider FileSystem | ForEach-Object { '0|0|d---------||directory|' + $_.Name + ':' }; '__LS_OK__'; exit 0 }
+try { $it = Get-Item -LiteralPath $p -Force } catch { '__NODIR__'; exit 0 }
+if (-not $it.PSIsContainer) { '__NODIR__'; exit 0 }
+'path=/' + $it.FullName.TrimEnd('\\').Replace('\\', '/')
+try { $t = Join-Path $it.FullName ('.sm-w-' + [guid]::NewGuid()); [IO.File]::Create($t, 1, 'DeleteOnClose').Dispose(); 'writable=1' } catch {}
+Get-ChildItem -LiteralPath $it.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First ${MAX_ENTRIES + 1} | ForEach-Object {
+  $k = 'regular file'; $n = $_.Length
+  if ($_.PSIsContainer) { $k = 'directory'; $n = 0 } elseif ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { $k = 'symbolic link' }
+  @($n, ([DateTimeOffset]$_.LastWriteTimeUtc).ToUnixTimeSeconds(), ([string]$_.Mode).PadRight(10, '-'), '', $k, $_.Name) -join '|'
+}
+'__LS_OK__'`,
+  );
+}
+
+/** The listing command for this server's OS. */
+export function listCommandFor(p: ServerPlatform | undefined, path: string) {
+  return isWindows(p) ? winList(path) : listCommand(path);
+}
+
+const win = (server: Server) => isWindows(platformOf(server));
+
+/** Runs a PowerShell snippet; errors come back as text, success prints __OK__. */
+async function ps(server: Server, script: string, fallback: string) {
+  const r = await runShell(
+    server,
+    psCommand(`${WIN_HEAD}try {\n${script}\n'__OK__' } catch { $_.Exception.Message; exit 1 }`),
+  );
+  if (!r.stdout.includes('__OK__'))
+    throw new Error((r.stdout || r.stderr).trim().split('\n').slice(-2).join('\n') || fallback);
+  return r.stdout.replace(/__OK__\s*$/, '');
+}
 
 export function sortEntries(list: Entry[], by: 'name' | 'size' | 'date', showHidden: boolean) {
   return list
@@ -120,6 +182,14 @@ async function sh(server: Server, root: boolean, script: string, fallback: strin
 }
 
 export function makeDir(server: Server, root: boolean, dir: string, name: string) {
+  if (win(server))
+    return logged(server, tr(`Файлы: создана папка ${name}`, `Files: created folder ${name}`), () =>
+      ps(
+        server,
+        `New-Item -ItemType Directory -Path ${psq(winNative(join(dir, name)))} | Out-Null`,
+        tr('Не удалось создать папку', 'Couldn’t create the folder'),
+      ),
+    );
   return logged(server, tr(`Файлы: создана папка ${name}`, `Files: created folder ${name}`), () =>
     sh(
       server,
@@ -131,6 +201,15 @@ export function makeDir(server: Server, root: boolean, dir: string, name: string
 }
 
 export function rename(server: Server, root: boolean, dir: string, from: string, to: string) {
+  if (win(server))
+    return logged(server, tr(`Файлы: ${from} → ${to}`, `Files: ${from} → ${to}`), () =>
+      ps(
+        server,
+        `if (Test-Path -LiteralPath ${psq(winNative(join(dir, to)))}) { throw ${psq(tr('Такое имя уже есть', 'That name is already taken'))} }
+Rename-Item -LiteralPath ${psq(winNative(join(dir, from)))} -NewName ${psq(to)}`,
+        tr('Не удалось переименовать', 'Couldn’t rename'),
+      ),
+    );
   return logged(server, tr(`Файлы: ${from} → ${to}`, `Files: ${from} → ${to}`), () =>
     sh(
       server,
@@ -144,11 +223,21 @@ export function rename(server: Server, root: boolean, dir: string, from: string,
 /** Paths the delete button refuses outright. */
 const PROTECTED =
   /^\/(bin|boot|dev|etc|lib|lib32|lib64|libx32|proc|root|run|sbin|sys|usr|var)?\/?$/;
+const WIN_PROTECTED =
+  /^\/[A-Za-z]:(\/(Windows|Program Files|Program Files \(x86\)|ProgramData|Users|Users\/[^/]+|System Volume Information|Recovery|Boot))?\/?$/i;
 
 export function remove(server: Server, root: boolean, dir: string, e: Entry) {
   const p = join(dir, e.name);
-  if (PROTECTED.test(p) || p === '/home')
+  if (PROTECTED.test(p) || p === '/home' || p === '/usr/home' || WIN_PROTECTED.test(p))
     throw new Error(tr('Эту папку удалять нельзя', 'This folder can’t be deleted'));
+  if (win(server))
+    return logged(server, tr(`Файлы: удалено ${p}`, `Files: deleted ${p}`), () =>
+      ps(
+        server,
+        `Remove-Item -LiteralPath ${psq(winNative(p))} -Recurse -Force`,
+        tr('Не удалось удалить', 'Couldn’t delete'),
+      ),
+    );
   return logged(server, tr(`Файлы: удалено ${p}`, `Files: deleted ${p}`), () =>
     sh(server, root, `set -e\nrm -rf -- ${shq(p)}`, tr('Не удалось удалить', 'Couldn’t delete')),
   );
@@ -197,7 +286,15 @@ export async function download(
     }
     const r = await runShell(
       server,
-      `dd if=${shq(path)} bs=${bs} skip=${i * per} count=${per} 2>/dev/null | base64 | tr -d '\\n'; echo; echo __OK__`,
+      win(server)
+        ? psCommand(
+            `${WIN_HEAD}$f = [IO.File]::Open(${psq(winNative(path))}, 'Open', 'Read', 'ReadWrite')
+try { [void]$f.Seek(${i * DOWN_CHUNK}, 'Begin'); $b = New-Object byte[] ${DOWN_CHUNK}; $n = 0
+while ($n -lt $b.Length) { $k = $f.Read($b, $n, $b.Length - $n); if ($k -le 0) { break }; $n += $k }
+[Convert]::ToBase64String($b, 0, $n) } finally { $f.Close() }
+'__OK__'`,
+          )
+        : `dd if=${shq(path)} bs=${bs} skip=${i * per} count=${per} 2>/dev/null | base64 | tr -d '\\n'; echo; echo __OK__`,
       { root },
     );
     if (!r.stdout.includes('__OK__'))
@@ -217,9 +314,18 @@ export async function download(
 export async function readText(server: Server, root: boolean, path: string, max = 512 * 1024) {
   const r = await runShell(
     server,
-    `f=${shq(path)}; [ -r "$f" ] || { echo __NOREAD__; exit 0; }; s=$(wc -c < "$f"); [ "$s" -le ${max} ] || { echo "__BIG__ $s"; exit 0; }; n=$(head -c 8000 "$f" | tr -dc '\\000' | wc -c); [ "$n" -eq 0 ] || { echo __BINARY__; exit 0; }; echo __TEXT__; base64 "$f" | tr -d '\\n'; echo; echo __OK__`,
+    win(server)
+      ? psCommand(
+          `${WIN_HEAD}$f = ${psq(winNative(path))}
+try { $b = [IO.File]::ReadAllBytes($f) } catch { '__NOREAD__'; exit 0 }
+if ($b.Length -gt ${max}) { '__BIG__ ' + $b.Length; exit 0 }
+if ([Array]::IndexOf($b, [byte]0, 0, [Math]::Min($b.Length, 8000)) -ge 0) { '__BINARY__'; exit 0 }
+'__TEXT__'; [Convert]::ToBase64String($b); '__OK__'`,
+        )
+      : `f=${shq(path)}; [ -r "$f" ] || { echo __NOREAD__; exit 0; }; s=$(wc -c < "$f"); [ "$s" -le ${max} ] || { echo "__BIG__ $s"; exit 0; }; n=$(head -c 8000 "$f" | tr -dc '\\000' | wc -c); [ "$n" -eq 0 ] || { echo __BINARY__; exit 0; }; echo __TEXT__; base64 "$f" | tr -d '\\n'; echo; echo __OK__`,
     { root },
   );
+  r.stdout = r.stdout.replace(/\r/g, '');
   if (r.stdout.includes('__NOREAD__'))
     throw new Error(tr('Нет прав на чтение', 'No read permission'));
   const big = r.stdout.match(/__BIG__ (\d+)/);
@@ -237,7 +343,8 @@ export async function readText(server: Server, root: boolean, path: string, max 
   const m = r.stdout.match(/__TEXT__\n([A-Za-z0-9+/=]*)\n__OK__/);
   if (!m)
     throw new Error(r.stderr.trim() || tr('Не удалось прочитать файл', 'Couldn’t read the file'));
-  return decodeUtf8(m[1]);
+  // A UTF-8 BOM (Notepad) would show up as a stray character.
+  return decodeUtf8(m[1]).replace(/^\uFEFF/, '');
 }
 
 function decodeUtf8(b64: string) {
@@ -277,6 +384,7 @@ export async function upload(
     );
   const target = join(dir, name);
   const tmp = join(dir, `.${name}.sm-upload`);
+  if (win(server)) return uploadWindows(server, target, tmp, local, size, onProgress, signal);
   return logged(server, tr(`Файлы: загружен ${target}`, `Files: uploaded ${target}`), async () => {
     await sh(
       server,
@@ -309,6 +417,72 @@ export async function upload(
       );
     } catch (e) {
       await runShell(server, `rm -f -- ${shq(tmp)}`, { root }).catch(() => {});
+      throw e;
+    } finally {
+      handle.close();
+    }
+  });
+}
+
+/**
+ * Windows: cmd.exe takes at most 8191 characters per command, so chunks
+ * are appended as base64 text without -EncodedCommand (no $ or quotes in
+ * them), and PowerShell decodes the whole file at the end.
+ */
+async function uploadWindows(
+  server: Server,
+  target: string,
+  tmp: string,
+  local: File,
+  size: number,
+  onProgress?: Progress,
+  signal?: { cancelled: boolean },
+) {
+  const p = platformOf(server);
+  // Multiples of 3: base64 pieces then join without padding in between.
+  const chunk = p?.shell === 'powershell' ? 18 * 1024 : 5115;
+  const b64 = winNative(`${tmp}.b64`);
+  if (/[%"$`]/.test(b64))
+    throw new Error(
+      tr(
+        'В пути есть символы %, ", $ или ` — загрузите файл в другую папку',
+        'The path contains %, ", $ or ` — upload into another folder',
+      ),
+    );
+  return logged(server, tr(`Файлы: загружен ${target}`, `Files: uploaded ${target}`), async () => {
+    await ps(
+      server,
+      `[IO.File]::WriteAllText(${psq(b64)}, '')`,
+      tr('Нет прав на запись в эту папку', 'No write permission for this folder'),
+    );
+    const handle = local.open();
+    try {
+      let done = 0;
+      while (done < size) {
+        if (signal?.cancelled) throw new Error(tr('Отменено', 'Cancelled'));
+        handle.offset = done;
+        const bytes = await handle.readBytes(Math.min(chunk, size - done));
+        if (!bytes.length) break;
+        const r = await runShell(
+          server,
+          `powershell -NoProfile -NonInteractive -Command "[IO.File]::AppendAllText(${psq(b64)}, '${bytesToB64(bytes)}'); 'OK__CHUNK'"`,
+        );
+        if (!r.stdout.includes('OK__CHUNK'))
+          throw new Error(
+            (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') ||
+              tr('Ошибка записи', 'Write error'),
+          );
+        done += bytes.length;
+        onProgress?.(done, size);
+      }
+      await ps(
+        server,
+        `[IO.File]::WriteAllBytes(${psq(winNative(target))}, [Convert]::FromBase64String([IO.File]::ReadAllText(${psq(b64)})))
+Remove-Item -LiteralPath ${psq(b64)} -Force`,
+        tr('Не удалось сохранить', 'Couldn’t save'),
+      );
+    } catch (e) {
+      await ps(server, `Remove-Item -LiteralPath ${psq(b64)} -Force`, '').catch(() => {});
       throw e;
     } finally {
       handle.close();

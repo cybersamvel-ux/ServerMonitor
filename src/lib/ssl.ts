@@ -7,6 +7,9 @@ import { runShell, shq } from './agent';
 import type { Server } from './servers';
 import { logged } from './action-log';
 import { tr } from './i18n';
+import { installScript, LISTEN_ADDRS, svc, type PkgSpec } from './os-packages';
+import { ensurePlatform } from './platform';
+import { testCommand, webService } from './webserver';
 
 /** docker: a file in a container's volume; served: what a TLS port answers with. */
 export type CertSource = 'certbot' | 'nginx' | 'apache' | 'caddy' | 'docker' | 'served';
@@ -38,7 +41,7 @@ export type SslInfo = {
   certbot: boolean;
   /** certbot.timer / snap timer enabled, or a cron job. */
   autoRenew: boolean;
-  /** Which timer to enable, if any exists. */
+  /** Which timer to enable, if any exists; "cron" when there's no systemd timer (a root crontab line). */
   timerUnit: string | null;
   webServer: 'nginx' | 'apache2' | 'httpd' | 'caddy' | null;
   docker: boolean;
@@ -52,9 +55,12 @@ export const SCAN_COMMAND = [
   'export LC_ALL=C',
   'command -v openssl >/dev/null 2>&1 || { echo __NO_OPENSSL__; exit 0; }',
   'command -v certbot >/dev/null 2>&1 && echo "certbot=1"',
-  'for u in certbot.timer snap.certbot.renew.timer certbot-renew.timer; do st=$(systemctl is-enabled "$u" 2>/dev/null); [ -n "$st" ] && echo "timer=$u $st"; done',
-  'grep -qs certbot /etc/cron.d/certbot /etc/crontab /var/spool/cron/crontabs/root /var/spool/cron/root 2>/dev/null && echo cron=1',
-  'for w in nginx apache2 httpd caddy; do [ "$(systemctl is-active "$w" 2>/dev/null)" = active ] && echo "web=$w"; done',
+  'tm=0; if [ -d /run/systemd/system ]; then for u in certbot.timer snap.certbot.renew.timer certbot-renew.timer; do st=$(systemctl is-enabled "$u" 2>/dev/null); [ -n "$st" ] && { echo "timer=$u $st"; tm=1; }; done; fi',
+  // No systemd timer (Alpine, FreeBSD, Arch…): auto-renewal is a root crontab line.
+  'command -v certbot >/dev/null 2>&1 && [ $tm = 0 ] && echo "timer=cron off"',
+  'grep -qs certbot /etc/cron.d/certbot /etc/crontab /var/spool/cron/crontabs/root /var/spool/cron/root /etc/crontabs/root /var/cron/tabs/root 2>/dev/null && echo cron=1',
+  'ls /etc/periodic/*/certbot* /usr/local/etc/periodic/weekly/*certbot* >/dev/null 2>&1 && echo cron=1',
+  'for w in nginx apache2 httpd caddy; do case $w in httpd) [ -d /etc/httpd ] || [ -d /etc/apache2 ] || [ -d /usr/local/etc/apache24 ] || continue;; esac; if systemctl is-active --quiet "$w" 2>/dev/null || pgrep -x "$w" >/dev/null 2>&1; then echo "web=$w"; fi; done',
   // Docker: TLS proxies, certificate files in mounted volumes, domains from labels/env.
   'DK=0; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && DK=1',
   ': > /tmp/sm-lab.$$; : > /tmp/sm-dk.$$',
@@ -75,9 +81,9 @@ export const SCAN_COMMAND = [
   '  fi',
   'fi',
   'list() {',
-  '  for f in /etc/letsencrypt/live/*/cert.pem; do [ -f "$f" ] && echo "certbot $f"; done',
-  '  grep -rhsE "^[[:space:]]*ssl_certificate[[:space:]]" /etc/nginx 2>/dev/null | awk \'{print $2}\' | tr -d \'";\' | sed "s/^/nginx /"',
-  '  grep -rhsiE "^[[:space:]]*SSLCertificateFile[[:space:]]" /etc/apache2 /etc/httpd 2>/dev/null | awk \'{print $2}\' | tr -d \'"\' | sed "s/^/apache /"',
+  '  for f in /etc/letsencrypt/live/*/cert.pem /usr/local/etc/letsencrypt/live/*/cert.pem; do [ -f "$f" ] && echo "certbot $f"; done',
+  '  grep -rhsE "^[[:space:]]*ssl_certificate[[:space:]]" /etc/nginx /usr/local/etc/nginx 2>/dev/null | awk \'{print $2}\' | tr -d \'";\' | sed "s/^/nginx /"',
+  '  grep -rhsiE "^[[:space:]]*SSLCertificateFile[[:space:]]" /etc/apache2 /etc/httpd /usr/local/etc/apache24 2>/dev/null | awk \'{print $2}\' | tr -d \'"\' | sed "s/^/apache /"',
   '  find /var/lib/caddy/.local/share/caddy/certificates /root/.local/share/caddy/certificates -name "*.crt" 2>/dev/null | sed "s/^/caddy /"',
   '  cat /tmp/sm-dk.$$',
   '}',
@@ -87,10 +93,11 @@ export const SCAN_COMMAND = [
   '{',
   "  grep -oE 'Host(SNI)?\\([^)]*\\)' /tmp/sm-lab.$$ 2>/dev/null | grep -oE '[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+'",
   "  grep -E '^(VIRTUAL_HOST|LETSENCRYPT_HOST|DOMAIN|DOMAINS|SITE_ADDRESS)=' /tmp/sm-lab.$$ 2>/dev/null | cut -d= -f2- | tr ', ' '\\n\\n'",
-  "  grep -rhsE '^[[:space:]]*server_name[[:space:]]' /etc/nginx 2>/dev/null | sed 's/server_name//; s/;//' | tr ' \\t' '\\n\\n'",
-  "  grep -rhsiE '^[[:space:]]*Server(Name|Alias)[[:space:]]' /etc/apache2 /etc/httpd 2>/dev/null | awk '{for (i = 2; i <= NF; i++) print $i}'",
-  "} 2>/dev/null | tr -d ' \"`' | sed 's#^https\\?://##; s#[:/].*##' > /tmp/sm-dom.$$",
-  'listen443=0; ss -ltnH 2>/dev/null | awk \'{print $4}\' | grep -qE ":443$" && listen443=1',
+  "  grep -rhsE '^[[:space:]]*server_name[[:space:]]' /etc/nginx /usr/local/etc/nginx 2>/dev/null | sed 's/server_name//; s/;//' | tr ' \\t' '\\n\\n'",
+  "  grep -rhsiE '^[[:space:]]*Server(Name|Alias)[[:space:]]' /etc/apache2 /etc/httpd /usr/local/etc/apache24 2>/dev/null | awk '{for (i = 2; i <= NF; i++) print $i}'",
+  // BRE without \\? (BSD sed): https* matches http:// and https://.
+  "} 2>/dev/null | tr -d ' \"`' | sed 's#^https*://##; s#[:/].*##' > /tmp/sm-dom.$$",
+  `listen443=0; ${LISTEN_ADDRS} | grep -qE "[:.]443$" && listen443=1`,
   'n=0',
   "for p in $(awk '{print $2}' /tmp/sm-certs.$$ | sort -u); do",
   '  [ -r "$p" ] || continue',
@@ -110,7 +117,7 @@ export const SCAN_COMMAND = [
   'done',
   // What the server actually serves on its TLS ports (covers certificates
   // kept inside containers: Traefik, nginx-proxy, Nginx Proxy Manager…).
-  "ports=$( { ss -ltnH 2>/dev/null | awk '{print $4}' | sed 's/.*://'; [ $DK = 1 ] && docker ps --format '{{.Ports}}' 2>/dev/null | tr ',' '\\n' | grep -E -- '->(443|8443)/tcp' | sed -E 's/.*:([0-9]+)->.*/\\1/'; } | grep -xE '443|8443|9443' | sort -un)",
+  `ports=$( { ${LISTEN_ADDRS} | sed 's/.*[:.]//'; [ $DK = 1 ] && docker ps --format '{{.Ports}}' 2>/dev/null | tr ',' '\\n' | grep -E -- '->(443|8443)/tcp' | sed -E 's/.*:([0-9]+)->.*/\\1/'; } | grep -xE '443|8443|9443' | sort -un)`,
   "doms=$(grep -E '^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$' /tmp/sm-dom.$$ | grep -v -e '^localhost' -e '\\.local$' -e '\\.internal$' | sort -u | head -30)",
   ': > /tmp/sm-fp.$$; k=0',
   'for port in $ports; do',
@@ -190,7 +197,9 @@ export function parseScan(stdout: string): SslInfo {
       const selfSigned = !!subject && subject === issuer;
       const cn = dnField(subject, 'CN');
       const domains = cur.domains?.length ? cur.domains : cn ? [cn] : [];
-      const certbotName = cur.path.match(/^\/etc\/letsencrypt\/live\/([^/]+)\//)?.[1];
+      const certbotName = cur.path.match(
+        /^(?:\/usr\/local)?\/etc\/letsencrypt\/live\/([^/]+)\//,
+      )?.[1];
       const servedPort = Number(cur.path.match(/^served:(\d+):/)?.[1]) || undefined;
       info.certs.push({
         path: cur.path,
@@ -321,23 +330,11 @@ export function certLevel(c: Cert, now: number): CertLevel {
 const tail = (r: { stdout: string; stderr: string }, n = 4) =>
   `${r.stdout}\n${r.stderr}`.trim().split('\n').filter(Boolean).slice(-n).join('\n');
 
-function reloadCommand(web: SslInfo['webServer']) {
-  switch (web) {
-    case 'nginx':
-      return 'nginx -t 2>&1 && systemctl reload nginx';
-    case 'apache2':
-      return 'apache2ctl configtest 2>&1 && systemctl reload apache2';
-    case 'httpd':
-      return 'apachectl configtest 2>&1 && systemctl reload httpd';
-    default:
-      return null;
-  }
-}
-
 /** Reloads nginx/Apache after checking the config (doesn't drop connections). */
 async function reloadWebServerRaw(server: Server, web: SslInfo['webServer']) {
-  const cmd = reloadCommand(web);
-  if (!cmd) return;
+  if (web !== 'nginx' && web !== 'apache2' && web !== 'httpd') return;
+  const p = (await ensurePlatform(server)) ?? undefined;
+  const cmd = `${testCommand(web)} 2>&1 && { ${svc(p, 'reload', webService(p, web))}; }`;
   const r = await runShell(server, `${cmd} && echo __OK__`, { root: true });
   if (!r.stdout.includes('__OK__'))
     throw new Error(
@@ -390,11 +387,21 @@ export async function dryRun(server: Server, name: string) {
     );
 }
 
+/**
+ * systemd: enables certbot's timer. Elsewhere: a root crontab line twice a
+ * day (certbot only renews what's due and reloads nginx/Apache itself).
+ */
 async function enableAutoRenewRaw(server: Server, unit: string) {
-  if (!/^[\w.@-]+\.timer$/.test(unit)) throw new Error(tr('Некорректный таймер', 'Invalid timer'));
-  const r = await runShell(server, `systemctl enable --now ${unit} 2>&1 && echo __OK__`, {
-    root: true,
-  });
+  const cron =
+    'C=$(command -v certbot) || { echo "certbot?"; exit 1; }; ' +
+    '{ crontab -l 2>/dev/null | grep -v "certbot renew"; echo "17 3,15 * * * $C renew -q"; } | crontab - 2>&1 && echo __OK__';
+  if (unit !== 'cron' && !/^[\w.@-]+\.timer$/.test(unit))
+    throw new Error(tr('Некорректный таймер', 'Invalid timer'));
+  const r = await runShell(
+    server,
+    unit === 'cron' ? cron : `systemctl enable --now ${unit} 2>&1 && echo __OK__`,
+    { root: true },
+  );
   if (!r.stdout.includes('__OK__'))
     throw new Error(tail(r) || tr('Не удалось включить таймер', 'Couldn’t enable the timer'));
 }
@@ -433,8 +440,8 @@ export const ISSUE_PRECHECK = String.raw`export LC_ALL=C
 command -v certbot >/dev/null 2>&1 && echo certbot=1
 certbot plugins 2>/dev/null | grep -oE '^\* (nginx|apache|standalone)' | sed 's/^\* /plugin=/'
 ls /etc/letsencrypt/accounts/*/directory/* >/dev/null 2>&1 && echo account=1
-ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE ':80$' && echo port80=1
-if command -v apt-get >/dev/null 2>&1; then echo pm=apt; elif command -v dnf >/dev/null 2>&1; then echo pm=dnf; elif command -v yum >/dev/null 2>&1; then echo pm=yum; fi
+${LISTEN_ADDRS} | grep -qE '[:.]80$' && echo port80=1
+for p in apk pacman zypper dnf yum apt-get pkg; do if command -v $p >/dev/null 2>&1; then echo "pm=$p" | sed 's/apt-get/apt/'; break; fi; done
 echo __PRE_OK__`;
 
 export type IssuePrecheck = {
@@ -442,7 +449,7 @@ export type IssuePrecheck = {
   plugins: IssuePlugin[];
   account: boolean;
   port80: boolean;
-  pm: 'apt' | 'dnf' | 'yum' | null;
+  pm: 'apt' | 'dnf' | 'yum' | 'apk' | 'pacman' | 'zypper' | 'pkg' | null;
 };
 
 export function parsePrecheck(stdout: string): IssuePrecheck {
@@ -460,19 +467,48 @@ export function parsePrecheck(stdout: string): IssuePrecheck {
 const DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 export const validDomain = (d: string) => DOMAIN.test(d) && !d.startsWith('*.');
 
-/** certbot plus the plugin for the running web server. */
-export function installCertbot(server: Server, pm: IssuePrecheck['pm'], plugin: IssuePlugin) {
-  const pkgs = ['certbot', plugin === 'standalone' ? '' : `python3-certbot-${plugin}`]
-    .filter(Boolean)
-    .join(' ');
-  const cmd =
-    pm === 'apt'
-      ? `DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${pkgs} >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${pkgs} 2>&1 | tail -n 3; }`
-      : `${pm} install -y -q ${pkgs} 2>&1 | tail -n 3 || { ${pm} install -y -q epel-release >/dev/null 2>&1 && ${pm} install -y -q ${pkgs} 2>&1 | tail -n 3; }`;
+const CERTBOT_PKG: PkgSpec = {
+  apt: 'certbot',
+  dnf: 'certbot',
+  yum: 'certbot',
+  apk: 'certbot',
+  pacman: 'certbot',
+  zypper: ['certbot', 'python3-certbot', 'python311-certbot', 'python313-certbot'],
+  pkg: ['py311-certbot', 'py39-certbot'],
+};
+
+/** certbot's web server plugins: the package name differs in every distro. */
+function pluginPkg(plugin: 'nginx' | 'apache'): PkgSpec {
+  return {
+    apt: `python3-certbot-${plugin}`,
+    dnf: `python3-certbot-${plugin}`,
+    yum: `python3-certbot-${plugin}`,
+    apk: [`certbot-${plugin}`, `py3-certbot-${plugin}`],
+    pacman: `certbot-${plugin}`,
+    zypper: [
+      `python3-certbot-${plugin}`,
+      `python311-certbot-${plugin}`,
+      `python313-certbot-${plugin}`,
+    ],
+    pkg: [`py311-certbot-${plugin}`, `py39-certbot-${plugin}`],
+  };
+}
+
+/** certbot plus the plugin for the running web server (the `pm` argument is kept for old callers). */
+export function installCertbot(server: Server, _pm: IssuePrecheck['pm'], plugin: IssuePlugin) {
   return logged(server, tr('Установлен certbot', 'Installed certbot'), async () => {
-    const r = await runShell(server, `${cmd}; command -v certbot >/dev/null && echo __OK__`, {
-      root: true,
-    });
+    const p = (await ensurePlatform(server)) ?? undefined;
+    const steps = [
+      `command -v certbot >/dev/null 2>&1 || { ${installScript(p, CERTBOT_PKG, { what: 'certbot', epel: true })}; }`,
+      plugin === 'standalone'
+        ? ''
+        : `{ ${installScript(p, pluginPkg(plugin), { what: `certbot-${plugin}`, epel: true })}; }`,
+    ].filter(Boolean);
+    const r = await runShell(
+      server,
+      `{ ${steps.join(' && ')}; } 2>&1 | tail -n 3; command -v certbot >/dev/null && echo __OK__`,
+      { root: true },
+    );
     if (!r.stdout.includes('__OK__'))
       throw new Error(tail(r) || tr('Не удалось установить certbot', 'Couldn’t install certbot'));
   });

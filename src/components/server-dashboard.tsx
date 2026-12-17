@@ -5,6 +5,8 @@ import { useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { AgentCard } from '@/components/agent-card';
+import { supports, type Feature } from '@/lib/capabilities';
+import { redetectPlatform, useServerPlatform } from '@/lib/platform';
 import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { KeyLoginSection } from '@/components/key-login-row';
@@ -258,6 +260,7 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
   );
   const outcome = state.status === 'online' && !activity ? jobOutcome(state.metrics) : null;
   const { reboot } = useServerReboot(id);
+  const platform = useServerPlatform(id);
 
   if (!server) {
     return (
@@ -316,7 +319,11 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
         setRefreshing(true);
         // Also re-read the installed agent and the latest release.
         agentChanged(server.id);
-        await Promise.all([refreshServer(server.id), latestAgentVersion(true)]);
+        await Promise.all([
+          refreshServer(server.id),
+          latestAgentVersion(true),
+          redetectPlatform(server.id),
+        ]);
         setRefreshing(false);
       }}>
       {embedded ? (
@@ -540,48 +547,50 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
 
       {/* Management: shell tools always, agent tools once it's installed */}
       <ListSection header={tr('Управление', 'Management')}>
-        {[...BASIC_TOOLS, ...(agent?.installed ? TOOLS : [])].map((t) => (
-          <ListRow
-            key={t.path}
-            icon={t.icon}
-            iconColor={t.color}
-            title={t.title}
-            subtitle={
-              t.path === 'notes' && (server?.tags?.length || server?.notes?.provider)
-                ? [
-                    server?.tags?.join(', '),
-                    server?.notes?.provider,
-                    server?.notes?.payDay
+        {[...BASIC_TOOLS, ...(agent?.installed ? TOOLS : [])]
+          .filter((t) => supports(platform, t.path as Feature))
+          .map((t) => (
+            <ListRow
+              key={t.path}
+              icon={t.icon}
+              iconColor={t.color}
+              title={t.title}
+              subtitle={
+                t.path === 'notes' && (server?.tags?.length || server?.notes?.provider)
+                  ? [
+                      server?.tags?.join(', '),
+                      server?.notes?.provider,
+                      server?.notes?.payDay
+                        ? tr(
+                            `оплата ${server.notes.payDay}-го`,
+                            `billing on day ${server.notes.payDay}`,
+                          )
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : t.path === 'updates' && m?.rebootRequired
+                    ? tr('Нужна перезагрузка', 'Reboot required')
+                    : t.path === 'disk' && disk != null && disk >= 85
                       ? tr(
-                          `оплата ${server.notes.payDay}-го`,
-                          `billing on day ${server.notes.payDay}`,
+                          `Занято ${Math.round(disk)}% — пора почистить`,
+                          `${Math.round(disk)}% used — time to clean up`,
                         )
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : t.path === 'updates' && m?.rebootRequired
-                  ? tr('Нужна перезагрузка', 'Reboot required')
-                  : t.path === 'disk' && disk != null && disk >= 85
-                    ? tr(
-                        `Занято ${Math.round(disk)}% — пора почистить`,
-                        `${Math.round(disk)}% used — time to clean up`,
-                      )
-                    : t.hint
-            }
-            chevron
-            onPress={() =>
-              t.path === 'snippets'
-                ? router.push({ pathname: '/snippets', params: { servers: server.id } })
-                : router.push(`/server/${server.id}/${t.path}` as Href)
-            }
-          />
-        ))}
+                      : t.hint
+              }
+              chevron
+              onPress={() =>
+                t.path === 'snippets'
+                  ? router.push({ pathname: '/snippets', params: { servers: server.id } })
+                  : router.push(`/server/${server.id}/${t.path}` as Href)
+              }
+            />
+          ))}
       </ListSection>
 
       <AgentCard server={server} onChange={setAgent} />
 
-      <KeyLoginSection server={server} />
+      {supports(platform, 'key-login') && <KeyLoginSection server={server} />}
 
       <MaintenanceSection serverId={server.id} />
       <RebootSection server={server} />
@@ -589,7 +598,15 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
       {m && (
         <ListSection header={tr('Система', 'System')} plain>
           <InfoRow label={tr('Хост', 'Host')} value={privacy.host(m.hostname)} />
-          <InfoRow label={tr('ОС', 'OS')} value={m.platform} />
+          <InfoRow label={tr('ОС', 'OS')} value={platform?.pretty || m.platform} />
+          {platform && platform.family !== 'windows' && (
+            <InfoRow
+              label={tr('Система', 'System')}
+              value={[platform.arch, platform.init, platform.pm, platform.busybox ? 'BusyBox' : '']
+                .filter(Boolean)
+                .join(' · ')}
+            />
+          )}
           <InfoRow label={tr('Процессор', 'CPU')} value={m.cpu.model || '—'} />
           <InfoRow label={tr('Без перезагрузки', 'Uptime')} value={formatUptime(m.uptime)} />
           <InfoRow

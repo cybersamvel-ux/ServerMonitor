@@ -23,7 +23,9 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { pl, tr } from '@/lib/i18n';
-import { osSupport, supportText } from '@/lib/os-eol';
+import { supports, unsupportedText } from '@/lib/capabilities';
+import { osSupport, osSupportFor, supportText } from '@/lib/os-eol';
+import { usePlatformReady } from '@/lib/platform-ready';
 import { refreshServer } from '@/lib/monitor';
 import { closeServer } from '@/lib/ssh/connection-manager';
 import { getServer, useServer } from '@/lib/servers';
@@ -31,13 +33,18 @@ import { updateSettings, useSettings } from '@/lib/settings';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   JOB_LABEL,
-  LIST_COMMAND,
+  canRollback,
   ensureAccess,
   fsRollbackHint,
-  removeLvmSnapshot,
+  fsSnapName,
+  hasSafeMode,
+  hasSecurityChannel,
   jobStatus,
+  listCommand,
   parseUpdates,
+  removeLvmSnapshot,
   startJob,
+  upgradable,
   type JobKind,
   type JobStatus,
   type Pkg,
@@ -159,7 +166,11 @@ export default function UpdatesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const server = useServer(id);
   const theme = useTheme();
-  const q = useShellQuery(id, LIST_COMMAND, parse, { root: true });
+  const { platform, ready } = usePlatformReady(id);
+  const unsupported = !!platform && !supports(platform, 'updates');
+  const q = useShellQuery(id, ready && !unsupported ? listCommand(platform) : null, parse, {
+    root: true,
+  });
   const { safeUpdates: safe } = useSettings();
   const [showAll, setShowAll] = useState(false);
   const [showLog, setShowLog] = useState(false);
@@ -203,8 +214,17 @@ export default function UpdatesScreen() {
   const { rebooting, reboot: confirmReboot } = useServerReboot(id, refresh);
 
   const info = q.data;
+  const pm = info?.pm ?? null;
   const pkgs = info?.packages ?? [];
-  const security = pkgs.filter((p) => p.security);
+  // zypper security patches count for «security» only.
+  const all = upgradable(info);
+  const security = hasSecurityChannel(pm) ? pkgs.filter((p) => p.security) : [];
+  const win = pm === 'winupdate';
+  const safeOn = safe && hasSafeMode(pm);
+  const unit = (n: number) =>
+    win
+      ? pl(n, 'обновление', 'обновления', 'обновлений', 'update', 'updates')
+      : pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages');
   const now = q.updatedAt ?? 0;
   const running = !!job?.running;
   // A finished job stays on screen for half an hour.
@@ -214,8 +234,9 @@ export default function UpdatesScreen() {
   const start = async (kind: JobKind) => {
     const s = getServer(id);
     if (!s || !info?.pm) return;
+    const jobSafe = safeOn;
     try {
-      const ok = await startJob(s, info.pm, kind, { safe });
+      const ok = await startJob(s, info.pm, kind, { safe: jobSafe });
       if (!ok)
         Alert.alert(
           tr('Уже идёт', 'Already running'),
@@ -225,7 +246,7 @@ export default function UpdatesScreen() {
           ),
         );
       else {
-        checkAfter.current = safe || kind === 'rollback';
+        checkAfter.current = (jobSafe && kind !== 'refresh') || kind === 'rollback';
         setAccess(null);
       }
       setShowLog(kind !== 'refresh');
@@ -239,39 +260,65 @@ export default function UpdatesScreen() {
   };
 
   const confirmUpgrade = (kind: 'upgrade-security' | 'upgrade-all') => {
-    const n = kind === 'upgrade-all' ? pkgs.length : security.length;
+    const n = kind === 'upgrade-all' ? all.length : security.length;
+    const patches = pm === 'zypper' && kind === 'upgrade-security';
     Alert.alert(
       kind === 'upgrade-all'
-        ? tr('Обновить все пакеты?', 'Upgrade all packages?')
+        ? win
+          ? tr('Установить все обновления?', 'Install all updates?')
+          : tr('Обновить все пакеты?', 'Upgrade all packages?')
         : tr('Установить обновления безопасности?', 'Install security updates?'),
       [
-        tr(
-          `Будет обновлено ${n} ${pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')}.`,
-          `${n} ${pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')} will be updated.`,
-        ),
-        tr(
-          'Обновление идёт на сервере в фоне: его не прервёт ни обрыв связи, ни закрытие приложения.',
-          'The update runs in the background on the server: a dropped connection or closing the app will not interrupt it.',
-        ),
-        safe
+        patches
           ? tr(
-              'Безопасный режим: сначала проверка места и конфига SSH, копия /etc и версий пакетов; после — проверка входа по SSH (если сломался — конфиг SSH вернётся из копии). Можно будет откатить.',
-              'Safe mode: first a disk space and SSH config check, a backup of /etc and package versions; afterwards an SSH login check (if it breaks, the SSH config is restored from the backup). You can roll back.',
+              `Будет установлено ${n} ${pl(n, 'исправление', 'исправления', 'исправлений', 'patch', 'patches')} безопасности (zypper patch).`,
+              `${n} security ${pl(n, 'patch', 'patch', 'patches', 'patch', 'patches')} will be installed (zypper patch).`,
+            )
+          : win
+            ? tr(`Будет установлено: ${n} ${unit(n)}.`, `${n} ${unit(n)} will be installed.`)
+            : tr(`Будет обновлено ${n} ${unit(n)}.`, `${n} ${unit(n)} will be updated.`),
+        win
+          ? tr(
+              'Установка идёт на сервере в фоне (задача планировщика от имени SYSTEM): её не прервёт ни обрыв связи, ни закрытие приложения. Это может занять больше часа.',
+              'Installation runs in the background on the server (a SYSTEM scheduled task): a dropped connection or closing the app will not interrupt it. It can take over an hour.',
             )
           : tr(
-              'Безопасный режим выключен: без проверок, резервной копии и отката.',
-              'Safe mode is off: no checks, backup or rollback.',
+              'Обновление идёт на сервере в фоне: его не прервёт ни обрыв связи, ни закрытие приложения.',
+              'The update runs in the background on the server: a dropped connection or closing the app will not interrupt it.',
             ),
-        info?.pm === 'apt'
+        win
+          ? ''
+          : safeOn
+            ? canRollback(pm)
+              ? tr(
+                  'Безопасный режим: сначала проверка места и конфига SSH, копия /etc и версий пакетов; после — проверка входа по SSH (если сломался — конфиг SSH вернётся из копии). Можно будет откатить.',
+                  'Safe mode: first a disk space and SSH config check, a backup of /etc and package versions; afterwards an SSH login check (if it breaks, the SSH config is restored from the backup). You can roll back.',
+                )
+              : tr(
+                  'Безопасный режим: сначала проверка места и конфига SSH, копия /etc и списка пакетов; после — проверка входа по SSH (если сломался — конфиг SSH вернётся из копии). Автоматического отката пакетов здесь нет.',
+                  'Safe mode: first a disk space and SSH config check, a backup of /etc and the package list; afterwards an SSH login check (if it breaks, the SSH config is restored from the backup). There is no automatic package rollback here.',
+                )
+            : tr(
+                'Безопасный режим выключен: без проверок, резервной копии и отката.',
+                'Safe mode is off: no checks, backup or rollback.',
+              ),
+        pm === 'apt'
           ? tr(
               'Изменённые вами конфиги сохраняются, пакеты не удаляются. Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
               'Configs you changed are kept, no packages are removed. Services are not restarted automatically — a reboot may be needed for full effect.',
             )
-          : tr(
-              'Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
-              'Services are not restarted automatically — a reboot may be needed for full effect.',
-            ),
-      ].join('\n\n'),
+          : win
+            ? tr(
+                'Windows может потребовать перезагрузку — приложение покажет это, но само не перезагрузит.',
+                'Windows may require a reboot — the app will show it but won’t reboot by itself.',
+              )
+            : tr(
+                'Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
+                'Services are not restarted automatically — a reboot may be needed for full effect.',
+              ),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         { text: tr('Обновить', 'Update'), onPress: () => start(kind) },
@@ -283,10 +330,10 @@ export default function UpdatesScreen() {
   const confirmRollback = () =>
     Alert.alert(
       tr('Откатить последнее обновление?', 'Roll back the last update?'),
-      (info?.pm === 'dnf'
+      (pm === 'dnf' || pm === 'yum'
         ? tr(
-            'dnf вернёт пакеты к состоянию до обновления (dnf history rollback).',
-            'dnf will return packages to their pre-update state (dnf history rollback).',
+            `${pm} вернёт пакеты к состоянию до обновления (${pm} history rollback).`,
+            `${pm} will return packages to their pre-update state (${pm} history rollback).`,
           )
         : tr(
             'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.',
@@ -342,17 +389,69 @@ export default function UpdatesScreen() {
     );
   };
 
-  const support = info ? osSupport(info.osId, info.osVersion, now) : null;
+  /** Package rollback isn't possible here, but there is a filesystem snapshot to go back to. */
+  const showFsHint = () => {
+    if (!fsHint) return;
+    Alert.alert(tr('Как откатить', 'How to roll back'), `${fsHint.text}\n\n${fsHint.cmd}`, [
+      { text: tr('Закрыть', 'Close'), style: 'cancel' },
+      {
+        text: tr('Скопировать команду', 'Copy command'),
+        onPress: () => {
+          Clipboard.setStringAsync(fsHint.cmd).catch(() => {});
+        },
+      },
+    ]);
+  };
+
+  const confirmBase = () =>
+    Alert.alert(
+      tr('Обновить базовую систему FreeBSD?', 'Update the FreeBSD base system?'),
+      [
+        tr(
+          'freebsd-update скачает и установит исправления ядра и базовой системы текущего выпуска (без перехода на новый выпуск). Пакеты pkg это не затрагивает.',
+          'freebsd-update downloads and installs kernel and base system fixes for the current release (no upgrade to a new release). pkg packages are not touched.',
+        ),
+        tr(
+          'Идёт на сервере в фоне. Если обновится ядро — понадобится перезагрузка.',
+          'Runs in the background on the server. If the kernel is updated, a reboot is needed.',
+        ),
+        info?.fsSnap === 'bectl'
+          ? tr(
+              'Перед обновлением будет создана среда загрузки ZFS — в неё можно вернуться.',
+              'A ZFS boot environment is created first — you can boot back into it.',
+            )
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Обновить', 'Update'), onPress: () => start('base-update') },
+      ],
+    );
+
+  const support =
+    osSupportFor(platform) ?? (info ? osSupport(info.osId, info.osVersion, now) : null);
 
   const busy = running || !!rebooting;
   const shown = showAll ? pkgs : pkgs.slice(0, PREVIEW);
+  const count = all.length || security.length;
   const statusColor = !info
     ? theme.textSecondary
     : security.length
       ? theme.warning
-      : pkgs.length
+      : count
         ? theme.accent
         : theme.success;
+
+  if (unsupported)
+    return (
+      <Screen>
+        <ThemedText style={[styles.sub, styles.footer, { color: theme.textSecondary }]}>
+          {unsupportedText(platform)}
+        </ThemedText>
+      </Screen>
+    );
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
@@ -362,7 +461,7 @@ export default function UpdatesScreen() {
           <View style={[styles.icon, { backgroundColor: statusColor }]}>
             <SymbolView
               name={
-                info && !pkgs.length
+                info && !count && !info.neverChecked
                   ? { ios: 'checkmark', android: 'check', web: 'check' }
                   : { ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }
               }
@@ -374,9 +473,11 @@ export default function UpdatesScreen() {
             <ThemedText style={styles.title}>
               {!info
                 ? tr('Проверяю…', 'Checking…')
-                : pkgs.length
-                  ? `${pkgs.length} ${pl(pkgs.length, 'обновление', 'обновления', 'обновлений', 'update', 'updates')}`
-                  : tr('Всё обновлено', 'Up to date')}
+                : count
+                  ? `${count} ${pl(count, 'обновление', 'обновления', 'обновлений', 'update', 'updates')}`
+                  : info.neverChecked
+                    ? tr('Ещё не проверялось', 'Not checked yet')
+                    : tr('Всё обновлено', 'Up to date')}
             </ThemedText>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={2}>
               {info
@@ -412,13 +513,22 @@ export default function UpdatesScreen() {
         {info && !info.pm && (
           <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
             {tr(
-              'Поддерживаются apt (Debian, Ubuntu) и dnf (RHEL, Rocky, Alma, Fedora).',
-              'Supported: apt (Debian, Ubuntu) and dnf (RHEL, Rocky, Alma, Fedora).',
+              'Поддерживаются apt, dnf, yum, zypper, pacman, apk, pkg (FreeBSD) и Windows Update.',
+              'Supported: apt, dnf, yum, zypper, pacman, apk, pkg (FreeBSD) and Windows Update.',
             )}
           </ThemedText>
         )}
 
-        {info?.pm && pkgs.length > 0 && (
+        {info?.neverChecked && !count && (
+          <Button
+            primary
+            disabled={busy}
+            title={tr('Проверить обновления', 'Check for updates')}
+            onPress={() => start('refresh')}
+          />
+        )}
+
+        {info?.pm && count > 0 && (
           <View style={styles.actions}>
             {security.length > 0 && (
               <Button
@@ -428,12 +538,14 @@ export default function UpdatesScreen() {
                 onPress={() => confirmUpgrade('upgrade-security')}
               />
             )}
-            <Button
-              primary={!security.length}
-              disabled={busy}
-              title={tr(`Обновить всё (${pkgs.length})`, `Update all (${pkgs.length})`)}
-              onPress={() => confirmUpgrade('upgrade-all')}
-            />
+            {all.length > 0 && (
+              <Button
+                primary={!security.length}
+                disabled={busy}
+                title={tr(`Обновить всё (${all.length})`, `Update all (${all.length})`)}
+                onPress={() => confirmUpgrade('upgrade-all')}
+              />
+            )}
           </View>
         )}
 
@@ -485,7 +597,43 @@ export default function UpdatesScreen() {
           </View>
         )}
 
-        {info?.pm && (
+        {info?.freebsd && pm === 'pkg' && (
+          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
+            <SymbolView
+              name={{ ios: 'cpu', android: 'memory', web: 'memory' }}
+              size={20}
+              tintColor={theme.textSecondary}
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.safeTitle}>
+                {tr('Базовая система FreeBSD', 'FreeBSD base system')}
+              </ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {info.freebsd.kernel === info.freebsd.user
+                  ? info.freebsd.kernel
+                  : tr(
+                      `ядро ${info.freebsd.kernel}, система ${info.freebsd.user}`,
+                      `kernel ${info.freebsd.kernel}, userland ${info.freebsd.user}`,
+                    )}
+                {info.freebsd.canUpdate
+                  ? tr(' · обновляется через freebsd-update', ' · updated with freebsd-update')
+                  : tr(
+                      ' · не RELEASE: freebsd-update не поддерживает',
+                      ' · not a RELEASE: freebsd-update doesn’t support it',
+                    )}
+              </ThemedText>
+            </View>
+            {info.freebsd.canUpdate && (
+              <Pressable disabled={busy} onPress={confirmBase} hitSlop={8}>
+                <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>
+                  {tr('Обновить', 'Update')}
+                </ThemedText>
+              </Pressable>
+            )}
+          </View>
+        )}
+
+        {info?.pm && hasSafeMode(pm) && (
           <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
             <SymbolView
               name={{
@@ -502,14 +650,11 @@ export default function UpdatesScreen() {
               </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                 {(() => {
-                  const snap = info.fsSnap
-                    ? info.fsSnap === 'snapper'
-                      ? 'snapper'
-                      : info.fsSnap.toUpperCase()
-                    : '';
+                  const snap = info.fsSnap ? fsSnapName(info.fsSnap) : '';
+                  const back = canRollback(pm);
                   return tr(
-                    `проверка до, копия /etc и версий${snap ? `, снимок ${snap}` : ''}, контроль SSH после, откат`,
-                    `pre-check, /etc and version backup${snap ? `, ${snap} snapshot` : ''}, SSH check after, rollback`,
+                    `проверка до, копия /etc и версий${snap ? `, снимок ${snap}` : ''}, контроль SSH после${back ? ', откат' : ''}`,
+                    `pre-check, /etc and version backup${snap ? `, ${snap} snapshot` : ''}, SSH check after${back ? ', rollback' : ''}`,
                   );
                 })()}
               </ThemedText>
@@ -518,7 +663,7 @@ export default function UpdatesScreen() {
           </View>
         )}
 
-        {info?.backup && !info.backup.rolledBack && (
+        {info?.backup && !info.backup.rolledBack && (canRollback(pm) || !!info.backup.fs) && (
           <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
             <SymbolView
               name={{
@@ -532,7 +677,7 @@ export default function UpdatesScreen() {
             <View style={styles.flex}>
               <ThemedText style={styles.safeTitle}>{tr('Резервная копия', 'Backup')}</ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {`${tr('перед обновлением', 'before update')} ${ago(now - info.backup.at)}${info.backup.fs ? ` · ${tr('снимок', 'snapshot')} ${info.backup.fs.kind === 'snapper' ? `snapper ${tr('№', '#')}${info.backup.fs.ref}` : info.backup.fs.kind.toUpperCase()}` : ''}`}
+                {`${tr('перед обновлением', 'before update')} ${ago(now - info.backup.at)}${info.backup.fs ? ` · ${tr('снимок', 'snapshot')} ${info.backup.fs.kind === 'snapper' ? `snapper ${tr('№', '#')}${info.backup.fs.ref}` : fsSnapName(info.backup.fs.kind)}` : ''}`}
               </ThemedText>
               {info.backup.fs?.kind === 'lvm' && (
                 <Pressable onPress={dropLvm} hitSlop={6}>
@@ -542,9 +687,12 @@ export default function UpdatesScreen() {
                 </Pressable>
               )}
             </View>
-            <Pressable disabled={busy} onPress={confirmRollback} hitSlop={8}>
+            <Pressable
+              disabled={busy}
+              onPress={canRollback(pm) ? confirmRollback : showFsHint}
+              hitSlop={8}>
               <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>
-                {tr('Откатить', 'Roll back')}
+                {canRollback(pm) ? tr('Откатить', 'Roll back') : tr('Как откатить', 'How to undo')}
               </ThemedText>
             </Pressable>
           </View>
@@ -711,8 +859,8 @@ export default function UpdatesScreen() {
       {info && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
           {tr(
-            `Ядро ${info.kernel}. Список берётся из последней проверки на сервере — кнопка ↻ обновит его.`,
-            `Kernel ${info.kernel}. The list comes from the last check on the server — tap ↻ to refresh it.`,
+            `${win ? 'Сборка' : 'Ядро'} ${info.kernel}. Список берётся из последней проверки на сервере — кнопка ↻ обновит его.`,
+            `${win ? 'Build' : 'Kernel'} ${info.kernel}. The list comes from the last check on the server — tap ↻ to refresh it.`,
           )}
         </ThemedText>
       )}
@@ -752,7 +900,9 @@ function PkgRow({ pkg, first }: { pkg: Pkg; first: boolean }) {
     <View style={[styles.row, !first && styles.rowLine, { borderTopColor: theme.border }]}>
       <View style={styles.flex}>
         <View style={styles.nameRow}>
-          <ThemedText style={[styles.pkgName, styles.shrink]} numberOfLines={1}>
+          <ThemedText
+            style={[styles.pkgName, styles.shrink]}
+            numberOfLines={pkg.source === 'Windows Update' ? 2 : 1}>
             {pkg.name}
           </ThemedText>
           {pkg.security && (

@@ -31,6 +31,8 @@ import {
   type Candidate,
 } from '@/lib/backups';
 import { tr } from '@/lib/i18n';
+import { isWindowsPath } from '@/lib/os-packages';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -82,7 +84,14 @@ export default function BackupsScreen() {
   }, [ok, load]);
 
   const list = status?.backups ?? [];
-  const detect = useShellQuery(id, ok ? DETECT_COMMAND : '', (r) => r.stdout, { root: true });
+  const platform = useServerPlatform(id);
+  // The detection is a sh script: nothing to look for this way on Windows.
+  const detect = useShellQuery(
+    id,
+    ok && !isWindows(platform) ? DETECT_COMMAND : '',
+    (r) => r.stdout,
+    { root: true },
+  );
   const cand = detect.data
     ? parseCandidates(
         detect.data,
@@ -132,6 +141,16 @@ export default function BackupsScreen() {
     const s = getServer(id);
     if (!s || !adding) return;
     let target = adding.target.trim();
+    if (isWindowsPath(target.replace(/^file:/, ''))) {
+      Alert.alert(
+        tr('Путь Windows пока не поддерживается', 'Windows paths aren’t supported yet'),
+        tr(
+          'Агент пока следит только за путями вида /папка. Обновите агент, когда появится поддержка дисков Windows.',
+          'The agent only watches /folder paths for now. Update the agent once Windows drive paths are supported.',
+        ),
+      );
+      return;
+    }
     if (target && !/^(file|unit):/.test(target))
       target = target.startsWith('/') ? `file:${target}` : `unit:${target}`;
     if (target.startsWith('unit:') && !target.includes('.')) target += '.service';

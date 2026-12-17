@@ -1,0 +1,627 @@
+import * as Clipboard from 'expo-clipboard';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Linking, StyleSheet, TextInput, View } from 'react-native';
+
+import { Button } from '@/components/button';
+import { ListSection } from '@/components/grouped-list';
+import { JobLog } from '@/components/job-log';
+import { Screen } from '@/components/screen';
+import { ThemedText } from '@/components/themed-text';
+import { Chip, confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+import { useAgentQuery } from '@/lib/agent';
+import {
+  emptySpec,
+  isLocalBind,
+  parseDockerRun,
+  portConflicts,
+  recreateContainer,
+  RESTART_LABEL,
+  runContainer,
+  runPreview,
+  SECRET_ENV,
+  specFromContainer,
+  TEMPLATES,
+  validateSpec,
+  type ListenPort,
+  type RestartPolicy,
+  type RunResult,
+  type RunSpec,
+} from '@/lib/docker-run';
+import type { Firewall } from '@/lib/firewall';
+import { tr } from '@/lib/i18n';
+import type { JobProgress } from '@/lib/jobs';
+import { getServer, useServer } from '@/lib/servers';
+
+/**
+ * New container (blank, from a template, from a pasted `docker run`) or an
+ * existing one re-created with changed settings (`cid`).
+ */
+export default function DockerRunScreen() {
+  const { id, template, paste, cid, image } = useLocalSearchParams<{
+    id: string;
+    template?: string;
+    paste?: string;
+    cid?: string;
+    image?: string;
+  }>();
+  const theme = useTheme();
+  const server = useServer(id);
+  const tpl = TEMPLATES.find((t) => t.id === template);
+  const [spec, setSpec] = useState<RunSpec>(() =>
+    tpl ? tpl.spec() : { ...emptySpec(), image: image ?? '' },
+  );
+  const [pasteText, setPasteText] = useState('');
+  const [notes, setNotes] = useState<string[]>([]);
+  const [reveal, setReveal] = useState(false);
+  const [loadErr, setLoadErr] = useState<unknown>(null);
+  const [current, setCurrent] = useState<string | null>(null);
+  const [compose, setCompose] = useState<string | undefined>();
+  const [loading, setLoading] = useState(!!cid);
+  const [job, setJob] = useState<JobProgress | null>(null);
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<RunResult | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  const ports = useAgentQuery<ListenPort[]>(id, ['ports'], { root: true });
+  const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
+
+  useEffect(() => {
+    if (!cid || !id) return;
+    const s = getServer(id);
+    if (!s) return;
+    specFromContainer(s, cid)
+      .then((r) => {
+        setSpec(r.spec);
+        setCurrent(r.current);
+        setCompose(r.compose);
+        setNotes(r.notes);
+      })
+      .catch(setLoadErr)
+      .finally(() => setLoading(false));
+  }, [cid, id]);
+
+  const set = (patch: Partial<RunSpec>) => setSpec((s) => ({ ...s, ...patch }));
+  const errors = useMemo(() => validateSpec(spec), [spec]);
+  const conflicts = useMemo(() => {
+    // Re-creating: the container's own ports are about to be freed.
+    const own = new Set(current ? spec.ports.map((p) => `${p.proto}:${p.host}`) : []);
+    const listening = (ports.data ?? []).filter(
+      (l) => !(own.has(`${l.proto.slice(0, 3)}:${l.port}`) && /docker/i.test(l.process)),
+    );
+    return portConflicts(spec, listening);
+  }, [spec, ports.data, current]);
+  const preview = useMemo(() => runPreview(spec, reveal), [spec, reveal]);
+  const publicPorts = spec.ports.filter((p) => !isLocalBind(p.ip) && spec.network !== 'host');
+  const ufwOn = fw.data?.backend === 'ufw' && fw.data.active;
+
+  const doParse = (text: string) => {
+    try {
+      const r = parseDockerRun(text);
+      setSpec(r.spec);
+      setNotes(r.notes);
+      setPasteText('');
+    } catch (e) {
+      notify(tr('Не разобрать', 'Could not parse'), e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const start = async () => {
+    const s = id ? getServer(id) : undefined;
+    if (!s || errors.length) return;
+    if (conflicts.length) {
+      const ok = await confirmAction(
+        tr('Порт занят', 'Port in use'),
+        tr(
+          `Порт ${conflicts[0].port.host} уже занят (${conflicts[0].by[0]?.process || '?'}). Docker не сможет его открыть. Всё равно запустить?`,
+          `Port ${conflicts[0].port.host} is already in use (${conflicts[0].by[0]?.process || '?'}). Docker won't be able to bind it. Start anyway?`,
+        ),
+        tr('Запустить', 'Start'),
+      );
+      if (!ok) return;
+    }
+    if (current) {
+      const ok = await confirmAction(
+        tr('Пересоздать контейнер?', 'Re-create the container?'),
+        tr(
+          `«${current}» остановится, вместо него запустится новый с этими настройками. Данные в именованных томах и папках сохранятся. Если новый не запустится — вернётся старый.`,
+          `“${current}” stops and a new one starts with these settings. Data in named volumes and folders stays. If the new one fails, the old one comes back.`,
+        ),
+        tr('Пересоздать', 'Re-create'),
+      );
+      if (!ok) return;
+    }
+    setRunning(true);
+    setResult(null);
+    setError(null);
+    setJob(null);
+    try {
+      const r = current
+        ? await recreateContainer(s, current, spec, setJob)
+        : await runContainer(s, spec, setJob);
+      setResult(r);
+      ports.refresh();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const openUrl = (() => {
+    if (!result?.ok || !tpl?.open || !server) return null;
+    const pub = spec.ports.filter((p) => !isLocalBind(p.ip) && p.host);
+    if (!pub.length) return null;
+    return tpl.open
+      .replace('{host}', server.host)
+      .replace('{port}', pub[0].host)
+      .replace('{port2}', (pub[1] ?? pub[0]).host);
+  })();
+
+  const title = current
+    ? tr('Изменить контейнер', 'Edit container')
+    : tpl
+      ? tpl.name
+      : tr('Новый контейнер', 'New container');
+
+  if (loading)
+    return (
+      <Screen>
+        <Stack.Screen options={{ title }} />
+        <ActivityIndicator style={styles.loader} />
+      </Screen>
+    );
+  if (loadErr)
+    return (
+      <Screen>
+        <Stack.Screen options={{ title }} />
+        <ErrorText error={loadErr} />
+      </Screen>
+    );
+  if (compose)
+    return (
+      <Screen>
+        <Stack.Screen options={{ title }} />
+        <ThemedText themeColor="textSecondary">
+          {tr(
+            `Контейнер из Compose-проекта «${compose}». Меняйте его в docker-compose.yml и перезапускайте проект — иначе Compose вернёт старые настройки.`,
+            `This container belongs to the Compose project “${compose}”. Change it in docker-compose.yml and restart the project, or Compose will bring the old settings back.`,
+          )}
+        </ThemedText>
+        <Button
+          title={tr('Открыть Compose', 'Open Compose')}
+          variant="secondary"
+          onPress={() => router.replace({ pathname: '/server/[id]/compose', params: { id } })}
+        />
+      </Screen>
+    );
+
+  const mono = {
+    color: theme.text,
+    backgroundColor: theme.backgroundElement,
+    borderColor: theme.border,
+  };
+
+  return (
+    <Screen>
+      <Stack.Screen options={{ title }} />
+
+      {(paste === '1' || pasteText) && !current && (
+        <ListSection
+          header={tr('Команда docker run', 'docker run command')}
+          footer={tr(
+            'Вставьте команду целиком, можно с переносами строк (\\). Она превратится в форму ниже.',
+            'Paste the whole command, line breaks (\\) are fine. It becomes the form below.',
+          )}>
+          <View style={styles.pad}>
+            <TextInput
+              value={pasteText}
+              onChangeText={setPasteText}
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="docker run -d -p 8080:80 nginx"
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.code, mono]}
+            />
+            <View style={styles.row}>
+              <Chip
+                label={tr('Из буфера', 'From clipboard')}
+                onPress={async () => {
+                  const t = await Clipboard.getStringAsync().catch(() => '');
+                  if (t) {
+                    setPasteText(t);
+                    doParse(t);
+                  }
+                }}
+              />
+              <Chip
+                label={tr('Разобрать', 'Parse')}
+                tone="accent"
+                disabled={!pasteText.trim()}
+                onPress={() => doParse(pasteText)}
+              />
+            </View>
+          </View>
+        </ListSection>
+      )}
+
+      {(tpl?.note || notes.length > 0) && (
+        <View style={[styles.note, { backgroundColor: theme.backgroundElement }]}>
+          {tpl?.note && <ThemedText type="small">{tpl.note}</ThemedText>}
+          {notes.map((n) => (
+            <ThemedText key={n} type="small" themeColor="textSecondary">
+              • {n}
+            </ThemedText>
+          ))}
+        </View>
+      )}
+
+      <ListSection header={tr('Образ и имя', 'Image and name')}>
+        <View style={styles.pad}>
+          <Input
+            value={spec.image}
+            onChangeText={(image) => set({ image })}
+            placeholder={tr('Образ, например nginx:alpine', 'Image, e.g. nginx:alpine')}
+          />
+          <Input
+            value={spec.name}
+            onChangeText={(name) => set({ name })}
+            placeholder={tr('Имя контейнера (необязательно)', 'Container name (optional)')}
+          />
+        </View>
+      </ListSection>
+
+      <ListSection
+        header={tr('Порты', 'Ports')}
+        footer={
+          spec.network === 'host'
+            ? tr(
+                'Сеть host: контейнер слушает порты сервера напрямую, проброс не нужен.',
+                'Host network: the container listens on the server’s ports directly, no mapping needed.',
+              )
+            : tr(
+                'Сервер : контейнер. «Только сервер» — порт доступен лишь с самого сервера (для баз, панелей за прокси).',
+                'Server : container. “Server only” — reachable only from the server itself (databases, panels behind a proxy).',
+              )
+        }>
+        <View style={styles.pad}>
+          {spec.ports.map((p, i) => {
+            const c = conflicts.find((x) => x.port === p);
+            const upd = (patch: Partial<typeof p>) =>
+              set({ ports: spec.ports.map((q, j) => (j === i ? { ...q, ...patch } : q)) });
+            return (
+              <View key={i} style={styles.item}>
+                <View style={styles.row}>
+                  <Input
+                    value={p.host}
+                    onChangeText={(host) => upd({ host: host.replace(/[^\d-]/g, '') })}
+                    placeholder={tr('авто', 'auto')}
+                    keyboardType="numbers-and-punctuation"
+                    style={styles.port}
+                  />
+                  <ThemedText>:</ThemedText>
+                  <Input
+                    value={p.container}
+                    onChangeText={(container) =>
+                      upd({ container: container.replace(/[^\d-]/g, '') })
+                    }
+                    placeholder="80"
+                    keyboardType="numbers-and-punctuation"
+                    style={styles.port}
+                  />
+                  <Chip
+                    label={p.proto.toUpperCase()}
+                    onPress={() => upd({ proto: p.proto === 'tcp' ? 'udp' : 'tcp' })}
+                  />
+                  <Chip
+                    label="✕"
+                    tone="danger"
+                    onPress={() => set({ ports: spec.ports.filter((_, j) => j !== i) })}
+                  />
+                </View>
+                <View style={styles.row}>
+                  <Chip
+                    label={tr('Для всех', 'Everyone')}
+                    active={!isLocalBind(p.ip)}
+                    onPress={() => upd({ ip: '' })}
+                  />
+                  <Chip
+                    label={tr('Только сервер', 'Server only')}
+                    active={isLocalBind(p.ip)}
+                    onPress={() => upd({ ip: '127.0.0.1' })}
+                  />
+                </View>
+                {c && (
+                  <View style={styles.row}>
+                    <ThemedText type="small" style={{ color: theme.danger, flexShrink: 1 }}>
+                      {tr('Занят', 'In use')}:{' '}
+                      {c.by
+                        .map((b) => b.process || '?')
+                        .filter((v, k, a) => a.indexOf(v) === k)
+                        .join(', ')}
+                    </ThemedText>
+                    {c.suggest && (
+                      <Chip
+                        label={tr(`Взять ${c.suggest}`, `Use ${c.suggest}`)}
+                        tone="accent"
+                        onPress={() => upd({ host: String(c.suggest) })}
+                      />
+                    )}
+                  </View>
+                )}
+              </View>
+            );
+          })}
+          <Chip
+            label={tr('+ Порт', '+ Port')}
+            onPress={() =>
+              set({ ports: [...spec.ports, { host: '', container: '', proto: 'tcp', ip: '' }] })
+            }
+          />
+          {ufwOn && publicPorts.length > 0 && (
+            <ThemedText type="small" style={{ color: theme.warning }}>
+              {tr(
+                'Docker открывает опубликованные порты в обход ufw: порт «Для всех» будет доступен из интернета, даже если ufw его не разрешает. Чтобы скрыть — выберите «Только сервер».',
+                'Docker opens published ports bypassing ufw: an “Everyone” port is reachable from the internet even if ufw doesn’t allow it. To hide it, choose “Server only”.',
+              )}
+            </ThemedText>
+          )}
+        </View>
+      </ListSection>
+
+      <ListSection
+        header={tr('Переменные окружения', 'Environment variables')}
+        footer={tr(
+          'Значения с паролями и токенами скрыты в превью.',
+          'Values with passwords and tokens are hidden in the preview.',
+        )}>
+        <View style={styles.pad}>
+          {spec.env.map((e, i) => {
+            const upd = (patch: Partial<typeof e>) =>
+              set({ env: spec.env.map((q, j) => (j === i ? { ...q, ...patch } : q)) });
+            const secret = SECRET_ENV.test(e.key);
+            return (
+              <View key={i} style={styles.row}>
+                <Input
+                  value={e.key}
+                  onChangeText={(key) => upd({ key: key.trim() })}
+                  placeholder="KEY"
+                  style={styles.half}
+                />
+                <Input
+                  value={e.value}
+                  onChangeText={(value) => upd({ value })}
+                  placeholder={tr('значение', 'value')}
+                  secureTextEntry={secret && !reveal}
+                  style={styles.half}
+                />
+                <Chip
+                  label="✕"
+                  tone="danger"
+                  onPress={() => set({ env: spec.env.filter((_, j) => j !== i) })}
+                />
+              </View>
+            );
+          })}
+          <Chip
+            label={tr('+ Переменная', '+ Variable')}
+            onPress={() => set({ env: [...spec.env, { key: '', value: '' }] })}
+          />
+        </View>
+      </ListSection>
+
+      <ListSection
+        header={tr('Тома и папки', 'Volumes and folders')}
+        footer={tr(
+          'Слева — имя тома (pgdata) или полный путь на сервере (/srv/data), справа — путь в контейнере. Данные там переживут пересоздание.',
+          'Left — a volume name (pgdata) or a full path on the server (/srv/data), right — the path in the container. Data there survives re-creating.',
+        )}>
+        <View style={styles.pad}>
+          {spec.volumes.map((v, i) => {
+            const upd = (patch: Partial<typeof v>) =>
+              set({ volumes: spec.volumes.map((q, j) => (j === i ? { ...q, ...patch } : q)) });
+            return (
+              <View key={i} style={styles.item}>
+                <View style={styles.row}>
+                  <Input
+                    value={v.source}
+                    onChangeText={(source) => upd({ source: source.trim() })}
+                    placeholder="pgdata"
+                    style={styles.half}
+                  />
+                  <Input
+                    value={v.target}
+                    onChangeText={(target) => upd({ target: target.trim() })}
+                    placeholder="/data"
+                    style={styles.half}
+                  />
+                </View>
+                <View style={styles.row}>
+                  <Chip
+                    label={tr('Только чтение', 'Read-only')}
+                    active={v.ro}
+                    onPress={() => upd({ ro: !v.ro })}
+                  />
+                  <Chip
+                    label="✕"
+                    tone="danger"
+                    onPress={() => set({ volumes: spec.volumes.filter((_, j) => j !== i) })}
+                  />
+                </View>
+              </View>
+            );
+          })}
+          <Chip
+            label={tr('+ Том', '+ Volume')}
+            onPress={() =>
+              set({ volumes: [...spec.volumes, { source: '', target: '', ro: false }] })
+            }
+          />
+        </View>
+      </ListSection>
+
+      <ListSection header={tr('Перезапуск', 'Restart')}>
+        <View style={[styles.pad, styles.wrap]}>
+          {(Object.keys(RESTART_LABEL) as RestartPolicy[]).map((r) => (
+            <Chip
+              key={r}
+              label={RESTART_LABEL[r]}
+              active={spec.restart === r}
+              onPress={() => set({ restart: r })}
+            />
+          ))}
+        </View>
+      </ListSection>
+
+      <ListSection header={tr('Дополнительно', 'Advanced')}>
+        <View style={styles.pad}>
+          <View style={styles.row}>
+            <Input
+              value={spec.cpus}
+              onChangeText={(cpus) => set({ cpus: cpus.replace(',', '.').trim() })}
+              placeholder={tr('CPU, напр. 1.5', 'CPU, e.g. 1.5')}
+              keyboardType="decimal-pad"
+              style={styles.half}
+            />
+            <Input
+              value={spec.memory}
+              onChangeText={(memory) => set({ memory: memory.trim() })}
+              placeholder={tr('Память, напр. 512m', 'Memory, e.g. 512m')}
+              style={styles.half}
+            />
+          </View>
+          <Input
+            value={spec.network}
+            onChangeText={(network) => set({ network: network.trim() })}
+            placeholder={tr(
+              'Сеть Docker (пусто — по умолчанию)',
+              'Docker network (empty — default)',
+            )}
+          />
+          <Input
+            value={spec.command}
+            onChangeText={(command) => set({ command })}
+            placeholder={tr('Команда (пусто — из образа)', 'Command (empty — from the image)')}
+          />
+          <Input
+            value={spec.extra}
+            onChangeText={(extra) => set({ extra })}
+            placeholder={tr(
+              'Другие флаги, напр. --cap-add NET_ADMIN',
+              'Other flags, e.g. --cap-add NET_ADMIN',
+            )}
+          />
+        </View>
+      </ListSection>
+
+      <ListSection header={tr('Команда', 'Command')}>
+        <View style={styles.pad}>
+          <ThemedText type="code" style={styles.preview} selectable>
+            {preview || '—'}
+          </ThemedText>
+          <View style={styles.row}>
+            {spec.env.some((e) => SECRET_ENV.test(e.key) && e.value) && (
+              <Chip
+                label={
+                  reveal
+                    ? tr('Скрыть секреты', 'Hide secrets')
+                    : tr('Показать секреты', 'Show secrets')
+                }
+                onPress={() => setReveal(!reveal)}
+              />
+            )}
+            <Chip
+              label={tr('Копировать', 'Copy')}
+              onPress={() => Clipboard.setStringAsync(runPreview(spec, true))}
+            />
+          </View>
+        </View>
+      </ListSection>
+
+      {errors.length > 0 && spec.image.trim() !== '' && (
+        <ThemedText type="small" style={{ color: theme.danger }}>
+          {errors.join('\n')}
+        </ThemedText>
+      )}
+
+      {running && (
+        <JobLog
+          title={current ? tr('Пересоздаю…', 'Re-creating…') : tr('Запускаю…', 'Starting…')}
+          job={job}
+          running
+        />
+      )}
+      <ErrorText error={error} />
+      {result && (
+        <View style={[styles.note, { backgroundColor: theme.backgroundElement }]}>
+          <ThemedText style={{ color: result.ok ? theme.success : theme.danger }}>
+            {result.ok
+              ? tr('Контейнер работает', 'The container is running')
+              : result.state
+                ? tr(
+                    `Контейнер остановился (${result.state})`,
+                    `The container stopped (${result.state})`,
+                  )
+                : tr('Не запустился', 'Did not start')}
+          </ThemedText>
+          {!!result.log && (
+            <ThemedText type="code" style={styles.preview} selectable numberOfLines={30}>
+              {result.log}
+            </ThemedText>
+          )}
+          <View style={styles.row}>
+            {result.id && (
+              <Chip
+                label={tr('Открыть контейнер', 'Open container')}
+                tone="accent"
+                onPress={() =>
+                  router.replace({
+                    pathname: '/server/[id]/container',
+                    params: { id, cid: result.id! },
+                  })
+                }
+              />
+            )}
+            {openUrl && (
+              <Chip
+                label={tr('Открыть в браузере', 'Open in browser')}
+                onPress={() => Linking.openURL(openUrl).catch(() => {})}
+              />
+            )}
+          </View>
+        </View>
+      )}
+
+      <Button
+        title={current ? tr('Пересоздать', 'Re-create') : tr('Запустить', 'Start')}
+        loading={running}
+        disabled={running || errors.length > 0}
+        onPress={start}
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  loader: { marginTop: Spacing.four },
+  pad: { padding: Spacing.three, gap: Spacing.two },
+  row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  item: { gap: 6, paddingBottom: Spacing.one },
+  port: { flex: 1, minWidth: 64 },
+  half: { flex: 1 },
+  note: { borderRadius: 12, padding: Spacing.three, gap: 6 },
+  code: {
+    minHeight: 110,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    padding: 10,
+    fontFamily: 'Menlo',
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  preview: { fontSize: 12, lineHeight: 17 },
+});

@@ -1,7 +1,8 @@
 /**
  * This phone's own SSH key (Ed25519), made on the device. The private half
  * never leaves the secure store; servers get the public line in
- * ~/.ssh/authorized_keys, and a login with the key is checked before the
+ * ~/.ssh/authorized_keys (Windows: administrators_authorized_keys for
+ * admins, see authorized-keys.ts), and a login with the key is checked before the
  * app ever switches a server to it.
  */
 import { tr } from '@/lib/i18n';
@@ -10,7 +11,8 @@ import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
 import { runShell } from './agent';
-import { appendKeyCommand, blobOf, revokeKeyCommand } from './authorized-keys';
+import { appendKeyCommandFor, blobOf, revokeKeyCommandFor } from './authorized-keys';
+import { ensurePlatform } from './platform';
 import { updateServer, type Server } from './servers';
 import { loadSecret, saveSecret } from './secrets';
 import { connectTo } from './ssh/connection-manager';
@@ -108,20 +110,29 @@ export async function verifyDeviceKeyLogin(server: Server, privateKey?: string) 
   }
 }
 
+/** The add-key command for this server's OS. */
+async function appendFor(server: Server, publicKey: string) {
+  return appendKeyCommandFor((await ensurePlatform(server)) ?? undefined, publicKey);
+}
+
+async function revokeFor(server: Server, blob: string) {
+  return revokeKeyCommandFor((await ensurePlatform(server)) ?? undefined, blob);
+}
+
 /**
  * Puts the phone key on the server over the current connection and checks a
  * login with it. Nothing about how the app logs in changes here.
  */
 async function installDeviceKeyRaw(server: Server) {
   const key = await createDeviceKey();
-  const r = await runShell(server, appendKeyCommand(key.publicKey));
+  const r = await runShell(server, await appendFor(server, key.publicKey));
   if (!r.stdout.includes('__KEY_OK__')) {
     const msg = (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n');
     throw new Error(
       msg ||
         tr(
-          'Не удалось записать ключ в ~/.ssh/authorized_keys',
-          "Couldn't write the key to ~/.ssh/authorized_keys",
+          'Не удалось записать ключ в authorized_keys',
+          "Couldn't write the key to authorized_keys",
         ),
     );
   }
@@ -236,7 +247,7 @@ export async function rotateDeviceKey(
   );
   await eachLimited(installed, async (server) => {
     try {
-      const r = await runShell(server, appendKeyCommand(fresh.publicKey));
+      const r = await runShell(server, await appendFor(server, fresh.publicKey));
       if (!r.stdout.includes('__KEY_OK__')) {
         throw new Error(
           (r.stderr || r.stdout).trim().split('\n').pop() ||
@@ -278,7 +289,7 @@ export async function rotateDeviceKey(
     );
     await eachLimited(ok, async (r) => {
       try {
-        if (oldBlob) await runShell(r.server, revokeKeyCommand(oldBlob));
+        if (oldBlob) await runShell(r.server, await revokeFor(r.server, oldBlob));
       } catch (e) {
         r.message = tr(
           `старый ключ не отозван: ${errText(e)}`,
@@ -320,7 +331,7 @@ export async function deleteDeviceKey(
   if (opts.revoke && blob) {
     await eachLimited(installed, async (server) => {
       try {
-        const r = await runShell(server, revokeKeyCommand(blob));
+        const r = await runShell(server, await revokeFor(server, blob));
         if (!r.stdout.includes('__KEY_OK__'))
           throw new Error(r.stderr.trim() || tr('не отозван', 'not revoked'));
         results.push({ server, ok: true });

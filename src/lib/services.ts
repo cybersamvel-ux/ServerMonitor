@@ -1,5 +1,10 @@
-/** systemd services: state, labels, which ones are routine system plumbing. */
+/**
+ * Services (systemd, OpenRC, FreeBSD rc.d, Windows; the agent maps every
+ * init onto systemd's active/sub words): state, labels, which ones are
+ * routine system plumbing.
+ */
 import { tr } from './i18n';
+import type { ServerPlatform } from './platform';
 
 export type Service = { name: string; active: string; sub: string; description: string };
 export type ServiceKind = 'running' | 'done' | 'failed' | 'starting' | 'stopped';
@@ -7,6 +12,22 @@ export type ServiceKind = 'running' | 'done' | 'failed' | 'starting' | 'stopped'
 /** Plumbing every Linux box has; hidden unless asked for. */
 export const SYSTEM_SERVICE =
   /^(systemd-|getty@|serial-getty@|user@|user-runtime-dir@|dbus|polkit|udisks|multipathd|ModemManager|networkd-dispatcher|unattended-upgrades|rsyslog|apport|snapd|lvm2|blk-availability|kmod|setvtrgb|console-|keyboard-|plymouth|finalrd|irqbalance|packagekit|qemu-guest-agent|cloud-|apparmor|e2scrub|fwupd|rtkit|accounts-daemon|thermald|upower|wpa_supplicant|NetworkManager|open-vm-tools|vgauth|grub-|ufw\.|iscsid|open-iscsi|mdmonitor|lxd-|pollinate|motd-news|secureboot|sysstat|atd|ua-|ubuntu-|esm-|hv-|walinuxagent|google-|amazon-|rc-local|emergency|rescue)/i;
+
+/** OpenRC (Alpine) and FreeBSD rc.d boot plumbing. */
+const RC_SYSTEM =
+  /^(sysfs|devfs|procfs|dmesg|hwdrivers|modules|mdev|udev|udev-trigger|udev-settle|udev-postmount|hwclock|bootmisc|hostname|sysctl|syslog|klogd|networking|loopback|localmount|netmount|fsck|root|swap|urandom|seedrng|savecache|killprocs|mount-ro|termencoding|keymaps|machine-id|cgroups|firstboot|local|mtab|binfmt|staticroute|osclock|consolefont|numlock|save-keymaps|save-termencoding|cleanvar|cleartmp|ip6addrctl|devd|syslogd|dumpon|newsyslog|virecover|motd|os-release|ntpdate|growfs|savecore|moused|mixer|adjkerntz|hostid|hostid_save|kldxref|random|rctl|zfs|zvol|zpool|gptboot|bgfsck|ldconfig|msgs|securelevel|utx|accounting|mdconfig|mdconfig2|var|tmp)$/;
+
+/** Windows' own services (running or automatic on every install). */
+const WIN_SYSTEM =
+  /^(AppIDSvc|Appinfo|AppXSvc|AudioEndpointBuilder|Audiosrv|BFE|BITS|BrokerInfrastructure|CDPSvc|CDPUserSvc|CertPropSvc|ClipSVC|COMSysApp|CoreMessagingRegistrar|CryptSvc|DcomLaunch|DeviceAssociationService|Dhcp|DiagTrack|DispBrokerDesktopSvc|Dnscache|DoSvc|DPS|DsmSvc|DsSvc|DusmSvc|EventLog|EventSystem|FontCache|gpsvc|hidserv|InstallService|iphlpsvc|KeyIso|KPSSVC|LanmanServer|LanmanWorkstation|LicenseManager|lmhosts|LSM|MapsBroker|mpssvc|MSDTC|msiserver|NcbService|Netlogon|netprofm|NgcCtnrSvc|NgcSvc|NlaSvc|nsi|OneSyncSvc|PcaSvc|PlugPlay|Power|ProfSvc|RemoteRegistry|RmSvc|RpcEptMapper|RpcSs|SamSs|Schedule|SecurityHealthService|SEMgrSvc|SENS|Sense|SessionEnv|ShellHWDetection|smphost|Spooler|sppsvc|SstpSvc|StateRepository|StorSvc|SysMain|SystemEventsBroker|TabletInputService|TermService|Themes|TimeBrokerSvc|TokenBroker|TrkWks|TrustedInstaller|UALSVC|UmRdpService|UserManager|UsoSvc|VaultSvc|vds|vm\w+|W32Time|WaaSMedicSvc|Wcmsvc|WdiServiceHost|WdiSystemHost|WdNisSvc|Wecsvc|WerSvc|WinDefend|WinHttpAutoProxySvc|Winmgmt|WinRM|WpnService|WpnUserService|WSearch|wuauserv|cbdhsvc|camsvc|edgeupdate\w*|gupdate\w*|MicrosoftEdgeElevationService|tiledatamodelsvc|embeddedmode|webthreatdefsvc|webthreatdefusersvc|WSAIFabricSvc|whesvc|InventorySvc|Ssh-agent|AzureAttestService|WindowsAzureGuestAgent|RdAgent|GCArcService|AmazonSSMAgent|AWSLiteAgent|LSMS?)(_[0-9a-f]+)?$/i;
+
+/** Routine plumbing of the server's system: hidden unless asked for. */
+export function isSystemService(name: string, p?: ServerPlatform) {
+  if (p?.family === 'windows') return WIN_SYSTEM.test(name);
+  if (p?.init === 'openrc' || p?.init === 'bsdrc')
+    return RC_SYSTEM.test(name) || SYSTEM_SERVICE.test(name);
+  return SYSTEM_SERVICE.test(name);
+}
 
 export function serviceKind(s: Service): ServiceKind {
   if (s.active === 'failed') return 'failed';

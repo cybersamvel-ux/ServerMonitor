@@ -10,7 +10,7 @@ import { showSheet } from '@/lib/action-sheet';
 import {
   daysTo,
   installWhois,
-  IPS_COMMAND,
+  ipsCommand,
   loadExtraDomains,
   lookup,
   parseWhois,
@@ -29,6 +29,7 @@ import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
 import { parseWeb, WEB_COMMAND } from '@/lib/webserver';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 
 const web = (r: { stdout: string }) => parseWeb(r.stdout);
 const text = (r: { stdout: string }) => r.stdout;
@@ -41,8 +42,11 @@ type RegState = Registration | 'loading' | 'unknown';
 export default function DomainsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const now = useNow(60_000);
-  const w = useShellQuery(id, WEB_COMMAND, web, { root: true });
-  const ips = useShellQuery(id, IPS_COMMAND, text);
+  const platform = useServerPlatform(id);
+  // Windows: no nginx/Apache/Caddy configs to read and no whois — domains are the ones added by hand.
+  const win = isWindows(platform);
+  const w = useShellQuery(id, win ? null : WEB_COMMAND, web, { root: true });
+  const ips = useShellQuery(id, ipsCommand(platform), text);
   const [extra, setExtra] = useState<string[] | null>(null);
   const [input, setInput] = useState('');
   const [dnsMap, setDnsMap] = useState<Record<string, DnsView>>({});
@@ -68,7 +72,7 @@ export default function DomainsScreen() {
   const zones = [...new Set(hosts.map(registrable))].sort();
   const hostKey = hosts.join(',');
   const ipText = ips.data ?? null;
-  const ready = !!w.data && extra !== null;
+  const ready = (win || !!w.data) && extra !== null;
 
   // DNS of every host, from the phone.
   useEffect(() => {
@@ -107,6 +111,10 @@ export default function DomainsScreen() {
       });
       setReg({ ...found, ...Object.fromEntries(missing.map((z) => [z, 'loading' as RegState])) });
       if (!missing.length) return;
+      if (win) {
+        setReg({ ...found, ...Object.fromEntries(missing.map((z) => [z, 'unknown' as RegState])) });
+        return;
+      }
       const s = getServer(id);
       if (!s) return;
       let parsed: ReturnType<typeof parseWhois> | null = null;
@@ -130,7 +138,7 @@ export default function DomainsScreen() {
       alive = false;
       clearTimeout(t);
     };
-  }, [ready, zoneKey, id, round]);
+  }, [ready, zoneKey, id, round, win]);
 
   const add = async () => {
     const d = input
@@ -162,7 +170,7 @@ export default function DomainsScreen() {
     if (!s) return;
     setInstalling(true);
     try {
-      await installWhois(s, w.data?.pm ?? null);
+      await installWhois(s);
       setRound((n) => n + 1);
     } catch (e) {
       Alert.alert(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));

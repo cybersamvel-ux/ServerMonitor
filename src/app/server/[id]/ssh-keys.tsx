@@ -21,19 +21,21 @@ import { useTheme } from '@/hooks/use-theme';
 import { logAction } from '@/lib/action-log';
 import { runShell } from '@/lib/agent';
 import {
-  READ_COMMAND,
   TYPE_LABEL,
-  appendKeyCommand,
+  appendKeyCommandFor,
+  keysFileLabel,
   blobOf,
   parseKeyLine,
   parseRead,
-  revokeKeyCommand,
+  readKeysCommand,
+  revokeKeyCommandFor,
   type AuthorizedKey,
 } from '@/lib/authorized-keys';
 import { installDeviceKey, loadDeviceKey, useDeviceKey } from '@/lib/device-key';
 import { loadSecret } from '@/lib/secrets';
 import { getServer, updateServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { usePlatformReady } from '@/lib/platform-ready';
 import { pl, tr } from '@/lib/i18n';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
@@ -59,12 +61,16 @@ async function currentLoginBlob(serverId: string): Promise<string | null> {
   }
 }
 
+const parseKeys = (r: { stdout: string }) => parseRead(r.stdout);
+
 export default function SshKeysScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const server = useServer(id);
   const theme = useTheme();
   const { key: phoneKey } = useDeviceKey();
-  const q = useShellQuery(id, READ_COMMAND, (r) => parseRead(r.stdout));
+  const { platform, ready } = usePlatformReady(id);
+  const q = useShellQuery(id, ready ? readKeysCommand(platform) : null, parseKeys);
+  const file = keysFileLabel(platform, q.data?.file);
   const [loginBlob, setLoginBlob] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -126,7 +132,7 @@ export default function SshKeysScreen() {
 
   const addPasted = async () => {
     if (!pasted) return;
-    if (await runOnServer('add', appendKeyCommand(pasted.line))) {
+    if (await runOnServer('add', appendKeyCommandFor(platform, pasted.line))) {
       setInput('');
       setAdding(false);
     }
@@ -177,8 +183,8 @@ export default function SshKeysScreen() {
             )
           : '',
         tr(
-          'Копия файла сохранится в ~/.ssh/authorized_keys.servermonitor.bak.',
-          'A copy of the file is saved to ~/.ssh/authorized_keys.servermonitor.bak.',
+          `Копия файла сохранится в ${file}.servermonitor.bak.`,
+          `A copy of the file is saved to ${file}.servermonitor.bak.`,
         ),
       ]
         .filter(Boolean)
@@ -189,7 +195,7 @@ export default function SshKeysScreen() {
           text: tr('Отозвать', 'Revoke'),
           style: 'destructive',
           onPress: async () => {
-            if ((await runOnServer(k.blob, revokeKeyCommand(k.blob))) && isPhone) {
+            if ((await runOnServer(k.blob, revokeKeyCommandFor(platform, k.blob))) && isPhone) {
               updateServer(id, { deviceKeyInstalled: undefined });
             }
           },
@@ -245,7 +251,7 @@ export default function SshKeysScreen() {
                 : tr('Ключи для входа', 'Login keys')}
             </ThemedText>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              {`${tr('пользователь', 'user')} ${q.data?.user || server?.username || ''} · ~/.ssh/authorized_keys`}
+              {`${tr('пользователь', 'user')} ${q.data?.user || server?.username || ''} · ${file}`}
             </ThemedText>
           </View>
         </View>

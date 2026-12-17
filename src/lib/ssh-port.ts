@@ -6,6 +6,10 @@
  *  3. switch the app to the new port, drop the old ones, log in again —
  *     on failure put the old ports back;
  *  4. close the old port in the firewall and point fail2ban at the new one.
+ * Works with any init (reload via RELOAD_SSHD), without the sshd_config.d
+ * drop-in (FreeBSD, older distros: a marked block at the top of
+ * sshd_config), and without ss (sockstat on FreeBSD, netstat on BusyBox).
+ * pf/ipfw on FreeBSD aren't touched: the app only warns.
  */
 import { logged } from './action-log';
 import { runShell } from './agent';
@@ -19,15 +23,28 @@ const F = '/etc/ssh/sshd_config.d/00-servermonitor-port.conf';
 const MAIN = '/etc/ssh/sshd_config';
 const SOCK = '/etc/systemd/system/ssh.socket.d/00-servermonitor-port.conf';
 
+const DROPIN_RE = `grep -Eiq "^[[:space:]]*Include[[:space:]].*sshd_config\\.d" ${MAIN} 2>/dev/null`;
+
+/** Shell function: is something listening on TCP port $1 (ss, sockstat or netstat)? */
+const LISTENING_FN = [
+  'listening() {',
+  '  if command -v ss >/dev/null 2>&1; then ss -ltn 2>/dev/null | awk -v p=":$1" \'NR > 1 && substr($4, length($4) - length(p) + 1) == p { f = 1 } END { exit !f }\'',
+  '  elif command -v sockstat >/dev/null 2>&1; then sockstat -46l -P tcp -p "$1" 2>/dev/null | awk \'NR > 1 { f = 1 } END { exit !f }\'',
+  '  else netstat -ltn 2>/dev/null | awk -v p="$1" \'{ n = split($4, a, /[:.]/); if (a[n] == p) f = 1 } END { exit !f }\'; fi',
+  '}',
+].join('\n');
+
+const NAP = 'sleep 0.5 2>/dev/null || sleep 1';
+
 /** Reads the current ports, the firewall and how sshd is started. */
 export const PORT_INFO_COMMAND = [
   'export LC_ALL=C',
   'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)',
   'echo "ports=$("$S" -T 2>/dev/null | awk \'$1 == "port" { print $2 }\' | sort -un | tr "\\n" " ")"',
-  `grep -Eiq "^[[:space:]]*Include[[:space:]].*sshd_config\\.d" ${MAIN} 2>/dev/null && echo dropin=1`,
+  `${DROPIN_RE} && echo dropin=1`,
   `[ -f ${F} ] && echo own=1`,
   'systemctl is-active -q ssh.socket 2>/dev/null && echo socket=1',
-  'if [ "$(ufw status 2>/dev/null | head -1 | awk \'{print $2}\')" = active ]; then echo fw=ufw; elif [ "$(systemctl is-active firewalld 2>/dev/null)" = active ]; then echo fw=firewalld; elif [ "$(iptables -S INPUT 2>/dev/null | grep -c \'^-A INPUT\')" -gt 0 ] || iptables -S INPUT 2>/dev/null | grep -q "^-P INPUT DROP"; then echo fw=iptables; else echo fw=none; fi',
+  'if [ "$(ufw status 2>/dev/null | head -1 | awk \'{print $2}\')" = active ]; then echo fw=ufw; elif [ "$(systemctl is-active firewalld 2>/dev/null)" = active ]; then echo fw=firewalld; elif pfctl -s info 2>/dev/null | grep -q "Status: Enabled"; then echo fw=pf; elif [ "$(sysctl -n net.inet.ip.fw.enable 2>/dev/null)" = 1 ]; then echo fw=ipfw; elif [ "$(iptables -S INPUT 2>/dev/null | grep -c \'^-A INPUT\')" -gt 0 ] || iptables -S INPUT 2>/dev/null | grep -q "^-P INPUT DROP"; then echo fw=iptables; else echo fw=none; fi',
   'command -v getenforce >/dev/null 2>&1 && echo "selinux=$(getenforce 2>/dev/null)"',
   'command -v fail2ban-client >/dev/null 2>&1 && echo f2b=1',
   'echo __PORT_OK__',
@@ -38,7 +55,8 @@ export type PortInfo = {
   dropin: boolean;
   own: boolean;
   socket: boolean;
-  firewall: 'ufw' | 'firewalld' | 'iptables' | 'none';
+  /** pf / ipfw (FreeBSD): detected, but the app doesn't change their rules. */
+  firewall: 'ufw' | 'firewalld' | 'iptables' | 'pf' | 'ipfw' | 'none';
   selinux: boolean;
   fail2ban: boolean;
 };
@@ -56,7 +74,10 @@ export function parsePortInfo(stdout: string): PortInfo {
     dropin: get('dropin') === '1',
     own: get('own') === '1',
     socket: get('socket') === '1',
-    firewall: fw === 'ufw' || fw === 'firewalld' || fw === 'iptables' ? fw : 'none',
+    firewall:
+      fw === 'ufw' || fw === 'firewalld' || fw === 'iptables' || fw === 'pf' || fw === 'ipfw'
+        ? fw
+        : 'none',
     selinux: /^(enforcing|permissive)$/i.test(get('selinux')),
     fail2ban: get('f2b') === '1',
   };
@@ -116,12 +137,22 @@ const APPLY = [
   '}',
 ].join('\n');
 
-/** Ports in the sshd drop-in (and ssh.socket when there is no generator for it). */
+/** Drop-in when sshd reads sshd_config.d, else a marked block at the top of sshd_config. */
+const MODE = `if ${DROPIN_RE}; then MODE=dropin; mkdir -p /etc/ssh/sshd_config.d; else MODE=main; fi`;
+
+/** Ports in the sshd drop-in or our block (and ssh.socket when there is no generator for it). */
 function writePorts(ports: number[]) {
   const list = ports.join(' ');
   return [
-    `{ echo "# ServerMonitor: SSH port"; for p in ${list}; do echo "Port $p"; done; } > ${F}`,
-    `chmod 644 ${F}`,
+    'if [ "$MODE" = dropin ]; then',
+    `  { echo "# ServerMonitor: SSH port"; for p in ${list}; do echo "Port $p"; done; } > ${F}`,
+    `  chmod 644 ${F}`,
+    'else',
+    // At the top: Port isn't allowed inside a Match block at the end.
+    `  t=${MAIN}.servermonitor-tmp`,
+    `  { echo "# ServerMonitor: SSH port"; for p in ${list}; do echo "Port $p"; done; echo "# ServerMonitor: end"; awk '/^# ServerMonitor: SSH port$/ { skip = 1; next } skip && /^# ServerMonitor: end$/ { skip = 0; next } !skip' ${MAIN}; } > "$t"`,
+    `  cat "$t" > ${MAIN}; rm -f "$t"`,
+    'fi',
     'if systemctl is-active -q ssh.socket 2>/dev/null && [ ! -x /usr/lib/systemd/system-generators/sshd-socket-generator ] && [ ! -x /lib/systemd/system-generators/sshd-socket-generator ]; then',
     `  mkdir -p ${SOCK.replace(/\/[^/]+$/, '')}`,
     `  [ -f ${SOCK} ] && [ ! -f ${SOCK}.servermonitor-prev ] && cp -p ${SOCK} ${SOCK}.servermonitor-prev`,
@@ -132,13 +163,16 @@ function writePorts(ports: number[]) {
 }
 
 const LISTENING = (port: number) =>
-  `for i in 1 2 3 4 5 6 7 8 9 10; do ss -Hltn "sport = :${port}" 2>/dev/null | grep -q . && break; sleep 0.5; done; ss -Hltn "sport = :${port}" 2>/dev/null | grep -q .`;
+  `for i in 1 2 3 4 5 6 7 8 9 10; do listening ${port} && break; ${NAP}; done; listening ${port}`;
 
 function openFirewall(port: number) {
   return [
     'fw=none',
     `if [ "$(ufw status 2>/dev/null | head -1 | awk '{print $2}')" = active ]; then ufw allow ${port}/tcp comment 'SSH (ServerMonitor)' >/dev/null; fw=ufw`,
     `elif [ "$(systemctl is-active firewalld 2>/dev/null)" = active ]; then firewall-cmd -q --permanent --add-port=${port}/tcp && firewall-cmd -q --add-port=${port}/tcp; fw=firewalld`,
+    // pf / ipfw rules live in hand-written files: left alone, the login check tells.
+    'elif pfctl -s info 2>/dev/null | grep -q "Status: Enabled"; then fw=pf',
+    'elif [ "$(sysctl -n net.inet.ip.fw.enable 2>/dev/null)" = 1 ]; then fw=ipfw',
     `elif iptables -S INPUT 2>/dev/null | grep -qE '^-A INPUT|^-P INPUT DROP'; then iptables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport ${port} -j ACCEPT; ip6tables -C INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -p tcp --dport ${port} -j ACCEPT 2>/dev/null || true; command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1; fw=iptables`,
     'fi',
     'echo "fw=$fw"',
@@ -176,11 +210,10 @@ export function addPortCommand(port: number, current: number[], opts: { again?: 
     'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)',
     APPLY,
     RESTORE,
-    `grep -Eiq "^[[:space:]]*Include[[:space:]].*sshd_config\\.d" ${MAIN} || { echo __NO_DROPIN__; exit 0; }`,
+    LISTENING_FN,
+    MODE,
     // Again = the new port is ours already, only the old ones come back.
-    opts.again
-      ? ':'
-      : `if ss -Hltn "sport = :${port}" 2>/dev/null | grep -q .; then echo __BUSY__; exit 0; fi`,
+    opts.again ? ':' : `if listening ${port}; then echo __BUSY__; exit 0; fi`,
     // SELinux only lets sshd bind labelled ports.
     'if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" != Disabled ]; then',
     `  if command -v semanage >/dev/null 2>&1; then semanage port -a -t ssh_port_t -p tcp ${port} 2>/dev/null || semanage port -m -t ssh_port_t -p tcp ${port} 2>/dev/null || true; else echo __SELINUX__; exit 0; fi`,
@@ -189,7 +222,8 @@ export function addPortCommand(port: number, current: number[], opts: { again?: 
     `cp -p ${MAIN} ${MAIN}.servermonitor-port-prev`,
     `[ -f ${F} ] && cp -p ${F} ${F}.servermonitor-prev || true`,
     // Port lines elsewhere would add up with ours; ours now hold the full list.
-    `sed -i -E 's/^([[:space:]]*[Pp][Oo][Rr][Tt][[:space:]])/#servermonitor# \\1/' ${MAIN}`,
+    // (awk + cat instead of sed -i: BSD and BusyBox sed differ; cat keeps owner and mode.)
+    `t=${MAIN}.servermonitor-tmp; awk '{ if ($0 ~ /^[ \t]*[Pp][Oo][Rr][Tt][ \t]/) print "#servermonitor# " $0; else print }' ${MAIN} > "$t" && cat "$t" > ${MAIN}; rm -f "$t"`,
     writePorts(all),
     'if ! e=$("$S" -t 2>&1); then restore || true; echo "__INVALID__ $e"; exit 0; fi',
     openFirewall(port),
@@ -213,6 +247,8 @@ export function finalizeCommand(port: number) {
     'export LC_ALL=C',
     'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)',
     APPLY,
+    LISTENING_FN,
+    MODE,
     writePorts([port]),
     'if ! e=$("$S" -t 2>&1); then echo "__INVALID__ $e"; exit 0; fi',
     'apply_sshd || true',
@@ -227,8 +263,10 @@ export function cleanupCommand(port: number, oldPorts: number[], closeOld: boole
     'export LC_ALL=C',
     ...(closeOld ? oldPorts.filter((p) => p !== port).map(closeFirewall) : []),
     'if command -v fail2ban-client >/dev/null 2>&1; then',
-    `  printf '%s\\n' '# ServerMonitor: SSH port' '[sshd]' 'port = ${port}' > /etc/fail2ban/jail.d/zz-servermonitor-sshport.local`,
-    '  fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1 || true',
+    '  for d in /etc/fail2ban/jail.d /usr/local/etc/fail2ban/jail.d; do',
+    `    [ -d "$d" ] && printf '%s\\n' '# ServerMonitor: SSH port' '[sshd]' 'port = ${port}' > "$d/zz-servermonitor-sshport.local"`,
+    '  done',
+    '  fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1 || rc-service fail2ban restart >/dev/null 2>&1 || service fail2ban restart >/dev/null 2>&1 || true',
     'fi',
     `rm -f ${MAIN}.servermonitor-port-prev ${F}.servermonitor-prev ${SOCK}.servermonitor-prev ${SOCK}.servermonitor-new`,
     'echo __OK__',
@@ -276,13 +314,6 @@ async function move(
     throw new Error(tr('Порт должен быть от 1 до 65535', 'The port must be between 1 and 65535'));
   progress(tr('Читаю настройки SSH…', 'Reading SSH settings…'));
   const info = parsePortInfo((await runShell(server, PORT_INFO_COMMAND, { root: true })).stdout);
-  if (!info.dropin)
-    throw new Error(
-      tr(
-        'Эта версия sshd не читает /etc/ssh/sshd_config.d — порт нужно менять вручную в /etc/ssh/sshd_config.',
-        'This sshd version doesn’t read /etc/ssh/sshd_config.d — change the port by hand in /etc/ssh/sshd_config.',
-      ),
-    );
   if (info.ports.length === 1 && info.ports[0] === port)
     throw new Error(tr('SSH уже работает на этом порту', 'SSH already runs on this port'));
   const old = info.ports.length ? info.ports : [server.port];
@@ -295,13 +326,6 @@ async function move(
   );
   const r = await runShell(server, addPortCommand(port, old), { root: true });
   const out = r.stdout;
-  if (out.includes('__NO_DROPIN__'))
-    throw new Error(
-      tr(
-        'sshd не читает /etc/ssh/sshd_config.d — измените порт вручную.',
-        'sshd doesn’t read /etc/ssh/sshd_config.d — change the port by hand.',
-      ),
-    );
   if (out.includes('__BUSY__'))
     throw new Error(
       tr(
@@ -342,8 +366,8 @@ async function move(
     await runShell(server, rollbackAddCommand(port), { root: true }).catch(() => {});
     throw new Error(
       tr(
-        `С телефона не получилось войти на порт ${port} (${msg(e)}). Всё возвращено как было. Частая причина — внешний файрвол у хостинга (Security Group, Cloud Firewall): откройте там порт ${port} и повторите.`,
-        `Couldn’t log in on port ${port} from the phone (${msg(e)}). Everything was rolled back. A common cause is the hosting provider’s external firewall (Security Group, Cloud Firewall): open port ${port} there and try again.`,
+        `С телефона не получилось войти на порт ${port} (${msg(e)}). Всё возвращено как было. ${pfNote(info, port)}Частая причина — внешний файрвол у хостинга (Security Group, Cloud Firewall): откройте там порт ${port} и повторите.`,
+        `Couldn’t log in on port ${port} from the phone (${msg(e)}). Everything was rolled back. ${pfNote(info, port)}A common cause is the hosting provider’s external firewall (Security Group, Cloud Firewall): open port ${port} there and try again.`,
       ),
     );
   }
@@ -390,5 +414,24 @@ async function move(
       : tr('Настраиваю файрвол…', 'Setting up the firewall…'),
   );
   await runShell(s, cleanupCommand(port, old, opts.closeOld), { root: true }).catch(() => {});
-  return { oldStillOpen: false, warning: null as string | null, firewall: info.firewall };
+  const bsdFw = info.firewall === 'pf' || info.firewall === 'ipfw';
+  return {
+    oldStillOpen: false,
+    warning: bsdFw
+      ? tr(
+          `Правила ${info.firewall} приложение не меняет: старый порт ${old.join(', ')} в них остался — уберите его вручную.`,
+          `The app doesn’t change ${info.firewall} rules: the old port ${old.join(', ')} is still allowed there — remove it by hand.`,
+        )
+      : (null as string | null),
+    firewall: info.firewall,
+  };
+}
+
+/** pf / ipfw block the new port unless a rule lets it in. */
+function pfNote(info: PortInfo, port: number) {
+  if (info.firewall !== 'pf' && info.firewall !== 'ipfw') return '';
+  return tr(
+    `Включён ${info.firewall}: приложение не меняет его правила — разрешите порт ${port} в нём вручную. `,
+    `${info.firewall} is on: the app doesn’t change its rules — allow port ${port} in it by hand. `,
+  );
 }

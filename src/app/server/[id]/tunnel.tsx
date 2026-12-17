@@ -15,7 +15,8 @@ import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { openTunnel } from '@/lib/ssh/connection-manager';
 import type { LocalForward } from '@/lib/ssh/types';
-import { parsePorts, PORTS_COMMAND } from '@/lib/tunnel';
+import { useServerPlatform } from '@/lib/platform';
+import { parsePorts, portsCommand } from '@/lib/tunnel';
 import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parsePorts(r.stdout);
@@ -26,7 +27,8 @@ type Open = { port: number; https: boolean; title: string; fwd: LocalForward };
 export default function TunnelScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
-  const q = useShellQuery(id, PORTS_COMMAND, parse, { root: true });
+  const platform = useServerPlatform(id);
+  const q = useShellQuery(id, portsCommand(platform), parse, { root: true });
   const [open, setOpen] = useState<Open | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<number | null>(null);

@@ -7,6 +7,7 @@ import { useSyncExternalStore } from 'react';
 
 import { logAction } from './action-log';
 import { runShell, shq } from './agent';
+import { isWindows, platformOf, psCommand, type ServerPlatform } from './platform';
 import { loadItem, saveItem } from './storage';
 import type { Server } from './servers';
 
@@ -128,11 +129,38 @@ export type RunResult = {
 };
 
 export function snippetScript(command: string) {
-  return `out=$(timeout ${RUN_TIMEOUT_SEC} sh -c ${shq(command)} 2>&1 </dev/null); rc=$?; printf '%s\\n' "$out" | tail -c ${MAX_OUTPUT}; echo "__RC__ $rc"`;
+  // No `timeout` on some minimal systems: run without the limit there.
+  return `T=; command -v timeout >/dev/null 2>&1 && T="timeout ${RUN_TIMEOUT_SEC}"; out=$($T sh -c ${shq(command)} 2>&1 </dev/null); rc=$?; printf '%s\\n' "$out" | tail -c ${MAX_OUTPUT}; echo "__RC__ $rc"`;
+}
+
+/** Windows: the command runs in PowerShell (cmd commands like ipconfig work there too). */
+export function snippetScriptWindows(command: string) {
+  return psCommand(
+    `[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$global:LASTEXITCODE = $null
+$o = & { ${command}
+} 2>&1 | Out-String -Width 200
+$ok = $?
+$rc = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($ok) { 0 } else { 1 }
+$o = $o.TrimEnd(); if ($o.Length -gt ${MAX_OUTPUT}) { $o = $o.Substring($o.Length - ${MAX_OUTPUT}) }
+$o
+'__RC__ ' + $rc`,
+  );
+}
+
+/** A line for the snippet editor: what language commands are written in on this server. */
+export function snippetHint(p?: ServerPlatform) {
+  return isWindows(p)
+    ? tr(
+        'На Windows команда выполняется в PowerShell (команды cmd вроде ipconfig тоже работают). sudo не нужен: сессия администратора уже с полными правами.',
+        'On Windows the command runs in PowerShell (cmd commands like ipconfig work too). No sudo needed: an admin session already has full rights.',
+      )
+    : tr('Команда выполняется в sh.', 'The command runs in sh.');
 }
 
 export function parseRun(stdout: string, stderr: string): Omit<RunResult, 'ms'> {
-  const m = stdout.match(/__RC__ (\d+)\s*$/);
+  stdout = stdout.replace(/\r/g, '');
+  const m = stdout.match(/__RC__ (-?\d+)\s*$/);
   if (!m)
     return {
       status: 'error',
@@ -158,7 +186,9 @@ export async function runOn(
   const title = tr('Команда: ', 'Command: ') + (s.name || s.command.slice(0, 40));
   let res: Omit<RunResult, 'ms'>;
   try {
-    const r = await runShell(server, snippetScript(s.command), { root: s.root });
+    const r = isWindows(platformOf(server))
+      ? await runShell(server, snippetScriptWindows(s.command))
+      : await runShell(server, snippetScript(s.command), { root: s.root });
     res = parseRun(r.stdout, r.stderr);
   } catch (e) {
     res = { status: 'error', output: e instanceof Error ? e.message : String(e) };

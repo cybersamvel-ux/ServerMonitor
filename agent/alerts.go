@@ -1006,7 +1006,7 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 			s.Usage = u
 		}
 	}
-	if need["service_down"] && hasSystemd() {
+	if _, err := serviceInit(); need["service_down"] && err == nil {
 		s.Services = map[string]string{}
 		for _, r := range rules {
 			if r.Enabled && r.Metric == "service_down" {

@@ -323,7 +323,41 @@ function dropDead(entry: Entry, conn: Connection) {
 }
 
 /** Run a command over the server's shared connection (queued, one at a time). */
+// Servers whose login shell isn't POSIX (csh, fish): commands go to sh.
+const wrapShell = new Set<string>();
+
+/** platform.ts tells which servers need their commands run through sh. */
+export function setLoginShellWrap(serverId: string, on: boolean) {
+  if (on) wrapShell.add(serverId);
+  else wrapShell.delete(serverId);
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function utf8Base64(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? B64[(n >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? B64[n & 63] : '=';
+  }
+  return out;
+}
+
+/**
+ * csh/fish don't speak sh: hand them the script base64-encoded (only
+ * letters, digits, + / =) and let sh run it.
+ */
+function forLoginShell(serverId: string, command: string) {
+  const p = getServer(serverId)?.platform;
+  const nonPosix = p ? p.family !== 'windows' && p.shell !== 'sh' : false;
+  if (!wrapShell.has(serverId) && !nonPosix) return command;
+  return `printf %s ${utf8Base64(command)} | sh -c 'base64 -d 2>/dev/null || b64decode -r' | sh`;
+}
+
 export function exec(server: Server, command: string): Promise<ExecResult> {
+  command = forLoginShell(server.id, command);
   const entry = entryFor(server);
   const run = entry.queue.then(async () => {
     const conn = await getConnection(server);

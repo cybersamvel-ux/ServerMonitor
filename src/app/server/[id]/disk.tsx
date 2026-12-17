@@ -18,6 +18,8 @@ import {
 } from '@/lib/disk';
 import { forecast, useDiskHistory, type DiskSample } from '@/lib/disk-history';
 import { useAgentQuery } from '@/lib/agent';
+import { supports, unsupportedText } from '@/lib/capabilities';
+import { useServerPlatform } from '@/lib/platform';
 import { pl, tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import { refreshServer } from '@/lib/monitor';
@@ -38,8 +40,11 @@ function daysWord(d: number) {
 export default function DiskScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
-  const fs = useShellQuery(id, FS_COMMAND, parseFs);
-  const clean = useShellQuery(id, CLEANUP_SCAN, parseClean, { root: true });
+  const platform = useServerPlatform(id);
+  // Windows has no shell disk tools here (the dashboard hides the screen there).
+  const unsupported = !!platform && !supports(platform, 'disk');
+  const fs = useShellQuery(id, unsupported ? null : FS_COMMAND, parseFs);
+  const clean = useShellQuery(id, unsupported ? null : CLEANUP_SCAN, parseClean, { root: true });
   const phoneHistory = useDiskHistory(id);
   // The agent (0.2.9+) records the disk every hour even with the app closed: use it when there.
   const agentHist = useAgentQuery<{ points: { ts: number; used: number; total: number }[] }>(id, [
@@ -152,6 +157,15 @@ export default function DiskScreen() {
     router.push({ pathname: '/server/[id]/disk-usage', params: { id, path } });
 
   const rootPct = root ? (root.used / root.total) * 100 : 0;
+
+  if (unsupported)
+    return (
+      <Screen>
+        <ThemedText style={[styles.small, styles.note, { color: theme.textSecondary }]}>
+          {unsupportedText(platform)}
+        </ThemedText>
+      </Screen>
+    );
 
   return (
     <Screen

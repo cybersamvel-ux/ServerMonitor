@@ -42,6 +42,7 @@ import {
 import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
+import { isLinuxish, isWindows, useServerPlatform } from '@/lib/platform';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -59,6 +60,9 @@ export default function FirewallScreen() {
   const theme = useTheme();
   const privacy = usePrivacy();
   const server = useServer(id);
+  const platform = useServerPlatform(id);
+  // The firewall part (ufw, fail2ban) is Linux only; elsewhere: the listening ports.
+  const linux = isLinuxish(platform);
   const ports = useAgentQuery<Port[]>(id, ['ports'], { root: true });
   const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
   const { run, busy } = useAgentAction(id);
@@ -240,8 +244,23 @@ export default function FirewallScreen() {
     <Screen
       refreshing={(ports.loading && !!ports.data) || (fw.loading && !!fw.data)}
       onRefresh={refreshAll}>
-      <ErrorText error={fw.error} />
-      {fw.loading && !f && <ActivityIndicator style={styles.loader} />}
+      <ErrorText error={linux ? fw.error : null} />
+      {linux && fw.loading && !f && <ActivityIndicator style={styles.loader} />}
+      {!linux && (
+        <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+          <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+            {isWindows(platform)
+              ? tr(
+                  'Правила брандмауэра Windows приложение не меняет — ниже порты, которые слушает сервер. Настроить доступ можно в «Брандмауэре Защитника Windows» или через New-NetFirewallRule.',
+                  'The app doesn’t change Windows Firewall rules — below are the ports the server listens on. Manage access in Windows Defender Firewall or with New-NetFirewallRule.',
+                )
+              : tr(
+                  'Правила pf/ipfw приложение не меняет — ниже порты, которые слушает сервер. Доступ настраивается в /etc/pf.conf или ipfw.',
+                  'The app doesn’t change pf/ipfw rules — below are the ports the server listens on. Manage access in /etc/pf.conf or ipfw.',
+                )}
+          </ThemedText>
+        </View>
+      )}
 
       {/* Status */}
       {f && (
@@ -308,11 +327,11 @@ export default function FirewallScreen() {
         </View>
       )}
 
-      {f && !ufw && ports.data && server && server.host !== 'demo' && (
+      {linux && f && !ufw && ports.data && server && server.host !== 'demo' && (
         <FirewallInstall server={server} ports={external} sshPorts={sshPorts} onDone={refreshAll} />
       )}
 
-      {server && server.host !== 'demo' && <Fail2banCard server={server} />}
+      {linux && server && server.host !== 'demo' && <Fail2banCard server={server} />}
 
       {/* New rule */}
       {ufw && f && (
@@ -437,15 +456,20 @@ export default function FirewallScreen() {
         <ListSection
           header={tr('Доступ из интернета', 'Internet access')}
           footer={
-            openCount
-              ? `${openCount} ${pl(openCount, 'порт открыт', 'порта открыты', 'портов открыто', 'port is', 'ports are')} ${tr(
-                  'без защиты файрвола. Нажмите на порт, чтобы открыть или закрыть его.',
-                  'open without firewall protection. Tap a port to open or close it.',
-                )}`
-              : tr(
-                  'Нажмите на порт, чтобы открыть или закрыть его.',
-                  'Tap a port to open or close it.',
+            !linux
+              ? tr(
+                  'Порты, которые слушают не только localhost. Закрыт ли порт снаружи, решает файрвол системы.',
+                  'Ports that listen beyond localhost. Whether they’re reachable depends on the system firewall.',
                 )
+              : openCount
+                ? `${openCount} ${pl(openCount, 'порт открыт', 'порта открыты', 'портов открыто', 'port is', 'ports are')} ${tr(
+                    'без защиты файрвола. Нажмите на порт, чтобы открыть или закрыть его.',
+                    'open without firewall protection. Tap a port to open or close it.',
+                  )}`
+                : tr(
+                    'Нажмите на порт, чтобы открыть или закрыть его.',
+                    'Tap a port to open or close it.',
+                  )
           }
           plain>
           {exposed.length === 0 ? (
@@ -462,7 +486,8 @@ export default function FirewallScreen() {
                 kind={kind}
                 ruleFrom={rule && !isAny(rule.from) ? privacy.host(rule.from) : undefined}
                 address={privacy.host(p.address)}
-                onPress={() => portActions(p, kind)}
+                onPress={linux ? () => portActions(p, kind) : undefined}
+                noFirewall={!linux}
               />
             ))
           )}
@@ -639,15 +664,21 @@ function PortRow({
   address,
   ruleFrom,
   onPress,
+  noFirewall,
 }: {
   p: Port;
   kind: Exposure;
   address: string;
   ruleFrom?: string;
   onPress?: () => void;
+  /** Firewall state unknown (not Linux): say "listens" rather than "open to all". */
+  noFirewall?: boolean;
 }) {
   const theme = useTheme();
-  const e = EXPOSURE[kind];
+  const e =
+    noFirewall && kind === 'open'
+      ? { label: tr('слушает снаружи', 'listens externally'), tone: 'warning' as const }
+      : EXPOSURE[kind];
   const sensitive =
     SENSITIVE.has(p.port) && (kind === 'open' || kind === 'docker' || kind === 'allowed');
   const tone = sensitive ? 'danger' : e.tone;

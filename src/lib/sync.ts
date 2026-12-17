@@ -115,9 +115,19 @@ function fromB64(s: string) {
   return out;
 }
 function random(n: number) {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const c = require('expo-crypto') as typeof import('expo-crypto');
-  return c.getRandomBytes(n);
+  // Lazy: a client built before expo-crypto was added gets a clear message.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const c = require('expo-crypto') as typeof import('expo-crypto');
+    return c.getRandomBytes(n);
+  } catch {
+    throw new Error(
+      tr(
+        'Синхронизация заработает после обновления приложения (нужна новая сборка).',
+        'Sync will work after an app update (a new build is needed).',
+      ),
+    );
+  }
 }
 
 let keyCache: { pw: string; salt: string; key: Uint8Array } | null = null;

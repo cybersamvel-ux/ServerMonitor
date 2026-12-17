@@ -18,7 +18,9 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { duCommand, parseDu, type DuEntry } from '@/lib/disk';
+import { supports, unsupportedText } from '@/lib/capabilities';
 import { remove } from '@/lib/files';
+import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
@@ -29,7 +31,16 @@ export default function DiskUsageScreen() {
   const { id, path: raw } = useLocalSearchParams<{ id: string; path?: string }>();
   const path = raw && raw.startsWith('/') ? raw : '/';
   const theme = useTheme();
-  const q = useShellQuery(id, duCommand(path), (r) => parseDu(path, r.stdout), { root: true });
+  const platform = useServerPlatform(id);
+  const unsupported = !!platform && !supports(platform, 'disk');
+  const q = useShellQuery(
+    id,
+    unsupported ? null : duCommand(path),
+    (r) => parseDu(path, r.stdout),
+    {
+      root: true,
+    },
+  );
   const d = q.data;
   const title = path === '/' ? '/' : (path.replace(/\/+$/, '').split('/').pop() ?? path);
 
@@ -38,7 +49,10 @@ export default function DiskUsageScreen() {
   /** Parts of the system where deleting by size is a bad idea. */
   const risky = (p: string) =>
     /^\/(usr|etc|boot|lib|lib64|bin|sbin|opt|snap)(\/|$)/.test(p) ||
-    /^\/var\/lib\/(docker|containerd|mysql|postgresql|mongodb|redis|dpkg|rpm|apt)(\/|$)/.test(p);
+    /^\/var\/lib\/(docker|containerd|mysql|postgresql|pgsql|mongodb|redis|dpkg|rpm|apt|pacman|apk)(\/|$)/.test(
+      p,
+    ) ||
+    /^\/(lib\/apk|var\/db\/(pkg|postgres|mysql|freebsd-update))(\/|$)/.test(p);
 
   const del = (e: DuEntry) => {
     const s = getServer(id);
@@ -129,6 +143,15 @@ export default function DiskUsageScreen() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     });
   };
+
+  if (unsupported)
+    return (
+      <Screen>
+        <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
+          {unsupportedText(platform)}
+        </ThemedText>
+      </Screen>
+    );
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>

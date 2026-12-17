@@ -8,16 +8,17 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
 import {
-  COMPOSE_COMMAND,
   composeAction,
+  composeCommand,
   parseCompose,
   parseUpdates,
   pullImage,
-  UPDATES_COMMAND,
+  updatesCommand,
   type ImageInfo,
 } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
+import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -41,8 +42,9 @@ const STATUS: Record<ImageInfo['status'], { text: string; color: string }> = {
 
 export default function DockerImagesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const q = useShellQuery(id, UPDATES_COMMAND, parseU, { root: true });
-  const compose = useShellQuery(id, COMPOSE_COMMAND, parseC, { root: true });
+  const platform = useServerPlatform(id);
+  const q = useShellQuery(id, updatesCommand(platform), parseU, { root: true });
+  const compose = useShellQuery(id, composeCommand(platform), parseC, { root: true });
   const [job, setJob] = useState<JobProgress | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const data = q.data === 'no-curl' ? null : q.data;

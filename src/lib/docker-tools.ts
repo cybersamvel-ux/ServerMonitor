@@ -5,10 +5,19 @@
  * details, networks and published ports.
  */
 import { logged } from './action-log';
-import { runShell, shq } from './agent';
+import { base64Encode, runShell, shq } from './agent';
 import { tr } from './i18n';
 import { runJob, type JobProgress } from './jobs';
+import { installScript, isWindowsPath, psq, svc } from './os-packages';
+import { ensurePlatform, isWindows, psCommand, type ServerPlatform } from './platform';
 import type { Server } from './servers';
+
+/** Go templates for docker --format on Windows: PowerShell 5.1 mangles `"` in native arguments, so raw `strings`. */
+const winTpl = (s: string) => s.replace(/"/g, '`');
+
+/** PowerShell prelude: UTF-8 output, no progress bars. */
+const PS_HEAD =
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'";
 
 // ---------- install state ----------
 
@@ -26,6 +35,26 @@ if command -v docker >/dev/null 2>&1; then
 fi
 echo __STATE_OK__`;
 
+/** Docker Desktop / Docker Engine (Mirantis) on Windows: the CLI is the same. */
+const WIN_STATE_COMMAND = [
+  PS_HEAD,
+  "'os=windows ' + [Environment]::OSVersion.Version + ' like='",
+  'if (Get-Command docker -ErrorAction SilentlyContinue) {',
+  "  'docker=1'",
+  "  if (Get-Service docker,com.docker.service -ErrorAction SilentlyContinue | Where-Object Status -eq Running) { 'service=active' }",
+  "  $v = docker version --format '{{.Server.Version}}' 2>$null; if ($LASTEXITCODE -eq 0 -and $v) { 'server=' + $v }",
+  "  'client=' + (docker version --format '{{.Client.Version}}' 2>$null)",
+  "  $c = docker compose version --short 2>$null; if ($LASTEXITCODE -eq 0 -and $c) { 'compose=' + $c }",
+  "  if (Get-Command docker-compose -ErrorAction SilentlyContinue) { 'compose_v1=1' }",
+  '}',
+  "'__STATE_OK__'",
+].join('\n');
+
+/** Install state: sh on Unix, PowerShell on Windows. */
+export function stateCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_STATE_COMMAND) : STATE_COMMAND;
+}
+
 export type DockerState = {
   os: string;
   osLike: string;
@@ -38,7 +67,8 @@ export type DockerState = {
   ufw: boolean;
 };
 
-export function parseState(stdout: string): DockerState {
+export function parseState(raw: string): DockerState {
+  const stdout = raw.replace(/\r/g, '');
   if (!stdout.includes('__STATE_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not respond'));
   const get = (k: string) => stdout.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1]?.trim() ?? '';
@@ -57,24 +87,41 @@ export function parseState(stdout: string): DockerState {
 }
 
 /**
- * The install documented by Docker for each distro: their apt/dnf repository
- * with the signing key, docker-ce + containerd + buildx + compose plugin,
- * the service enabled. Conflicting distro packages (docker.io, podman-docker…)
- * are removed first, as the docs say. Containers and images are kept.
+ * The install for each distro: Docker's own apt/dnf repository with the
+ * signing key on Debian/Ubuntu/Raspberry Pi OS and Fedora/RHEL clones
+ * (docker-ce + containerd + buildx + compose plugin, conflicting distro
+ * packages removed first as the docs say); the distro's packages on Alpine,
+ * Arch and openSUSE, where Docker has no repository. The service is enabled
+ * with the server's init. Containers and images are kept.
  */
-export const INSTALL_SCRIPT = String.raw`set -e
+function installDockerScript(p?: ServerPlatform) {
+  return String.raw`set -e
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 . /etc/os-release
 step() { echo "==> $*"; }
 case "$ID $ID_LIKE" in
   *alpine*)
     step "${tr('Ставлю docker из репозитория Alpine', 'Installing docker from the Alpine repository')}"
-    apk add --no-cache docker docker-cli-compose
-    rc-update add docker default
-    service docker start
+    apk add --no-cache docker docker-cli-compose || { apk update && apk add --no-cache docker docker-cli-compose; }
+    ;;
+  *arch*|*manjaro*)
+    step "${tr('Ставлю docker из репозитория Arch', 'Installing docker from the Arch repository')}"
+    pacman -S --noconfirm --needed docker docker-compose docker-buildx </dev/null || pacman -Sy --noconfirm --needed docker docker-compose docker-buildx </dev/null
+    ;;
+  *suse*|*sles*)
+    step "${tr('Ставлю docker из репозитория openSUSE', 'Installing docker from the openSUSE repository')}"
+    zypper --non-interactive install docker docker-compose </dev/null
+    zypper --non-interactive install docker-buildx </dev/null >/dev/null 2>&1 || true
+    ;;
+  *amzn*)
+    step "${tr('Ставлю docker из репозитория Amazon Linux', 'Installing docker from the Amazon Linux repository')}"
+    PM=dnf; command -v dnf >/dev/null 2>&1 || PM=yum
+    $PM install -y -q docker </dev/null
     ;;
   *ubuntu*|*debian*|*raspbian*)
-    if [ "$ID" = debian ] || [ "$ID" = raspbian ] || { [ "$ID" != ubuntu ] && echo "$ID_LIKE" | grep -qw debian && ! echo "$ID_LIKE" | grep -qw ubuntu; }; then
+    if [ "$ID" = raspbian ]; then
+      DIST=raspbian; CODE=$VERSION_CODENAME
+    elif [ "$ID" = debian ] || { [ "$ID" != ubuntu ] && echo "$ID_LIKE" | grep -qw debian && ! echo "$ID_LIKE" | grep -qw ubuntu; }; then
       DIST=debian; CODE=$VERSION_CODENAME
     else
       DIST=ubuntu; CODE=${'$'}{UBUNTU_CODENAME:-$VERSION_CODENAME}
@@ -82,72 +129,96 @@ case "$ID $ID_LIKE" in
     [ -n "$CODE" ] || { echo "${tr('Не удалось определить версию системы', 'Could not detect the OS version')}"; exit 1; }
     step "${tr('Убираю конфликтующие пакеты (если есть)', 'Removing conflicting packages (if any)')}"
     for p in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do
-      dpkg -s "$p" >/dev/null 2>&1 && apt-get remove -y -q "$p" || true
+      dpkg -s "$p" >/dev/null 2>&1 && apt-get remove -y -q "$p" </dev/null || true
     done
     step "${tr('Обновляю списки пакетов', 'Updating package lists')}"
-    apt-get update -q
-    apt-get install -y -q ca-certificates curl
+    apt-get update -q </dev/null
+    apt-get install -y -q ca-certificates curl </dev/null
     step "${tr('Подключаю репозиторий Docker', 'Adding the Docker repository')} ($DIST $CODE)"
     install -m 0755 -d /etc/apt/keyrings
     curl -fsSL "https://download.docker.com/linux/$DIST/gpg" -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$DIST $CODE stable" > /etc/apt/sources.list.d/docker.list
-    apt-get update -q
+    apt-get update -q </dev/null
     step "${tr('Ставлю Docker Engine, containerd, Buildx и Compose', 'Installing Docker Engine, containerd, Buildx and Compose')}"
-    apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin </dev/null
     ;;
   *fedora*|*rhel*|*centos*|*rocky*|*almalinux*|*ol*)
     case "$ID" in fedora) REPO=fedora;; rhel) REPO=rhel;; *) REPO=centos;; esac
     PM=dnf; command -v dnf >/dev/null 2>&1 || PM=yum
     step "${tr('Убираю конфликтующие пакеты (если есть)', 'Removing conflicting packages (if any)')}"
-    $PM remove -y -q docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine podman-docker runc >/dev/null 2>&1 || true
+    $PM remove -y -q docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine podman-docker runc </dev/null >/dev/null 2>&1 || true
     step "${tr('Подключаю репозиторий Docker', 'Adding the Docker repository')} ($REPO)"
     URL="https://download.docker.com/linux/$REPO/docker-ce.repo"
     if [ "$PM" = dnf ]; then
-      $PM -y -q install dnf-plugins-core >/dev/null 2>&1 || true
+      $PM -y -q install dnf-plugins-core </dev/null >/dev/null 2>&1 || true
       dnf config-manager addrepo --overwrite --from-repofile="$URL" 2>/dev/null || dnf config-manager --add-repo "$URL"
     else
-      yum install -y -q yum-utils && yum-config-manager --add-repo "$URL"
+      yum install -y -q yum-utils </dev/null && yum-config-manager --add-repo "$URL"
     fi
     step "${tr('Ставлю Docker Engine, containerd, Buildx и Compose', 'Installing Docker Engine, containerd, Buildx and Compose')}"
-    $PM install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    $PM install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin </dev/null
     ;;
   *)
     echo "${tr('Система ', '')}$ID ${tr('не поддерживается установщиком. Поставьте Docker по инструкции docs.docker.com/engine/install', 'is not supported by the installer. Install Docker using the guide at docs.docker.com/engine/install')}"
     exit 2
     ;;
 esac
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  step "${tr('Включаю и запускаю службу', 'Enabling and starting the service')}"
-  systemctl enable --now docker containerd >/dev/null 2>&1 || systemctl enable --now docker
-fi
+step "${tr('Включаю и запускаю службу', 'Enabling and starting the service')}"
+${svc(p, 'enable-now', 'docker')}
+i=0; while [ $i -lt 20 ] && ! docker info >/dev/null 2>&1; do sleep 1; i=$((i+1)); done
 step "${tr('Проверка', 'Checking')}"
 docker version --format 'Docker {{.Server.Version}}'
-docker compose version
+docker compose version || echo "${tr('Плагин docker compose не найден', 'The docker compose plugin was not found')}"
 echo "${tr('Готово', 'Done')}"`;
-
-export function installDocker(server: Server, onProgress?: (p: JobProgress) => void) {
-  return runJob(server, tr('Установка Docker', 'Install Docker'), INSTALL_SCRIPT, onProgress, {
-    maxMinutes: 20,
-  });
 }
 
-export const COMPOSE_PLUGIN_SCRIPT = String.raw`set -e
-export DEBIAN_FRONTEND=noninteractive
-if command -v apt-get >/dev/null 2>&1; then
-  apt-get update -q
-  apt-get install -y -q docker-compose-plugin 2>/dev/null || apt-get install -y -q docker-compose-v2
-elif command -v dnf >/dev/null 2>&1; then dnf install -y -q docker-compose-plugin
-elif command -v yum >/dev/null 2>&1; then yum install -y -q docker-compose-plugin
-elif command -v apk >/dev/null 2>&1; then apk add --no-cache docker-cli-compose
-fi
-docker compose version`;
+/** Linux only: Docker on Windows and FreeBSD is installed by hand. */
+export async function installDocker(server: Server, onProgress?: (p: JobProgress) => void) {
+  const p = (await ensurePlatform(server)) ?? undefined;
+  if (isWindows(p))
+    throw new Error(
+      tr(
+        'На Windows поставьте Docker Desktop или Docker Engine вручную',
+        'On Windows, install Docker Desktop or Docker Engine by hand',
+      ),
+    );
+  return runJob(
+    server,
+    tr('Установка Docker', 'Install Docker'),
+    installDockerScript(p),
+    onProgress,
+    {
+      maxMinutes: 20,
+    },
+  );
+}
 
-export function installComposePlugin(server: Server, onProgress?: (p: JobProgress) => void) {
+/** The compose plugin by its name in each distro. */
+const COMPOSE_PKG = {
+  apt: ['docker-compose-plugin', 'docker-compose-v2'],
+  dnf: 'docker-compose-plugin',
+  yum: 'docker-compose-plugin',
+  apk: 'docker-cli-compose',
+  pacman: 'docker-compose',
+  zypper: 'docker-compose',
+  pkg: null,
+};
+
+export async function installComposePlugin(server: Server, onProgress?: (p: JobProgress) => void) {
+  const p = (await ensurePlatform(server)) ?? undefined;
+  if (isWindows(p))
+    throw new Error(
+      tr(
+        'На Windows Compose входит в Docker Desktop — обновите Docker',
+        'On Windows, Compose comes with Docker Desktop — update Docker',
+      ),
+    );
+  const script = `set -e\nexport DEBIAN_FRONTEND=noninteractive\n${installScript(p, COMPOSE_PKG, { what: 'docker compose' })}\ndocker compose version`;
   return runJob(
     server,
     tr('Установка Docker Compose', 'Install Docker Compose'),
-    COMPOSE_PLUGIN_SCRIPT,
+    script,
     onProgress,
     {
       maxMinutes: 10,
@@ -157,11 +228,13 @@ export function installComposePlugin(server: Server, onProgress?: (p: JobProgres
 
 export function startDocker(server: Server) {
   return logged(server, tr('Запуск Docker', 'Start Docker'), async () => {
-    const r = await runShell(
-      server,
-      '(systemctl enable --now docker 2>&1 || service docker start 2>&1); sleep 2; docker info >/dev/null 2>&1 && echo __OK__',
-      { root: true },
-    );
+    const p = (await ensurePlatform(server)) ?? undefined;
+    const cmd = isWindows(p)
+      ? psCommand(
+          `${PS_HEAD}; $s = Get-Service docker,com.docker.service -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $s) { 'No docker service'; exit 1 }; Start-Service -InputObject $s -ErrorAction SilentlyContinue 2>&1 | Out-String; for ($i = 0; $i -lt 20; $i++) { docker info *> $null; if ($LASTEXITCODE -eq 0) { '__OK__'; break }; Start-Sleep 1 }`,
+        )
+      : `(${svc(p, 'enable-now', 'docker')}) 2>&1; i=0; while [ $i -lt 15 ] && ! docker info >/dev/null 2>&1; do sleep 1; i=$((i+1)); done; docker info >/dev/null 2>&1 && echo __OK__`;
+    const r = await runShell(server, cmd, { root: true });
     if (!r.stdout.includes('__OK__'))
       throw new Error(
         r.stdout.replace('__OK__', '').trim().split('\n').slice(-4).join('\n') ||
@@ -188,7 +261,24 @@ echo __LS__
 docker ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.service"}}	{{.Names}}	{{.State}}	{{.Image}}	{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null
 echo __COMPOSE_OK__`;
 
-export function parseCompose(stdout: string): ComposeProject[] {
+const COMPOSE_PS_FORMAT =
+  '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Label "com.docker.compose.project.config_files"}}';
+
+const WIN_COMPOSE_COMMAND = [
+  PS_HEAD,
+  "$ls = docker compose ls -a --format json 2>$null; if ($LASTEXITCODE -ne 0 -or -not $ls) { $ls = '[]' }; $ls",
+  "'__LS__'",
+  `docker ps -a --filter label=com.docker.compose.project --format '${winTpl(COMPOSE_PS_FORMAT)}' 2>$null`,
+  "'__COMPOSE_OK__'",
+].join('\n');
+
+/** Compose projects: sh on Unix, PowerShell on Windows. */
+export function composeCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_COMPOSE_COMMAND) : COMPOSE_COMMAND;
+}
+
+export function parseCompose(raw: string): ComposeProject[] {
+  const stdout = raw.replace(/\r/g, '');
   if (!stdout.includes('__COMPOSE_OK__'))
     throw new Error(
       tr('Сервер не вернул проекты Compose', 'The server returned no Compose projects'),
@@ -250,7 +340,19 @@ function composeBase(p: ComposeProject) {
   return `cd ${shq(dir)} && docker compose -p ${shq(p.name)}${files.map((f) => ` -f ${shq(f)}`).join('')}`;
 }
 
-export function composeAction(
+/** The same in PowerShell (Windows paths, single-quoted). */
+function composeBaseWin(p: ComposeProject) {
+  if (!/^[\w.-]+$/.test(p.name))
+    throw new Error(tr('Некорректное имя проекта', 'Invalid project name'));
+  const files = p.files.filter(isWindowsPath);
+  const dir = files[0]?.replace(/[\\/][^\\/]+$/, '');
+  return {
+    cd: dir ? `Set-Location -LiteralPath ${psq(dir)}` : '',
+    base: `docker compose -p ${p.name}${files.map((f) => ` -f ${psq(f)}`).join('')}`,
+  };
+}
+
+export async function composeAction(
   server: Server,
   p: ComposeProject,
   action: ComposeAction,
@@ -259,6 +361,16 @@ export function composeAction(
 ) {
   if (service && !/^[\w.-]+$/.test(service))
     throw new Error(tr('Некорректный сервис', 'Invalid service'));
+  if (!p.files.length && action !== 'stop' && action !== 'restart')
+    throw new Error(
+      tr(
+        'Не нашёл docker-compose.yml проекта — его создали не через docker compose?',
+        'Could not find the project’s docker-compose.yml. Was it created without docker compose?',
+      ),
+    );
+  const title = `Compose ${p.name}${service ? `/${service}` : ''}: ${ACTION_TITLE[action]}`;
+  const plat = (await ensurePlatform(server)) ?? undefined;
+  if (isWindows(plat)) return composeActionWin(server, p, action, title, onProgress, service);
   const base = composeBase(p);
   const svc = service ? ` ${shq(service)}` : '';
   const cmd: Record<ComposeAction, string> = {
@@ -269,20 +381,63 @@ export function composeAction(
     pull: `${base} pull${svc}`,
     update: `${base} pull${svc} && ${base} up -d --remove-orphans${svc} && docker image prune -f`,
   };
-  if (!p.files.length && action !== 'stop' && action !== 'restart')
-    throw new Error(
-      tr(
-        'Не нашёл docker-compose.yml проекта — его создали не через docker compose?',
-        'Could not find the project’s docker-compose.yml. Was it created without docker compose?',
-      ),
-    );
   return runJob(
     server,
-    `Compose ${p.name}${service ? `/${service}` : ''}: ${ACTION_TITLE[action]}`,
+    title,
     `set -e\nexport COMPOSE_PROGRESS=plain COMPOSE_ANSI=never\n${cmd[action]} 2>&1`,
     onProgress,
     { maxMinutes: 30 },
   );
+}
+
+/**
+ * Windows has no detached sh jobs: the command runs in the SSH session and
+ * its output comes at the end.
+ */
+async function composeActionWin(
+  server: Server,
+  p: ComposeProject,
+  action: ComposeAction,
+  title: string,
+  onProgress?: (j: JobProgress) => void,
+  service?: string,
+) {
+  const { cd, base } = composeBaseWin(p);
+  const svc = service ? ` ${service}` : '';
+  const exe = (cmd: string) =>
+    `& ${cmd} 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE -ne 0) { "__RC__$LASTEXITCODE"; exit }`;
+  const run = (args: string) => exe(`${base} ${args}`);
+  const steps: Record<ComposeAction, string[]> = {
+    up: [run(`up -d --remove-orphans${svc}`)],
+    down: [run('down')],
+    stop: [run(`stop${svc}`)],
+    restart: [run(`restart${svc}`)],
+    pull: [run(`pull${svc}`)],
+    update: [run(`pull${svc}`), run(`up -d --remove-orphans${svc}`), exe('docker image prune -f')],
+  };
+  const script = [
+    PS_HEAD,
+    "$env:COMPOSE_PROGRESS='plain'; $env:COMPOSE_ANSI='never'",
+    cd,
+    ...steps[action],
+    "'__RC__0'",
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return logged(server, title, async () => {
+    const r = await runShell(server, psCommand(script), { root: true });
+    const out = `${r.stdout}\n${r.stderr}`.replace(/\r/g, '');
+    const rc = Number(out.match(/__RC__(\d+)/)?.[1] ?? 1);
+    const lines = out
+      .split('\n')
+      .filter((l) => l.trim() && !l.includes('__RC__'))
+      .slice(-40);
+    const res: JobProgress = { lines, done: true, rc };
+    onProgress?.(res);
+    if (rc !== 0)
+      throw new Error(lines.slice(-6).join('\n') || tr(`Код выхода ${rc}`, `Exit code ${rc}`));
+    return res;
+  });
 }
 
 // ---------- image updates ----------
@@ -334,6 +489,53 @@ docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u | head -n 60 | while re
 done
 echo __UPD_OK__`;
 
+/** The same check in PowerShell (HttpWebRequest HEAD, anonymous bearer token). */
+const WIN_UPDATES_COMMAND = [
+  PS_HEAD,
+  'try { [Net.ServicePointManager]::SecurityProtocol = 3072 } catch {}',
+  "$A = 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json'",
+  'function Head($u, $t) {',
+  "$q = [Net.HttpWebRequest]::Create($u); $q.Method = 'HEAD'; $q.Accept = $A; $q.Timeout = 15000",
+  "if ($t) { $q.Headers.Add('Authorization', 'Bearer ' + $t) }",
+  'try { $r = $q.GetResponse() } catch [Net.WebException] { $r = $_.Exception.Response } catch { $r = $null }',
+  'if (-not $r) { return @{ c = 0 } }',
+  "$o = @{ c = [int]$r.StatusCode; d = $r.Headers['Docker-Content-Digest']; w = $r.Headers['WWW-Authenticate'] }; $r.Close(); $o",
+  '}',
+  'function Remote($ref) {',
+  "if ($ref -like '*@sha256:*') { return 'pinned' }",
+  "$n = $ref; $tag = 'latest'; $l = $ref.Split('/')[-1]",
+  "if ($l.Contains(':')) { $tag = $l.Split(':')[-1]; $n = $ref.Substring(0, $ref.LastIndexOf(':')) }",
+  "$f = $n.Split('/')[0]",
+  "if ($n.Contains('/') -and ($f.Contains('.') -or $f.Contains(':') -or $f -eq 'localhost')) { $g = $f; $p = $n.Substring($f.Length + 1) }",
+  "else { $g = 'registry-1.docker.io'; $p = $n; if (-not $p.Contains('/')) { $p = 'library/' + $p } }",
+  "if ($g -eq 'docker.io') { $g = 'registry-1.docker.io' }",
+  '$u = "https://$g/v2/$p/manifests/$tag"; $h = Head $u $null',
+  'if ($h.c -eq 401 -and $h.w) {',
+  `$m = @{}; foreach ($k in 'realm', 'service', 'scope') { $m[$k] = [regex]::Match($h.w, $k + '="([^"]*)"').Groups[1].Value }`,
+  `if (-not $m.scope) { $m.scope = "repository:$($p):pull" }`,
+  "if (-not $m.realm) { return 'auth' }",
+  "try { $t = Invoke-RestMethod -UseBasicParsing -TimeoutSec 15 -Uri ($m.realm + '?service=' + [uri]::EscapeDataString($m.service) + '&scope=' + [uri]::EscapeDataString($m.scope)) } catch { return 'auth' }",
+  '$k = $t.token; if (-not $k) { $k = $t.access_token }',
+  "if (-not $k) { return 'auth' }",
+  '$h = Head $u $k',
+  '}',
+  "if ($h.d) { return $h.d }; if ($h.c -eq 401 -or $h.c -eq 403) { return 'auth' }; if ($h.c -eq 404) { return 'missing' }; 'error'",
+  '}',
+  "foreach ($i in (docker ps -a --format '{{.Image}}' 2>$null | Sort-Object -Unique | Select-Object -First 60)) {",
+  "if (-not $i -or $i -like 'sha256:*') { continue }",
+  `$d = docker image inspect --format '${winTpl('{{join .RepoDigests " "}}')}' $i 2>$null`,
+  "'== ' + $i; 'local=' + $d",
+  "if (-not $d) { 'remote=local' } else { 'remote=' + (Remote $i) }",
+  `'users=' + ((docker ps -a --filter "ancestor=$i" --format '${winTpl('{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}')}' 2>$null) -join ' ')`,
+  '}',
+  "'__UPD_OK__'",
+].join('\n');
+
+/** Image update check: sh + curl on Unix, PowerShell on Windows. */
+export function updatesCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_UPDATES_COMMAND) : UPDATES_COMMAND;
+}
+
 export type ImageStatus = 'update' | 'current' | 'local' | 'auth' | 'pinned' | 'unknown';
 export type ImageInfo = {
   image: string;
@@ -341,7 +543,8 @@ export type ImageInfo = {
   containers: { name: string; project?: string; service?: string }[];
 };
 
-export function parseUpdates(stdout: string): ImageInfo[] | 'no-curl' {
+export function parseUpdates(raw: string): ImageInfo[] | 'no-curl' {
+  const stdout = raw.replace(/\r/g, '');
   if (stdout.includes('__NO_CURL__')) return 'no-curl';
   if (!stdout.includes('__UPD_OK__'))
     throw new Error(tr('Сервер не вернул образы', 'The server returned no images'));
@@ -380,8 +583,30 @@ export function parseUpdates(stdout: string): ImageInfo[] | 'no-curl' {
 }
 
 /** Standalone container (not Compose): pull only; recreating needs its original run options. */
-export function pullImage(server: Server, image: string, onProgress?: (j: JobProgress) => void) {
+export async function pullImage(
+  server: Server,
+  image: string,
+  onProgress?: (j: JobProgress) => void,
+) {
   if (!/^[\w./:@-]+$/.test(image)) throw new Error(tr('Некорректный образ', 'Invalid image'));
+  const p = (await ensurePlatform(server)) ?? undefined;
+  if (isWindows(p))
+    return logged(server, tr(`Скачан образ ${image}`, `Pulled image ${image}`), async () => {
+      const r = await runShell(
+        server,
+        psCommand(
+          `${PS_HEAD}; & docker pull ${psq(image)} 2>&1 | ForEach-Object { "$_" }; "__RC__$LASTEXITCODE"`,
+        ),
+        { root: true },
+      );
+      const out = r.stdout.replace(/\r/g, '');
+      const rc = Number(out.match(/__RC__(\d+)/)?.[1] ?? 1);
+      const lines = out.split('\n').filter((l) => l.trim() && !l.includes('__RC__'));
+      const res: JobProgress = { lines: lines.slice(-40), done: true, rc };
+      onProgress?.(res);
+      if (rc !== 0) throw new Error(lines.slice(-4).join('\n') || r.stderr.trim());
+      return res;
+    });
   return runJob(
     server,
     tr(`Скачан образ ${image}`, `Pulled image ${image}`),
@@ -435,8 +660,10 @@ type Inspect = {
   };
 };
 
-export function inspectCommand(cid: string) {
+export function inspectCommand(cid: string, p?: ServerPlatform) {
   if (!/^[\w.-]+$/.test(cid)) throw new Error(tr('Некорректный контейнер', 'Invalid container'));
+  if (isWindows(p))
+    return psCommand(`${PS_HEAD}; docker inspect ${cid} 2>&1 | ForEach-Object { "$_" }`);
   return `docker inspect ${shq(cid)} 2>&1`;
 }
 
@@ -496,13 +723,17 @@ export function execInContainer(server: Server, cid: string, command: string) {
     server,
     tr(`Команда в контейнере ${cid}`, `Command in container ${cid}`),
     async () => {
-      const r = await runShell(
-        server,
-        `timeout 60 docker exec ${shq(cid)} sh -c ${shq(command)} 2>&1; echo "__RC__$?"`,
-        { root: true },
-      );
-      const rc = Number(r.stdout.match(/__RC__(\d+)\s*$/)?.[1] ?? 1);
-      const out = r.stdout.replace(/__RC__\d+\s*$/, '');
+      const p = (await ensurePlatform(server)) ?? undefined;
+      // Windows: the command goes to sh's stdin (PowerShell 5.1 breaks quotes in native arguments); PowerShell ends lines with CRLF, tr drops the CR.
+      const cmd = isWindows(p)
+        ? psCommand(
+            `${PS_HEAD}; $c = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${base64Encode(command)}')); $c | docker exec -i ${cid} sh -c "tr -d '\\015' | sh" 2>&1 | ForEach-Object { "$_" }; "__RC__$LASTEXITCODE"`,
+          )
+        : `timeout 60 docker exec ${shq(cid)} sh -c ${shq(command)} 2>&1; echo "__RC__$?"`;
+      const r = await runShell(server, cmd, { root: true });
+      const stdout = r.stdout.replace(/\r/g, '');
+      const rc = Number(stdout.match(/__RC__(\d+)\s*$/)?.[1] ?? 1);
+      const out = stdout.replace(/__RC__\d+\s*$/, '');
       return { rc, out: out.length > 200_000 ? `…${out.slice(-200_000)}` : out };
     },
     command,
@@ -519,6 +750,22 @@ echo __NETS__
 docker ps --format '{{.Names}}	{{.Ports}}' 2>/dev/null
 echo __NET_OK__`;
 
+const NET_FORMAT =
+  '== {{.Name}}\t{{.Driver}}\t{{range .IPAM.Config}}{{.Subnet}} {{end}}\t{{range $k, $v := .Containers}}{{$v.Name}} {{end}}';
+
+const WIN_NETWORKS_COMMAND = [
+  PS_HEAD,
+  `foreach ($n in (docker network ls -q 2>$null)) { docker network inspect --format '${NET_FORMAT}' $n 2>$null }`,
+  "'__NETS__'",
+  `docker ps --format '{{.Names}}\t{{.Ports}}' 2>$null`,
+  "'__NET_OK__'",
+].join('\n');
+
+/** Networks and published ports: sh on Unix, PowerShell on Windows. */
+export function networksCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_NETWORKS_COMMAND) : NETWORKS_COMMAND;
+}
+
 export type DockerNetwork = {
   name: string;
   driver: string;
@@ -534,10 +781,11 @@ export type Published = {
   public: boolean;
 };
 
-export function parseNetworks(stdout: string): {
+export function parseNetworks(raw: string): {
   networks: DockerNetwork[];
   published: Published[];
 } {
+  const stdout = raw.replace(/\r/g, '');
   if (!stdout.includes('__NET_OK__'))
     throw new Error(tr('Сервер не вернул сети Docker', 'The server returned no Docker networks'));
   const [netPart, psPart = ''] = stdout.split('__NETS__');

@@ -33,6 +33,8 @@ type metricsData struct {
 	Swap      usagePair  `json:"swap"`
 	Disk      usagePair  `json:"disk"`
 	Timestamp int64      `json:"timestamp"`
+	// Since 0.3.2, so one call is enough where commands can't be chained (Windows).
+	AgentVersion string `json:"agentVersion,omitempty"`
 }
 
 // cpuSample is one reading of the aggregate "cpu" line of /proc/stat.
@@ -201,14 +203,6 @@ func parseCPUModel(content string) string {
 
 func procPath(name string) string { return filepath.Join(procRoot, name) }
 
-func readCPUSample() (cpuSample, int, error) {
-	c, err := readFileString(procPath("stat"))
-	if err != nil {
-		return cpuSample{}, 0, err
-	}
-	return parseProcStatCPU(c)
-}
-
 // measureCPU takes two samples 300ms apart.
 func measureCPU() (float64, int, error) {
 	a, cores, err := readCPUSample()
@@ -254,11 +248,6 @@ func freshCPU(maxAge time.Duration) (float64, bool) {
 	return c.Usage, true
 }
 
-func kernelRelease() string {
-	s, _ := readFileString(procPath("sys/kernel/osrelease"))
-	return strings.TrimSpace(s)
-}
-
 // platformString turns "6.8.0-45-generic" into "Linux 6.8.0".
 func platformString(release string) string {
 	r := release
@@ -272,18 +261,11 @@ func platformString(release string) string {
 }
 
 func collectMetrics() (*metricsData, error) {
-	if runtime.GOOS != "linux" {
-		return nil, newErr(codeNotSupported, T("Агент работает только на Linux", "The agent only runs on Linux"))
-	}
 	m := &metricsData{}
 	m.Hostname, _ = os.Hostname()
-	m.Platform = platformString(kernelRelease())
-	if s, err := readFileString(procPath("uptime")); err == nil {
-		m.Uptime = parseUptime(s)
-	}
-	if s, err := readFileString(procPath("cpuinfo")); err == nil {
-		m.CPU.Model = parseCPUModel(s)
-	}
+	m.Platform = platformName()
+	m.Uptime = readUptime()
+	m.CPU.Model = cpuModel()
 	if usage, ok := freshCPU(30 * time.Second); ok {
 		m.CPU.Usage = usage
 		if _, cores, err := readCPUSample(); err == nil {
@@ -292,25 +274,23 @@ func collectMetrics() (*metricsData, error) {
 	} else {
 		usage, cores, err := measureCPU()
 		if err != nil {
-			return nil, failed(T("Не удалось прочитать /proc/stat: %v", "Failed to read /proc/stat: %v"), err)
+			return nil, failed(T("Не удалось прочитать загрузку CPU: %v", "Failed to read CPU usage: %v"), err)
 		}
 		m.CPU.Usage, m.CPU.Cores = usage, cores
 	}
 	if m.CPU.Cores == 0 {
 		m.CPU.Cores = runtime.NumCPU()
 	}
-	if s, err := readFileString(procPath("loadavg")); err == nil {
-		m.Load, _ = parseLoadavg(s)
+	m.Load = readLoad()
+	var err error
+	if m.Memory, m.Swap, err = readMemory(); err != nil {
+		return nil, failed(T("Не удалось прочитать память: %v", "Failed to read memory: %v"), err)
 	}
-	s, err := readFileString(procPath("meminfo"))
-	if err != nil {
-		return nil, failed(T("Не удалось прочитать /proc/meminfo: %v", "Failed to read /proc/meminfo: %v"), err)
-	}
-	m.Memory, m.Swap = memFromMeminfo(parseMeminfo(s))
-	if total, used, err := diskUsage("/"); err == nil {
+	if total, used, err := diskUsage(rootPath()); err == nil {
 		m.Disk = usagePair{Total: total, Used: used}
 	}
 	m.Timestamp = nowMs()
+	m.AgentVersion = version
 	return m, nil
 }
 
@@ -329,6 +309,9 @@ type infoData struct {
 	Systemd       bool   `json:"systemd"`
 	DaemonRunning bool   `json:"daemonRunning"`
 	AgentVersion  string `json:"agentVersion"`
+	// Since 0.3.2: what kind of system this is.
+	Platform   platformInfo `json:"platform"`
+	AutoUpdate bool         `json:"autoUpdate"`
 }
 
 // parseOSRelease returns PRETTY_NAME (or NAME VERSION) from /etc/os-release.
@@ -364,31 +347,22 @@ func daemonRunning() bool {
 	if _, ok := freshCPU(45 * time.Second); ok {
 		return true
 	}
-	if hasSystemd() {
-		out, _, _ := runCmdTimeout(5*time.Second, "systemctl", "is-active", "smagent")
-		return strings.TrimSpace(out) == "active"
-	}
-	return false
+	st, err := serviceActiveState("smagent")
+	return err == nil && st == "active"
 }
 
 func cmdInfo() (any, error) {
-	d := infoData{Arch: runtime.GOARCH, IsRoot: isRoot(), AgentVersion: version, Firewall: "none"}
+	p := detectPlatform()
+	d := infoData{Arch: runtime.GOARCH, IsRoot: isRoot(), AgentVersion: version, Firewall: "none", Platform: p}
 	d.Hostname, _ = os.Hostname()
-	for _, p := range []string{"/etc/os-release", "/usr/lib/os-release"} {
-		if s, err := readFileString(p); err == nil {
-			d.OS = parseOSRelease(s)
-			break
-		}
-	}
-	if d.OS == "" {
-		d.OS = "Linux"
-	}
+	d.OS = p.Pretty
 	d.Kernel = kernelRelease()
 	d.Docker = hasCmd("docker")
 	if hasCmd("ufw") {
 		d.Firewall = "ufw"
 	}
-	d.Systemd = hasSystemd()
+	d.Systemd = p.Init == "systemd"
 	d.DaemonRunning = daemonRunning()
+	d.AutoUpdate = loadAutoUpdate().Enabled
 	return d, nil
 }

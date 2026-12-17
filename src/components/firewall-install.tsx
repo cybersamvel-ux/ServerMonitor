@@ -8,28 +8,41 @@ import { runShell } from '@/lib/agent';
 import { KNOWN_PORTS, type Port } from '@/lib/firewall';
 import type { Server } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
+import { installScript, packaged, svc, type PkgSpec } from '@/lib/os-packages';
+import { useServerPlatform, type ServerPlatform } from '@/lib/platform';
 
 type Opt = { port: number; proto: 'tcp' | 'udp'; label: string; locked?: boolean };
 
+/** ufw by distro: Debian/Ubuntu, EPEL on RHEL clones, Alpine community, Arch. openSUSE uses firewalld. */
+const UFW_PKG: PkgSpec = {
+  apt: 'ufw',
+  dnf: 'ufw',
+  yum: 'ufw',
+  apk: 'ufw',
+  pacman: 'ufw',
+  zypper: null,
+  pkg: null,
+};
+
 /**
  * Shell script: installs ufw, allows the chosen ports (SSH always) and only
- * then turns it on. Refuses when firewalld is running, to avoid two firewalls.
+ * then turns it on (and on at boot, with the server's init). Refuses when
+ * firewalld is running, to avoid two firewalls.
  */
-export function ufwInstallCommand(allow: Opt[]) {
+export function ufwInstallCommand(allow: Opt[], p?: ServerPlatform) {
   const rules = allow.map((o) => `ufw allow ${o.port}/${o.proto} >/dev/null`);
   return [
     'set -e',
-    `if systemctl is-active --quiet firewalld 2>/dev/null; then echo "${tr('На сервере уже работает firewalld. Два файрвола одновременно мешают друг другу — управляйте firewalld или отключите его.', 'firewalld is already running on the server. Two firewalls at once get in each other’s way — manage firewalld or turn it off.')}" >&2; exit 3; fi`,
+    `if systemctl is-active --quiet firewalld 2>/dev/null || pgrep -x firewalld >/dev/null 2>&1; then echo "${tr('На сервере уже работает firewalld. Два файрвола одновременно мешают друг другу — управляйте firewalld или отключите его.', 'firewalld is already running on the server. Two firewalls at once get in each other’s way — manage firewalld or turn it off.')}" >&2; exit 3; fi`,
     'if ! command -v ufw >/dev/null 2>&1; then',
-    '  if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq </dev/null; apt-get install -y -qq ufw </dev/null;',
-    '  elif command -v dnf >/dev/null 2>&1; then dnf install -y epel-release </dev/null || true; dnf install -y ufw </dev/null;',
-    '  elif command -v yum >/dev/null 2>&1; then yum install -y epel-release </dev/null || true; yum install -y ufw </dev/null;',
-    `  else echo "${tr('Не найден пакетный менеджер (apt, dnf, yum)', 'No package manager found (apt, dnf, yum)')}" >&2; exit 1; fi`,
+    `  ${installScript(p, UFW_PKG, { what: 'ufw', epel: true })}`,
     'fi',
     'ufw default deny incoming >/dev/null',
     'ufw default allow outgoing >/dev/null',
     ...rules,
     'ufw --force enable',
+    // Arch and Alpine don't start ufw at boot until its service is enabled.
+    `{ ${svc(p, 'enable', 'ufw')}; } >/dev/null 2>&1 || true`,
     'ufw status | head -1',
   ].join('\n');
 }
@@ -47,6 +60,7 @@ export function FirewallInstall({
   onDone: () => void;
 }) {
   const theme = useTheme();
+  const platform = useServerPlatform(server.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -113,7 +127,9 @@ export function FirewallInstall({
             setBusy(true);
             setError(null);
             try {
-              const r = await runShell(server, ufwInstallCommand(allow), { root: true });
+              const r = await runShell(server, ufwInstallCommand(allow, platform), {
+                root: true,
+              });
               if (r.exitCode !== 0) {
                 const msg = (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
                 throw new Error(msg || tr(`Код выхода ${r.exitCode}`, `Exit code ${r.exitCode}`));
@@ -129,6 +145,18 @@ export function FirewallInstall({
       ],
     );
   };
+
+  if (!packaged(platform, UFW_PKG))
+    return (
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+        <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+          {tr(
+            `ufw нет в репозиториях ${platform?.pretty ?? 'этой системы'}. Здесь стандартный файрвол — firewalld (firewall-cmd или YaST).`,
+            `ufw isn’t packaged for ${platform?.pretty ?? 'this system'}. Its standard firewall is firewalld (firewall-cmd or YaST).`,
+          )}
+        </ThemedText>
+      </View>
+    );
 
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>

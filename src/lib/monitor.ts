@@ -1,9 +1,10 @@
+import { ensurePlatform } from './platform';
 import { tr } from '@/lib/i18n';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
 import { recordDisk } from './disk-history';
-import { metricsCommand, parseMetrics, percent, type CpuSample, type Metrics } from './metrics';
+import { metricsCommandFor, parseMetrics, percent, type CpuSample, type Metrics } from './metrics';
 import { levelOf, type Severity } from './levels';
 import { onNetworkChange } from './network-watch';
 import { connectionKey, getServer, onServerChange } from './servers';
@@ -153,7 +154,9 @@ class Monitor {
     const gen = this.gen;
     const started = Date.now();
     try {
-      const res = await exec(server, metricsCommand(this.prevCpu == null));
+      // Windows and FreeBSD need the agent's command: know the system first.
+      const platform = (await ensurePlatform(server)) ?? undefined;
+      const res = await exec(server, metricsCommandFor(platform, this.prevCpu == null));
       if (gen !== this.gen) return;
       if (!res.stdout.trim())
         throw new SshClientError('UNKNOWN', res.stderr || tr('Пустой ответ', 'Empty response'));

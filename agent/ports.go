@@ -212,6 +212,9 @@ func portsFromProc() []listenPort {
 }
 
 func listPorts() ([]listenPort, error) {
+	if hostOS != "linux" {
+		return listPortsNative()
+	}
 	if hasCmd("ss") {
 		out, _, err := runCmd("ss", "-tulpnH")
 		if err == nil {

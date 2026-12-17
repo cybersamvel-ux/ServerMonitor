@@ -14,6 +14,7 @@ import { refreshServer } from '@/lib/monitor';
 import { updateServer, useServer } from '@/lib/servers';
 import { closeServer } from '@/lib/ssh/connection-manager';
 import { locale, tr } from '@/lib/i18n';
+import { isWindows, platformOf } from '@/lib/platform';
 
 /** ssh-ed25519 → ed25519; the file name part of /etc/ssh/ssh_host_<x>_key.pub. */
 function keyFile(algorithm: string) {
@@ -77,7 +78,10 @@ export default function HostKeyScreen() {
   }
 
   const file = keyFile(mismatch.algorithm);
-  const command = `ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub`;
+  // Run by the user in the hosting console; Windows keeps host keys in %ProgramData%\ssh.
+  const command = isWindows(platformOf(server))
+    ? `ssh-keygen -lf %ProgramData%\\ssh\\ssh_host_${file}_key.pub`
+    : `ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub`;
   const typed = extractFingerprint(pasted);
   const verdict = !pasted.trim()
     ? null

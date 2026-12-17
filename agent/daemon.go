@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
-	"runtime"
 	"syscall"
 	"time"
 )
@@ -19,12 +19,11 @@ type daemon struct {
 	lastCPU float64
 	// Alerts firing now, for reminders (see notify.go).
 	firing map[string]*firingAlert
+	// restart: a self-update installed a new binary.
+	restart bool
 }
 
 func runDaemon() error {
-	if runtime.GOOS != "linux" {
-		return newErr(codeNotSupported, T("Демон работает только на Linux", "The daemon only runs on Linux"))
-	}
 	if err := requireRoot(); err != nil {
 		return err
 	}
@@ -46,11 +45,16 @@ func runDaemon() error {
 		}
 	}
 	logf("демон запущен (версия %s), интервал %s", version, daemonInterval)
+	go announceUpdate()
 
 	ticker := time.NewTicker(daemonInterval)
 	defer ticker.Stop()
 	for {
 		d.safeTick()
+		if d.restart {
+			// A new binary is in place: exit, the service manager starts it.
+			return errRestartForUpdate
+		}
 		select {
 		case <-ctx.Done():
 			logf("получен сигнал, завершение")
@@ -68,6 +72,9 @@ func (d *daemon) safeTick() {
 		}
 	}()
 	d.tick()
+	if err := autoUpdateTick(time.Now()); errors.Is(err, errRestartForUpdate) {
+		d.restart = true
+	}
 }
 
 func (d *daemon) sampleCPU() float64 {

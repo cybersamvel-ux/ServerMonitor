@@ -30,7 +30,7 @@ import {
   fileSize,
   isDir,
   join,
-  listCommand,
+  listCommandFor,
   makeDir,
   nameProblem,
   parent,
@@ -44,6 +44,8 @@ import {
 import { locale, tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { isWindows } from '@/lib/platform';
+import { usePlatformReady } from '@/lib/platform-ready';
 
 type Sort = 'name' | 'size' | 'date';
 type Transfer = { label: string; done: number; total: number; signal: { cancelled: boolean } };
@@ -103,11 +105,18 @@ export default function FilesScreen() {
   const id = params.id;
   const server = useServer(id);
   const theme = useTheme();
+  const { platform, ready } = usePlatformReady(id);
+  // Windows: an admin's SSH session is already elevated; no owners or modes to speak of.
+  const win = isWindows(platform);
   const [root, setRoot] = useState(params.root === '1' || server?.username === 'root');
   const path = params.path || '~';
-  const q = useShellQuery(id, listCommand(path), parse, { root });
+  const q = useShellQuery(id, ready ? listCommandFor(platform, path) : null, parse, {
+    root: root && !win,
+  });
   const atTop = !params.path;
-  const configs = useShellQuery(id, atTop ? EXISTING_COMMAND : '', parseExisting, { root: true });
+  const configs = useShellQuery(id, atTop && ready && !win ? EXISTING_COMMAND : '', parseExisting, {
+    root: true,
+  });
   const [sort, setSort] = useState<Sort>('name');
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -267,7 +276,14 @@ export default function FilesScreen() {
         ),
     });
     const title = `${e.name}`;
-    const message = `${dirLike ? tr('папка', 'folder') : fileSize(e.size)} · ${e.mode} · ${e.owner} · ${when(e.mtime)}`;
+    const message = [
+      dirLike ? tr('папка', 'folder') : fileSize(e.size),
+      win ? '' : e.mode,
+      e.owner,
+      e.mtime ? when(e.mtime) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
@@ -402,7 +418,7 @@ export default function FilesScreen() {
             onPress={() => setHidden((v) => !v)}
           />
         )}
-        {server?.username !== 'root' && (
+        {server?.username !== 'root' && !win && (
           <Chip
             label="root"
             active={root}
@@ -462,10 +478,12 @@ export default function FilesScreen() {
                   'Showing the first 3000 — the folder is too large.',
                 )
               : !q.data.writable
-                ? tr(
-                    `Только чтение${root ? '' : ' — включите root, чтобы менять файлы здесь'}.`,
-                    `Read-only${root ? '' : ' — turn on root to change files here'}.`,
-                  )
+                ? dir === '/' && win
+                  ? undefined
+                  : tr(
+                      `Только чтение${root || win ? '' : ' — включите root, чтобы менять файлы здесь'}.`,
+                      `Read-only${root || win ? '' : ' — turn on root to change files here'}.`,
+                    )
                 : undefined
           }>
           {dir !== '/' && (

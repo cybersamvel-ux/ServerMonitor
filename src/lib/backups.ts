@@ -25,7 +25,7 @@ export type Candidate = { target: string; name: string; why: string };
 
 export const DETECT_COMMAND = String.raw`export LC_ALL=C
 # systemd services and timers that look like backups
-systemctl list-unit-files --type=service --type=timer --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -Ei 'backup|restic|borg|duplicity|kopia|rsnapshot|pgbackrest|bacula|rclone|autorestic|borgmatic' | grep -v '@' | sed 's/^/U /'
+[ -d /run/systemd/system ] && systemctl list-unit-files --type=service --type=timer --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -Ei 'backup|restic|borg|duplicity|kopia|rsnapshot|pgbackrest|bacula|rclone|autorestic|borgmatic' | grep -v '@' | sed 's/^/U /'
 # restic and borg repositories, backup folders
 for base in /backup /backups /srv /mnt /var/backups /home /opt /data; do
   [ -d "$base" ] || continue
@@ -37,8 +37,10 @@ for base in /backup /backups /srv /mnt /var/backups /home /opt /data; do
 done
 for d in /backup /backups /var/backups/mysql /var/backups/postgresql /var/backups/db /srv/backup /srv/backups; do [ -d "$d" ] && echo "F $d"; done
 # cron lines mentioning a backup tool
-cat /etc/crontab /etc/cron.d/* 2>/dev/null | grep -vE '^\s*#' | grep -Ei 'restic|borg|backup|duplicity|rclone|mysqldump|pg_dump' | head -n 10 | sed 's/^/C /'
-for u in $(cut -d: -f1 /etc/passwd); do crontab -l -u "$u" 2>/dev/null | grep -vE '^\s*#' | grep -Ei 'restic|borg|backup|duplicity|rclone|mysqldump|pg_dump' | head -n 5 | sed "s/^/C /"; done
+cat /etc/crontab /etc/cron.d/* 2>/dev/null | grep -vE '^[[:space:]]*#' | grep -Ei 'restic|borg|backup|duplicity|rclone|mysqldump|pg_dump' | head -n 10 | sed 's/^/C /'
+# Alpine's /etc/periodic scripts
+ls /etc/periodic/*/* 2>/dev/null | grep -Ei 'restic|borg|backup|duplicity|rclone|mysqldump|pg_dump' | head -n 10 | sed 's/^/C /'
+for u in $(cut -d: -f1 /etc/passwd); do crontab -u "$u" -l 2>/dev/null | grep -vE '^[[:space:]]*#' | grep -Ei 'restic|borg|backup|duplicity|rclone|mysqldump|pg_dump' | head -n 5 | sed "s/^/C /"; done
 echo __DETECT_OK__`;
 
 export function parseCandidates(

@@ -223,7 +223,8 @@ export default function UsersScreen() {
     }
     const last = lastLoginDate(u.lastLogin);
     if (last) parts.push(tr(`входил ${ago(last, now)}`, `logged in ${ago(last, now)}`));
-    else if (u.canLogin && u.uid !== 0) parts.push(tr('ещё не входил', 'never logged in'));
+    else if (u.lastLoginKnown && u.canLogin && u.uid !== 0)
+      parts.push(tr('ещё не входил', 'never logged in'));
     return parts.join(' · ');
   };
 
@@ -442,10 +443,15 @@ function AddUserModal({
             <ThemedText style={styles.body}>{tr('Права sudo', 'sudo rights')}</ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {info.sudoGroup
-                ? tr(
-                    `группа ${info.sudoGroup}; без пароля — sudo тоже без пароля`,
-                    `${info.sudoGroup} group; with no password, sudo needs no password either`,
-                  )
+                ? info.escalation === 'doas'
+                  ? tr(
+                      `группа ${info.sudoGroup} (doas); без пароля — doas тоже без пароля`,
+                      `${info.sudoGroup} group (doas); with no password, doas needs no password either`,
+                    )
+                  : tr(
+                      `группа ${info.sudoGroup}; без пароля — sudo тоже без пароля`,
+                      `${info.sudoGroup} group; with no password, sudo needs no password either`,
+                    )
                 : tr('на сервере нет группы sudo/wheel', 'the server has no sudo/wheel group')}
             </ThemedText>
           </View>

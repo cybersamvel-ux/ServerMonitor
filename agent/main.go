@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,34 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout))
 }
 
+// globalFlags handles options before the command:
+//
+//	--lang=en          language of messages (when the environment can't carry SMAGENT_LANG)
+//	--args64 <base64>  the whole argument list as a base64 JSON array: no
+//	                   shell quoting, so it's the same from sh, cmd.exe and PowerShell
+func globalFlags(args []string) ([]string, error) {
+	for len(args) > 0 {
+		switch {
+		case strings.HasPrefix(args[0], "--lang="):
+			cliLang = parseLang(strings.TrimPrefix(args[0], "--lang="))
+			args = args[1:]
+		case args[0] == "--args64" && len(args) == 2:
+			raw, err := base64.StdEncoding.DecodeString(args[1])
+			var list []string
+			if err == nil {
+				err = json.Unmarshal(raw, &list)
+			}
+			if err != nil {
+				return nil, badArgs("--args64: %v", err)
+			}
+			args = list
+		default:
+			return args, nil
+		}
+	}
+	return args, nil
+}
+
 // run dispatches a command and prints exactly one JSON object. Never panics.
 func run(args []string, out io.Writer) (code int) {
 	defer func() {
@@ -38,6 +67,18 @@ func run(args []string, out io.Writer) (code int) {
 			code = 1
 		}
 	}()
+	args, err := globalFlags(args)
+	if err != nil {
+		writeErr(out, err)
+		return 1
+	}
+	if len(args) == 1 && args[0] == "winservice" {
+		if err := runWindowsService(); err != nil {
+			writeErr(out, err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) == 1 && args[0] == "daemon" {
 		// The daemon logs to stderr; stdout gets JSON only if it cannot start.
 		if err := runDaemon(); err != nil {
@@ -74,7 +115,7 @@ func writeErr(out io.Writer, err error) {
 	fmt.Fprintln(out, string(b))
 }
 
-const usageCmds = "smagent <version|info|metrics|docker|ports|firewall|swap|services|service|alerts|traffic|sites|logins|push|daemon> ..."
+const usageCmds = "smagent <version|info|platform|update|autoupdate|metrics|docker|ports|firewall|swap|services|service|alerts|traffic|sites|logins|push|daemon> ..."
 
 // usageText: "Использование: <cmd>" / "Usage: <cmd>" in the CLI language.
 func usageText(cmd string) string { return T("Использование: ", "Usage: ") + cmd }
@@ -118,8 +159,12 @@ func dispatch(args []string) (any, error) {
 			return cmdDockerAction(rest[1:])
 		case "logs":
 			return cmdDockerLogs(rest[1:])
+		case "run":
+			return cmdDockerRun(rest[1:])
+		case "recreate":
+			return cmdDockerRecreate(rest[1:])
 		}
-		return nil, badArgs("%s", usageText("smagent docker <ps|action|logs> ..."))
+		return nil, badArgs("%s", usageText("smagent docker <ps|action|logs|run|recreate> ..."))
 	case "ports":
 		if err := noArgs(0); err != nil {
 			return nil, err
@@ -178,6 +223,12 @@ func dispatch(args []string) (any, error) {
 			return nil, badArgs("%s", usageText("smagent push <add|remove|mute|quiet|repeat|digest|lang|status|test> ..."))
 		}
 		return cmdPush(sub, rest[1:])
+	case "update":
+		return cmdUpdate(sub, rest[min(1, len(rest)):])
+	case "autoupdate":
+		return cmdAutoUpdate(sub)
+	case "platform":
+		return detectPlatform(), nil
 	case "daemon":
 		return nil, badArgs("%s", T("Команда daemon не принимает аргументов", "The daemon command takes no arguments"))
 	}

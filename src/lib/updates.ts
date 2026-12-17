@@ -1,37 +1,74 @@
 /**
- * Package updates over plain SSH (apt and dnf). Long operations run as a
- * detached job on the server (setsid + nohup), so a dropped connection or a
- * closed app never interrupts apt/dnf halfway; the app only polls the log.
+ * Package updates over plain SSH: apt, dnf, yum, zypper, pacman, apk,
+ * FreeBSD pkg (plus freebsd-update for the base system) and Windows Update.
+ * Long operations run as a detached job on the server (setsid + nohup; a
+ * SYSTEM scheduled task on Windows), so a dropped connection or a closed app
+ * never interrupts the package manager halfway; the app only polls the log.
  */
 import { agentChanged, runShell } from './agent';
 import { pl, tr } from './i18n';
+import { JOB_DONE_NAME, JOB_MARK_NAME, REBOOT_FAST, REBOOT_FULL, RUN_DIR } from './job-marker';
 import { refreshServer } from './monitor';
 import { muteForReboot } from './maintenance';
+import {
+  ensurePlatform,
+  isWindows,
+  platformOf,
+  psCommand,
+  bytesToBase64,
+  type ServerPlatform,
+} from './platform';
 import { setRebooting } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { closeServer, connectTo } from './ssh/connection-manager';
 import { logged } from './action-log';
 
+/** Package managers the updates screen can drive. */
+export type UpdPm = 'apt' | 'dnf' | 'yum' | 'zypper' | 'pacman' | 'apk' | 'pkg' | 'winupdate';
+const PMS: UpdPm[] = ['apt', 'dnf', 'yum', 'zypper', 'pacman', 'apk', 'pkg', 'winupdate'];
+
+export const PM_NAME: Record<UpdPm, string> = {
+  apt: 'apt',
+  dnf: 'dnf',
+  yum: 'yum',
+  zypper: 'zypper',
+  pacman: 'pacman',
+  apk: 'apk',
+  pkg: 'pkg',
+  winupdate: 'Windows Update',
+};
+
+/** There is a «security only» channel (apk and pacman have none). */
+export const hasSecurityChannel = (pm: UpdPm | null) => !!pm && pm !== 'apk' && pm !== 'pacman';
+/** Package versions can be rolled back from the backup (history / old versions in the repo). */
+export const canRollback = (pm: UpdPm | null) => pm === 'apt' || pm === 'dnf' || pm === 'yum';
+/** Safe mode (pre-check, /etc backup, SSH check after) exists: every Unix manager. */
+export const hasSafeMode = (pm: UpdPm | null) => !!pm && pm !== 'winupdate';
+
 export type Pkg = {
   name: string;
-  /** apt: suites ("jammy-updates,jammy-security"); dnf: repo. */
+  /** apt: suites ("jammy-updates,jammy-security"); dnf: repo; zypper: repo / "patch". */
   source: string;
   version: string;
   from?: string;
   arch?: string;
   security: boolean;
-  /** dnf advisory severity: Critical, Important, Moderate, Low. */
+  /** Advisory severity: Critical, Important, Moderate, Low. */
   severity?: string;
+  /** A zypper patch rather than a package (counted for «security», not for «all»). */
+  patch?: boolean;
 };
 
 export type UpdatesInfo = {
-  pm: 'apt' | 'dnf' | null;
+  pm: UpdPm | null;
   os: string;
   kernel: string;
   packages: Pkg[];
   /** When package lists were last refreshed (ms), if known. */
   listsAt: number | null;
+  /** The list has never been fetched on the server (Windows Update cache, pacman). */
+  neverChecked: boolean;
   reboot: boolean;
   rebootPkgs: string[];
   /** Latest safe-mode backup, for «Откатить». fs: its filesystem snapshot, if one was made. */
@@ -41,10 +78,20 @@ export type UpdatesInfo = {
   osVersion: string;
   /** What can snapshot the root filesystem before updates. */
   fsSnap: FsSnapKind | null;
+  /** FreeBSD base system: installed kernel and userland versions. */
+  freebsd?: { kernel: string; user: string; canUpdate: boolean };
 };
 
-export type FsSnapKind = 'snapper' | 'btrfs' | 'zfs' | 'lvm';
+export type FsSnapKind = 'snapper' | 'btrfs' | 'zfs' | 'lvm' | 'bectl';
 export type FsSnapshot = { kind: FsSnapKind; ref: string };
+
+export function fsSnapName(k: FsSnapKind) {
+  return k === 'snapper'
+    ? 'snapper'
+    : k === 'bectl'
+      ? tr('ZFS (среда загрузки)', 'ZFS boot environment')
+      : k.toUpperCase();
+}
 
 const FS_DETECT = [
   'fst=$(findmnt -no FSTYPE / 2>/dev/null); src=$(findmnt -no SOURCE / 2>/dev/null)',
@@ -52,32 +99,346 @@ const FS_DETECT = [
   "if command -v snapper >/dev/null 2>&1 && snapper list-configs 2>/dev/null | grep -qE '^[[:space:]]*root[[:space:]]'; then sk=snapper",
   'elif [ "$fst" = btrfs ] && command -v btrfs >/dev/null 2>&1; then sk=btrfs',
   'elif [ "$fst" = zfs ] && command -v zfs >/dev/null 2>&1; then sk=zfs',
-  'elif command -v lvs >/dev/null 2>&1 && lv=$(lvs --noheadings -o vg_name,lv_name "$src" 2>/dev/null | awk \'NF==2{print $1 "/" $2}\') && [ -n "$lv" ]; then sk=lvm',
+  // FreeBSD on ZFS: boot environments (no findmnt there).
+  'elif command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then sk=bectl',
+  'elif [ -n "$src" ] && command -v lvs >/dev/null 2>&1 && lv=$(lvs --noheadings -o vg_name,lv_name "$src" 2>/dev/null | awk \'NF==2{print $1 "/" $2}\') && [ -n "$lv" ]; then sk=lvm',
   'fi',
 ].join('\n');
 
 const FS_SNAP_KIND = `(\n${FS_DETECT}\n[ -n "$sk" ] && echo "fs_snap=$sk"\n) 2>/dev/null`;
 
-export const LIST_COMMAND = [
-  'export LC_ALL=C',
-  '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${PRETTY_NAME:-Linux}"; echo "osid=${ID:-} ${VERSION_ID:-}" )',
-  FS_SNAP_KIND,
-  'echo "kernel=$(uname -r)"',
-  '{ [ -f /var/run/reboot-required ] || { command -v needs-restarting >/dev/null 2>&1 && ! needs-restarting -r >/dev/null 2>&1; }; } && echo reboot=1',
-  '[ -f /var/run/reboot-required.pkgs ] && sort -u /var/run/reboot-required.pkgs | sed "s/^/R /"',
-  'if command -v apt-get >/dev/null 2>&1; then',
-  '  echo pm=apt',
-  '  t=$(stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null || stat -c %Y /var/cache/apt/pkgcache.bin 2>/dev/null); [ -n "$t" ] && echo "lists_at=$t"',
-  "  apt list --upgradable 2>/dev/null | grep -v '^Listing' | sed 's/^/P /'",
-  'elif command -v dnf >/dev/null 2>&1; then',
-  '  echo pm=dnf',
-  '  dnf -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'',
-  '  dnf -q updateinfo list --security 2>/dev/null | awk \'NF>=3 {print "S " $2 " " $3}\'',
-  'fi',
-  'b=$(ls -1d /var/backups/servermonitor/2* 2>/dev/null | sort | tail -1)',
-  'if [ -n "$b" ]; then echo "backup=$(stat -c %Y "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; [ -f "$b/fs-snapshot" ] && echo "backup_fs=$(cat "$b/fs-snapshot")"; fi',
-  'echo __UPDATES_OK__',
-].join('\n');
+/** mtime in epoch seconds: GNU/BusyBox stat, then BSD stat. */
+const MTIME_FN = 'mt() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }';
+/** Prints lists_at=<newest mtime of the existing files>. */
+const NEWEST_FN =
+  'newest() { n=0; for f in "$@"; do [ -e "$f" ] || continue; t=$(mt "$f"); [ "${t:-0}" -gt "$n" ] && n=$t; done; [ "$n" -gt 0 ] && echo "lists_at=$n"; }';
+
+const DIR = '/var/lib/servermonitor';
+const BACKUPS = '/var/backups/servermonitor';
+/** pacman: the last `checkupdates` result (it syncs into a temp db, not the system one). */
+const PACMAN_CACHE = `${DIR}/pacman-updates`;
+
+/** awk: trims a zypper table cell. */
+const AWK_TRIM = 'function t(s){gsub(/^[ \\t]+|[ \\t]+$/,"",s);return s}';
+
+/**
+ * Listing per manager. Normalized lines: "P …" (apt/dnf/yum native), "S sev nevra"
+ * (dnf/yum advisories), "N\tname\tfrom\tto\tsource", "Z\tpatch\tseverity\tsummary"
+ * (zypper security patches), "A pkg" (FreeBSD pkg audit).
+ */
+const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: string[] }> = {
+  apt: {
+    test: 'command -v apt-get >/dev/null 2>&1',
+    body: [
+      'echo pm=apt',
+      'newest /var/lib/apt/periodic/update-success-stamp /var/cache/apt/pkgcache.bin',
+      "apt list --upgradable 2>/dev/null | grep -v '^Listing' | sed 's/^/P /'",
+    ],
+  },
+  dnf: {
+    test: 'command -v dnf >/dev/null 2>&1',
+    body: [
+      'echo pm=dnf',
+      'dnf -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'',
+      'dnf -q updateinfo list --security 2>/dev/null | awk \'NF>=3 {print "S " $2 " " $3}\'',
+    ],
+  },
+  yum: {
+    test: 'command -v yum >/dev/null 2>&1',
+    body: [
+      'echo pm=yum',
+      'yum -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'',
+      'yum -q updateinfo list security 2>/dev/null | awk \'NF>=3 && $2 ~ /\\// {print "S " $2 " " $3}\'',
+    ],
+  },
+  zypper: {
+    test: 'command -v zypper >/dev/null 2>&1',
+    body: [
+      'echo pm=zypper',
+      'newest /var/cache/zypp/solv/*/solv',
+      `zypper -n --no-refresh lu 2>/dev/null | awk -F'|' '${AWK_TRIM} NF>=6 && t($1)=="v" {printf "N\\t%s\\t%s\\t%s\\t%s\\n", t($3), t($4), t($5), t($2)}'`,
+      `zypper -n --no-refresh lp -g security 2>/dev/null | awk -F'|' '${AWK_TRIM} !h && NF>3 && /Category/ {for(i=1;i<=NF;i++) c[t($i)]=i; h=1; next} h && NF>3 && c["Name"] && t($(c["Category"]))=="security" {printf "Z\\t%s\\t%s\\t%s\\n", t($(c["Name"])), (c["Severity"] ? t($(c["Severity"])) : ""), (c["Summary"] ? t($(c["Summary"])) : "")}'`,
+    ],
+  },
+  pacman: {
+    test: 'command -v pacman >/dev/null 2>&1',
+    body: [
+      'echo pm=pacman',
+      `C=${PACMAN_CACHE}`,
+      'newest /var/lib/pacman/sync/core.db "$C"',
+      // The cached checkupdates list, minus what got upgraded since; else the synced db.
+      'if [ -f "$C" ] && command -v checkupdates >/dev/null 2>&1; then',
+      '  pacman -Q 2>/dev/null | awk \'NR==FNR {v[$1]=$2; next} ($1 in v) && v[$1] != $4\' - "$C"',
+      'else pacman -Qu 2>/dev/null; fi | awk \'NF>=4 && $3=="->" {printf "N\\t%s\\t%s\\t%s\\t\\n", $1, $2, $4}\'',
+    ],
+  },
+  apk: {
+    test: 'command -v apk >/dev/null 2>&1',
+    body: [
+      'echo pm=apk',
+      'newest /var/cache/apk/APKINDEX.*',
+      // "name-1.2.3-r0 < 1.2.4-r0"
+      'apk version -l \'<\' 2>/dev/null | awk \'$2=="<" && match($1, /-[0-9][^-]*-r[0-9]+$/) {printf "N\\t%s\\t%s\\t%s\\t\\n", substr($1,1,RSTART-1), substr($1,RSTART+1), $3}\'',
+    ],
+  },
+  pkg: {
+    test: '[ "$(uname -s)" = FreeBSD ] && command -v pkg >/dev/null 2>&1',
+    body: [
+      'echo pm=pkg',
+      'newest /var/db/pkg/repo-*.sqlite /var/db/pkg/repos/*/db',
+      // "nginx-1.24.0_1,3   <   needs updating (remote has 1.26.0,3)"; -U: no catalogue fetch.
+      'env ASSUME_ALWAYS_YES=yes pkg version -vURL= 2>/dev/null | awk \'$2=="<" {n=$1; sub(/-[^-]*$/, "", n); o=substr($1, length(n)+2); v="?"; if (match($0, /remote has [^)]*/)) v=substr($0, RSTART+11, RLENGTH-11); printf "N\\t%s\\t%s\\t%s\\t\\n", n, o, v}\'',
+      "pkg audit -q 2>/dev/null | sed 's/^/A /'",
+      'echo "fbsd=$(freebsd-version -k 2>/dev/null) $(freebsd-version -u 2>/dev/null)"',
+    ],
+  },
+};
+
+const DEFAULT_ORDER: Exclude<UpdPm, 'winupdate'>[] = [
+  'apt',
+  'dnf',
+  'yum',
+  'zypper',
+  'pacman',
+  'apk',
+  'pkg',
+];
+
+/** The list command for a Unix server; the detected manager is tried first. */
+function unixListCommand(first?: string) {
+  const order = [
+    ...DEFAULT_ORDER.filter((pm) => pm === first),
+    ...DEFAULT_ORDER.filter((pm) => pm !== first),
+  ];
+  const chain = order
+    .map((pm, i) =>
+      [
+        `${i ? 'elif' : 'if'} ${LIST_BRANCH[pm].test}; then`,
+        ...LIST_BRANCH[pm].body.map((l) => `  ${l}`),
+      ].join('\n'),
+    )
+    .join('\n');
+  return [
+    'export LC_ALL=C',
+    MTIME_FN,
+    NEWEST_FN,
+    '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${PRETTY_NAME:-$(uname -sr)}"; echo "osid=${ID:-} ${VERSION_ID:-}" )',
+    FS_SNAP_KIND,
+    'echo "kernel=$(uname -r)"',
+    `${REBOOT_FULL} && echo reboot=1`,
+    '[ -f /var/run/reboot-required.pkgs ] && sort -u /var/run/reboot-required.pkgs | sed "s/^/R /"',
+    chain,
+    'fi',
+    `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`,
+    'if [ -n "$b" ]; then echo "backup=$(mt "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; [ -f "$b/fs-snapshot" ] && echo "backup_fs=$(cat "$b/fs-snapshot")"; fi',
+    'echo __UPDATES_OK__',
+  ].join('\n');
+}
+
+/** Unix list command when the platform isn't known (apt first, as before). */
+export const LIST_COMMAND = unixListCommand();
+
+// ---------- Windows Update ----------
+
+/** A string as a PowerShell single-quoted literal. */
+const psq = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+const WIN_HEAD = String.raw`[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ProgressPreference = 'SilentlyContinue'
+$d = Join-Path $env:ProgramData 'ServerMonitor'
+function Unix($t) { [int64]($t.ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds }
+function RebootPending {
+  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { return $true }
+  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { return $true }
+  try { return [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { return $false }
+}`;
+
+/** The list comes from the cache the last search (a job) wrote: a live search takes minutes. */
+const WIN_LIST = String.raw`${WIN_HEAD}
+$o = Get-CimInstance Win32_OperatingSystem
+'os=' + ($o.Caption -replace '^Microsoft\s+', '')
+'osid=windows ' + $o.Version
+$ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).UBR
+'kernel=' + $o.Version + $(if ($ubr) { '.' + $ubr } else { '' })
+'pm=winupdate'
+if (RebootPending) { 'reboot=1' }
+$f = Join-Path $d 'wu-list.txt'
+if (Test-Path $f) { 'lists_at=' + (Unix (Get-Item $f).LastWriteTime); Get-Content $f -Encoding UTF8 } else { 'never=1' }
+'__UPDATES_OK__'`;
+
+/** Search + cache helpers for the Windows job ("W<TAB>sec<TAB>severity<TAB>KB<TAB>title"). */
+const WIN_FNS = String.raw`$T = [char]9
+function Find-Updates($s) {
+  $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  return ,$r.Updates
+}
+function Is-Security($u) {
+  if ($u.MsrcSeverity) { return $true }
+  foreach ($c in $u.Categories) { if ($c.CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441') { return $true } }
+  return $false
+}
+function Save-List($ups) {
+  $lines = @(foreach ($u in $ups) {
+    $kb = @($u.KBArticleIDs) | Select-Object -First 1
+    $sec = if (Is-Security $u) { '1' } else { '0' }
+    $k = if ($kb) { 'KB' + $kb } else { '' }
+    'W' + $T + $sec + $T + $u.MsrcSeverity + $T + $k + $T + ($u.Title -replace '\s+', ' ')
+  })
+  $tmp = $f + '.tmp'
+  [IO.File]::WriteAllLines($tmp, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
+  Move-Item -Force $tmp $f
+}`;
+
+function winJobScript(kind: JobKind) {
+  const install = kind === 'upgrade-all' || kind === 'upgrade-security';
+  const secOnly = kind === 'upgrade-security' ? '$true' : '$false';
+  return String.raw`$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$d = Join-Path $env:ProgramData 'ServerMonitor'
+$log = Join-Path $d 'job.log'
+$f = Join-Path $d 'wu-list.txt'
+Set-Content -LiteralPath (Join-Path $d 'job.pid') -Value $PID
+function L($m) { Add-Content -LiteralPath $log -Value $m -Encoding UTF8 }
+${WIN_FNS}
+function Run-Job {
+  $s = New-Object -ComObject Microsoft.Update.Session
+  $s.ClientApplicationID = 'ServerMonitor'
+  L ${psq(tr('== Поиск обновлений Windows Update', '== Searching Windows Update'))}
+  $ups = Find-Updates $s
+  Save-List $ups
+  L (${psq(tr('найдено: ', 'found: '))} + $ups.Count)
+  if (${install ? '$false' : '$true'}) { return 0 }
+  $c = New-Object -ComObject Microsoft.Update.UpdateColl
+  foreach ($u in $ups) {
+    if ($u.InstallationBehavior.CanRequestUserInput) { continue }
+    if (${secOnly} -and -not (Is-Security $u)) { continue }
+    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+    [void]$c.Add($u)
+    L ('  ' + $u.Title)
+  }
+  if ($c.Count -eq 0) { L ${psq(tr('Устанавливать нечего', 'Nothing to install'))}; return 0 }
+  L ${psq(tr('== Загрузка', '== Downloading'))}
+  $dl = $s.CreateUpdateDownloader()
+  $dl.Updates = $c
+  [void]$dl.Download()
+  $ic = New-Object -ComObject Microsoft.Update.UpdateColl
+  foreach ($u in $c) { if ($u.IsDownloaded) { [void]$ic.Add($u) } }
+  if ($ic.Count -eq 0) { L ${psq(tr('Ничего не загрузилось', 'Nothing was downloaded'))}; return 1 }
+  L ${psq(tr('== Установка', '== Installing'))}
+  $in = $s.CreateUpdateInstaller()
+  $in.AllowSourcePrompts = $false
+  $in.Updates = $ic
+  $res = $in.Install()
+  $codes = @{ 0 = 'not started'; 1 = 'in progress'; 2 = 'OK'; 3 = 'OK with errors'; 4 = 'FAILED'; 5 = 'aborted' }
+  for ($i = 0; $i -lt $ic.Count; $i++) { L ($ic.Item($i).Title + ': ' + $codes[[int]$res.GetUpdateResult($i).ResultCode]) }
+  if ($res.RebootRequired) { L ${psq(tr('Нужна перезагрузка', 'Reboot required'))} }
+  try { Save-List (Find-Updates $s) } catch { }
+  if ($res.ResultCode -eq 2) { return 0 } elseif ($res.ResultCode -eq 3) { return 2 } else { return 1 }
+}
+$rc = 1
+try { $rc = [int](Run-Job | Select-Object -Last 1) } catch { L ('ERROR: ' + $_.Exception.Message); $rc = 1 }
+Set-Content -LiteralPath (Join-Path $d 'job.exit') -Value $rc`;
+}
+
+/** UTF-8 bytes of a string (no TextEncoder needed). */
+function utf8(s: string) {
+  const out: number[] = [];
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else
+      out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return out;
+}
+
+/**
+ * Writes a text file (UTF-8 with BOM, so Windows PowerShell reads it right)
+ * in pieces: one -EncodedCommand must stay under cmd.exe's 8191 characters.
+ */
+async function writeWinFile(server: Server, name: string, text: string) {
+  const bytes = utf8(text);
+  const CHUNK = 1800;
+  for (let i = 0, end = 0; i < bytes.length || i === 0; i = end) {
+    end = Math.min(bytes.length, i + CHUNK);
+    // Never split a multi-byte character: each piece is decoded on its own.
+    while (end < bytes.length && end > i + 1 && (bytes[end] & 0xc0) === 0x80) end--;
+    const b64 = bytesToBase64(bytes.slice(i, end));
+    const script = [
+      "$d = Join-Path $env:ProgramData 'ServerMonitor'",
+      'New-Item -ItemType Directory -Force -Path $d | Out-Null',
+      `$p = Join-Path $d ${psq(name)}`,
+      i === 0 ? 'Remove-Item -Force -ErrorAction SilentlyContinue $p' : '',
+      `$t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))`,
+      '[IO.File]::AppendAllText($p, $t, (New-Object Text.UTF8Encoding $true))',
+      "'__CHUNK_OK__'",
+    ].join('\n');
+    const r = await runShell(server, psCommand(script), { root: true });
+    if (!r.stdout.includes('__CHUNK_OK__'))
+      throw new Error(
+        (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') ||
+          tr('Не удалось записать файл на сервер', 'Could not write the file to the server'),
+      );
+  }
+}
+
+function winStartScript(kind: JobKind) {
+  return String.raw`${WIN_HEAD}
+New-Item -ItemType Directory -Force -Path $d | Out-Null
+$pf = Join-Path $d 'job.pid'; $ef = Join-Path $d 'job.exit'; $st = Join-Path $d 'job.start'
+if ((Test-Path $pf) -and -not (Test-Path $ef)) {
+  $p = ([string](Get-Content $pf -Raw)).Trim()
+  if ($p -and (Get-Process -Id $p -ErrorAction SilentlyContinue)) { '__BUSY__'; exit 0 }
+}
+if ((Test-Path $st) -and -not (Test-Path $ef) -and -not (Test-Path $pf)) {
+  if ((Unix (Get-Date)) - [int64]([string](Get-Content $st -Raw)).Trim() -lt 90) { '__BUSY__'; exit 0 }
+}
+Remove-Item -Force -ErrorAction SilentlyContinue $ef, $pf, (Join-Path $d 'job.log')
+Set-Content -LiteralPath (Join-Path $d 'job.kind') -Value '${kind}'
+Set-Content -LiteralPath $st -Value (Unix (Get-Date))
+$job = Join-Path $d 'job.ps1'
+Move-Item -Force (Join-Path $d 'job.ps1.new') $job
+$tr = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $job
+$null = schtasks.exe /Create /F /TN 'ServerMonitorJob' /RU SYSTEM /RL HIGHEST /SC ONCE /ST 00:00 /TR $tr 2>&1
+if ($LASTEXITCODE -ne 0) { 'schtasks /Create failed: ' + $LASTEXITCODE; exit 1 }
+$null = schtasks.exe /Run /TN 'ServerMonitorJob' 2>&1
+if ($LASTEXITCODE -ne 0) { 'schtasks /Run failed: ' + $LASTEXITCODE; exit 1 }
+'__STARTED__'`;
+}
+
+const WIN_STATUS = String.raw`${WIN_HEAD}
+$k = Join-Path $d 'job.kind'
+if (-not (Test-Path $k)) { '__NOJOB__'; exit 0 }
+'kind=' + ([string](Get-Content $k -Raw)).Trim()
+$sf = Join-Path $d 'job.start'; $start = 0
+if (Test-Path $sf) { $start = [int64]([string](Get-Content $sf -Raw)).Trim() }
+'start=' + $start
+$ef = Join-Path $d 'job.exit'; $pf = Join-Path $d 'job.pid'
+function Alive {
+  if (-not (Test-Path $pf)) { return $false }
+  $p = ([string](Get-Content $pf -Raw)).Trim()
+  return [bool]($p -and (Get-Process -Id $p -ErrorAction SilentlyContinue))
+}
+if (Test-Path $ef) { 'exit=' + ([string](Get-Content $ef -Raw)).Trim() }
+elseif (Alive) { 'running=1' }
+else {
+  Start-Sleep 1
+  if (Test-Path $ef) { 'exit=' + ([string](Get-Content $ef -Raw)).Trim() }
+  elseif ((Test-Path $pf) -or ((Unix (Get-Date)) - $start -gt 90)) { 'exit=lost' }
+  else { 'running=1' }
+}
+if (RebootPending) { 'reboot=1' }
+'__LOG__'
+$lf = Join-Path $d 'job.log'
+if (Test-Path $lf) { $t = [string](Get-Content $lf -Raw -Encoding UTF8); if ($t.Length -gt 6000) { $t = $t.Substring($t.Length - 6000) }; $t }`;
+
+/** The list command for this server. */
+export function listCommand(p?: ServerPlatform | null) {
+  if (isWindows(p ?? undefined)) return psCommand(WIN_LIST);
+  return unixListCommand(p?.pm || undefined);
+}
 
 export function parseUpdates(stdout: string): UpdatesInfo {
   if (!stdout.includes('__UPDATES_OK__'))
@@ -88,19 +449,25 @@ export function parseUpdates(stdout: string): UpdatesInfo {
   let os = '';
   let kernel = '';
   let listsAt: number | null = null;
+  let never = false;
   let reboot = false;
   let backup: UpdatesInfo['backup'] = null;
   let backupFs: FsSnapshot | undefined;
   let osId = '';
   let osVersion = '';
   let fsSnap: FsSnapKind | null = null;
+  let freebsd: UpdatesInfo['freebsd'];
   const rebootPkgs: string[] = [];
   const packages: Pkg[] = [];
   const advisories: { severity: string; nevra: string }[] = [];
+  const audit = new Set<string>();
 
-  for (const line of stdout.split('\n')) {
-    if (line.startsWith('pm=')) pm = line.slice(3) === 'apt' ? 'apt' : 'dnf';
-    else if (line.startsWith('os=')) os = line.slice(3).trim();
+  for (const raw of stdout.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    if (line.startsWith('pm=')) {
+      const v = line.slice(3).trim() as UpdPm;
+      pm = PMS.includes(v) ? v : null;
+    } else if (line.startsWith('os=')) os = line.slice(3).trim();
     else if (line.startsWith('kernel=')) kernel = line.slice(7).trim();
     else if (line.startsWith('osid='))
       [osId = '', osVersion = ''] = line.slice(5).trim().split(/\s+/);
@@ -109,14 +476,50 @@ export function parseUpdates(stdout: string): UpdatesInfo {
       const [kind, ...ref] = line.slice(10).trim().split(' ');
       if (ref.length) backupFs = { kind: kind as FsSnapKind, ref: ref.join(' ') };
     } else if (line.startsWith('lists_at=')) listsAt = Number(line.slice(9)) * 1000 || null;
+    else if (line === 'never=1') never = true;
     else if (line === 'reboot=1') reboot = true;
-    else if (line.startsWith('backup=')) {
+    else if (line.startsWith('fbsd=')) {
+      const [k = '', u = ''] = line.slice(5).trim().split(/\s+/);
+      if (k) freebsd = { kernel: k, user: u || k, canUpdate: /-RELEASE/.test(u || k) };
+    } else if (line.startsWith('backup=')) {
       const [at, kind, rb] = line.slice(7).trim().split(/\s+/);
       if (Number(at)) backup = { at: Number(at) * 1000, kind: kind ?? '', rolledBack: rb === 'rb' };
     } else if (line.startsWith('R ')) rebootPkgs.push(line.slice(2).trim());
+    else if (line.startsWith('A ')) audit.add(line.slice(2).trim());
     else if (line.startsWith('S ')) {
       const [severity, nevra] = line.slice(2).trim().split(/\s+/);
       if (nevra) advisories.push({ severity: severity.split('/')[0], nevra });
+    } else if (line.startsWith('N\t')) {
+      const [, name, from, to, source] = line.split('\t');
+      if (name)
+        packages.push({
+          name,
+          from: from || undefined,
+          version: to || '',
+          source: source ?? '',
+          security: false,
+        });
+    } else if (line.startsWith('Z\t')) {
+      const [, name, severity, summary] = line.split('\t');
+      if (name)
+        packages.push({
+          name,
+          version: summary || '',
+          source: 'patch',
+          security: true,
+          severity: severity && severity !== '-' ? severity : undefined,
+          patch: true,
+        });
+    } else if (line.startsWith('W\t')) {
+      const [, sec, severity, kb, title] = line.split('\t');
+      if (title)
+        packages.push({
+          name: title,
+          version: kb || '',
+          source: 'Windows Update',
+          security: sec === '1',
+          severity: severity || undefined,
+        });
     } else if (line.startsWith('P ')) {
       const p = line.slice(2).trim();
       // apt: "name/suite1,suite2 1.2-3 amd64 [upgradable from: 1.2-2]"
@@ -134,7 +537,7 @@ export function parseUpdates(stdout: string): UpdatesInfo {
         });
         continue;
       }
-      // dnf: "name.arch  version  repo"
+      // dnf/yum: "name.arch  version  repo"
       const dnf = p.match(/^(\S+)\.(\S+?)\s+(\S+)\s+(\S+)$/);
       if (dnf) {
         packages.push({
@@ -147,7 +550,7 @@ export function parseUpdates(stdout: string): UpdatesInfo {
       }
     }
   }
-  if (pm === 'dnf') {
+  if (pm === 'dnf' || pm === 'yum') {
     for (const p of packages) {
       const adv = advisories.find(
         (a) => a.nevra.startsWith(`${p.name}-`) && (!p.arch || a.nevra.endsWith(`.${p.arch}`)),
@@ -158,6 +561,10 @@ export function parseUpdates(stdout: string): UpdatesInfo {
       }
     }
   }
+  if (pm === 'pkg' && audit.size) {
+    for (const p of packages)
+      if (audit.has(p.name) || audit.has(`${p.name}-${p.from}`)) p.security = true;
+  }
   packages.sort((a, b) => Number(b.security) - Number(a.security) || a.name.localeCompare(b.name));
   return {
     pm,
@@ -165,24 +572,31 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     kernel,
     packages,
     listsAt,
+    neverChecked: never,
     reboot: reboot || rebootPkgs.length > 0,
     rebootPkgs,
     backup: backup && backupFs ? { ...backup, fs: backupFs } : backup,
     osId,
     osVersion,
     fsSnap,
+    freebsd,
   };
 }
 
+/** Packages «update all» touches (zypper patches only count for security). */
+export const upgradable = (info: UpdatesInfo | null | undefined) =>
+  (info?.packages ?? []).filter((p) => !p.patch);
+
 // ---------- background jobs ----------
 
-export type JobKind = 'refresh' | 'upgrade-security' | 'upgrade-all' | 'rollback';
+export type JobKind = 'refresh' | 'upgrade-security' | 'upgrade-all' | 'rollback' | 'base-update';
 
 export const JOB_LABEL: Record<JobKind, string> = {
   refresh: tr('Проверка обновлений', 'Update check'),
   'upgrade-security': tr('Установка обновлений безопасности', 'Install security updates'),
   'upgrade-all': tr('Обновление всех пакетов', 'Upgrade all packages'),
   rollback: tr('Откат последнего обновления', 'Roll back last update'),
+  'base-update': tr('Обновление базовой системы FreeBSD', 'FreeBSD base system update'),
 };
 
 /** Short «what's going on» text for cards and the server screen. */
@@ -191,13 +605,8 @@ export const JOB_ACTIVITY: Record<string, string> = {
   'upgrade-security': tr('Ставит обновления безопасности…', 'Installing security updates…'),
   'upgrade-all': tr('Обновляет пакеты…', 'Upgrading packages…'),
   rollback: tr('Откатывает обновление…', 'Rolling back the update…'),
+  'base-update': tr('Обновляет базовую систему…', 'Updating the base system…'),
 };
-
-const DIR = '/var/lib/servermonitor';
-export const JOB_MARK = '/run/servermonitor-job';
-/** Last finished job: "<kind> <exit> <epoch> <reboot 0|1>"; gone after reboot. */
-export const JOB_DONE = '/run/servermonitor-job-done';
-const BACKUPS = '/var/backups/servermonitor';
 
 const APT_ENV = [
   'export DEBIAN_FRONTEND=noninteractive',
@@ -205,6 +614,53 @@ const APT_ENV = [
   'export NEEDRESTART_MODE=l',
   'APT="apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"',
 ].join('\n');
+
+/** zypper: wait for the lock; 103 = zypper updated itself (run again); 100–103 are fine. */
+const ZYPPER_ENV = [
+  'export ZYPP_LOCK_TIMEOUT=300',
+  'zyp() { zypper --non-interactive "$@"; r=$?; if [ $r -eq 103 ]; then zypper --non-interactive "$@"; r=$?; fi; case $r in 0|100|101|102|103) return 0 ;; esac; return $r; }',
+].join('\n');
+
+function pmEnv(pm: UpdPm) {
+  if (pm === 'apt') return APT_ENV;
+  if (pm === 'zypper') return ZYPPER_ENV;
+  if (pm === 'pkg') return 'export ASSUME_ALWAYS_YES=yes PAGER=cat';
+  return ':';
+}
+
+/** Another program holds the package database (managers that don't wait by themselves). */
+const PM_BUSY: Partial<Record<UpdPm, string>> = {
+  apk: 'pgrep -x apk >/dev/null 2>&1',
+  pacman: '[ -f /var/lib/pacman/db.lck ]',
+  pkg: '{ pgrep -x pkg >/dev/null 2>&1 || pgrep -x pkg-static >/dev/null 2>&1 || pgrep -x freebsd-update >/dev/null 2>&1; }',
+};
+
+/** Waits up to 5 minutes for the package database; then refuses (as a pre-check). */
+function waitForPm(pm: UpdPm) {
+  const busy = PM_BUSY[pm];
+  if (!busy) return ':';
+  const what =
+    pm === 'pacman'
+      ? tr(
+          'База pacman заблокирована (/var/lib/pacman/db.lck). Если pacman не запущен, удалите этот файл',
+          'The pacman database is locked (/var/lib/pacman/db.lck). If pacman isn’t running, delete that file',
+        )
+      : tr(
+          `Менеджер пакетов ${pm} занят другой программой больше 5 минут`,
+          `The ${pm} package manager has been busy with another program for over 5 minutes`,
+        );
+  return [
+    'i=0',
+    `while ${busy}; do`,
+    `  if [ $i -ge 60 ]; then echo "__PREFLIGHT__ ${what}"; exit 10; fi`,
+    tr(
+      '  [ $i = 0 ] && echo "менеджер пакетов занят — жду…"',
+      '  [ $i = 0 ] && echo "the package manager is busy — waiting…"',
+    ),
+    '  i=$((i + 1)); sleep 5',
+    'done',
+  ].join('\n');
+}
 
 const SSHD = 'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)';
 
@@ -228,19 +684,27 @@ const PREFLIGHT = [
   tr('echo "место на диске и конфиг sshd в порядке"', 'echo "disk space and sshd config are fine"'),
 ].join('\n');
 
+const PKG_LIST: Record<Exclude<UpdPm, 'winupdate'>, string> = {
+  apt: "dpkg-query -W -f='${Package}:${Architecture}=${Version}\\n'",
+  dnf: "rpm -qa --qf '%{NAME}.%{ARCH}=%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n'",
+  yum: "rpm -qa --qf '%{NAME}.%{ARCH}=%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n'",
+  zypper: "rpm -qa --qf '%{NAME}.%{ARCH}=%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n'",
+  pacman: 'pacman -Q',
+  apk: 'apk info -v',
+  pkg: "pkg query '%n=%v'",
+};
+
 /** Safe mode, before: copy /etc and the list of package versions. */
-function snapshot(pm: 'apt' | 'dnf', kind: JobKind) {
+function snapshot(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind) {
   return [
     tr('echo "== Резервная копия"', 'echo "== Backup"'),
     `mkdir -p ${BACKUPS}; chmod 700 ${BACKUPS}`,
     `b=${BACKUPS}/$(date +%Y%m%d-%H%M%S)`,
     'mkdir -p "$b"',
     'tar -czf "$b/etc.tar.gz" -C / etc 2>/dev/null || [ -s "$b/etc.tar.gz" ]',
-    pm === 'apt'
-      ? 'dpkg-query -W -f=\'${Package}:${Architecture}=${Version}\\n\' > "$b/packages.txt"'
-      : 'rpm -qa --qf \'%{NAME}.%{ARCH}=%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n\' > "$b/packages.txt"',
-    pm === 'dnf'
-      ? 'dnf -q history list 2>/dev/null | awk \'$1 ~ /^[0-9]+$/ {print $1; exit}\' > "$b/dnf-history-id" || true'
+    `${PKG_LIST[pm]} > "$b/packages.txt" 2>/dev/null || true`,
+    pm === 'dnf' || pm === 'yum'
+      ? `${pm} -q history list 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1; exit}' > "$b/dnf-history-id" || true`
       : ':',
     `echo ${kind} > "$b/kind"`,
     // Keep the three newest copies.
@@ -252,7 +716,7 @@ function snapshot(pm: 'apt' | 'dnf', kind: JobKind) {
   ].join('\n');
 }
 
-/** Restores /etc/ssh from the copy in "$b" if sshd's config got broken. */
+/** Restores /etc/ssh from the copy in "$b" if sshd's config got broken; makes sure sshd runs. */
 const RESTORE_SSH = [
   SSHD,
   'if [ -n "$b" ] && [ -f "$b/etc.tar.gz" ] && [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then',
@@ -261,19 +725,25 @@ const RESTORE_SSH = [
     '  echo "sshd config is broken — restoring /etc/ssh from the backup"',
   ),
   '  t=$(mktemp -d)',
-  '  tar -xzf "$b/etc.tar.gz" -C "$t" etc/ssh && cp -a "$t/etc/ssh/." /etc/ssh/',
+  '  tar -xzf "$b/etc.tar.gz" -C "$t" etc/ssh && cp -Rp "$t/etc/ssh/." /etc/ssh/',
   '  rm -rf "$t"',
   '  "$S" -t && echo "__SSH_RESTORED__"',
   'fi',
-  'if command -v systemctl >/dev/null 2>&1; then',
-  '  if ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet sshd && ! systemctl is-active --quiet ssh.socket; then',
-  '    systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null || true',
   tr(
-    '    echo "служба SSH была остановлена — запущена снова"',
-    '    echo "the SSH service was stopped — started it again"',
+    'SSH_UP=\'echo "служба SSH была остановлена — запущена снова"\'',
+    'SSH_UP=\'echo "the SSH service was stopped — started it again"\'',
   ),
+  'if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
+  '  if ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet sshd && ! systemctl is-active --quiet ssh.socket; then',
+  '    systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null || true; eval "$SSH_UP"',
   '  fi',
   '  systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true',
+  'elif command -v rc-service >/dev/null 2>&1; then',
+  '  rc-service sshd status >/dev/null 2>&1 || { rc-service sshd start >/dev/null 2>&1; eval "$SSH_UP"; }',
+  '  rc-service sshd reload >/dev/null 2>&1 || true',
+  'elif [ "$(uname -s)" = FreeBSD ]; then',
+  '  service sshd status >/dev/null 2>&1 || { service sshd start >/dev/null 2>&1; eval "$SSH_UP"; }',
+  '  service sshd reload >/dev/null 2>&1 || true',
   'fi',
 ].join('\n');
 
@@ -308,6 +778,13 @@ const FS_SNAPSHOT = [
     '  zfs snapshot "$src@servermonitor-$ts" && echo "zfs $src@servermonitor-$ts" > "$b/fs-snapshot" && echo "ZFS: snapshot $src@servermonitor-$ts"',
   ),
   '  zfs list -H -t snapshot -o name -s creation 2>/dev/null | grep -F "$src@servermonitor-" | sort -r | tail -n +3 | while read -r o; do zfs destroy "$o"; done ;;',
+  'bectl)',
+  '  n="sm-$ts"',
+  tr(
+    '  bectl create "$n" && echo "bectl $n" > "$b/fs-snapshot" && echo "ZFS: среда загрузки $n"',
+    '  bectl create "$n" && echo "bectl $n" > "$b/fs-snapshot" && echo "ZFS: boot environment $n"',
+  ),
+  "  bectl list -H 2>/dev/null | awk '{print $1}' | grep '^sm-2' | sort -r | tail -n +3 | while read -r o; do bectl destroy -o \"$o\" >/dev/null 2>&1; done ;;",
   'lvm)',
   '  vg=${lv%/*}',
   '  lvremove -f "$vg/sm-pre-update" >/dev/null 2>&1 || true',
@@ -369,6 +846,14 @@ export function fsRollbackHint(s: FsSnapshot) {
         ),
         cmd: `zfs rollback -r ${s.ref}`,
       };
+    case 'bectl':
+      return {
+        text: tr(
+          'Загрузиться в среду загрузки, сохранённую до обновления:',
+          'Boot into the boot environment saved before the update:',
+        ),
+        cmd: `bectl activate ${s.ref} && shutdown -r now`,
+      };
     case 'btrfs':
       return {
         text: tr(
@@ -382,32 +867,108 @@ export function fsRollbackHint(s: FsSnapshot) {
 
 const LATEST = `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`;
 
-function upgradeSteps(pm: 'apt' | 'dnf', kind: 'upgrade-security' | 'upgrade-all') {
-  if (pm === 'dnf') return kind === 'upgrade-all' ? 'dnf -y upgrade' : 'dnf -y upgrade --security';
-  return kind === 'upgrade-all'
-    ? ['dpkg --configure -a', '$APT update', '$APT upgrade --with-new-pkgs'].join('\n')
-    : [
-        'dpkg --configure -a',
-        '$APT update',
-        "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
-        tr(
-          'if [ -z "$pk" ]; then echo "Обновлений безопасности нет"; exit 0; fi',
-          'if [ -z "$pk" ]; then echo "No security updates"; exit 0; fi',
-        ),
-        tr('echo "Пакеты: $pk"', 'echo "Packages: $pk"'),
-        '$APT install --only-upgrade $pk',
+const NO_SECURITY = tr(
+  'if [ -z "$pk" ]; then echo "Обновлений безопасности нет"; exit 0; fi',
+  'if [ -z "$pk" ]; then echo "No security updates"; exit 0; fi',
+);
+
+function upgradeSteps(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind): string {
+  const all = kind === 'upgrade-all';
+  switch (pm) {
+    case 'dnf':
+      return all ? 'dnf -y upgrade' : 'dnf -y upgrade --security';
+    case 'yum':
+      return all ? 'yum -y update' : 'yum -y update --security';
+    case 'zypper':
+      return [
+        'zyp refresh',
+        all
+          ? // Tumbleweed/Slowroll are rolling: `dup` is the supported way to update.
+            '. /etc/os-release; case "$ID" in *tumbleweed*|*slowroll*|*microos*) zyp dup --auto-agree-with-licenses ;; *) zyp update --auto-agree-with-licenses ;; esac'
+          : 'zyp patch --category security --auto-agree-with-licenses',
       ].join('\n');
+    case 'pacman':
+      return [
+        'pacman -Sy --noconfirm',
+        // An outdated keyring makes the upgrade fail on signatures: update it first.
+        'if pacman -Qq archlinux-keyring >/dev/null 2>&1; then pacman -S --noconfirm --needed archlinux-keyring; fi',
+        'pacman -Su --noconfirm',
+        `[ ! -f ${PACMAN_CACHE} ] || : > ${PACMAN_CACHE}`,
+      ].join('\n');
+    case 'apk':
+      return ['apk update', 'apk upgrade'].join('\n');
+    case 'pkg':
+      if (kind === 'base-update')
+        return [
+          "echo \"freebsd-version: $(freebsd-version -ku | tr '\\n' ' ')\"",
+          'freebsd-update --not-running-from-cron fetch',
+          // 2 = nothing to install.
+          'rc=0; freebsd-update --not-running-from-cron install || rc=$?',
+          tr(
+            'if [ $rc -eq 2 ]; then echo "Обновлений базовой системы нет"; rc=0; fi',
+            'if [ $rc -eq 2 ]; then echo "No base system updates"; rc=0; fi',
+          ),
+          '[ $rc -eq 0 ] || exit $rc',
+          "echo \"freebsd-version: $(freebsd-version -ku | tr '\\n' ' ')\"",
+        ].join('\n');
+      if (all) return ['pkg update', 'pkg upgrade -y'].join('\n');
+      return [
+        'pkg audit -F -q >/dev/null 2>&1 || true',
+        'pk=; for x in $(pkg audit -q 2>/dev/null || true); do n=$(pkg query %n "$x" 2>/dev/null) && pk="$pk $n"; done',
+        NO_SECURITY,
+        tr('echo "Пакеты:$pk"', 'echo "Packages:$pk"'),
+        'pkg update',
+        'pkg upgrade -y $pk',
+      ].join('\n');
+    default:
+      return all
+        ? ['dpkg --configure -a', '$APT update', '$APT upgrade --with-new-pkgs'].join('\n')
+        : [
+            'dpkg --configure -a',
+            '$APT update',
+            "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
+            NO_SECURITY,
+            tr('echo "Пакеты: $pk"', 'echo "Packages: $pk"'),
+            '$APT install --only-upgrade $pk',
+          ].join('\n');
+  }
 }
 
-function rollbackSteps(pm: 'apt' | 'dnf') {
-  if (pm === 'dnf') {
+function refreshSteps(pm: Exclude<UpdPm, 'winupdate'>) {
+  switch (pm) {
+    case 'apt':
+      return '$APT update';
+    case 'dnf':
+      return 'dnf -y makecache --refresh';
+    case 'yum':
+      return 'yum -y makecache';
+    case 'zypper':
+      return 'zyp refresh';
+    case 'apk':
+      return 'apk update';
+    case 'pkg':
+      return ['pkg update -f', 'pkg audit -F -q >/dev/null 2>&1 || true'].join('\n');
+    case 'pacman':
+      // checkupdates syncs into a temp db: no partial-upgrade risk for the system.
+      return [
+        `C=${PACMAN_CACHE}`,
+        'if command -v checkupdates >/dev/null 2>&1; then',
+        '  rc=0; checkupdates > "$C.tmp" || rc=$?',
+        '  if [ $rc -eq 0 ] || [ $rc -eq 2 ]; then mv "$C.tmp" "$C"; cat "$C"; else rm -f "$C.tmp"; exit $rc; fi',
+        'else pacman -Sy --noconfirm; fi',
+      ].join('\n');
+  }
+}
+
+function rollbackSteps(pm: Exclude<UpdPm, 'winupdate'>) {
+  if (pm === 'dnf' || pm === 'yum') {
     return [
       'id=$(cat "$b/dnf-history-id" 2>/dev/null)',
       tr(
-        'if [ -z "$id" ]; then echo "В копии нет номера транзакции dnf"; exit 1; fi',
-        'if [ -z "$id" ]; then echo "The backup has no dnf transaction ID"; exit 1; fi',
+        `if [ -z "$id" ]; then echo "В копии нет номера транзакции ${pm}"; exit 1; fi`,
+        `if [ -z "$id" ]; then echo "The backup has no ${pm} transaction ID"; exit 1; fi`,
       ),
-      'dnf -y history rollback "$id"',
+      `${pm} -y history rollback "$id"`,
     ].join('\n');
   }
   return [
@@ -431,10 +992,9 @@ function rollbackSteps(pm: 'apt' | 'dnf') {
   ].join('\n');
 }
 
-function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
-  const env = pm === 'apt' ? APT_ENV : ':';
-  if (kind === 'refresh')
-    return pm === 'apt' ? [APT_ENV, '$APT update'].join('\n') : 'dnf -y makecache --refresh';
+function jobScript(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind, safe: boolean) {
+  const env = pmEnv(pm);
+  if (kind === 'refresh') return [env, waitForPm(pm), refreshSteps(pm)].join('\n');
   if (kind === 'rollback') {
     return [
       env,
@@ -456,7 +1016,7 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
       'exit $rc',
     ].join('\n');
   }
-  if (!safe) return ['set -e', env, upgradeSteps(pm, kind)].join('\n');
+  if (!safe) return [env, waitForPm(pm), 'set -e', upgradeSteps(pm, kind)].join('\n');
   return [
     env,
     // Not `( … ) || …`: set -e is ignored inside a subshell on the left of ||.
@@ -464,6 +1024,7 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
     PREFLIGHT,
     ')',
     'rc=$?; if [ $rc -ne 0 ]; then exit $rc; fi',
+    waitForPm(pm),
     '( set -e',
     snapshot(pm, kind),
     ')',
@@ -486,13 +1047,61 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
   ].join('\n');
 }
 
+/** Detached runner: records the pid, the runtime marks and the outcome. */
+function runnerScript(kind: JobKind) {
+  return [
+    `echo $$ > ${DIR}/job.pid`,
+    RUN_DIR,
+    `rm -f "$M/${JOB_DONE_NAME}"`,
+    // "$M/servermonitor-job" (readable by anyone, gone after reboot) lets the
+    // metrics poll of any user see that a job runs: "<kind> <pid>".
+    `(umask 022; echo "${kind} $$" > "$M/${JOB_MARK_NAME}") 2>/dev/null`,
+    `sh ${DIR}/job.sh > ${DIR}/job.log 2>&1`,
+    'rc=$?',
+    `echo $rc > ${DIR}/job.exit`,
+    // When it ends, the done mark keeps the outcome and whether a reboot is needed.
+    `rb=0; ${REBOOT_FULL} && rb=1`,
+    `(umask 022; echo "${kind} $rc $(date +%s) $rb" > "$M/${JOB_DONE_NAME}") 2>/dev/null`,
+    `rm -f "$M/${JOB_MARK_NAME}"`,
+  ].join('\n');
+}
+
 /** Starts a job unless one is running. Returns false if one already is. */
 async function startJobRaw(
   server: Server,
-  pm: 'apt' | 'dnf',
+  pm: UpdPm,
   kind: JobKind,
   opts: { safe?: boolean } = {},
 ) {
+  if (pm === 'winupdate') {
+    if (kind === 'rollback' || kind === 'base-update')
+      throw new Error(tr('Недоступно для Windows Update', 'Not available for Windows Update'));
+    await writeWinFile(server, 'job.ps1.new', winJobScript(kind));
+    const r = await runShell(server, psCommand(winStartScript(kind)), { root: true });
+    if (r.stdout.includes('__BUSY__')) return false;
+    if (!r.stdout.includes('__STARTED__'))
+      throw new Error(
+        (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') ||
+          tr('Не запустилось', 'Did not start'),
+      );
+    return true;
+  }
+  if (kind === 'rollback' && !canRollback(pm))
+    throw new Error(
+      tr(
+        'Откат недоступен для этого менеджера пакетов',
+        'Rollback isn’t available for this package manager',
+      ),
+    );
+  if (kind === 'upgrade-security' && !hasSecurityChannel(pm))
+    throw new Error(
+      tr(
+        `В ${PM_NAME[pm]} нет отдельных обновлений безопасности`,
+        `${PM_NAME[pm]} has no separate security updates`,
+      ),
+    );
+  if (kind === 'base-update' && pm !== 'pkg')
+    throw new Error(tr('Только для FreeBSD', 'FreeBSD only'));
   const script = jobScript(pm, kind, opts.safe ?? true);
   const command = [
     'set -e',
@@ -505,12 +1114,12 @@ async function startJobRaw(
     'cat > "$d/job.sh" <<\'__SM_JOB__\'',
     script,
     '__SM_JOB__',
+    'cat > "$d/run.sh" <<\'__SM_RUN__\'',
+    runnerScript(kind),
+    '__SM_RUN__',
+    // setsid where there is one (Linux, BusyBox); FreeBSD: nohup is enough.
     'SS=; command -v setsid >/dev/null 2>&1 && SS=setsid',
-    // /run/servermonitor-job (readable by anyone, gone after reboot) lets the
-    // metrics poll of any user see that a job runs: "<kind> <pid>".
-    // When it ends, /run/servermonitor-job-done keeps the outcome and whether
-    // a reboot is needed (Debian flag file, or dnf's needs-restarting -r).
-    `$SS nohup sh -c 'echo $$ > ${DIR}/job.pid; rm -f ${JOB_DONE}; (umask 022; echo "${kind} $$" > ${JOB_MARK}) 2>/dev/null; sh ${DIR}/job.sh > ${DIR}/job.log 2>&1; rc=$?; echo $rc > ${DIR}/job.exit; rb=0; [ -f /var/run/reboot-required ] && rb=1; command -v needs-restarting >/dev/null 2>&1 && ! needs-restarting -r >/dev/null 2>&1 && rb=1; (umask 022; echo "${kind} $rc $(date +%s) $rb" > ${JOB_DONE}) 2>/dev/null; rm -f ${JOB_MARK}' > /dev/null 2>&1 < /dev/null &`,
+    '$SS nohup sh "$d/run.sh" > /dev/null 2>&1 < /dev/null &',
     'echo __STARTED__',
   ].join('\n');
   const r = await runShell(server, command, { root: true });
@@ -544,17 +1153,22 @@ export const STATUS_COMMAND = [
   'echo "kind=$(cat "$d/job.kind")"',
   'echo "start=$(cat "$d/job.start" 2>/dev/null)"',
   'if [ -f "$d/job.exit" ]; then echo "exit=$(cat "$d/job.exit")"; elif [ -f "$d/job.pid" ] && kill -0 "$(cat "$d/job.pid")" 2>/dev/null; then echo running=1; else sleep 1; if [ -f "$d/job.exit" ]; then echo "exit=$(cat "$d/job.exit")"; elif [ -f "$d/job.pid" ] || [ $(( $(date +%s) - $(cat "$d/job.start" 2>/dev/null || echo 0) )) -gt 15 ]; then echo exit=lost; else echo running=1; fi; fi',
-  '[ -f /var/run/reboot-required ] && echo reboot=1',
-  'grep -h "^__PREFLIGHT__\\|^__SSH_RESTORED__\\|^__ROLLBACK_PARTIAL__" "$d/job.log" 2>/dev/null',
+  RUN_DIR,
+  `{ ${REBOOT_FAST} || { [ -f "$d/job.exit" ] && grep -q ' 1$' "$M/${JOB_DONE_NAME}" 2>/dev/null; }; } && echo reboot=1`,
+  'grep -hE "^(__PREFLIGHT__|__SSH_RESTORED__|__ROLLBACK_PARTIAL__)" "$d/job.log" 2>/dev/null',
   'echo __LOG__',
   'tail -c 6000 "$d/job.log" 2>/dev/null',
 ].join('\n');
+
+export function statusCommand(p?: ServerPlatform | null) {
+  return isWindows(p ?? undefined) ? psCommand(WIN_STATUS) : STATUS_COMMAND;
+}
 
 export function parseStatus(stdout: string): JobStatus | null {
   if (stdout.includes('__NOJOB__')) return null;
   const i = stdout.indexOf('__LOG__');
   if (i < 0) return null;
-  const head = stdout.slice(0, i);
+  const head = stdout.slice(0, i).replace(/\r/g, '');
   const get = (k: string) => head.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1]?.trim();
   const kind = get('kind') as JobKind | undefined;
   if (!kind || !(kind in JOB_LABEL)) return null;
@@ -567,6 +1181,8 @@ export function parseStatus(stdout: string): JobStatus | null {
     exit: exitRaw == null ? null : exitRaw === 'lost' ? -1 : Number(exitRaw),
     log: stdout
       .slice(i + 7)
+      .replace(/^\uFEFF/, '')
+      .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .replace(/^__[A-Z_]+__.*$/gm, '')
       .replace(/\n{2,}/g, '\n')
@@ -579,7 +1195,8 @@ export function parseStatus(stdout: string): JobStatus | null {
 }
 
 export async function jobStatus(server: Server) {
-  const r = await runShell(server, STATUS_COMMAND, { root: true });
+  const p = await ensurePlatform(server);
+  const r = await runShell(server, statusCommand(p), { root: true });
   return parseStatus(r.stdout);
 }
 
@@ -605,6 +1222,7 @@ export async function verifyLogin(server: Server) {
   const s = getServer(server.id) ?? server;
   const conn = await connectTo(s, await loadSecret(s.id));
   try {
+    // `echo` is a builtin in sh, cmd.exe and PowerShell alike.
     const r = await conn.exec('echo __LOGIN_OK__');
     if (!r.stdout.includes('__LOGIN_OK__'))
       throw new Error(tr('Сервер не ответил', 'The server did not respond'));
@@ -622,7 +1240,15 @@ export async function ensureAccess(server: Server): Promise<string | null> {
   try {
     await verifyLogin(server);
     return null;
-  } catch {
+  } catch (first) {
+    if (isWindows(platformOf(server))) {
+      throw new Error(
+        tr(
+          `После обновления приложение не может войти заново (${first instanceof Error ? first.message : String(first)}). Проверьте службу OpenSSH через консоль хостинга.`,
+          `After the update the app cannot log in again (${first instanceof Error ? first.message : String(first)}). Check the OpenSSH service from your hosting console.`,
+        ),
+      );
+    }
     await runShell(server, [LATEST, RESTORE_SSH].join('\n'), { root: true }).catch(() => {});
     try {
       await verifyLogin(server);
@@ -672,16 +1298,35 @@ export async function upgradeMany(
   };
   await eachLimited(list, async (server) => {
     try {
-      const info = parseUpdates((await runShell(server, LIST_COMMAND, { root: true })).stdout);
-      if (!info.pm)
+      const plat = await ensurePlatform(server);
+      const fetchInfo = async () =>
+        parseUpdates((await runShell(server, listCommand(plat), { root: true })).stdout);
+      let info = await fetchInfo();
+      const pm = info.pm;
+      if (!pm)
         return push({
           server,
           state: 'skipped',
           message: tr('неизвестный менеджер пакетов', 'unknown package manager'),
         });
+      if (kind === 'upgrade-security' && !hasSecurityChannel(pm))
+        return push({
+          server,
+          state: 'skipped',
+          message: tr(
+            `в ${PM_NAME[pm]} нет отдельных обновлений безопасности — используйте «все»`,
+            `${PM_NAME[pm]} has no separate security updates — use “all”`,
+          ),
+          reboot: info.reboot,
+        });
+      // Windows Update keeps no local list until the first search: search now.
+      if (info.neverChecked) {
+        if (await startJob(server, pm, 'refresh')) await waitForJob(server, 20 * 60_000);
+        info = await fetchInfo();
+      }
       const n =
         kind === 'upgrade-all'
-          ? info.packages.length
+          ? upgradable(info).length
           : info.packages.filter((p) => p.security).length;
       if (!n)
         return push({
@@ -693,13 +1338,14 @@ export async function upgradeMany(
           ),
           reboot: info.reboot,
         });
-      if (!(await startJob(server, info.pm, kind, { safe: opts.safe })))
+      const safe = opts.safe && hasSafeMode(pm);
+      if (!(await startJob(server, pm, kind, { safe })))
         return push({
           server,
           state: 'skipped',
           message: tr('там уже идёт операция с пакетами', 'a package operation is already running'),
         });
-      const st = await waitForJob(server);
+      const st = await waitForJob(server, pm === 'winupdate' ? 120 * 60_000 : undefined);
       if (!st)
         return push({
           server,
@@ -712,7 +1358,7 @@ export async function upgradeMany(
           state: 'skipped',
           message: tr(`не начато: ${st.preflight}`, `not started: ${st.preflight}`),
         });
-      const note = opts.safe ? await ensureAccess(server) : null;
+      const note = safe ? await ensureAccess(server) : null;
       if (st.exit !== 0)
         return push({
           server,
@@ -724,7 +1370,7 @@ export async function upgradeMany(
       push({
         server,
         state: 'ok',
-        message: `${n} ${pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')}${st.sshRestored || note ? tr(', SSH восстановлен из копии', ', SSH restored from backup') : ''}`,
+        message: `${n} ${pm === 'winupdate' ? pl(n, 'обновление', 'обновления', 'обновлений', 'update', 'updates') : pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')}${st.sshRestored || note ? tr(', SSH восстановлен из копии', ', SSH restored from backup') : ''}`,
         reboot: st.reboot,
       });
     } catch (e) {
@@ -746,7 +1392,13 @@ export function describeBulk(results: BulkResult[]) {
 
 // ---------- reboot ----------
 
-const BOOT_ID = 'cat /proc/sys/kernel/random/boot_id';
+/** Something that changes on every boot: Linux boot id, FreeBSD boot time. */
+const BOOT_ID = 'cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime';
+const WIN_BOOT_ID =
+  "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')";
+
+const bootIdCommand = (p?: ServerPlatform | null) =>
+  isWindows(p ?? undefined) ? psCommand(WIN_BOOT_ID) : BOOT_ID;
 
 /** Checks that SSH will come back after a reboot. Returns problems found. */
 export const REBOOT_PREFLIGHT = [
@@ -756,12 +1408,17 @@ export const REBOOT_PREFLIGHT = [
     'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then p="$p|В конфиге sshd ошибка (sshd -t) — после перезагрузки SSH может не запуститься"; fi',
     'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then p="$p|The sshd config has an error (sshd -t) — SSH may not start after a reboot"; fi',
   ),
+  tr(
+    'NOBOOT="Служба SSH не включена в автозапуск — после перезагрузки она не запустится"',
+    'NOBOOT="The SSH service is not enabled at boot — it will not start after a reboot"',
+  ),
   'if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
   '  en=0; for u in ssh.service sshd.service ssh.socket sshd.socket; do [ "$(systemctl is-enabled $u 2>/dev/null)" = enabled ] && en=1; done',
-  tr(
-    '  [ $en = 1 ] || p="$p|Служба SSH не включена в автозапуск — после перезагрузки она не запустится"',
-    '  [ $en = 1 ] || p="$p|The SSH service is not enabled at boot — it will not start after a reboot"',
-  ),
+  '  [ $en = 1 ] || p="$p|$NOBOOT"',
+  'elif command -v rc-update >/dev/null 2>&1; then',
+  '  rc-update show 2>/dev/null | grep -qE "^[[:space:]]*sshd[[:space:]]" || p="$p|$NOBOOT"',
+  'elif [ "$(uname -s)" = FreeBSD ]; then',
+  '  case "$(sysrc -n sshd_enable 2>/dev/null)" in [Yy][Ee][Ss]) ;; *) p="$p|$NOBOOT" ;; esac',
   'fi',
   'if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then',
   '  port=$("$S" -T 2>/dev/null | awk \'$1=="port"{print $2; exit}\'); port=${port:-22}',
@@ -774,15 +1431,27 @@ export const REBOOT_PREFLIGHT = [
     `if [ -f ${DIR}/job.pid ] && [ ! -f ${DIR}/job.exit ] && kill -0 "$(cat ${DIR}/job.pid)" 2>/dev/null; then p="$p|Сейчас идёт обновление пакетов — перезагрузка его прервёт"; fi`,
     `if [ -f ${DIR}/job.pid ] && [ ! -f ${DIR}/job.exit ] && kill -0 "$(cat ${DIR}/job.pid)" 2>/dev/null; then p="$p|A package update is running — a reboot will interrupt it"; fi`,
   ),
+  'for x in apt-get dpkg dnf yum rpm zypper pacman apk pkg pkg-static freebsd-update; do pgrep -x $x >/dev/null 2>&1 && { busy=$x; break; }; done',
   tr(
-    'if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || pgrep -x dnf >/dev/null 2>&1; then p="$p|Сейчас работает менеджер пакетов (apt/dpkg/dnf)"; fi',
-    'if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || pgrep -x dnf >/dev/null 2>&1; then p="$p|The package manager (apt/dpkg/dnf) is running"; fi',
+    'if [ -n "$busy" ]; then p="$p|Сейчас работает менеджер пакетов ($busy)"; fi',
+    'if [ -n "$busy" ]; then p="$p|The package manager ($busy) is running"; fi',
   ),
   'echo "__RB__$p"',
 ].join('\n');
 
+const WIN_REBOOT_PREFLIGHT = String.raw`${WIN_HEAD}
+$p = @()
+$pf = Join-Path $d 'job.pid'
+if ((Test-Path $pf) -and -not (Test-Path (Join-Path $d 'job.exit'))) {
+  $j = ([string](Get-Content $pf -Raw)).Trim()
+  if ($j -and (Get-Process -Id $j -ErrorAction SilentlyContinue)) { $p += ${psq(tr('Сейчас идёт установка обновлений — перезагрузка её прервёт', 'Updates are being installed — a reboot will interrupt it'))} }
+}
+$svc = Get-CimInstance Win32_Service -Filter "Name='sshd'" -ErrorAction SilentlyContinue
+if ($svc -and $svc.StartMode -ne 'Auto') { $p += ${psq(tr('Служба OpenSSH (sshd) не запускается автоматически — после перезагрузки доступа не будет', 'The OpenSSH service (sshd) does not start automatically — you will lose access after a reboot'))} }
+'__RB__' + ($p -join '|')`;
+
 export function parseRebootPreflight(stdout: string) {
-  const line = stdout.split('\n').find((l) => l.startsWith('__RB__'));
+  const line = stdout.split(/\r?\n/).find((l) => l.startsWith('__RB__'));
   if (line == null)
     throw new Error(
       tr(
@@ -794,8 +1463,15 @@ export function parseRebootPreflight(stdout: string) {
 }
 
 export async function rebootPreflight(server: Server) {
-  return parseRebootPreflight((await runShell(server, REBOOT_PREFLIGHT, { root: true })).stdout);
+  const p = await ensurePlatform(server);
+  const cmd = isWindows(p ?? undefined) ? psCommand(WIN_REBOOT_PREFLIGHT) : REBOOT_PREFLIGHT;
+  return parseRebootPreflight((await runShell(server, cmd, { root: true })).stdout);
 }
+
+/** Reboots in a couple of seconds, detached from the SSH session. */
+const REBOOT_UNIX =
+  'SS=; command -v setsid >/dev/null 2>&1 && SS=setsid; $SS nohup sh -c \'sleep 2; if [ "$(uname -s)" = FreeBSD ]; then shutdown -r now; else systemctl reboot || reboot; fi\' > /dev/null 2>&1 < /dev/null & echo __REBOOTING__';
+const REBOOT_WIN = "shutdown.exe /r /t 5 /c 'ServerMonitor'; '__REBOOTING__'";
 
 /**
  * Reboots the server and waits until it is back (a new boot id). The app's
@@ -814,12 +1490,11 @@ async function rebootAndWaitRaw(
   // No «server down» / «container down» pushes while it boots.
   await muteForReboot(server);
   try {
-    const before = (await runShell(server, BOOT_ID)).stdout.trim();
-    const r = await runShell(
-      server,
-      "SS=; command -v setsid >/dev/null 2>&1 && SS=setsid; $SS nohup sh -c 'sleep 2; systemctl reboot || reboot' > /dev/null 2>&1 < /dev/null & echo __REBOOTING__",
-      { root: true },
-    );
+    const plat = await ensurePlatform(server);
+    const win = isWindows(plat ?? undefined);
+    const bootId = bootIdCommand(plat);
+    const before = (await runShell(server, bootId)).stdout.trim();
+    const r = await runShell(server, win ? psCommand(REBOOT_WIN) : REBOOT_UNIX, { root: true });
     if (!r.stdout.includes('__REBOOTING__'))
       throw new Error(r.stderr.trim() || tr('Не удалось перезагрузить', 'Could not reboot'));
     closeServer(server.id);
@@ -829,7 +1504,7 @@ async function rebootAndWaitRaw(
     while (Date.now() - started < timeoutMs) {
       const s = getServer(server.id) ?? server;
       try {
-        const now = (await runShell(s, BOOT_ID)).stdout.trim();
+        const now = (await runShell(s, bootId)).stdout.trim();
         if (now && now !== before) return Math.round((Date.now() - started) / 1000);
       } catch {
         // still down
@@ -845,8 +1520,8 @@ async function rebootAndWaitRaw(
     }
     throw new Error(
       tr(
-        'Сервер не вернулся за 6 минут. Проверьте его в панели хостинга.',
-        'The server did not come back within 6 minutes. Check it in your hosting panel.',
+        `Сервер не вернулся за ${Math.round(timeoutMs / 60_000)} минут. Проверьте его в панели хостинга.`,
+        `The server did not come back within ${Math.round(timeoutMs / 60_000)} minutes. Check it in your hosting panel.`,
       ),
     );
   } finally {
@@ -862,21 +1537,18 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- journalled entry points ----------
 
-export function startJob(
-  server: Server,
-  pm: 'apt' | 'dnf',
-  kind: JobKind,
-  opts: { safe?: boolean } = {},
-) {
+export function startJob(server: Server, pm: UpdPm, kind: JobKind, opts: { safe?: boolean } = {}) {
   return logged(server, JOB_LABEL[kind], () => startJobRaw(server, pm, kind, opts));
 }
 
 export function rebootAndWait(
   server: Server,
   onProgress?: (text: string) => void,
-  timeoutMs = 6 * 60_000,
+  timeoutMs?: number,
 ) {
+  // Windows installs updates while it restarts: give it longer.
+  const limit = timeoutMs ?? (isWindows(platformOf(server)) ? 20 * 60_000 : 6 * 60_000);
   return logged(server, tr('Перезагрузка сервера', 'Server reboot'), () =>
-    rebootAndWaitRaw(server, onProgress, timeoutMs),
+    rebootAndWaitRaw(server, onProgress, limit),
   );
 }

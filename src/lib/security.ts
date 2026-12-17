@@ -37,14 +37,16 @@ export const AUDIT_COMMAND = [
   'elif command -v dnf >/dev/null 2>&1; then',
   '  echo pm=dnf',
   '  for t in dnf-automatic.timer dnf-automatic-install.timer dnf5-automatic.timer; do [ "$(systemctl is-enabled $t 2>/dev/null)" = enabled ] && echo "dnfauto=$t"; done',
+  'else for p in apk pacman zypper xbps-install emerge; do command -v $p >/dev/null 2>&1 && { echo "pm_other=$p"; break; }; done',
   'fi',
   '[ -r /etc/shadow ] && echo "empty_pw=$(awk -F: \'($2==""){printf "%s ", $1}\' /etc/shadow)"',
   'echo "uid0=$(awk -F: \'($3==0 && $1!="root"){printf "%s ", $1}\' /etc/passwd)"',
   '[ -f /var/run/reboot-required ] && echo reboot=1',
   'if command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1; [ $? -eq 1 ] && echo reboot=1; fi',
   'if command -v timedatectl >/dev/null 2>&1; then echo "ntp_sync=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; echo "ntp=$(timedatectl show -p NTP --value 2>/dev/null)"; fi',
-  // Listening sockets: proto, address, port, process.
-  'if command -v ss >/dev/null 2>&1; then ss -Hltunp 2>/dev/null | awk \'{ n = split($5, a, ":"); port = a[n]; addr = substr($5, 1, length($5) - length(port) - 1); p = "-"; if (match($0, /users:\\(\\("[^"]+"/)) p = substr($0, RSTART + 9, RLENGTH - 10); print "listen=" $1 " " addr " " port " " p }\'; fi',
+  // Listening sockets: proto, address, port, process (ss; BusyBox/old systems: netstat).
+  'if command -v ss >/dev/null 2>&1; then ss -Hltunp 2>/dev/null | awk \'{ n = split($5, a, ":"); port = a[n]; addr = substr($5, 1, length($5) - length(port) - 1); p = "-"; if (match($0, /users:\\(\\("[^"]+"/)) p = substr($0, RSTART + 9, RLENGTH - 10); print "listen=" $1 " " addr " " port " " p }\';',
+  'elif command -v netstat >/dev/null 2>&1; then netstat -ltunp 2>/dev/null | awk \'$1 ~ /^(tcp|udp)6?$/ { pr = $1; sub(/6$/, "", pr); n = split($4, a, ":"); port = a[n]; addr = substr($4, 1, length($4) - length(port) - 1); p = "-"; if ($NF ~ /^[0-9]+\\//) { p = $NF; sub(/^[0-9]+\\//, "", p) } print "listen=" pr " " addr " " port " " p }\'; fi',
   // What the firewall lets in.
   'if [ "$(ufw status 2>/dev/null | head -1 | awk \'{print $2}\')" = active ]; then',
   '  ufw status verbose 2>/dev/null | awk \'/^Default:/ { print "ufw_default=" $2 }\'',
@@ -56,8 +58,11 @@ export const AUDIT_COMMAND = [
   '  for s in $(firewall-cmd --list-services 2>/dev/null); do echo "fwd_ports=$(firewall-cmd --info-service="$s" 2>/dev/null | awk \'/^ +ports:/{ $1 = ""; print }\')"; done',
   'fi',
   // Who has sudo.
-  'echo "sudo_me=${SUDO_USER:-$(id -un)}"',
-  'for g in sudo wheel admin; do getent group "$g" 2>/dev/null | awk -F: -v g="$g" \'{ print "sudo_group=" g " " $4 }\'; done',
+  'echo "sudo_me=${SUDO_USER:-${DOAS_USER:-$(id -un)}}"',
+  // getent isn't on every BusyBox system: /etc/group then.
+  'for g in sudo wheel admin; do { getent group "$g" 2>/dev/null || grep "^$g:" /etc/group 2>/dev/null; } | head -1 | awk -F: -v g="$g" \'{ print "sudo_group=" g " " $4 }\'; done',
+  // doas (Alpine, some minimal systems): "permit [nopass] user|:group [as root]".
+  'for f in /etc/doas.conf /etc/doas.d/*.conf /usr/local/etc/doas.conf; do [ -f "$f" ] && grep -E \'^[[:space:]]*permit[[:space:]]\' "$f" 2>/dev/null | sed "s|^|doas=$f |"; done',
   'for f in /etc/sudoers /etc/sudoers.d/*; do [ -f "$f" ] && grep -vE \'^[[:space:]]*(#|Defaults|@|[A-Z][A-Za-z_]*_Alias|$)\' "$f" 2>/dev/null | grep -E \'[[:space:]]ALL\' | sed "s|^|sudoers=$f |"; done',
   'grep -Eq "^[[:space:]]*auth[[:space:]].*pam_google_authenticator" /etc/pam.d/sshd 2>/dev/null && echo tfa=1',
   'echo __AUDIT_OK__',
@@ -326,6 +331,7 @@ export function parseAudit(stdout: string): Audit {
 
   // Automatic security updates
   const pm = one(raw, 'pm') === 'apt' ? 'apt' : one(raw, 'pm') === 'dnf' ? 'dnf' : null;
+  const otherPm = one(raw, 'pm_other');
   const autoOn =
     pm === 'apt'
       ? !!raw.uu_installed && one(raw, 'uu') === '1'
@@ -339,7 +345,12 @@ export function parseAudit(stdout: string): Audit {
           title: tr('Автообновления безопасности', 'Automatic security updates'),
           status: 'unknown',
           severity: 'warning',
-          detail: tr('Неизвестный менеджер пакетов', 'Unknown package manager'),
+          detail: otherPm
+            ? tr(
+                `Для ${otherPm} приложение это не проверяет — обновляйте систему регулярно`,
+                `The app doesn’t check this for ${otherPm} — update the system regularly`,
+              )
+            : tr('Неизвестный менеджер пакетов', 'Unknown package manager'),
         }
       : autoOn
         ? {
@@ -564,6 +575,34 @@ export function parseSudo(raw: Raw): SudoUser[] {
     if (!u.files.includes(file)) u.files.push(file);
     if (nopass) u.nopasswd = true;
   }
+  // doas rules: "permit [nopass|persist|keepenv|setenv {…}] user|:group [as root] [cmd …]".
+  for (const line of raw.doas ?? []) {
+    const m = line.match(/^(\S+)\s+permit\s+(.*)$/);
+    if (!m) continue;
+    const [, file, rest] = m;
+    const tokens = rest
+      .replace(/\{[^}]*\}/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    let i = 0;
+    let nopass = false;
+    while (i < tokens.length && /^(nopass|nolog|persist|keepenv|setenv)$/.test(tokens[i])) {
+      if (tokens[i] === 'nopass') nopass = true;
+      i++;
+    }
+    const who = tokens[i];
+    if (!who) continue;
+    if (tokens[i + 1] === 'as' && tokens[i + 2] && tokens[i + 2] !== 'root') continue;
+    if (who.startsWith(':')) {
+      granted.add(who.slice(1));
+      if (nopass) nopassGroups.add(who.slice(1));
+      continue;
+    }
+    if (who === 'root' || !USER_RE.test(who)) continue;
+    const u = get(who);
+    if (!u.files.includes(file)) u.files.push(file);
+    if (nopass) u.nopasswd = true;
+  }
   // No sudoers readable: assume the usual %sudo / %wheel / %admin rules.
   const groups = granted.size ? [...granted] : ['sudo', 'wheel', 'admin'];
   for (const g of groups) {
@@ -633,7 +672,7 @@ async function removeFromSudoRaw(server: Server, u: SudoUser) {
   const groups = u.groups.filter((g) => /^[a-z_][a-z0-9_-]*$/.test(g));
   await runFix(
     server,
-    `set -e\nfor g in ${groups.map(shq).join(' ')}; do gpasswd -d ${shq(u.user)} "$g" >/dev/null 2>&1 || deluser ${shq(u.user)} "$g" >/dev/null; done\necho __OK__`,
+    `set -e\nfor g in ${groups.map(shq).join(' ')}; do gpasswd -d ${shq(u.user)} "$g" >/dev/null 2>&1 || deluser ${shq(u.user)} "$g" >/dev/null 2>&1 || pw groupmod "$g" -d ${shq(u.user)} >/dev/null; done\necho __OK__`,
   );
 }
 
@@ -827,8 +866,9 @@ export function auditScore(checks: Check[]) {
 // ---------- fixes ----------
 
 const CONF = '/etc/ssh/sshd_config.d/00-servermonitor.conf';
+/** Reloads sshd under any init: systemd, OpenRC, SysV, runit, FreeBSD rc, or by pid. */
 export const RELOAD_SSHD =
-  'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || { [ -f /run/sshd.pid ] && kill -HUP "$(cat /run/sshd.pid)"; } || true';
+  'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || rc-service sshd reload 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || sv hup sshd 2>/dev/null || { for pf in /run/sshd.pid /var/run/sshd.pid; do [ -f $pf ] && kill -HUP "$(cat $pf)" && break; done; } || true';
 const RESTORE = `restore() { if [ -f "$f.servermonitor-prev" ]; then mv -f "$f.servermonitor-prev" "$f"; else rm -f "$f"; fi; rm -f "$f.servermonitor-new"; }`;
 
 export type SshdSetting = { key: string; value: string; accept: string };

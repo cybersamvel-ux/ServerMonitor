@@ -5,6 +5,8 @@
  */
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
+import { installScript, type PkgSpec } from './os-packages';
+import { ensurePlatform, isWindows, psCommand, type ServerPlatform } from './platform';
 import type { Server } from './servers';
 import { loadItem, saveItem } from './storage';
 import { tr } from './i18n';
@@ -219,23 +221,41 @@ export function parseWhois(stdout: string): Record<string, Registration> | 'no-w
   return out;
 }
 
-export function installWhois(server: Server, pm: 'apt' | 'dnf' | 'yum' | null) {
-  const cmd =
-    pm === 'apt'
-      ? 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q whois >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q whois >/dev/null 2>&1; }'
-      : `${pm ?? 'dnf'} install -y -q whois >/dev/null 2>&1`;
+const WHOIS_PKG: PkgSpec = {
+  apt: 'whois',
+  dnf: 'whois',
+  yum: 'whois',
+  apk: 'whois',
+  pacman: 'whois',
+  zypper: 'whois',
+  pkg: null,
+};
+
+/** whois with the server's package manager (FreeBSD has it built in). */
+export function installWhois(server: Server, _pm?: string | null) {
   return logged(server, tr('Установлен whois', 'Installed whois'), async () => {
-    const r = await runShell(server, `${cmd}; command -v whois >/dev/null && echo __OK__`, {
-      root: true,
-    });
+    const p = (await ensurePlatform(server)) ?? undefined;
+    const r = await runShell(
+      server,
+      `{ ${installScript(p, WHOIS_PKG, { what: 'whois' })}; } >/dev/null 2>&1; command -v whois >/dev/null && echo __OK__`,
+      { root: true },
+    );
     if (!r.stdout.includes('__OK__'))
       throw new Error(tr('Не удалось установить whois', 'Couldn’t install whois'));
   });
 }
 
-/** The server's own addresses, to tell whether DNS points here. */
+/** The server's own addresses, to tell whether DNS points here (Linux, BusyBox, FreeBSD). */
 export const IPS_COMMAND =
-  "hostname -I 2>/dev/null | tr ' ' '\\n'; ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1";
+  "hostname -I 2>/dev/null | tr ' ' '\\n'; ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1; " +
+  'ifconfig 2>/dev/null | awk \'$1=="inet"||$1=="inet6"{print $2}\' | sed \'s/^addr://; s/%.*//\'';
+
+const WIN_IPS =
+  "Get-NetIPAddress -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -ne '::1' -and $_.IPAddress -notlike 'fe80*' } | ForEach-Object { $_.IPAddress }";
+
+export function ipsCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_IPS) : IPS_COMMAND;
+}
 
 export async function serverIps(server: Server, stdout: string) {
   const ips = new Set(stdout.split(/\s+/).filter((s) => isIp(s)));

@@ -7,6 +7,8 @@
 import { base64Encode, runShell, shq } from './agent';
 import { logged } from './action-log';
 import { isEn, tr } from './i18n';
+import { CRON_PKG, cronService, installScript, svc } from './os-packages';
+import { ensurePlatform } from './platform';
 import type { Server } from './servers';
 
 // ---------- reading ----------
@@ -16,8 +18,9 @@ ts() { case "$1" in ""|n/a|0) echo 0;; @*) echo "${'$'}{1#@}";; *) date -d "$1" 
 echo "me=${'$'}{SUDO_USER:-$(id -un)} now=$(date +%s) tz=$(date +%Z)"
 # cron daemon
 c=0; for s in cron crond cronie; do [ "$(systemctl is-active $s 2>/dev/null)" = active ] && c=1; done
-pgrep -x cron >/dev/null 2>&1 || pgrep -x crond >/dev/null 2>&1 && c=1
+{ pgrep -x cron || pgrep -x crond || pgrep -x cronie; } >/dev/null 2>&1 && c=1
 echo "crond=$c"
+command -v crontab >/dev/null 2>&1 && echo crontab=1
 # system crontabs: minute hour dom mon dow user command
 for f in /etc/crontab /etc/cron.d/*; do
   [ -f "$f" ] || continue
@@ -25,10 +28,14 @@ for f in /etc/crontab /etc/cron.d/*; do
 done
 # users' crontabs (with our switched-off lines)
 for u in $(cut -d: -f1 /etc/passwd); do
-  crontab -l -u "$u" 2>/dev/null | grep -vE '^[[:space:]]*$' | grep -vE '^[[:space:]]*#([^S]|$)' | grep -vE '^[[:space:]]*#S[^M]' | grep -vE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' | sed "s|^|U	$u	|"
+  crontab -u "$u" -l 2>/dev/null | grep -vE '^[[:space:]]*$' | grep -vE '^[[:space:]]*#([^S]|$)' | grep -vE '^[[:space:]]*#S[^M]' | grep -vE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' | sed "s|^|U	$u	|"
 done
 for d in hourly daily weekly monthly; do
-  for f in /etc/cron.$d/*; do [ -f "$f" ] && [ -x "$f" ] && printf 'D\t%s\t%s\n' "$d" "$(basename "$f")"; done
+  for f in /etc/cron.$d/*; do [ -f "$f" ] && [ -x "$f" ] && printf 'D\t%s\t%s\t%s\n' "$d" "$(basename "$f")" "/etc/cron.$d"; done
+done
+# Alpine: BusyBox crond runs /etc/periodic/<period> from root's crontab
+for d in 15min hourly daily weekly monthly; do
+  for f in /etc/periodic/$d/*; do [ -f "$f" ] && [ -x "$f" ] && printf 'D\t%s\t%s\t%s\n' "$d" "$(basename "$f")" "/etc/periodic/$d"; done
 done
 for d in daily weekly monthly; do [ -f /var/spool/anacron/cron.$d ] && echo "anacron_$d=$(cat /var/spool/anacron/cron.$d)"; done
 # last cron runs: when and what
@@ -38,7 +45,7 @@ else
   for f in /var/log/cron /var/log/syslog; do [ -r "$f" ] && grep -F ' CMD (' "$f" | tail -n 400 | sed 's/^/R	/' && break; done
 fi
 # systemd timers
-for t in $(systemctl list-units --type=timer --all --no-legend --plain 2>/dev/null | awk '{print $1}' | grep '\.timer$'); do
+[ -d /run/systemd/system ] && for t in $(systemctl list-units --type=timer --all --no-legend --plain 2>/dev/null | awk '{print $1}' | grep '\.timer$'); do
   echo "T	== $t"
   P="-p Id -p Description -p Unit -p ActiveState -p UnitFileState -p NextElapseUSecRealtime -p LastTriggerUSec -p TimersCalendar -p TimersMonotonic"
   { systemctl show "$t" $P --timestamp=unix 2>/dev/null || systemctl show "$t" $P; } | while IFS= read -r l; do
@@ -82,6 +89,8 @@ export type Schedule = {
   now: number;
   tz: string;
   crond: boolean;
+  /** The crontab command exists (minimal Arch, some containers lack it). */
+  crontab: boolean;
   cron: CronJob[];
   timers: Timer[];
 };
@@ -160,13 +169,14 @@ export function parseSchedule(stdout: string): Schedule {
         raw: (enabled ? '' : OFF) + raw,
       });
     } else if (tab[0] === 'D') {
+      const dir = tab[3]?.trim() || `/etc/cron.${tab[1]}`;
       cron.push({
-        key: `D:${tab[1]}:${tab[2]}`,
+        key: `D:${dir}:${tab[2]}`,
         kind: 'dir',
         where: tab[1],
         user: 'root',
         schedule: `@${tab[1]}`,
-        command: `/etc/cron.${tab[1]}/${tab[2]}`,
+        command: `${dir}/${tab[2]}`,
         enabled: true,
         raw: '',
       });
@@ -211,6 +221,7 @@ export function parseSchedule(stdout: string): Schedule {
     now: Number(head?.[2]) || Math.floor(Date.now() / 1000),
     tz: head?.[3] ?? '',
     crond: /^crond=1/m.test(stdout),
+    crontab: /^crontab=1/m.test(stdout),
     cron,
     timers: timers.filter((x) => x.id),
   };
@@ -250,6 +261,7 @@ function dowList(s: string) {
 export function cronText(schedule: string): string {
   const special: Record<string, string> = {
     '@reboot': tr('при загрузке сервера', 'at server boot'),
+    '@15min': tr('каждые 15 мин', 'every 15 min'),
     '@yearly': tr('раз в год', 'yearly'),
     '@annually': tr('раз в год', 'yearly'),
     '@monthly': tr('раз в месяц', 'monthly'),
@@ -356,7 +368,7 @@ const USER_RE = /^[a-z_][a-z0-9_.-]*\$?$/i;
 async function editCrontab(server: Server, user: string, edit: (lines: string[]) => string[]) {
   if (!USER_RE.test(user)) throw new Error(tr('Некорректный пользователь', 'Invalid user'));
   const u = shq(user);
-  const cur = await runShell(server, `crontab -l -u ${u} 2>/dev/null; echo __END__`, {
+  const cur = await runShell(server, `crontab -u ${u} -l 2>/dev/null; echo __END__`, {
     root: true,
   });
   if (!cur.stdout.includes('__END__'))
@@ -370,7 +382,7 @@ async function editCrontab(server: Server, user: string, edit: (lines: string[])
     server,
     [
       'set -e',
-      `crontab -l -u ${u} > /tmp/sm-crontab-${user}.bak 2>/dev/null || true`,
+      `crontab -u ${u} -l > /tmp/sm-crontab-${user}.bak 2>/dev/null || true`,
       `printf %s ${shq(base64Encode(body))} | base64 -d | crontab -u ${u} -`,
       'echo __OK__',
     ].join('\n'),
@@ -463,7 +475,8 @@ export function runCronNow(server: Server, job: CronJob) {
     async () => {
       const r = await runShell(
         server,
-        `cd "$(getent passwd ${u} | cut -d: -f6)" 2>/dev/null || cd /; out=$(timeout 120 su -s /bin/sh ${u} -c ${shq(cmd)} 2>&1 </dev/null); rc=$?; printf '%s\\n' "$out" | tail -c 20000; echo "__RC__ $rc"`,
+        // FreeBSD's su has no -s (and -c is a login class): -m keeps root's shell, sh.
+        `cd "$(getent passwd ${u} | cut -d: -f6)" 2>/dev/null || cd /; if [ "$(uname -s)" = FreeBSD ]; then out=$(timeout 120 su -m ${u} -c ${shq(cmd)} 2>&1 </dev/null); else out=$(timeout 120 su -s /bin/sh ${u} -c ${shq(cmd)} 2>&1 </dev/null); fi; rc=$?; printf '%s\\n' "$out" | tail -c 20000; echo "__RC__ $rc"`,
         { root: true },
       );
       const m = r.stdout.match(/__RC__ (\d+)\s*$/);
@@ -472,6 +485,35 @@ export function runCronNow(server: Server, job: CronJob) {
     },
     cmd.slice(0, 200),
   );
+}
+
+// ---------- the cron daemon ----------
+
+/**
+ * Installs the cron daemon when it's missing and starts it at boot with
+ * the server's init (cron / crond / cronie, BusyBox crond on Alpine).
+ */
+export function startCron(server: Server) {
+  return logged(server, tr('Запущен cron', 'Started cron'), async () => {
+    const p = (await ensurePlatform(server)) ?? undefined;
+    const name = cronService(p);
+    const r = await runShell(
+      server,
+      [
+        `command -v crontab >/dev/null 2>&1 || { ${installScript(p, CRON_PKG, { what: 'cron' })}; } 2>&1 | tail -n 3`,
+        `{ ${svc(p, 'enable', name)}; } >/dev/null 2>&1`,
+        `{ ${svc(p, 'start', name)}; } 2>&1 | tail -n 3`,
+        'sleep 1',
+        '{ pgrep -x cron || pgrep -x crond || pgrep -x cronie; } >/dev/null 2>&1 && echo __OK__',
+      ].join('\n'),
+      { root: true },
+    );
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(
+        `${r.stdout}\n${r.stderr}`.trim().split('\n').slice(-3).join('\n') ||
+          tr('cron не запустился', 'cron did not start'),
+      );
+  });
 }
 
 // ---------- timers ----------

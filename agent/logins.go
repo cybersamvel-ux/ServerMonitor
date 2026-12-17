@@ -101,7 +101,41 @@ func inExcluded(r Rule, l sshLogin) bool {
 // ---------- reading sshd logs ----------
 
 var journalctlPath = func() string { p, _ := exec.LookPath("journalctl"); return p }
-var authLogs = []string{"/var/log/auth.log", "/var/log/secure"}
+
+// auth.log: Debian, FreeBSD; secure: RHEL; messages: Alpine (BusyBox syslog).
+var authLogs = []string{"/var/log/auth.log", "/var/log/secure", "/var/log/messages"}
+
+// readWinLogins reads OpenSSH for Windows logins from its event log.
+func readWinLogins(since int64, now time.Time) ([]sshLogin, error) {
+	from := now.Add(-loginLearnDays * 24 * time.Hour).Unix()
+	if since > 0 {
+		from = since / 1e6
+	}
+	out, stderr, err := runPowerShell(time.Minute, fmt.Sprintf(
+		"Get-WinEvent -FilterHashtable @{LogName='OpenSSH/Operational';StartTime=[DateTimeOffset]::FromUnixTimeSeconds(%d).LocalDateTime} -ErrorAction SilentlyContinue | "+
+			"Where-Object { $_.Message -match 'Accepted ' } | "+
+			"ForEach-Object { '{0} {1}' -f ([DateTimeOffset]$_.TimeCreated).ToUnixTimeMilliseconds(), ($_.Message -replace '\\s+',' ') }", from))
+	if err != nil && out == "" {
+		return nil, fmt.Errorf("Get-WinEvent: %v %s", err, stderr)
+	}
+	var res []sshLogin
+	for _, line := range strings.Split(out, "\n") {
+		l, ok := parseAccepted(line)
+		if !ok {
+			continue
+		}
+		if f := strings.Fields(line); len(f) > 0 {
+			if v, err := strconv.ParseInt(f[0], 10, 64); err == nil {
+				l.TS = v * 1000
+			}
+		}
+		if l.TS != 0 && l.TS <= since {
+			continue
+		}
+		res = append(res, l)
+	}
+	return res, nil
+}
 
 // readJournal returns logins after `since` (µs); since=0 means the last learn window.
 func readJournal(bin string, since int64, now time.Time) ([]sshLogin, error) {
@@ -307,7 +341,13 @@ func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event,
 	learn := len(st.Known) == 0 || now.Unix()-st.Updated > loginStaleSec
 	var logins []sshLogin
 	var err error
-	if journal != "" {
+	if hostOS == "windows" {
+		since := st.Since
+		if learn {
+			since = 0
+		}
+		logins, err = readWinLogins(since, now)
+	} else if journal != "" {
 		since := st.Since
 		if learn {
 			since = 0

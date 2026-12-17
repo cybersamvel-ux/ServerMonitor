@@ -4,8 +4,9 @@ import { ActivityIndicator, StyleSheet } from 'react-native';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
-import { NETWORKS_COMMAND, parseNetworks, parseState, STATE_COMMAND } from '@/lib/docker-tools';
+import { networksCommand, parseNetworks, parseState, stateCommand } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
+import { useServerPlatform } from '@/lib/platform';
 import { useShellQuery } from '@/lib/shell-query';
 
 const parse = (r: { stdout: string }) => parseNetworks(r.stdout);
@@ -14,8 +15,9 @@ const parseSt = (r: { stdout: string }) => parseState(r.stdout);
 /** Docker networks and the ports containers publish, tied to the firewall screen. */
 export default function DockerNetworkScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const q = useShellQuery(id, NETWORKS_COMMAND, parse, { root: true });
-  const st = useShellQuery(id, STATE_COMMAND, parseSt, { root: true });
+  const platform = useServerPlatform(id);
+  const q = useShellQuery(id, networksCommand(platform), parse, { root: true });
+  const st = useShellQuery(id, stateCommand(platform), parseSt, { root: true });
   const pub = q.data?.published.filter((p) => p.public) ?? [];
   const local = q.data?.published.filter((p) => !p.public) ?? [];
   const ufw = !!st.data?.ufw;

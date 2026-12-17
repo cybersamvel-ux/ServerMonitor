@@ -2,8 +2,11 @@
  * Who logged in over SSH: current sessions, successful logins and failed
  * attempts for the last 7 days, aggregated on the server (a brute-forced
  * server has hundreds of thousands of log lines), and blocking an address.
+ * Logs: journald, else auth.log (Debian, FreeBSD), secure (RHEL), messages
+ * (Alpine). Windows: the OpenSSH/Operational event log, aggregated on the phone.
  */
 import { runShell, shq } from './agent';
+import { isWindows, platformOf, psCommand, type ServerPlatform } from './platform';
 import { validIp } from './fail2ban';
 import type { Server } from './servers';
 import { logged } from './action-log';
@@ -113,17 +116,129 @@ export const LOGINS_COMMAND = [
   // OpenSSH 9.8+ logs from sshd-session; several _COMM= matches are OR-ed.
   `journalctl --since "${SINCE_DAYS} days ago" -o short-unix --no-pager _COMM=sshd _COMM=sshd-session 2>/dev/null | grep -E "$PAT" > $L`,
   'if [ -s $L ]; then echo src=journal; else',
-  '  cat /var/log/auth.log.1 /var/log/auth.log /var/log/secure.1 /var/log/secure 2>/dev/null | grep -E "sshd.*($PAT)" | sed "s/^/0 /" > $L',
+  '  cat /var/log/auth.log.1 /var/log/auth.log.0 /var/log/auth.log /var/log/secure.1 /var/log/secure /var/log/messages.1 /var/log/messages.0 /var/log/messages 2>/dev/null | grep -E "sshd.*($PAT)" | sed "s/^/0 /" > $L',
   '  [ -s $L ] && echo src=file || echo src=none',
   'fi',
   `awk -v now="$(date +%s)" '${AWK.replace(/'/g, `'\\''`)}' $L > $L.out 2>/dev/null`,
   'grep "^[AT] " $L.out; grep "^F " $L.out | sort -k3 -rn | head -40',
   'rm -f $L $L.out',
   'for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do [ -f "$f" ] && ssh-keygen -lf "$f" 2>/dev/null | awk \'{c = ""; for (i = 3; i < NF; i++) c = c (c == "" ? "" : " ") $i; print "K", $2, c}\'; done',
-  "sshd -T 2>/dev/null | grep -i '^passwordauthentication ' | sed 's/^/P /'",
+  "S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd); \"$S\" -T 2>/dev/null | grep -i '^passwordauthentication ' | sed 's/^/P /'",
   'fail2ban-client ping >/dev/null 2>&1 && echo f2b=1',
   'echo __LOGINS_OK__',
 ].join('\n');
+
+/**
+ * Windows: the last week of OpenSSH events as "L <unix> <message>" lines
+ * (newest 10000; the phone aggregates them like the awk above), key
+ * fingerprints from both authorized_keys locations, the password setting.
+ */
+const WIN_LOGINS = String.raw`[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'SilentlyContinue'
+'me=' + ([string]$env:SSH_CLIENT -split ' ')[0]
+'src=eventlog'
+$ev = Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 10000
+foreach ($e in $ev) {
+  $m = $e.Message -replace '\s+', ' '
+  if ($m -match 'Accepted |Failed |Invalid user |authenticating user .*preauth') { 'L ' + ([DateTimeOffset]$e.TimeCreated).ToUnixTimeSeconds() + ' ' + $m }
+}
+$kg = Join-Path $env:WINDIR 'System32\OpenSSH\ssh-keygen.exe'
+if (-not (Test-Path $kg)) { $kg = 'ssh-keygen.exe' }
+$files = @((Join-Path $env:ProgramData 'ssh\administrators_authorized_keys')) + @(Get-ChildItem 'C:\Users\*\.ssh\authorized_keys' | ForEach-Object { $_.FullName })
+foreach ($f in $files) { if (Test-Path $f) { & $kg -lf $f 2>$null | ForEach-Object { $p = $_ -split ' '; if ($p.Count -ge 3) { 'K ' + $p[1] + ' ' + (($p[2..($p.Count - 2)]) -join ' ') } } } }
+$sshd = Join-Path $env:WINDIR 'System32\OpenSSH\sshd.exe'
+if (Test-Path $sshd) { & $sshd -T 2>$null | Where-Object { $_ -match '^passwordauthentication ' } | ForEach-Object { 'P ' + $_ } }
+'__LOGINS_OK__'`;
+
+/** The command for this server's OS (unknown → Unix). */
+export function loginsCommand(p?: ServerPlatform) {
+  return isWindows(p) ? psCommand(WIN_LOGINS) : LOGINS_COMMAND;
+}
+
+/** The awk aggregation above, for raw "<unix> <message>" lines (Windows). */
+export function aggregateLogLines(lines: string[], now: number): string[] {
+  const c = new Map<string, number>();
+  const fa = new Map<string, number>();
+  const la = new Map<string, number>();
+  const ok = new Set<string>();
+  const n1 = new Map<string, number>();
+  const d1 = new Map<string, number>();
+  const n2 = new Map<string, number>();
+  const d2 = new Map<string, number>();
+  const lf = new Map<string, number>();
+  const us = new Map<string, string[]>();
+  const inc = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
+  const seen = (ip: string, u: string, ts: number) => {
+    if (ts > (lf.get(ip) ?? 0)) lf.set(ip, ts);
+    const list = us.get(ip) ?? [];
+    if (!list.includes(u) && list.length < 6) list.push(u);
+    us.set(ip, list);
+  };
+  for (const line of lines) {
+    const f = line.trim().split(/\s+/);
+    const ts = Math.trunc(Number(f[0])) || 0;
+    const fromip = () => {
+      for (let j = 1; j < f.length - 1; j++) if (f[j] === 'from') return f[j + 1];
+      return '';
+    };
+    const last = f[f.length - 1];
+    for (let i = 1; i < f.length; i++) {
+      if (f[i] === 'Accepted') {
+        const fp = /^SHA256:/.test(last) ? last : '-';
+        const k = `${f[i + 3]} ${f[i + 5]} ${f[i + 1]} ${fp}`;
+        inc(c, k);
+        if (ts > (la.get(k) ?? 0)) la.set(k, ts);
+        if (!fa.has(k) || ts < fa.get(k)!) fa.set(k, ts);
+        ok.add(f[i + 5]);
+        break;
+      }
+      if (f[i] === 'Failed' && f[i + 2] === 'for') {
+        if (f[i + 1] === 'publickey') break;
+        const u = f[i + 3] === 'invalid' ? f[i + 5] : f[i + 3];
+        const ip = fromip();
+        if (!ip) break;
+        inc(n1, ip);
+        if (ts > now - 86400) inc(d1, ip);
+        seen(ip, u, ts);
+        break;
+      }
+      if (f[i] === 'Invalid' && f[i + 1] === 'user') {
+        const u = f[i + 2] === 'from' ? '?' : f[i + 2];
+        const ip = fromip();
+        if (!ip) break;
+        inc(n2, ip);
+        if (ts > now - 86400) inc(d2, ip);
+        seen(ip, u, ts);
+        break;
+      }
+      if (f[i] === 'authenticating' && f[i + 1] === 'user' && last === '[preauth]') {
+        const ip = f[i + 3];
+        inc(n2, ip);
+        if (ts > now - 86400) inc(d2, ip);
+        seen(ip, f[i + 2], ts);
+        break;
+      }
+    }
+  }
+  const out: string[] = [];
+  for (const [k, n] of c) out.push(`A ${k} ${n} ${fa.get(k) ?? 0} ${la.get(k) ?? 0}`);
+  let t24 = 0;
+  let t7 = 0;
+  const rows: { a: number; line: string }[] = [];
+  for (const ip of us.keys()) {
+    const a = Math.max(n1.get(ip) ?? 0, n2.get(ip) ?? 0);
+    const b = Math.max(d1.get(ip) ?? 0, d2.get(ip) ?? 0);
+    t7 += a;
+    t24 += b;
+    rows.push({
+      a,
+      line: `F ${ip} ${a} ${b} ${lf.get(ip) ?? 0} ${ok.has(ip) ? 1 : 0} ${(us.get(ip) ?? []).join(' ')}`,
+    });
+  }
+  rows.sort((x, y) => y.a - x.a);
+  out.push(...rows.slice(0, 40).map((r) => r.line), `T ${t24} ${t7} ${rows.length}`);
+  return out;
+}
 
 export function parseLogins(stdout: string): Logins {
   if (!stdout.includes('__LOGINS_OK__'))
@@ -143,15 +258,22 @@ export function parseLogins(stdout: string): Logins {
   };
   const keys = new Map<string, string>();
   const ms = (s: string | undefined) => (Number(s) || 0) * 1000;
-  for (const raw of stdout.split('\n')) {
-    const line = raw.trim();
+  let all = stdout.split('\n').map((l) => l.trim());
+  const events = all.filter((l) => l.startsWith('L ')).map((l) => l.slice(2));
+  if (events.length)
+    all = [
+      ...all.filter((l) => !l.startsWith('L ')),
+      ...aggregateLogLines(events, Date.now() / 1000),
+    ];
+  for (const line of all) {
     const p = line.split(/\s+/);
     if (line.startsWith('me=')) r.me = line.slice(3);
-    else if (line.startsWith('src=')) r.source = line.slice(4) as Logins['source'];
+    else if (line.startsWith('src='))
+      r.source = (line.slice(4) === 'eventlog' ? 'journal' : line.slice(4)) as Logins['source'];
     else if (line === 'f2b=1') r.fail2ban = true;
     else if (p[0] === 'P') r.passwordAuth = p[2]?.toLowerCase() === 'yes';
     else if (p[0] === 'K' && p[1]?.startsWith('SHA256:')) keys.set(p[1], p.slice(2).join(' '));
-    else if (p[0] === 'W' && p.length >= 4) {
+    else if (p[0] === 'W' && p.length >= 4 && !(p[1] === 'USER' && p[2] === 'TTY')) {
       // "user tty 2026-12-17 10:00 (1.2.3.4)"
       const from = line.match(/\(([^)]*)\)\s*$/)?.[1] ?? '';
       r.sessions.push({ user: p[1], tty: p[2], since: `${p[3]} ${p[4] ?? ''}`.trim(), from });
@@ -196,7 +318,7 @@ export const METHOD_LABEL: Record<string, string> = {
 
 // ---------- actions ----------
 
-export type BlockMethod = 'fail2ban' | 'ufw' | 'firewalld' | 'iptables';
+export type BlockMethod = 'fail2ban' | 'ufw' | 'firewalld' | 'iptables' | 'windows';
 
 /**
  * Blocks an address: fail2ban's sshd jail (for its ban time) when it runs,
@@ -215,14 +337,36 @@ async function blockIpRaw(server: Server, ip: string, me: string): Promise<Block
     );
   const v6 = addr.includes(':');
   const q = shq(addr);
+  if (isWindows(platformOf(server))) {
+    const r = await runShell(
+      server,
+      psCommand(
+        `try { New-NetFirewallRule -DisplayName 'ServerMonitor: block ${addr}' -Direction Inbound -RemoteAddress '${addr}' -Action Block -ErrorAction Stop | Out-Null; '__BLOCKED__windows' } catch { $_.Exception.Message }`,
+      ),
+    );
+    if (!r.stdout.includes('__BLOCKED__windows'))
+      throw new Error(
+        `${r.stdout}\n${r.stderr}`.trim().split('\n').slice(-3).join('\n') ||
+          tr('Не удалось заблокировать', 'Couldn’t block'),
+      );
+    return 'windows';
+  }
   const cmd = [
     `if fail2ban-client status sshd >/dev/null 2>&1; then fail2ban-client set sshd banip ${q} >/dev/null && echo __BLOCKED__fail2ban; exit 0; fi`,
     `if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then ufw insert 1 deny from ${q} to any comment ServerMonitor >/dev/null && echo __BLOCKED__ufw; exit 0; fi`,
     `if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --permanent --add-rich-rule='rule family="${v6 ? 'ipv6' : 'ipv4'}" source address="${addr}" drop' >/dev/null && firewall-cmd --reload >/dev/null && echo __BLOCKED__firewalld; exit 0; fi`,
-    `${v6 ? 'ip6tables' : 'iptables'} -I INPUT -s ${q} -j DROP && echo __BLOCKED__iptables`,
+    `if command -v ${v6 ? 'ip6tables' : 'iptables'} >/dev/null 2>&1; then ${v6 ? 'ip6tables' : 'iptables'} -I INPUT -s ${q} -j DROP && echo __BLOCKED__iptables; exit 0; fi`,
+    'echo __NOFW__',
   ].join('\n');
   const r = await runShell(server, cmd, { root: true });
   const m = r.stdout.match(/__BLOCKED__(\w+)/);
+  if (!m && r.stdout.includes('__NOFW__'))
+    throw new Error(
+      tr(
+        'Нет fail2ban, ufw, firewalld или iptables — заблокируйте адрес в своём файрволе (например, pf) вручную.',
+        'There’s no fail2ban, ufw, firewalld or iptables — block the address in your firewall (pf, for example) by hand.',
+      ),
+    );
   if (!m)
     throw new Error(
       `${r.stderr}\n${r.stdout}`.trim().split('\n').slice(-3).join('\n') ||
@@ -233,7 +377,7 @@ async function blockIpRaw(server: Server, ip: string, me: string): Promise<Block
 
 /** Ends a login session by its terminal (pts/3). */
 async function endSessionRaw(server: Server, tty: string) {
-  if (!/^(pts\/\d+|tty\d+)$/.test(tty))
+  if (!/^(pts\/\d+|tty\w+)$/.test(tty))
     throw new Error(tr('Некорректный терминал', 'Invalid terminal'));
   const r = await runShell(server, `pkill -KILL -t ${tty} && echo __OK__`, { root: true });
   if (!r.stdout.includes('__OK__'))

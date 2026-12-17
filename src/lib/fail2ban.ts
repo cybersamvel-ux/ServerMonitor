@@ -6,6 +6,8 @@
 import { shq } from './agent';
 import type { ShellResult } from './shell-query';
 import { tr } from './i18n';
+import { installScript, svc, svcActive, svcEnabled, type PkgSpec } from './os-packages';
+import type { ServerPlatform } from './platform';
 
 const JAIL = '/etc/fail2ban/jail.local';
 const MARK = '# Managed by ServerMonitor';
@@ -33,15 +35,21 @@ export type Fail2ban =
       jails: Jail[];
     };
 
-export const STATUS_COMMAND = [
-  'if ! command -v fail2ban-client >/dev/null 2>&1; then echo __NOT_INSTALLED__; exit 0; fi',
-  'echo "__ACTIVE__ $(systemctl is-active fail2ban 2>/dev/null)"',
-  'echo "__ENABLED__ $(systemctl is-enabled fail2ban 2>/dev/null)"',
-  `echo __CONF__; [ -f ${JAIL} ] && grep -E '^\\s*(ignoreip|bantime|maxretry)\\s*=|^${MARK}' ${JAIL}`,
-  'echo __JAILS__',
-  'for j in $(fail2ban-client status 2>/dev/null | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " "); do echo "__JAIL__ $j"; fail2ban-client status "$j" 2>/dev/null; done',
-  'true',
-].join('; ');
+/** Status with the server's init (systemd, OpenRC…); the daemon answering ping counts as running. */
+export function statusCommand(p?: ServerPlatform) {
+  return [
+    'if ! command -v fail2ban-client >/dev/null 2>&1; then echo __NOT_INSTALLED__; exit 0; fi',
+    `if ${svcActive(p, 'fail2ban')} || fail2ban-client ping >/dev/null 2>&1; then echo "__ACTIVE__ active"; else echo "__ACTIVE__ inactive"; fi`,
+    `if ${svcEnabled(p, 'fail2ban')}; then echo "__ENABLED__ enabled"; else echo "__ENABLED__ disabled"; fi`,
+    `echo __CONF__; [ -f ${JAIL} ] && grep -E '^[[:space:]]*(ignoreip|bantime|maxretry)[[:space:]]*=|^${MARK}' ${JAIL}`,
+    'echo __JAILS__',
+    'for j in $(fail2ban-client status 2>/dev/null | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " "); do echo "__JAIL__ $j"; fail2ban-client status "$j" 2>/dev/null; done',
+    'true',
+  ].join('\n');
+}
+
+/** Before the platform is known: systemd, as before. */
+export const STATUS_COMMAND = statusCommand();
 
 /** The SSH client's address as the server sees it (run without sudo: sudo drops SSH_CLIENT). */
 export const CLIENT_IP_COMMAND = 'echo "${SSH_CLIENT%% *}"';
@@ -117,59 +125,83 @@ function jailFile(whitelist: string[], sshPort: number, bantime: string, maxretr
   ];
 }
 
+/** fail2ban by distro (EPEL on RHEL clones); the journal backend needs the systemd bindings. */
+const F2B_PKG: PkgSpec = {
+  apt: 'fail2ban',
+  dnf: 'fail2ban',
+  yum: 'fail2ban',
+  apk: 'fail2ban',
+  pacman: 'fail2ban',
+  zypper: 'fail2ban',
+  pkg: 'py311-fail2ban',
+};
+const SYSTEMD_BINDINGS: PkgSpec = {
+  apt: 'python3-systemd',
+  dnf: 'python3-systemd',
+  yum: 'python3-systemd',
+  pacman: 'python-systemd',
+  zypper: 'python3-systemd',
+};
+
 /**
  * Writes the whitelist first, then installs and starts fail2ban.
  * An existing jail.local that isn't ours is kept as jail.local.bak-<time>.
+ * sshd's log: auth.log / secure when they exist, else the journal (systemd),
+ * else /var/log/messages (Alpine's BusyBox syslog).
  */
-export function installCommand(whitelist: string[], sshPort: number) {
+export function installCommand(whitelist: string[], sshPort: number, p?: ServerPlatform) {
   const lines = jailFile(whitelist, sshPort, '1h', '5');
   return [
     'set -e',
     'mkdir -p /etc/fail2ban',
     `if [ -f ${JAIL} ] && ! grep -q ${shq(MARK)} ${JAIL}; then cp ${JAIL} ${JAIL}.bak-$(date +%s); fi`,
-    // Systems without auth.log/secure log sshd only to the journal.
-    'if [ -f /var/log/auth.log ] || [ -f /var/log/secure ]; then B=auto; else B=systemd; fi',
+    'LP=',
+    'if [ -f /var/log/auth.log ] || [ -f /var/log/secure ]; then B=auto; elif [ -d /run/systemd/system ]; then B=systemd; else B=auto; LP=/var/log/messages; fi',
     `printf '%s\\n' ${lines.map(shq).join(' ')} | sed "s/__BACKEND__/$B/" > ${JAIL}`,
-    'if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq </dev/null; apt-get install -y -qq fail2ban </dev/null; apt-get install -y -qq python3-systemd </dev/null || true;',
-    'elif command -v dnf >/dev/null 2>&1; then dnf install -y epel-release </dev/null || true; dnf install -y fail2ban </dev/null;',
-    'elif command -v yum >/dev/null 2>&1; then yum install -y epel-release </dev/null || true; yum install -y fail2ban </dev/null;',
-    `else echo "${tr('Не найден пакетный менеджер (apt, dnf, yum)', 'No package manager found (apt, dnf, yum)')}" >&2; exit 1; fi`,
-    'systemctl enable fail2ban >/dev/null 2>&1 || true',
-    'systemctl restart fail2ban',
-    'sleep 1',
-    'systemctl is-active fail2ban',
+    `[ -z "$LP" ] || echo "logpath = $LP" >> ${JAIL}`,
+    `${installScript(p, F2B_PKG, { what: 'fail2ban', epel: true })}`,
+    `if [ "$B" = systemd ]; then { ${installScript(p, SYSTEMD_BINDINGS, { what: 'python-systemd' })}; } >/dev/null 2>&1 || true; fi`,
+    `{ ${svc(p, 'enable', 'fail2ban')}; } >/dev/null 2>&1 || true`,
+    svc(p, 'restart', 'fail2ban'),
+    'sleep 2',
+    `${svcActive(p, 'fail2ban')} || fail2ban-client ping`,
   ].join('\n');
+}
+
+const RELOAD = (p?: ServerPlatform) =>
+  `fail2ban-client reload >/dev/null 2>&1 || { ${svc(p, 'restart', 'fail2ban')}; } || true`;
+
+/** Ensures [DEFAULT] exists in jail.local (portable: no GNU-only sed). */
+const ENSURE_DEFAULT = [
+  `[ -f ${JAIL} ] || printf '%s\\n' ${shq(MARK)} '[DEFAULT]' > ${JAIL}`,
+  `grep -q '^\\[DEFAULT\\]' ${JAIL} || { { echo '[DEFAULT]'; cat ${JAIL}; } > ${JAIL}.sm-tmp && cat ${JAIL}.sm-tmp > ${JAIL}; rm -f ${JAIL}.sm-tmp; }`,
+];
+
+/** Replaces the first `key = …` line, or adds it right after [DEFAULT]. */
+function setKey(key: string, line: string) {
+  return [
+    `awk -v k=${shq(key)} -v l=${shq(line)} 'BEGIN { re = "^[[:space:]]*" k "[[:space:]]*=" } !d && $0 ~ re { print l; d = 1; next } { print }' ${JAIL} > ${JAIL}.sm-tmp`,
+    `if grep -qE "^[[:space:]]*${key}[[:space:]]*=" ${JAIL}; then cat ${JAIL}.sm-tmp > ${JAIL};`,
+    `else awk -v l=${shq(line)} '{ print } !d && /^\\[DEFAULT\\]/ { print l; d = 1 }' ${JAIL} > ${JAIL}.sm-tmp && cat ${JAIL}.sm-tmp > ${JAIL}; fi`,
+    `rm -f ${JAIL}.sm-tmp`,
+  ];
 }
 
 /** Replaces the whitelist in jail.local (creating the file if needed) and reloads. */
-export function setWhitelistCommand(whitelist: string[]) {
+export function setWhitelistCommand(whitelist: string[], p?: ServerPlatform) {
   const line = `ignoreip = ${[...DEFAULT_IGNORE, ...whitelist].join(' ')}`;
-  return [
-    'set -e',
-    `[ -f ${JAIL} ] || printf '%s\\n' ${shq(MARK)} '[DEFAULT]' > ${JAIL}`,
-    `grep -q '^\\[DEFAULT\\]' ${JAIL} || sed -i '1i [DEFAULT]' ${JAIL}`,
-    `if grep -qE '^\\s*ignoreip\\s*=' ${JAIL}; then sed -i -E ${shq(`s|^\\s*ignoreip\\s*=.*|${line}|`)} ${JAIL};`,
-    `else sed -i ${shq(`/^\\[DEFAULT\\]/a ${line}`)} ${JAIL}; fi`,
-    'fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban || true',
-  ].join('\n');
+  return ['set -e', ...ENSURE_DEFAULT, ...setKey('ignoreip', line), RELOAD(p)].join('\n');
 }
 
 /** Sets bantime / maxretry in [DEFAULT]. */
-export function setOptionCommand(key: 'bantime' | 'maxretry', value: string) {
-  const line = `${key} = ${value}`;
-  return [
-    'set -e',
-    `[ -f ${JAIL} ] || printf '%s\\n' ${shq(MARK)} '[DEFAULT]' > ${JAIL}`,
-    `grep -q '^\\[DEFAULT\\]' ${JAIL} || sed -i '1i [DEFAULT]' ${JAIL}`,
-    `if grep -qE '^\\s*${key}\\s*=' ${JAIL}; then sed -i -E ${shq(`0,/^\\s*${key}\\s*=.*/s||${line}|`)} ${JAIL};`,
-    `else sed -i ${shq(`/^\\[DEFAULT\\]/a ${line}`)} ${JAIL}; fi`,
-    'fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban || true',
-  ].join('\n');
+export function setOptionCommand(key: 'bantime' | 'maxretry', value: string, p?: ServerPlatform) {
+  return ['set -e', ...ENSURE_DEFAULT, ...setKey(key, `${key} = ${value}`), RELOAD(p)].join('\n');
 }
 
-export const startCommand = 'systemctl enable fail2ban >/dev/null 2>&1; systemctl start fail2ban';
-export const stopCommand =
-  'systemctl stop fail2ban; systemctl disable fail2ban >/dev/null 2>&1; true';
+export const startCommand = (p?: ServerPlatform) =>
+  `{ ${svc(p, 'enable', 'fail2ban')}; } >/dev/null 2>&1; ${svc(p, 'start', 'fail2ban')}`;
+export const stopCommand = (p?: ServerPlatform) =>
+  `${svc(p, 'stop', 'fail2ban')}; { ${svc(p, 'disable', 'fail2ban')}; } >/dev/null 2>&1; true`;
 
 export function unbanCommand(ip: string) {
   return `fail2ban-client unban ${shq(ip)} 2>/dev/null || for j in $(fail2ban-client status | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " "); do fail2ban-client set "$j" unbanip ${shq(ip)} || true; done`;
