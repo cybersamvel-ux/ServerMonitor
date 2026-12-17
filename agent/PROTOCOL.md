@@ -48,7 +48,7 @@
   "status": "Up 3 hours", "ports": "0.0.0.0:80->80/tcp", "createdAt": "2024-12-01 10:00:00 +0000 UTC" }]`
   Без Docker — `NOT_SUPPORTED`.
 - `smagent docker action <start|stop|restart|pause|unpause|rm> <id>` → `{}`
-- `smagent docker logs <id> [--tail N]` (по умолчанию 200) → `{ "logs": "..." }` (stdout+stderr, последние N строк)
+- `smagent docker logs <id> [--tail N] [--since 15m|2h|1d|<unix>] [--timestamps]` (по умолчанию 200 строк, максимум 10000) → `{ "logs": "..." }` (stdout+stderr; `--timestamps` добавляет время docker в начало строки, с 0.2.2)
 
 ### Порты
 - `smagent ports` → `[{ "proto": "tcp", "address": "0.0.0.0", "port": 22, "process": "sshd", "pid": 812 }]`

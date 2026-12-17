@@ -65,7 +65,11 @@ function sudoError(stderr: string): AgentError | null {
 type AgentResponse<T> = { ok: true; data: T } | { ok: false; error: string; code: AgentErrorCode };
 
 function parseResponse<T>(stdout: string, stderr: string, exitCode: number): T {
-  const line = stdout.trim().split('\n').reverse().find((l) => l.startsWith('{'));
+  const line = stdout
+    .trim()
+    .split('\n')
+    .reverse()
+    .find((l) => l.startsWith('{'));
   if (!line) {
     if (exitCode === 127 || /smagent: (command )?not found|No such file/.test(stderr)) {
       throw new AgentError('NOT_INSTALLED', 'Агент не установлен на сервере');
@@ -92,6 +96,18 @@ export async function runAgent<T>(server: Server, args: string[], opts: { root?:
 }
 
 export type AgentVersion = { version: string; commit: string };
+
+/** True if the agent version is at least `min` ("dev" builds count as new). */
+export function agentAtLeast(version: string | undefined, min: string) {
+  if (!version) return false;
+  if (version === 'dev') return true;
+  const a = version.split('.').map(Number);
+  const b = min.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+}
 
 export type AgentStatus = { installed: false } | { installed: true; version: string };
 
@@ -121,7 +137,9 @@ export async function installAgent(server: Server, uninstall = false) {
   const res = await exec(server, await withSudo(server, script));
   const output = `${res.stdout}\n${res.stderr}`.trim();
   if (res.exitCode !== 0) {
-    throw sudoError(res.stderr) ?? new AgentError('FAILED', output.split('\n').slice(-5).join('\n'));
+    throw (
+      sudoError(res.stderr) ?? new AgentError('FAILED', output.split('\n').slice(-5).join('\n'))
+    );
   }
   return output;
 }
@@ -165,7 +183,8 @@ export function useAgentQuery<T>(
       runAgent<T>(s, key.split('\u0000'), { root })
         .then(
           (data) => !cancelled && setState({ data, error: null, loading: false }),
-          (error: Error) => !cancelled && setState((st) => ({ data: st.data, error, loading: false })),
+          (error: Error) =>
+            !cancelled && setState((st) => ({ data: st.data, error, loading: false })),
         )
         .finally(() => {
           if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);
@@ -195,10 +214,42 @@ export function useAgentQuery<T>(
 
 const demoDb = {
   containers: [
-    { id: 'a1b2c3d4e5f6', name: 'web', image: 'nginx:1.27', state: 'running', status: 'Up 3 days', ports: '0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp', createdAt: '' },
-    { id: 'b2c3d4e5f6a1', name: 'api', image: 'node:22-alpine', state: 'running', status: 'Up 3 days', ports: '127.0.0.1:3000->3000/tcp', createdAt: '' },
-    { id: 'c3d4e5f6a1b2', name: 'postgres', image: 'postgres:17', state: 'running', status: 'Up 12 days', ports: '5432/tcp', createdAt: '' },
-    { id: 'd4e5f6a1b2c3', name: 'old-worker', image: 'worker:0.9', state: 'exited', status: 'Exited (0) 2 weeks ago', ports: '', createdAt: '' },
+    {
+      id: 'a1b2c3d4e5f6',
+      name: 'web',
+      image: 'nginx:1.27',
+      state: 'running',
+      status: 'Up 3 days',
+      ports: '0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp',
+      createdAt: '',
+    },
+    {
+      id: 'b2c3d4e5f6a1',
+      name: 'api',
+      image: 'node:22-alpine',
+      state: 'running',
+      status: 'Up 3 days',
+      ports: '127.0.0.1:3000->3000/tcp',
+      createdAt: '',
+    },
+    {
+      id: 'c3d4e5f6a1b2',
+      name: 'postgres',
+      image: 'postgres:17',
+      state: 'running',
+      status: 'Up 12 days',
+      ports: '5432/tcp',
+      createdAt: '',
+    },
+    {
+      id: 'd4e5f6a1b2c3',
+      name: 'old-worker',
+      image: 'worker:0.9',
+      state: 'exited',
+      status: 'Exited (0) 2 weeks ago',
+      ports: '',
+      createdAt: '',
+    },
   ],
   firewall: {
     backend: 'ufw',
@@ -211,10 +262,31 @@ const demoDb = {
       { num: 3, to: '443/tcp', action: 'ALLOW IN', from: 'Anywhere', v6: false },
     ],
   },
-  swap: { total: 0, used: 0, swappiness: 60, devices: [] as { path: string; type: string; size: number; used: number }[] },
+  swap: {
+    total: 0,
+    used: 0,
+    swappiness: 60,
+    devices: [] as { path: string; type: string; size: number; used: number }[],
+  },
   rules: [
-    { id: 'r1', name: 'CPU > 90%', enabled: true, metric: 'cpu', op: '>', threshold: 90, forSeconds: 120 },
-    { id: 'r2', name: 'Диск > 85%', enabled: true, metric: 'disk', op: '>', threshold: 85, forSeconds: 0 },
+    {
+      id: 'r1',
+      name: 'CPU > 90%',
+      enabled: true,
+      metric: 'cpu',
+      op: '>',
+      threshold: 90,
+      forSeconds: 120,
+    },
+    {
+      id: 'r2',
+      name: 'Диск > 85%',
+      enabled: true,
+      metric: 'disk',
+      op: '>',
+      threshold: 85,
+      forSeconds: 0,
+    },
   ] as unknown[],
 };
 
@@ -226,17 +298,40 @@ async function demoAgent<T>(args: string[]): Promise<T> {
     case 'version':
       return done({ version: 'demo', commit: 'demo' });
     case 'info':
-      return done({ hostname: 'demo-vps', os: 'Ubuntu 24.04.1 LTS', kernel: '6.8.0-demo', arch: 'amd64', isRoot: true, docker: true, firewall: 'ufw', systemd: true, daemonRunning: true, agentVersion: 'demo' });
+      return done({
+        hostname: 'demo-vps',
+        os: 'Ubuntu 24.04.1 LTS',
+        kernel: '6.8.0-demo',
+        arch: 'amd64',
+        isRoot: true,
+        docker: true,
+        firewall: 'ufw',
+        systemd: true,
+        daemonRunning: true,
+        agentVersion: 'demo',
+      });
     case 'docker':
       if (sub === 'ps') return done(demoDb.containers);
-      if (sub === 'logs') return done({ logs: Array.from({ length: 30 }, (_, i) => `2026-12-17T12:${String(i).padStart(2, '0')}:00Z GET /api/health 200 ${3 + (i % 7)}ms`).join('\n') });
+      if (sub === 'logs')
+        return done({
+          logs: Array.from(
+            { length: 30 },
+            (_, i) =>
+              `2026-12-17T12:${String(i).padStart(2, '0')}:00Z GET /api/health 200 ${3 + (i % 7)}ms`,
+          ).join('\n'),
+        });
       if (sub === 'action') {
         const c = demoDb.containers.find((x) => x.id === rest[0] || x.name === rest[0]);
         if (c) {
           if (a1 === 'rm') demoDb.containers = demoDb.containers.filter((x) => x !== c);
           else {
             c.state = a1 === 'stop' ? 'exited' : a1 === 'pause' ? 'paused' : 'running';
-            c.status = c.state === 'running' ? 'Up 1 second' : c.state === 'paused' ? 'Up (Paused)' : 'Exited (0) 1 second ago';
+            c.status =
+              c.state === 'running'
+                ? 'Up 1 second'
+                : c.state === 'paused'
+                  ? 'Up (Paused)'
+                  : 'Exited (0) 1 second ago';
           }
         }
         return done({});
@@ -254,9 +349,18 @@ async function demoAgent<T>(args: string[]): Promise<T> {
       const fw = demoDb.firewall;
       if (sub === 'status') return done(fw);
       if (sub === 'allow' || sub === 'deny') {
-        fw.rules.push({ num: fw.rules.length + 1, to: a1, action: sub === 'allow' ? 'ALLOW IN' : 'DENY IN', from: rest[1] ?? 'Anywhere', v6: false });
+        fw.rules.push({
+          num: fw.rules.length + 1,
+          to: a1,
+          action: sub === 'allow' ? 'ALLOW IN' : 'DENY IN',
+          from: rest[1] ?? 'Anywhere',
+          v6: false,
+        });
       }
-      if (sub === 'delete') fw.rules = fw.rules.filter((r) => r.num !== Number(a1)).map((r, i) => ({ ...r, num: i + 1 }));
+      if (sub === 'delete')
+        fw.rules = fw.rules
+          .filter((r) => r.num !== Number(a1))
+          .map((r, i) => ({ ...r, num: i + 1 }));
       if (sub === 'enable') fw.active = true;
       if (sub === 'disable') fw.active = false;
       return done({});
@@ -275,11 +379,36 @@ async function demoAgent<T>(args: string[]): Promise<T> {
     }
     case 'services':
       return done([
-        { name: 'docker.service', active: 'active', sub: 'running', description: 'Docker Application Container Engine' },
-        { name: 'nginx.service', active: 'active', sub: 'running', description: 'A high performance web server' },
-        { name: 'ssh.service', active: 'active', sub: 'running', description: 'OpenBSD Secure Shell server' },
-        { name: 'cron.service', active: 'active', sub: 'running', description: 'Regular background program processing daemon' },
-        { name: 'smagent.service', active: 'active', sub: 'running', description: 'ServerMonitor agent' },
+        {
+          name: 'docker.service',
+          active: 'active',
+          sub: 'running',
+          description: 'Docker Application Container Engine',
+        },
+        {
+          name: 'nginx.service',
+          active: 'active',
+          sub: 'running',
+          description: 'A high performance web server',
+        },
+        {
+          name: 'ssh.service',
+          active: 'active',
+          sub: 'running',
+          description: 'OpenBSD Secure Shell server',
+        },
+        {
+          name: 'cron.service',
+          active: 'active',
+          sub: 'running',
+          description: 'Regular background program processing daemon',
+        },
+        {
+          name: 'smagent.service',
+          active: 'active',
+          sub: 'running',
+          description: 'ServerMonitor agent',
+        },
       ]);
     case 'service':
       return done({});
@@ -288,11 +417,53 @@ async function demoAgent<T>(args: string[]): Promise<T> {
       if (sub === 'defaults') {
         return done({
           rules: [
-            { id: 'default-cpu', name: 'Высокая нагрузка CPU', enabled: true, metric: 'cpu', op: '>', threshold: 90, forSeconds: 300 },
-            { id: 'default-memory', name: 'Заканчивается память', enabled: true, metric: 'memory', op: '>', threshold: 90, forSeconds: 300 },
-            { id: 'default-disk', name: 'Диск почти заполнен', enabled: true, metric: 'disk', op: '>', threshold: 90, forSeconds: 0 },
-            { id: 'default-container-down', name: 'Контейнер упал', enabled: true, metric: 'container_down', op: '>', threshold: 0, forSeconds: 0, target: '*' },
-            { id: 'default-container-unhealthy', name: 'Контейнер нездоров', enabled: true, metric: 'container_unhealthy', op: '>', threshold: 0, forSeconds: 60, target: '*' },
+            {
+              id: 'default-cpu',
+              name: 'Высокая нагрузка CPU',
+              enabled: true,
+              metric: 'cpu',
+              op: '>',
+              threshold: 90,
+              forSeconds: 300,
+            },
+            {
+              id: 'default-memory',
+              name: 'Заканчивается память',
+              enabled: true,
+              metric: 'memory',
+              op: '>',
+              threshold: 90,
+              forSeconds: 300,
+            },
+            {
+              id: 'default-disk',
+              name: 'Диск почти заполнен',
+              enabled: true,
+              metric: 'disk',
+              op: '>',
+              threshold: 90,
+              forSeconds: 0,
+            },
+            {
+              id: 'default-container-down',
+              name: 'Контейнер упал',
+              enabled: true,
+              metric: 'container_down',
+              op: '>',
+              threshold: 0,
+              forSeconds: 0,
+              target: '*',
+            },
+            {
+              id: 'default-container-unhealthy',
+              name: 'Контейнер нездоров',
+              enabled: true,
+              metric: 'container_unhealthy',
+              op: '>',
+              threshold: 0,
+              forSeconds: 60,
+              target: '*',
+            },
           ],
         });
       }
@@ -330,7 +501,10 @@ function base64Decode(b64: string) {
   const clean = b64.replace(/=+$/, '');
   const bytes: number[] = [];
   for (let i = 0; i < clean.length; i += 4) {
-    const n = [0, 1, 2, 3].reduce((acc, k) => (acc << 6) | Math.max(0, B64.indexOf(clean[i + k] ?? 'A')), 0);
+    const n = [0, 1, 2, 3].reduce(
+      (acc, k) => (acc << 6) | Math.max(0, B64.indexOf(clean[i + k] ?? 'A')),
+      0,
+    );
     bytes.push((n >> 16) & 255);
     if (i + 2 < clean.length) bytes.push((n >> 8) & 255);
     if (i + 3 < clean.length) bytes.push(n & 255);

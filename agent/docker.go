@@ -194,13 +194,31 @@ func cmdDockerAction(args []string) (any, error) {
 	return empty{}, nil
 }
 
+var reLogSince = regexp.MustCompile(`^(\d{1,6}[smhd]|\d{9,11})$`)
+
 func cmdDockerLogs(args []string) (any, error) {
-	rest, tailStr, found, err := takeFlag(args, "--tail")
+	timestamps := false
+	var plain []string
+	for _, a := range args {
+		if a == "--timestamps" {
+			timestamps = true
+		} else {
+			plain = append(plain, a)
+		}
+	}
+	rest, tailStr, found, err := takeFlag(plain, "--tail")
 	if err != nil {
 		return nil, err
 	}
+	rest, since, hasSince, err := takeFlag(rest, "--since")
+	if err != nil {
+		return nil, err
+	}
+	if hasSince && !reLogSince.MatchString(since) {
+		return nil, badArgs("--since: длительность вида 15m, 2h, 1d или unix-время в секундах")
+	}
 	if len(rest) != 1 {
-		return nil, badArgs("Использование: smagent docker logs <id> [--tail N]")
+		return nil, badArgs("Использование: smagent docker logs <id> [--tail N] [--since 1h] [--timestamps]")
 	}
 	id := rest[0]
 	if !validContainer(id) {
@@ -217,7 +235,19 @@ func cmdDockerLogs(args []string) (any, error) {
 	if err := requireDocker(); err != nil {
 		return nil, err
 	}
-	out, err := runCombined("docker", "logs", "--tail", strconv.Itoa(tail), id)
+	cmd := []string{"logs", "--tail", strconv.Itoa(tail)}
+	if timestamps {
+		cmd = append(cmd, "--timestamps")
+	}
+	if hasSince {
+		// docker understands 15m / 2h but not days.
+		if strings.HasSuffix(since, "d") {
+			n, _ := strconv.Atoi(strings.TrimSuffix(since, "d"))
+			since = strconv.Itoa(n*24) + "h"
+		}
+		cmd = append(cmd, "--since", since)
+	}
+	out, err := runCombined("docker", append(cmd, id)...)
 	if err != nil {
 		return nil, dockerError("docker logs", out, err)
 	}
