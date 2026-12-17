@@ -8,7 +8,7 @@ import { Screen } from '@/components/screen';
 import { Chip, confirmAction, ErrorText, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import {
-  LOGINS_COMMAND,
+  loginsCommand,
   parseLogins,
   REGISTRIES,
   registryLogin,
@@ -16,6 +16,7 @@ import {
 } from '@/lib/docker-run';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
+import { useServerPlatform } from '@/lib/platform';
 import { useShellQuery } from '@/lib/shell-query';
 
 const parse = (r: { stdout: string }) => parseLogins(r.stdout);
@@ -27,7 +28,8 @@ const parse = (r: { stdout: string }) => parseLogins(r.stdout);
  */
 export default function DockerRegistryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const q = useShellQuery(id, LOGINS_COMMAND, parse, { root: true });
+  const platform = useServerPlatform(id);
+  const q = useShellQuery(id, loginsCommand(platform), parse, { root: true });
   const [registry, setRegistry] = useState('docker.io');
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');

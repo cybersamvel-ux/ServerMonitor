@@ -10,7 +10,8 @@ import { randomBytes } from './random';
 import { AgentError, base64Encode, runAgent, runShell, shq } from './agent';
 import { tr } from './i18n';
 import { runJob, type JobProgress } from './jobs';
-import { ensurePlatform, isWindows, psCommand } from './platform';
+import { psq } from './os-packages';
+import { ensurePlatform, isWindows, psCommand, type ServerPlatform } from './platform';
 import type { Server } from './servers';
 
 // ---------- spec ----------
@@ -1393,6 +1394,24 @@ const RE_REGISTRY = /^[a-z0-9.-]+(:\d+)?(\/[\w.-]+)*$/i;
 /** Registries docker on the server (as root) is logged in to. */
 export const LOGINS_COMMAND = `C="\${DOCKER_CONFIG:-$HOME/.docker}/config.json"; [ -f "$C" ] && cat "$C"; echo; echo __LOGINS_OK__`;
 
+const WIN_PS_HEAD =
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'";
+
+/** Registries the server is logged in to: sh on Unix, PowerShell on Windows. */
+export function loginsCommand(p?: ServerPlatform) {
+  return isWindows(p)
+    ? psCommand(
+        [
+          WIN_PS_HEAD,
+          "$c = if ($env:DOCKER_CONFIG) { Join-Path $env:DOCKER_CONFIG 'config.json' } else { Join-Path $env:USERPROFILE '.docker\\config.json' }",
+          'if (Test-Path $c) { Get-Content -Raw $c }',
+          "''",
+          "'__LOGINS_OK__'",
+        ].join('\n'),
+      )
+    : LOGINS_COMMAND;
+}
+
 export function parseLogins(stdout: string): string[] {
   if (!stdout.includes('__LOGINS_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
@@ -1417,15 +1436,22 @@ export function registryLogin(server: Server, registry: string, user: string, pa
   if (!user.trim() || !password)
     throw new Error(tr('Нужны логин и пароль/токен', 'Login and password/token are required'));
   return logged(server, tr(`Вход в ${reg}`, `Log in to ${reg}`), async () => {
+    const win = isWindows((await ensurePlatform(server)) ?? undefined);
+    // The password travels base64-encoded and reaches docker on stdin only.
     const r = await runShell(
       server,
-      `printf %s ${base64Encode(password)} | base64 -d | docker login ${reg === 'docker.io' ? '' : shq(reg)} -u ${shq(user.trim())} --password-stdin 2>&1; echo "__RC__$?"`,
+      win
+        ? psCommand(
+            `${WIN_PS_HEAD}; [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${base64Encode(password)}')) | & docker login ${reg === 'docker.io' ? '' : psq(reg)} -u ${psq(user.trim())} --password-stdin 2>&1 | ForEach-Object { "$_" }; "__RC__$LASTEXITCODE"`,
+          )
+        : `printf %s ${base64Encode(password)} | base64 -d | docker login ${reg === 'docker.io' ? '' : shq(reg)} -u ${shq(user.trim())} --password-stdin 2>&1; echo "__RC__$?"`,
       { root: true },
     );
     const rc = Number(r.stdout.match(/__RC__(\d+)/)?.[1] ?? 1);
     if (rc !== 0)
       throw new Error(
         r.stdout
+          .replace(/\r/g, '')
           .replace(/__RC__\d+\s*$/, '')
           .trim()
           .split('\n')
@@ -1439,11 +1465,18 @@ export function registryLogin(server: Server, registry: string, user: string, pa
 export function registryLogout(server: Server, registry: string) {
   if (!RE_REGISTRY.test(registry))
     throw new Error(tr('Некорректный адрес реестра', 'Invalid registry address'));
-  return logged(server, tr(`Выход из ${registry}`, `Log out of ${registry}`), () =>
-    runShell(server, `docker logout ${registry === 'docker.io' ? '' : shq(registry)} 2>&1`, {
-      root: true,
-    }),
-  );
+  return logged(server, tr(`Выход из ${registry}`, `Log out of ${registry}`), async () => {
+    const win = isWindows((await ensurePlatform(server)) ?? undefined);
+    return runShell(
+      server,
+      win
+        ? psCommand(
+            `${WIN_PS_HEAD}; & docker logout ${registry === 'docker.io' ? '' : psq(registry)} 2>&1 | ForEach-Object { "$_" }`,
+          )
+        : `docker logout ${registry === 'docker.io' ? '' : shq(registry)} 2>&1`,
+      { root: true },
+    );
+  });
 }
 
 // ---------- a new container next to existing ones ----------
