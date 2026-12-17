@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -39,11 +40,32 @@ type Event struct {
 	Value    float64 `json:"value"`
 	TS       int64   `json:"ts"`
 	Message  string  `json:"message"`
+	// Which container a "*" rule is about; empty for ordinary rules.
+	Subject string `json:"subject,omitempty"`
 }
 
 var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "swap": true}
 
 func isNumericMetric(m string) bool { return percentMetrics[m] || m == "load1" }
+
+// Container rules take a container name/id in Target, or "*" for every container.
+var containerMetrics = map[string]bool{
+	"container_down": true, "container_unhealthy": true, "container_cpu": true, "container_memory": true,
+}
+
+// AnyContainer as a Target applies a container rule to each container separately.
+const AnyContainer = "*"
+
+// defaultRules apply until the user saves their own rule set.
+func defaultRules() []Rule {
+	return []Rule{
+		{ID: "default-cpu", Name: "Высокая нагрузка CPU", Enabled: true, Metric: "cpu", Op: ">", Threshold: 90, ForSeconds: 300},
+		{ID: "default-memory", Name: "Заканчивается память", Enabled: true, Metric: "memory", Op: ">", Threshold: 90, ForSeconds: 300},
+		{ID: "default-disk", Name: "Диск почти заполнен", Enabled: true, Metric: "disk", Op: ">", Threshold: 90},
+		{ID: "default-container-down", Name: "Контейнер упал", Enabled: true, Metric: "container_down", Target: AnyContainer},
+		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 60},
+	}
+}
 
 // validateRules checks a rule set; returns a BAD_ARGS error describing the first problem.
 func validateRules(rules []Rule) error {
@@ -77,9 +99,17 @@ func validateRules(rules []Rule) error {
 			if percentMetrics[r.Metric] && r.Threshold > 100 {
 				return badArgs("%s: порог в процентах должен быть от 0 до 100", where)
 			}
-		case r.Metric == "container_down":
-			if !validContainer(r.Target) {
-				return badArgs("%s: укажите корректное имя контейнера в target", where)
+		case containerMetrics[r.Metric]:
+			if r.Target != AnyContainer && !validContainer(r.Target) {
+				return badArgs("%s: укажите имя контейнера или * в target", where)
+			}
+			if r.Metric == "container_cpu" || r.Metric == "container_memory" {
+				if r.Op != ">" && r.Op != "<" {
+					return badArgs("%s: op должен быть \">\" или \"<\"", where)
+				}
+				if math.IsNaN(r.Threshold) || r.Threshold < 0 || r.Threshold > 100 {
+					return badArgs("%s: порог в процентах должен быть от 0 до 100", where)
+				}
 			}
 		case r.Metric == "service_down":
 			if !validService(r.Target) {
@@ -121,22 +151,28 @@ func decodeRulesArg(arg string) ([]Rule, error) {
 	return rules, validateRules(rules)
 }
 
+// loadRules returns the saved rules, or the defaults if none were ever saved.
 func loadRules() ([]Rule, error) {
+	rules, _, err := loadRulesInfo()
+	return rules, err
+}
+
+func loadRulesInfo() (rules []Rule, isDefault bool, err error) {
 	b, err := os.ReadFile(alertsPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return []Rule{}, nil
+		return defaultRules(), true, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var f rulesFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("повреждён %s: %v", alertsPath(), err)
+		return nil, false, fmt.Errorf("повреждён %s: %v", alertsPath(), err)
 	}
 	if f.Rules == nil {
 		f.Rules = []Rule{}
 	}
-	return f.Rules, nil
+	return f.Rules, false, nil
 }
 
 // ---------- events ----------
@@ -193,8 +229,90 @@ func newEventID(ts int64) string {
 // Snapshot is the input for rule evaluation. Nil maps mean "unknown" (rule is skipped).
 type Snapshot struct {
 	CPU, Memory, Disk, Swap, Load1 float64
-	Containers                     map[string]string // name and short id -> state
-	Services                       map[string]string // normalized unit name -> active state
+	Containers                     map[string]string         // name and short id -> state
+	Services                       map[string]string         // normalized unit name -> active state
+	Docker                         []container               // all containers; nil = unknown
+	Usage                          map[string]containerUsage // running containers by name; nil = unknown
+}
+
+func (s Snapshot) findContainer(target string) (container, bool) {
+	for _, c := range s.Docker {
+		if c.Name == target || c.ID == target || (len(target) >= 12 && strings.HasPrefix(target, c.ID)) {
+			return c, true
+		}
+	}
+	return container{}, false
+}
+
+// crashReason explains a crashed container in a few words.
+func crashReason(c container) string {
+	switch {
+	case c.State == "restarting":
+		return "постоянно перезапускается"
+	case c.State == "dead":
+		return "в состоянии dead"
+	case c.ExitCode == 137:
+		return "убит (код 137, возможно нехватка памяти)"
+	case c.ExitCode >= 0:
+		return fmt.Sprintf("код выхода %d", c.ExitCode)
+	}
+	return c.State
+}
+
+type subResult struct {
+	Subject string
+	evalResult
+}
+
+// evaluateAll evaluates a rule; a "*" container rule yields one result per
+// container (Subject = name). known=false: the data isn't available this time.
+func evaluateAll(r Rule, s Snapshot) (res []subResult, known bool) {
+	if !containerMetrics[r.Metric] || r.Target != AnyContainer {
+		er := evaluateRule(r, s)
+		return []subResult{{evalResult: er}}, er.Known
+	}
+	switch r.Metric {
+	case "container_down", "container_unhealthy":
+		if s.Docker == nil {
+			return nil, false
+		}
+		for _, c := range s.Docker {
+			if r.Metric == "container_down" {
+				bad := c.crashed()
+				detail := c.State
+				if bad {
+					detail = crashReason(c)
+				}
+				res = append(res, subResult{c.Name, evalResult{Known: true, Cond: bad, Value: b2f(bad), Detail: detail}})
+			} else {
+				bad := c.Health == "unhealthy"
+				res = append(res, subResult{c.Name, evalResult{Known: c.Health != "", Cond: bad, Value: b2f(bad), Detail: c.Health}})
+			}
+		}
+	case "container_cpu", "container_memory":
+		if s.Usage == nil {
+			return nil, false
+		}
+		for name, u := range s.Usage {
+			v := u.CPU
+			if r.Metric == "container_memory" {
+				v = u.Memory
+			}
+			res = append(res, subResult{name, evalResult{Known: true, Cond: compare(r.Op, v, r.Threshold), Value: round1(v)}})
+		}
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].Subject < res[j].Subject })
+	return res, true
+}
+
+func compare(op string, v, threshold float64) bool {
+	switch op {
+	case ">":
+		return v > threshold
+	case "<":
+		return v < threshold
+	}
+	return false
 }
 
 // evalResult: Known=false means the value could not be determined (state is left unchanged).
@@ -228,6 +346,26 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 		}
 		down := st != "running"
 		return evalResult{Known: true, Cond: down, Value: b2f(down), Detail: st}
+	case "container_unhealthy":
+		c, ok := s.findContainer(r.Target)
+		if !ok || c.Health == "" {
+			return evalResult{}
+		}
+		bad := c.Health == "unhealthy"
+		return evalResult{Known: true, Cond: bad, Value: b2f(bad), Detail: c.Health}
+	case "container_cpu", "container_memory":
+		c, ok := s.findContainer(r.Target)
+		if !ok {
+			return evalResult{}
+		}
+		u, ok := s.Usage[c.Name]
+		if !ok {
+			return evalResult{}
+		}
+		v = u.CPU
+		if r.Metric == "container_memory" {
+			v = u.Memory
+		}
 	case "service_down":
 		if s.Services == nil {
 			return evalResult{}
@@ -241,14 +379,7 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 	default:
 		return evalResult{}
 	}
-	cond := false
-	switch r.Op {
-	case ">":
-		cond = v > r.Threshold
-	case "<":
-		cond = v < r.Threshold
-	}
-	return evalResult{Known: true, Cond: cond, Value: round1(v), Detail: ""}
+	return evalResult{Known: true, Cond: compare(r.Op, v, r.Threshold), Value: round1(v), Detail: ""}
 }
 
 func b2f(b bool) float64 {
@@ -271,12 +402,44 @@ type Tracker struct {
 
 func NewTracker() *Tracker { return &Tracker{states: map[string]*ruleState{}} }
 
+// ruleKey identifies tracked state: the rule id, plus the container for "*" rules.
+func ruleKey(ruleID, subject string) string {
+	if subject == "" {
+		return ruleID
+	}
+	return ruleID + "|" + subject
+}
+
+func keyRuleID(key string) string {
+	if i := strings.IndexByte(key, '|'); i >= 0 {
+		return key[:i]
+	}
+	return key
+}
+
 // Step feeds one evaluation and returns "firing", "resolved" or "".
 func (t *Tracker) Step(r Rule, cond bool, now int64) string {
-	st := t.states[r.ID]
+	return t.StepKey(r.ID, r.ForSeconds, cond, now)
+}
+
+// SubjectKeys lists tracked keys of a "*" rule (one per container).
+func (t *Tracker) SubjectKeys(ruleID string) []string {
+	var keys []string
+	for k := range t.states {
+		if strings.HasPrefix(k, ruleID+"|") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// StepKey is Step for any tracked key.
+func (t *Tracker) StepKey(key string, forSeconds int, cond bool, now int64) string {
+	st := t.states[key]
 	if st == nil {
 		st = &ruleState{}
-		t.states[r.ID] = st
+		t.states[key] = st
 	}
 	if cond {
 		if st.Firing {
@@ -285,7 +448,7 @@ func (t *Tracker) Step(r Rule, cond bool, now int64) string {
 		if st.PendingSince == 0 {
 			st.PendingSince = now
 		}
-		if now-st.PendingSince >= int64(r.ForSeconds)*1000 {
+		if now-st.PendingSince >= int64(forSeconds)*1000 {
 			st.Firing = true
 			st.PendingSince = 0
 			return "firing"
@@ -311,9 +474,9 @@ func (t *Tracker) Prune(rules []Rule) {
 			keep[r.ID] = true
 		}
 	}
-	for id := range t.states {
-		if !keep[id] {
-			delete(t.states, id)
+	for key := range t.states {
+		if !keep[keyRuleID(key)] {
+			delete(t.states, key)
 		}
 	}
 }
@@ -323,18 +486,22 @@ func (t *Tracker) IsFiring(id string) bool {
 	return st != nil && st.Firing
 }
 
-// lastStates returns the latest event per rule id.
+// lastStates returns the latest event per rule (and container, for "*" rules).
 func lastStates(ev []Event) map[string]Event {
 	m := map[string]Event{}
 	for _, e := range ev {
-		if prev, ok := m[e.RuleID]; !ok || e.TS >= prev.TS {
-			m[e.RuleID] = e
+		k := ruleKey(e.RuleID, e.Subject)
+		if prev, ok := m[k]; !ok || e.TS >= prev.TS {
+			m[k] = e
 		}
 	}
 	return m
 }
 
-var metricLabels = map[string]string{"cpu": "CPU", "memory": "RAM", "disk": "Диск", "swap": "Swap", "load1": "Load"}
+var metricLabels = map[string]string{
+	"cpu": "CPU", "memory": "RAM", "disk": "Диск", "swap": "Swap", "load1": "Нагрузка",
+	"container_cpu": "CPU", "container_memory": "RAM",
+}
 
 func formatDuration(sec int) string {
 	switch {
@@ -349,7 +516,7 @@ func formatDuration(sec int) string {
 }
 
 func formatValue(metric string, v float64) string {
-	if percentMetrics[metric] {
+	if percentMetrics[metric] || metric == "container_cpu" || metric == "container_memory" {
 		return strconv.FormatFloat(math.Round(v), 'f', -1, 64) + "%"
 	}
 	return strconv.FormatFloat(v, 'f', -1, 64)
@@ -360,9 +527,24 @@ func eventMessage(r Rule, state string, res evalResult) string {
 	switch r.Metric {
 	case "container_down":
 		if state == "firing" {
+			if res.Detail == "not found" {
+				return fmt.Sprintf("Контейнер %s не найден", r.Target)
+			}
 			return fmt.Sprintf("Контейнер %s не работает (%s)", r.Target, res.Detail)
 		}
-		return fmt.Sprintf("Контейнер %s снова работает", r.Target)
+		switch res.Detail {
+		case "running", "":
+			if res.Detail == "" && r.Target != "" {
+				return fmt.Sprintf("Контейнер %s больше не в аварии", r.Target)
+			}
+			return fmt.Sprintf("Контейнер %s снова работает", r.Target)
+		}
+		return fmt.Sprintf("Контейнер %s больше не в аварии (%s)", r.Target, res.Detail)
+	case "container_unhealthy":
+		if state == "firing" {
+			return fmt.Sprintf("Контейнер %s не проходит проверку здоровья", r.Target)
+		}
+		return fmt.Sprintf("Контейнер %s снова здоров", r.Target)
 	case "service_down":
 		if state == "firing" {
 			return fmt.Sprintf("Сервис %s не активен (%s)", r.Target, res.Detail)
@@ -370,6 +552,9 @@ func eventMessage(r Rule, state string, res evalResult) string {
 		return fmt.Sprintf("Сервис %s снова активен", r.Target)
 	}
 	label := metricLabels[r.Metric]
+	if r.Metric == "container_cpu" || r.Metric == "container_memory" {
+		label = "Контейнер " + r.Target + ": " + label
+	}
 	val := formatValue(r.Metric, res.Value)
 	thr := formatValue(r.Metric, r.Threshold)
 	if state == "firing" {
@@ -384,6 +569,52 @@ func eventMessage(r Rule, state string, res evalResult) string {
 
 func makeEvent(r Rule, state string, res evalResult, ts int64) Event {
 	return Event{ID: newEventID(ts), RuleID: r.ID, RuleName: r.Name, State: state, Value: res.Value, TS: ts, Message: eventMessage(r, state, res)}
+}
+
+// makeSubjectEvent is makeEvent for one container of a "*" rule.
+func makeSubjectEvent(r Rule, subject, state string, res evalResult, ts int64) Event {
+	if subject == "" {
+		return makeEvent(r, state, res, ts)
+	}
+	rr := r
+	rr.Target = subject
+	e := makeEvent(rr, state, res, ts)
+	e.Subject = subject
+	return e
+}
+
+// stepRule evaluates one rule against the snapshot and returns new events.
+// For "*" rules a container that disappeared resolves its alert.
+func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
+	results, known := evaluateAll(r, snap)
+	if !known {
+		return nil
+	}
+	var out []Event
+	seen := map[string]bool{}
+	for _, res := range results {
+		if !res.Known {
+			continue
+		}
+		key := ruleKey(r.ID, res.Subject)
+		seen[key] = true
+		if tr := t.StepKey(key, r.ForSeconds, res.Cond, now); tr != "" {
+			out = append(out, makeSubjectEvent(r, res.Subject, tr, res.evalResult, now))
+		}
+	}
+	if containerMetrics[r.Metric] && r.Target == AnyContainer {
+		for _, key := range t.SubjectKeys(r.ID) {
+			if seen[key] {
+				continue
+			}
+			subject := key[len(r.ID)+1:]
+			if tr := t.StepKey(key, r.ForSeconds, false, now); tr != "" {
+				out = append(out, makeSubjectEvent(r, subject, tr, evalResult{Known: true}, now))
+			}
+			delete(t.states, key)
+		}
+	}
+	return out
 }
 
 // ---------- snapshot collection ----------
@@ -431,13 +662,19 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 			}
 		}
 	}
-	if need["container_down"] {
+	if need["container_down"] || need["container_unhealthy"] || need["container_cpu"] || need["container_memory"] {
 		if cs, err := listContainers(); err == nil {
+			s.Docker = cs
 			s.Containers = map[string]string{}
 			for _, c := range cs {
 				s.Containers[c.Name] = c.State
 				s.Containers[c.ID] = c.State
 			}
+		}
+	}
+	if need["container_cpu"] || need["container_memory"] {
+		if u, err := containerStats(); err == nil {
+			s.Usage = u
 		}
 	}
 	if need["service_down"] && hasSystemd() {
@@ -461,11 +698,16 @@ func cmdAlerts(sub string, args []string) (any, error) {
 		if len(args) != 0 {
 			return nil, badArgs("Лишние аргументы")
 		}
-		rules, err := loadRules()
+		rules, isDefault, err := loadRulesInfo()
 		if err != nil {
 			return nil, permErr(err, alertsPath())
 		}
-		return rulesFile{Rules: rules}, nil
+		return struct {
+			Rules   []Rule `json:"rules"`
+			Default bool   `json:"default,omitempty"`
+		}{rules, isDefault}, nil
+	case "defaults":
+		return rulesFile{Rules: defaultRules()}, nil
 	case "set":
 		if len(args) != 1 {
 			return nil, badArgs("Использование: smagent alerts set <base64(JSON)>")
@@ -522,12 +764,18 @@ func currentFiring(rules []Rule) []Event {
 	if daemonRunning() {
 		ev, err := loadEvents()
 		if err == nil {
-			last := lastStates(ev)
+			enabled := map[string]bool{}
 			for _, r := range rules {
-				if e, ok := last[r.ID]; ok && r.Enabled && e.State == "firing" {
+				if r.Enabled {
+					enabled[r.ID] = true
+				}
+			}
+			for _, e := range lastStates(ev) {
+				if enabled[e.RuleID] && e.State == "firing" {
 					res = append(res, e)
 				}
 			}
+			sort.Slice(res, func(i, j int) bool { return res[i].TS < res[j].TS })
 			return res
 		}
 	}
@@ -537,13 +785,15 @@ func currentFiring(rules []Rule) []Event {
 		if !r.Enabled {
 			continue
 		}
-		er := evaluateRule(r, snap)
-		if er.Known && er.Cond {
-			r0 := r
-			r0.ForSeconds = 0
-			e := makeEvent(r0, "firing", er, now)
-			e.ID = "now-" + r.ID
-			res = append(res, e)
+		results, _ := evaluateAll(r, snap)
+		for _, er := range results {
+			if er.Known && er.Cond {
+				r0 := r
+				r0.ForSeconds = 0
+				e := makeSubjectEvent(r0, er.Subject, "firing", er.evalResult, now)
+				e.ID = "now-" + ruleKey(r.ID, er.Subject)
+				res = append(res, e)
+			}
 		}
 	}
 	return res

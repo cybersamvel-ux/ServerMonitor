@@ -106,13 +106,7 @@ func (d *daemon) tick() {
 		if !r.Enabled {
 			continue
 		}
-		res := evaluateRule(r, snap)
-		if !res.Known {
-			continue
-		}
-		if tr := d.tracker.Step(r, res.Cond, now); tr != "" {
-			newEvents = append(newEvents, makeEvent(r, tr, res, now))
-		}
+		newEvents = append(newEvents, stepRule(d.tracker, r, snap, now)...)
 	}
 	if len(newEvents) == 0 {
 		return
@@ -142,7 +136,7 @@ func (d *daemon) notify(events []Event) {
 		if e.State == "resolved" {
 			title = d.host + ": решено — " + e.RuleName
 		}
-		msgs = append(msgs, buildMessages(tokens, title, e.Message, e.RuleID)...)
+		msgs = append(msgs, buildMessages(tokens, title, e.Message, ruleKey(e.RuleID, e.Subject))...)
 	}
 	_, dead, err := sendPush(msgs)
 	if err != nil {

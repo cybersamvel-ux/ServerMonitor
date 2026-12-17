@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
@@ -134,11 +135,14 @@ export type QueryState<T> = {
   refresh: () => void;
 };
 
-/** Fetches `smagent <args>` once on mount and on refresh(). */
+/**
+ * Fetches `smagent <args>` on mount and on refresh(). With `pollMs` it also
+ * re-fetches quietly (no loading state) while the app is in the foreground.
+ */
 export function useAgentQuery<T>(
   serverId: string | undefined,
   args: string[],
-  opts: { root?: boolean } = {},
+  opts: { root?: boolean; pollMs?: number } = {},
 ): QueryState<T> {
   const [state, setState] = useState<{ data: T | null; error: Error | null; loading: boolean }>({
     data: null,
@@ -148,19 +152,36 @@ export function useAgentQuery<T>(
   const [nonce, setNonce] = useState(0);
   const key = args.join('\u0000');
   const root = !!opts.root;
+  const pollMs = opts.pollMs ?? 0;
 
   useEffect(() => {
     const server = serverId ? getServer(serverId) : undefined;
     if (!server) return;
     let cancelled = false;
-    runAgent<T>(server, key.split('\u0000'), { root }).then(
-      (data) => !cancelled && setState({ data, error: null, loading: false }),
-      (error: Error) => !cancelled && setState((s) => ({ data: s.data, error, loading: false })),
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      const s = getServer(server.id);
+      if (!s) return;
+      runAgent<T>(s, key.split('\u0000'), { root })
+        .then(
+          (data) => !cancelled && setState({ data, error: null, loading: false }),
+          (error: Error) => !cancelled && setState((st) => ({ data: st.data, error, loading: false })),
+        )
+        .finally(() => {
+          if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);
+        });
+    };
+    // Don't poll in the background; catch up as soon as the app is back.
+    const tick = () => {
+      if (AppState.currentState === 'active') load();
+      else timer = setTimeout(tick, 1000);
+    };
+    load();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [serverId, key, root, nonce]);
+  }, [serverId, key, root, nonce, pollMs]);
 
   const refresh = useCallback(() => {
     setState((s) => ({ ...s, loading: true }));
@@ -264,6 +285,17 @@ async function demoAgent<T>(args: string[]): Promise<T> {
       return done({});
     case 'alerts':
       if (sub === 'get') return done({ rules: demoDb.rules });
+      if (sub === 'defaults') {
+        return done({
+          rules: [
+            { id: 'default-cpu', name: 'Высокая нагрузка CPU', enabled: true, metric: 'cpu', op: '>', threshold: 90, forSeconds: 300 },
+            { id: 'default-memory', name: 'Заканчивается память', enabled: true, metric: 'memory', op: '>', threshold: 90, forSeconds: 300 },
+            { id: 'default-disk', name: 'Диск почти заполнен', enabled: true, metric: 'disk', op: '>', threshold: 90, forSeconds: 0 },
+            { id: 'default-container-down', name: 'Контейнер упал', enabled: true, metric: 'container_down', op: '>', threshold: 0, forSeconds: 0, target: '*' },
+            { id: 'default-container-unhealthy', name: 'Контейнер нездоров', enabled: true, metric: 'container_unhealthy', op: '>', threshold: 0, forSeconds: 60, target: '*' },
+          ],
+        });
+      }
       if (sub === 'set') {
         demoDb.rules = (JSON.parse(base64Decode(a1)) as { rules: unknown[] }).rules;
         return done({});

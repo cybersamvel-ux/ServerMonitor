@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -14,6 +16,53 @@ type container struct {
 	Status    string `json:"status"`
 	Ports     string `json:"ports"`
 	CreatedAt string `json:"createdAt"`
+	// healthy | unhealthy | starting | "" (no healthcheck)
+	Health string `json:"health,omitempty"`
+	// Exit code of a stopped container, -1 if unknown / running.
+	ExitCode int `json:"exitCode"`
+}
+
+var (
+	reHealth   = regexp.MustCompile(`\((healthy|unhealthy|health: starting)\)`)
+	reExitCode = regexp.MustCompile(`^(?:Exited|Restarting) \((-?\d+)\)`)
+)
+
+// healthFromStatus: "Up 3 hours (unhealthy)" -> "unhealthy".
+func healthFromStatus(status string) string {
+	m := reHealth.FindStringSubmatch(status)
+	if m == nil {
+		return ""
+	}
+	if m[1] == "health: starting" {
+		return "starting"
+	}
+	return m[1]
+}
+
+// exitCodeFromStatus: "Exited (137) 2 hours ago" -> 137, otherwise -1.
+func exitCodeFromStatus(status string) int {
+	m := reExitCode.FindStringSubmatch(strings.TrimSpace(status))
+	if m == nil {
+		return -1
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// crashed reports a container that stopped because something went wrong:
+// it keeps restarting, is dead, or exited with an error code. A clean stop
+// (0, SIGTERM 143, SIGINT 130) is not a crash.
+func (c container) crashed() bool {
+	switch c.State {
+	case "restarting", "dead":
+		return true
+	case "exited":
+		return c.ExitCode != -1 && c.ExitCode != 0 && c.ExitCode != 143 && c.ExitCode != 130
+	}
+	return false
 }
 
 // dockerPsLine mirrors `docker ps --format '{{json .}}'`.
@@ -71,6 +120,8 @@ func parseDockerPs(out string) ([]container, error) {
 		if c.State == "" {
 			c.State = stateFromStatus(l.Status)
 		}
+		c.Health = healthFromStatus(l.Status)
+		c.ExitCode = exitCodeFromStatus(l.Status)
 		res = append(res, c)
 	}
 	return res, nil
@@ -171,4 +222,92 @@ func cmdDockerLogs(args []string) (any, error) {
 		return nil, dockerError("docker logs", out, err)
 	}
 	return map[string]string{"logs": out}, nil
+}
+
+// ---------- docker stats ----------
+
+// containerUsage is the load of one running container, as a share of the
+// whole server: CPU 100% = all cores busy; memory against the container's
+// limit, or the server's RAM when there is no limit.
+type containerUsage struct {
+	CPU    float64
+	Memory float64
+}
+
+type dockerStatsLine struct {
+	Name     string `json:"Name"`
+	CPUPerc  string `json:"CPUPerc"`
+	MemUsage string `json:"MemUsage"`
+}
+
+var sizeUnits = map[string]float64{
+	"b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12,
+	"kib": 1 << 10, "mib": 1 << 20, "gib": 1 << 30, "tib": 1 << 40,
+}
+
+var reSize = regexp.MustCompile(`^([\d.]+)\s*([a-zA-Z]+)$`)
+
+// parseSize: "51.2MiB" -> bytes; unknown -> 0.
+func parseSize(s string) float64 {
+	m := reSize.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0
+	}
+	return v * sizeUnits[strings.ToLower(m[2])]
+}
+
+// parseDockerStats parses `docker stats --format '{{json .}}'`. hostMem is the
+// server's RAM in bytes (0 = unknown), cores its CPU count.
+func parseDockerStats(out string, hostMem float64, cores int) map[string]containerUsage {
+	res := map[string]containerUsage{}
+	if cores < 1 {
+		cores = 1
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var l dockerStatsLine
+		if json.Unmarshal([]byte(line), &l) != nil || l.Name == "" {
+			continue
+		}
+		cpu, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(l.CPUPerc), "%"), 64)
+		parts := strings.SplitN(l.MemUsage, "/", 2)
+		used := parseSize(parts[0])
+		limit := 0.0
+		if len(parts) == 2 {
+			limit = parseSize(parts[1])
+		}
+		base := limit
+		if hostMem > 0 && (limit <= 0 || limit >= hostMem*0.95) {
+			base = hostMem
+		}
+		mem := 0.0
+		if base > 0 {
+			mem = used / base * 100
+		}
+		res[l.Name] = containerUsage{CPU: cpu / float64(cores), Memory: mem}
+	}
+	return res
+}
+
+func containerStats() (map[string]containerUsage, error) {
+	if err := requireDocker(); err != nil {
+		return nil, err
+	}
+	out, stderr, err := runCmd("docker", "stats", "--no-stream", "--format", "{{json .}}")
+	if err != nil {
+		return nil, dockerError("docker stats", stderr, err)
+	}
+	var hostMem float64
+	if c, err := readFileString(procPath("meminfo")); err == nil {
+		mem, _ := memFromMeminfo(parseMeminfo(c))
+		hostMem = float64(mem.Total)
+	}
+	return parseDockerStats(out, hostMem, runtime.NumCPU()), nil
 }

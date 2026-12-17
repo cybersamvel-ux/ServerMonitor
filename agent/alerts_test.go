@@ -159,7 +159,87 @@ func TestEventMessage(t *testing.T) {
 	if m := eventMessage(rc, "firing", evalResult{Detail: "exited"}); m != "Контейнер web не работает (exited)" {
 		t.Fatalf("%q", m)
 	}
-	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}); m != "Load 5.25 > 4" {
+	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}); m != "Нагрузка 5.25 > 4" {
 		t.Fatalf("%q", m)
+	}
+}
+
+func TestContainerWildcardRules(t *testing.T) {
+	cs := []container{
+		{Name: "web", State: "running", Health: "healthy", ExitCode: -1},
+		{Name: "api", State: "running", Health: "unhealthy", ExitCode: -1},
+		{Name: "job", State: "exited", ExitCode: 0},
+		{Name: "worker", State: "exited", ExitCode: 1},
+		{Name: "loop", State: "restarting", ExitCode: 2},
+	}
+	snap := Snapshot{Docker: cs, Usage: map[string]containerUsage{"web": {CPU: 95, Memory: 20}, "api": {CPU: 5, Memory: 91}}}
+	tr := NewTracker()
+	down := Rule{ID: "d", Name: "Контейнер упал", Enabled: true, Metric: "container_down", Target: "*"}
+	ev := stepRule(tr, down, snap, 1)
+	if len(ev) != 2 || ev[0].Subject != "loop" || ev[1].Subject != "worker" {
+		t.Fatalf("down: %+v", ev)
+	}
+	if ev[1].Message != "Контейнер worker не работает (код выхода 1)" {
+		t.Fatalf("msg: %q", ev[1].Message)
+	}
+	// Same state: nothing new. Worker removed: resolved.
+	snap2 := Snapshot{Docker: cs[:3]}
+	snap2.Docker = append(snap2.Docker, container{Name: "loop", State: "restarting", ExitCode: 2})
+	ev = stepRule(tr, down, snap2, 2)
+	if len(ev) != 1 || ev[0].Subject != "worker" || ev[0].State != "resolved" {
+		t.Fatalf("resolve on removal: %+v", ev)
+	}
+	// Unknown docker state changes nothing.
+	if ev := stepRule(tr, down, Snapshot{}, 3); len(ev) != 0 {
+		t.Fatalf("unknown: %+v", ev)
+	}
+
+	unh := Rule{ID: "u", Enabled: true, Metric: "container_unhealthy", Target: "*"}
+	ev = stepRule(tr, unh, snap, 1)
+	if len(ev) != 1 || ev[0].Subject != "api" || ev[0].Message != "Контейнер api не проходит проверку здоровья" {
+		t.Fatalf("unhealthy: %+v", ev)
+	}
+
+	cpu := Rule{ID: "c", Enabled: true, Metric: "container_cpu", Target: "*", Op: ">", Threshold: 90}
+	ev = stepRule(tr, cpu, snap, 1)
+	if len(ev) != 1 || ev[0].Subject != "web" || ev[0].Message != "Контейнер web: CPU 95% > 90%" {
+		t.Fatalf("cpu: %+v", ev)
+	}
+	mem := Rule{ID: "m", Enabled: true, Metric: "container_memory", Target: "api", Op: ">", Threshold: 90}
+	ev = stepRule(tr, mem, snap, 1)
+	if len(ev) != 1 || ev[0].Subject != "" || ev[0].Message != "Контейнер api: RAM 91% > 90%" {
+		t.Fatalf("mem: %+v", ev)
+	}
+
+	// lastStates keeps containers of a "*" rule apart.
+	last := lastStates([]Event{{RuleID: "d", Subject: "a", State: "firing", TS: 1}, {RuleID: "d", Subject: "b", State: "resolved", TS: 2}})
+	if last["d|a"].State != "firing" || last["d|b"].State != "resolved" {
+		t.Fatalf("%+v", last)
+	}
+	if err := validateRules(defaultRules()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContainerStatusParsing(t *testing.T) {
+	if h := healthFromStatus("Up 3 hours (unhealthy)"); h != "unhealthy" {
+		t.Fatal(h)
+	}
+	if h := healthFromStatus("Up 1 second (health: starting)"); h != "starting" {
+		t.Fatal(h)
+	}
+	if c := exitCodeFromStatus("Exited (137) 2 hours ago"); c != 137 {
+		t.Fatal(c)
+	}
+	if c := exitCodeFromStatus("Up 2 days"); c != -1 {
+		t.Fatal(c)
+	}
+	u := parseDockerStats(`{"Name":"web","CPUPerc":"150.00%","MemUsage":"512MiB / 1GiB"}
+{"Name":"db","CPUPerc":"1.5%","MemUsage":"1GiB / 7.6GiB"}`, 8*(1<<30), 2)
+	if u["web"].CPU != 75 || u["web"].Memory != 50 {
+		t.Fatalf("web %+v", u["web"])
+	}
+	if u["db"].Memory != 12.5 {
+		t.Fatalf("db %+v", u["db"])
 	}
 }

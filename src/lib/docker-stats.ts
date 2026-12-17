@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { getServer } from './servers';
 import { exec } from './ssh/connection-manager';
@@ -138,7 +139,11 @@ export function useDockerStats(serverId: string | undefined, enabled: boolean) {
       } catch (e) {
         if (!stopped) setError(e instanceof Error ? e.message : String(e));
       }
-      if (!stopped) timer = setTimeout(tick, POLL_MS);
+      if (!stopped) timer = setTimeout(wait, POLL_MS);
+    };
+    const wait = () => {
+      if (AppState.currentState === 'active') tick();
+      else timer = setTimeout(wait, 1000);
     };
     tick();
     return () => {

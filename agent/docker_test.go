@@ -15,7 +15,7 @@ func TestParseDockerPs(t *testing.T) {
 	if len(cs) != 3 {
 		t.Fatalf("len %d", len(cs))
 	}
-	want0 := container{ID: "abc123def456", Name: "web", Image: "nginx:1.27", State: "running", Status: "Up 3 hours", Ports: "0.0.0.0:80->80/tcp", CreatedAt: "2024-12-01 10:00:00 +0000 UTC"}
+	want0 := container{ID: "abc123def456", Name: "web", Image: "nginx:1.27", State: "running", Status: "Up 3 hours", Ports: "0.0.0.0:80->80/tcp", CreatedAt: "2024-12-01 10:00:00 +0000 UTC", ExitCode: -1}
 	if cs[0] != want0 {
 		t.Fatalf("got %+v", cs[0])
 	}

@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
@@ -47,7 +47,7 @@ const ORDER: ContainerKind[] = [
 
 export default function DockerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const q = useAgentQuery<Container[]>(id, ['docker', 'ps']);
+  const q = useAgentQuery<Container[]>(id, ['docker', 'ps'], { pollMs: 10_000 });
   const { run, busy } = useAgentAction(id);
   const [filter, setFilter] = useState<Filter>('all');
   const theme = useTheme();
@@ -80,6 +80,24 @@ export default function DockerScreen() {
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+      <Stack.Screen
+        options={{
+          headerRight: () => (
+            <Pressable
+              hitSlop={8}
+              accessibilityLabel="Алерты по контейнерам"
+              onPress={() => router.push({ pathname: '/server/[id]/alerts', params: { id } })}
+              style={styles.headerButton}>
+              <SymbolView
+                name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
+                size={18}
+                weight="medium"
+                tintColor={theme.text}
+              />
+            </Pressable>
+          ),
+        }}
+      />
       <ErrorText error={q.error} />
       {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
 
@@ -494,6 +512,7 @@ function splitImage(image: string): [string, string | null] {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   center: { textAlign: 'center' },
   loader: { marginTop: 24 },
   summary: { borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
