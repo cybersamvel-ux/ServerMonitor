@@ -22,6 +22,8 @@ for g in sudo wheel admin; do { getent group "$g" 2>/dev/null || grep "^$g:" /et
 if command -v lastlog >/dev/null 2>&1 || command -v lastlog2 >/dev/null 2>&1 || command -v lastlogin >/dev/null 2>&1; then echo lastlog=1; fi
 NOUSERMOD=; command -v usermod >/dev/null 2>&1 || command -v pw >/dev/null 2>&1 || NOUSERMOD=1
 min=$(awk '/^UID_MIN/{print $2}' /etc/login.defs 2>/dev/null); [ -n "$min" ] || min=1000
+# sudoers files that name users directly (cloud-init puts its user in sudoers.d this way).
+SF=$(ls /etc/sudoers /usr/local/etc/sudoers /etc/sudoers.d/* /usr/local/etc/sudoers.d/* 2>/dev/null)
 { getent passwd 2>/dev/null || cat /etc/passwd; } | awk -F: -v min="$min" '$3==0 || ($3>=min && $3<60000)' | while IFS=: read -r u x uid gid gecos home shell; do
   x=
   if [ -r /etc/shadow ]; then
@@ -36,7 +38,8 @@ min=$(awk '/^UID_MIN/{print $2}' /etc/login.defs 2>/dev/null); [ -n "$min" ] || 
   elif command -v lastlog2 >/dev/null 2>&1; then last=$(lastlog2 -u "$u" 2>/dev/null | awk 'NR==2 && !/Never logged in|\*\*/{ $1=""; print }' | sed 's/^ *//')
   elif command -v lastlogin >/dev/null 2>&1; then last=$(lastlogin "$u" 2>/dev/null | awk 'NR==1{ $1=""; print }' | sed 's/^ *//')
   else last=; fi
-  printf 'U\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$u" "$uid" "$shell" "$home" "$st" "$keys" "$grp" "$ex" "$last" "$(echo "$gecos" | cut -d, -f1)"
+  sf=; for f in $SF; do grep -Eq "^[[:space:]]*$u[[:space:]]" "$f" 2>/dev/null && sf="$sf$f,"; done
+  printf 'U\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$u" "$uid" "$shell" "$home" "$st" "$keys" "$grp" "$ex" "$last" "$(echo "$gecos" | cut -d, -f1 | tr '\t' ' ')" "$sf"
 done
 echo __USERS_OK__`;
 
@@ -58,6 +61,8 @@ export type ServerUser = {
   isMe: boolean;
   /** The server records last logins (lastlog / lastlog2 / lastlogin). */
   lastLoginKnown: boolean;
+  /** sudoers files with a rule for this user by name (not through a group). */
+  sudoFiles: string[];
 };
 
 export type UsersInfo = {
@@ -69,6 +74,22 @@ export type UsersInfo = {
 };
 
 const NOLOGIN = /(nologin|\/false)$/;
+const SUDOERS_FILE = /^\/(usr\/local\/)?etc\/sudoers(\.d\/[A-Za-z0-9._-]+)?$/;
+
+/**
+ * Drops the user's own lines from these sudoers files, then checks the whole
+ * config with visudo; any error puts every file back.
+ */
+function dropSudoersLines(name: string, files: string[]) {
+  const fs = files.filter((f) => SUDOERS_FILE.test(f));
+  if (!fs.length || !NAME_RE.test(name)) return '';
+  const list = fs.map(shq).join(' ');
+  return [
+    `for f in ${list}; do [ -f "$f" ] || continue; cp -p "$f" "$f.sm-bak"; grep -vE '^[[:space:]]*${name}[[:space:]]' "$f.sm-bak" > "$f.sm-new" || true; cat "$f.sm-new" > "$f"; rm -f "$f.sm-new"; done`,
+    `if command -v visudo >/dev/null 2>&1 && ! visudo -c >/dev/null 2>&1; then for f in ${list}; do [ -f "$f.sm-bak" ] && mv -f "$f.sm-bak" "$f"; done; echo "sudoers check failed, nothing changed" >&2; exit 1; fi`,
+    `for f in ${list}; do rm -f "$f.sm-bak"; done`,
+  ].join('\n');
+}
 
 export function parseUsers(stdout: string, now = Date.now()): UsersInfo {
   if (!stdout.includes('__USERS_OK__'))
@@ -85,7 +106,8 @@ export function parseUsers(stdout: string, now = Date.now()): UsersInfo {
   for (const raw of stdout.split('\n')) {
     const line = raw.replace(/\r$/, '');
     if (!line.startsWith('U\t')) continue;
-    const [, name, uid, shell, home, st, keys, grp, ex, last, gecos] = line.split('\t');
+    const [, name, uid, shell, home, st, keys, grp, ex, last, gecos, sf] = line.split('\t');
+    const sudoFiles = (sf ?? '').split(',').filter((f) => SUDOERS_FILE.test(f));
     const g = (grp ?? '').split(',').filter(Boolean);
     // Seconds since the epoch (from the shadow file); older format: a date.
     const expDate =
@@ -99,7 +121,8 @@ export function parseUsers(stdout: string, now = Date.now()): UsersInfo {
       passwordState: st,
       keys: Number(keys) || 0,
       groups: g,
-      sudo: Number(uid) === 0 || g.some((x) => groups.includes(x)),
+      sudo: Number(uid) === 0 || g.some((x) => groups.includes(x)) || sudoFiles.length > 0,
+      sudoFiles,
       expired,
       canLogin: !NOLOGIN.test(shell) && !expired,
       lastLogin: (last ?? '').trim(),
@@ -264,6 +287,8 @@ export function addUser(server: Server, info: UsersInfo, u: NewUser) {
     `if command -v pw >/dev/null 2>&1; then pw useradd -n ${n} -m -s "$SH"`,
     `elif command -v useradd >/dev/null 2>&1; then useradd -m -s "$SH" ${n}`,
     `else adduser -D -s "$SH" ${n}; fi`,
+    // A home folder left by a deleted user of the same name: owned by a UID nobody has now.
+    `H=$(homeof ${n}); if [ -d "$H" ]; then ou=$(ls -ldn "$H" | awk '{print $3}'); if [ "$ou" != "$(id -u ${n})" ] && ! awk -F: -v u="$ou" '$3 == u { f = 1 } END { exit !f }' /etc/passwd; then chown -R ${n}:"$(id -gn ${n})" "$H"; fi; fi`,
   ];
   if (u.password) lines.push(`setpw ${n} "$(printf %s ${shq(base64Encode(u.password))} | b64d)"`);
   else
@@ -328,6 +353,7 @@ export function setSudo(server: Server, info: UsersInfo, u: ServerUser, on: bool
           .filter((g) => ['sudo', 'wheel', 'admin'].includes(g))
           .map((g) => `delfromgroup ${n} ${g}`),
         `undoas ${n}`,
+        dropSudoersLines(u.name, u.sudoFiles),
       ].join('\n');
   return logged(
     server,
@@ -414,6 +440,8 @@ export function deleteUser(server: Server, info: UsersInfo, u: ServerUser, remov
         `pkill -KILL -u ${n} 2>/dev/null; sleep 1`,
         `undoas ${n}`,
         'set -e',
+        // Otherwise a future user with the same name would inherit these rights.
+        dropSudoersLines(u.name, u.sudoFiles),
         `if command -v pw >/dev/null 2>&1; then pw userdel -n ${n}${removeHome ? ' -r' : ''}`,
         `elif command -v userdel >/dev/null 2>&1; then userdel ${removeHome ? '-r ' : ''}${n} 2>&1 | grep -v 'mail spool' >&2 || true`,
         `else deluser ${removeHome ? '--remove-home ' : ''}${n}; fi`,

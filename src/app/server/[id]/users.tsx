@@ -37,6 +37,7 @@ import {
   type ServerUser,
   type UsersInfo,
 } from '@/lib/server-users';
+import { showSheet } from '@/lib/action-sheet';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { locale, pl, tr } from '@/lib/i18n';
@@ -189,13 +190,19 @@ export default function UsersScreen() {
           ),
       });
     }
-    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
-    Alert.alert(
+    const sudoGroups = u.groups.filter((g) => ['sudo', 'wheel', 'admin'].includes(g));
+    showSheet(
       u.name,
       [
         u.fullName,
         `UID ${u.uid} · ${u.home}`,
         `${tr('Оболочка', 'Shell')}: ${u.shell}`,
+        u.sudo && u.uid !== 0
+          ? `sudo: ${[
+              ...sudoGroups.map((g) => tr(`группа ${g}`, `group ${g}`)),
+              ...u.sudoFiles.map((f) => tr(`правило в ${f}`, `rule in ${f}`)),
+            ].join(', ')}`
+          : '',
         u.isMe
           ? tr(
               'Под ним входит приложение — блокировать и удалять нельзя.',
@@ -205,7 +212,11 @@ export default function UsersScreen() {
       ]
         .filter(Boolean)
         .join('\n'),
-      buttons,
+      buttons.map((b) => ({
+        text: b.text,
+        destructive: b.style === 'destructive',
+        run: () => b.onPress?.(),
+      })),
     );
   };
 
