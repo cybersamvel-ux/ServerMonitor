@@ -3,8 +3,10 @@
  * detached job on the server (setsid + nohup), so a dropped connection or a
  * closed app never interrupts apt/dnf halfway; the app only polls the log.
  */
-import { runShell } from './agent';
+import { agentChanged, runShell } from './agent';
 import { plural } from './format';
+import { refreshServer } from './monitor';
+import { setRebooting } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { closeServer, connectTo } from './ssh/connection-manager';
@@ -561,30 +563,43 @@ export async function rebootAndWait(
   onProgress?: (text: string) => void,
   timeoutMs = 6 * 60_000,
 ) {
-  const before = (await runShell(server, BOOT_ID)).stdout.trim();
-  const r = await runShell(
-    server,
-    "SS=; command -v setsid >/dev/null 2>&1 && SS=setsid; $SS nohup sh -c 'sleep 2; systemctl reboot || reboot' > /dev/null 2>&1 < /dev/null & echo __REBOOTING__",
-    { root: true },
-  );
-  if (!r.stdout.includes('__REBOOTING__'))
-    throw new Error(r.stderr.trim() || 'Не удалось перезагрузить');
-  closeServer(server.id);
-  onProgress?.('Перезагружается…');
-  const started = Date.now();
-  await sleep(15_000);
-  while (Date.now() - started < timeoutMs) {
-    const s = getServer(server.id) ?? server;
-    try {
-      const now = (await runShell(s, BOOT_ID)).stdout.trim();
-      if (now && now !== before) return Math.round((Date.now() - started) / 1000);
-    } catch {
-      // still down
+  const progress = (text: string) => {
+    setRebooting(server.id, text);
+    onProgress?.(text);
+  };
+  progress('Отправляю команду…');
+  try {
+    const before = (await runShell(server, BOOT_ID)).stdout.trim();
+    const r = await runShell(
+      server,
+      "SS=; command -v setsid >/dev/null 2>&1 && SS=setsid; $SS nohup sh -c 'sleep 2; systemctl reboot || reboot' > /dev/null 2>&1 < /dev/null & echo __REBOOTING__",
+      { root: true },
+    );
+    if (!r.stdout.includes('__REBOOTING__'))
+      throw new Error(r.stderr.trim() || 'Не удалось перезагрузить');
+    closeServer(server.id);
+    progress('Перезагружается…');
+    const started = Date.now();
+    await sleep(15_000);
+    while (Date.now() - started < timeoutMs) {
+      const s = getServer(server.id) ?? server;
+      try {
+        const now = (await runShell(s, BOOT_ID)).stdout.trim();
+        if (now && now !== before) return Math.round((Date.now() - started) / 1000);
+      } catch {
+        // still down
+      }
+      progress(`Жду, пока сервер вернётся… ${Math.round((Date.now() - started) / 1000)} с`);
+      await sleep(5_000);
     }
-    onProgress?.(`Жду, пока сервер вернётся… ${Math.round((Date.now() - started) / 1000)} с`);
-    await sleep(5_000);
+    throw new Error('Сервер не вернулся за 6 минут. Проверьте его в панели хостинга.');
+  } finally {
+    setRebooting(server.id, null);
+    // Everything on screen polled a dead server: poll again right away
+    // (skipping the offline backoff) and reload agent/shell screens.
+    refreshServer(server.id).catch(() => {});
+    agentChanged(server.id);
   }
-  throw new Error('Сервер не вернулся за 6 минут. Проверьте его в панели хостинга.');
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

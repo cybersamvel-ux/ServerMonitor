@@ -7,6 +7,7 @@ import { AgentCard } from '@/components/agent-card';
 import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { KeyLoginSection } from '@/components/key-login-row';
+import { useRebooting } from '@/lib/reboot-state';
 import { RebootSection } from '@/components/server-reboot';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
@@ -127,6 +128,7 @@ export default function ServerDashboard() {
   const latestAgent = useLatestAgentVersion();
   const [updatingAgent, setUpdatingAgent] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const rebooting = useRebooting(id);
 
   if (!server) {
     return (
@@ -145,14 +147,20 @@ export default function ServerDashboard() {
   const swap = m?.swap && m.swap.total > 0 ? percent(m.swap.used, m.swap.total) : null;
   const historyMinutes = Math.round((HISTORY * POLL_MS) / 60_000);
 
-  const statusText =
-    status === 'online'
+  const statusText = rebooting
+    ? 'Перезагрузка…'
+    : status === 'online'
       ? `Онлайн${latency != null ? ` · ${latency} мс` : ''}`
       : status === 'offline'
         ? 'Нет связи'
         : 'Подключение…';
-  const statusColor =
-    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.textSecondary;
+  const statusColor = rebooting
+    ? theme.warning
+    : status === 'online'
+      ? theme.success
+      : status === 'offline'
+        ? theme.danger
+        : theme.textSecondary;
 
   const onDelete = async () => {
     if (
@@ -234,15 +242,27 @@ export default function ServerDashboard() {
             {m.platform} · без перезагрузки {formatUptime(m.uptime)}
           </ThemedText>
         )}
-        {status === 'offline' && (
+        {rebooting ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
-            <ThemedText type="small" style={{ color: theme.danger }}>
-              {error ? privacy.text(error) : 'Нет связи'}
+            <ThemedText type="small" style={{ color: theme.warning }}>
+              {rebooting}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              {m ? 'Показаны последние полученные данные. ' : ''}Переподключение идёт автоматически.
+              Экран обновится сам, когда сервер вернётся.
             </ThemedText>
           </View>
+        ) : (
+          status === 'offline' && (
+            <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
+              <ThemedText type="small" style={{ color: theme.danger }}>
+                {error ? privacy.text(error) : 'Нет связи'}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {m ? 'Показаны последние полученные данные. ' : ''}Переподключение идёт
+                автоматически.
+              </ThemedText>
+            </View>
+          )
         )}
       </View>
 

@@ -4,6 +4,7 @@ import { ActivityIndicator, Alert, Platform } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { useTheme } from '@/hooks/use-theme';
+import { useRebooting } from '@/lib/reboot-state';
 import { getServer, type Server } from '@/lib/servers';
 import { rebootAndWait, rebootPreflight } from '@/lib/updates';
 
@@ -13,21 +14,21 @@ import { rebootAndWait, rebootPreflight } from '@/lib/updates';
  * server is back.
  */
 export function useServerReboot(serverId: string, onDone?: () => void) {
-  const [rebooting, setRebooting] = useState<string | null>(null);
+  // Shared: progress survives leaving the screen and shows on cards too.
+  const rebooting = useRebooting(serverId);
+  const [checking, setChecking] = useState(false);
 
   const go = async () => {
     const s = getServer(serverId);
     if (!s) return;
-    setRebooting('Отправляю команду…');
     try {
-      const sec = await rebootAndWait(s, setRebooting);
+      const sec = await rebootAndWait(s);
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       Alert.alert('Сервер снова в сети', `Перезагрузка заняла ${sec} с.`);
     } catch (e) {
       Alert.alert('Перезагрузка', e instanceof Error ? e.message : String(e));
     } finally {
-      setRebooting(null);
       onDone?.();
     }
   };
@@ -44,17 +45,17 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
           text: 'Перезагрузить',
           style: 'destructive',
           onPress: async () => {
-            setRebooting('Проверяю, что SSH поднимется…');
+            setChecking(true);
             let problems: string[];
             try {
               problems = await rebootPreflight(s);
             } catch (e) {
-              setRebooting(null);
+              setChecking(false);
               Alert.alert('Не удалось проверить', e instanceof Error ? e.message : String(e));
               return;
             }
+            setChecking(false);
             if (!problems.length) return go();
-            setRebooting(null);
             Alert.alert(
               'Перезагрузка опасна',
               `${problems.map((p) => `• ${p}`).join('\n')}\n\nЛучше сначала исправить это — иначе можно потерять доступ к серверу.`,
@@ -69,7 +70,7 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
     );
   };
 
-  return { rebooting, reboot };
+  return { rebooting: rebooting ?? (checking ? 'Проверяю, что SSH поднимется…' : null), reboot };
 }
 
 /** Server dashboard: a row to reboot the server. */

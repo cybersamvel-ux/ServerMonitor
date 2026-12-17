@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { runShell } from './agent';
+import { onAgentChanged, runShell } from './agent';
 import { getServer } from './servers';
 
 export type ShellResult = { stdout: string; stderr: string; exitCode: number };
@@ -78,6 +78,9 @@ export function useShellQuery<T>(
     setState((s) => ({ ...s, loading: true }));
     setNonce((n) => n + 1);
   }, []);
+
+  // Reload when the server changed under us (agent update, reboot).
+  useEffect(() => (serverId ? onAgentChanged(serverId, refresh) : undefined), [serverId, refresh]);
 
   return { ...state, refresh };
 }

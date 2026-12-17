@@ -9,6 +9,7 @@ import { LineChart } from '@/components/line-chart';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { useRebooting } from '@/lib/reboot-state';
 import { agentOutdated, useLatestAgentVersion } from '@/lib/agent-update';
 import { formatCores, formatNumber } from '@/lib/format';
 import { formatUptime, percent } from '@/lib/metrics';
@@ -45,13 +46,15 @@ export function ServerCard({
     latency,
     cpuHistory,
   } = useServerMonitor(server.id, refreshSeconds * 1000);
+  const rebooting = useRebooting(server.id);
 
   const cpu = m && status === 'online' ? m.cpu.usage : null;
   const ram = m && status === 'online' ? percent(m.memory.used, m.memory.total) : null;
   const disk = m?.disk && status === 'online' ? percent(m.disk.used, m.disk.total) : null;
   const worst = Math.max(cpu ?? 0, ram ?? 0, disk ?? 0);
-  const accent =
-    status === 'offline'
+  const accent = rebooting
+    ? theme.warning
+    : status === 'offline'
       ? theme.danger
       : status === 'connecting'
         ? theme.textSecondary
@@ -164,10 +167,19 @@ export function ServerCard({
               {m && status === 'online' ? `  ·  ${formatUptime(m.uptime)}` : ''}
             </ThemedText>
           </View>
-          <StatusPill status={status} latency={latency} />
+          <StatusPill status={status} latency={latency} rebooting={!!rebooting} />
         </View>
 
-        {status === 'offline' ? (
+        {rebooting ? (
+          <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
+            <ThemedText type="small" style={{ color: theme.warning }} numberOfLines={2}>
+              {rebooting}
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              Данные обновятся сами, когда сервер вернётся
+            </ThemedText>
+          </View>
+        ) : status === 'offline' ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
             <ThemedText type="small" style={{ color: theme.danger }} numberOfLines={2}>
               {error ? privacy.text(error) : 'Нет связи'}
@@ -202,12 +214,26 @@ export function ServerCard({
   );
 }
 
-function StatusPill({ status, latency }: { status: ConnectionStatus; latency: number | null }) {
+function StatusPill({
+  status,
+  latency,
+  rebooting,
+}: {
+  status: ConnectionStatus;
+  latency: number | null;
+  rebooting: boolean;
+}) {
   const theme = useTheme();
-  const color =
-    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.textSecondary;
-  const text =
-    status === 'online'
+  const color = rebooting
+    ? theme.warning
+    : status === 'online'
+      ? theme.success
+      : status === 'offline'
+        ? theme.danger
+        : theme.textSecondary;
+  const text = rebooting
+    ? 'перезагрузка'
+    : status === 'online'
       ? latency != null
         ? `${latency} мс`
         : 'онлайн'

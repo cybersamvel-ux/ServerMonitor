@@ -7,8 +7,10 @@ import {
   Alert,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
+  type ScrollViewInstance,
   View,
 } from 'react-native';
 
@@ -420,11 +422,7 @@ export default function UpdatesScreen() {
             </View>
           )}
           {(showLog || (!recentJob.running && recentJob.exit !== 0)) && !!recentJob.log.trim() && (
-            <View style={[styles.log, { backgroundColor: theme.backgroundSelected }]}>
-              <ThemedText style={[styles.logText, { color: theme.text }]} selectable>
-                {recentJob.log.trim().split('\n').slice(-14).join('\n')}
-              </ThemedText>
-            </View>
+            <LogBox text={recentJob.log.trim()} />
           )}
         </View>
       )}
@@ -458,6 +456,32 @@ export default function UpdatesScreen() {
         </ThemedText>
       )}
     </Screen>
+  );
+}
+
+/** Fixed-height log that scrolls inside and follows new lines while at the bottom. */
+function LogBox({ text }: { text: string }) {
+  const theme = useTheme();
+  const ref = useRef<ScrollViewInstance>(null);
+  const atBottom = useRef(true);
+  return (
+    <ScrollView
+      ref={ref}
+      style={[styles.log, { backgroundColor: theme.backgroundSelected }]}
+      contentContainerStyle={styles.logContent}
+      nestedScrollEnabled
+      scrollEventThrottle={100}
+      onScroll={(e) => {
+        const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+        atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
+      }}
+      onContentSizeChange={() => {
+        if (atBottom.current) ref.current?.scrollToEnd({ animated: false });
+      }}>
+      <ThemedText style={[styles.logText, { color: theme.text }]} selectable>
+        {text}
+      </ThemedText>
+    </ScrollView>
   );
 }
 
@@ -542,7 +566,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
-  log: { borderRadius: 10, padding: 10 },
+  log: { height: 220, borderRadius: 10 },
+  logContent: { padding: 10 },
   safeRow: {
     flexDirection: 'row',
     alignItems: 'center',
