@@ -1,0 +1,349 @@
+/**
+ * Disk space over plain SSH: filesystems, what takes the space (du with
+ * drill-down) and one-tap cleanup with a size preview.
+ */
+import { runShell, shq } from './agent';
+import type { Server } from './servers';
+
+// ---------- filesystems ----------
+
+export type Filesystem = {
+  device: string;
+  type: string;
+  total: number; // bytes
+  used: number;
+  avail: number;
+  mount: string;
+  inodesPct?: number;
+};
+
+const SKIP_FS = '-x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs -x nsfs';
+
+export const FS_COMMAND = [
+  'export LC_ALL=C',
+  `df -kPT ${SKIP_FS} 2>/dev/null | tail -n +2 | sed 's/^/F /'`,
+  `df -iP ${SKIP_FS} 2>/dev/null | tail -n +2 | sed 's/^/I /'`,
+  'echo __FS_OK__',
+].join('\n');
+
+export function parseFilesystems(stdout: string): Filesystem[] {
+  if (!stdout.includes('__FS_OK__')) throw new Error('Сервер не вернул список дисков');
+  const inodes = new Map<string, number>();
+  const out: Filesystem[] = [];
+  for (const line of stdout.split('\n')) {
+    const p = line.trim().split(/\s+/);
+    if (p[0] === 'I' && p.length >= 7) {
+      const pct = Number(p[5].replace('%', ''));
+      if (Number.isFinite(pct)) inodes.set(p.slice(6).join(' '), pct);
+    } else if (p[0] === 'F' && p.length >= 8) {
+      const total = Number(p[3]) * 1024;
+      if (!total) continue;
+      out.push({
+        device: p[1],
+        type: p[2],
+        total,
+        used: Number(p[4]) * 1024,
+        avail: Number(p[5]) * 1024,
+        mount: p.slice(7).join(' '),
+      });
+    }
+  }
+  const seen = new Set<string>();
+  return out
+    .filter((f) => {
+      // Bind mounts of one device: keep the shortest mount point.
+      const k = `${f.device}|${f.total}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .map((f) => ({ ...f, inodesPct: inodes.get(f.mount) }))
+    .sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.total - a.total));
+}
+
+// ---------- what takes the space ----------
+
+export type DuEntry = { path: string; name: string; size: number; dir: boolean };
+export type DuResult = { path: string; total: number; entries: DuEntry[]; partial: boolean };
+
+export function duCommand(path: string) {
+  return [
+    'export LC_ALL=C',
+    `P=${shq(path)}`,
+    '[ -d "$P" ] || { echo __NODIR__; exit 0; }',
+    'NI=; command -v ionice >/dev/null 2>&1 && NI="ionice -c3"',
+    // One filesystem only (-x): other mounts are listed separately.
+    'timeout 100 nice -n 19 $NI du -akx --max-depth=1 -- "$P" 2>/dev/null > /tmp/sm-du.$$; rc=$?',
+    'sort -rn /tmp/sm-du.$$ | head -61 | while IFS="$(printf \'\\t\')" read -r k p; do t=f; [ -d "$p" ] && t=d; printf "%s\\t%s\\t%s\\n" "$t" "$k" "$p"; done',
+    'rm -f /tmp/sm-du.$$',
+    '[ "$rc" = 124 ] && echo __PARTIAL__',
+    'echo __DU_OK__',
+  ].join('\n');
+}
+
+export function parseDu(path: string, stdout: string): DuResult {
+  if (stdout.includes('__NODIR__')) throw new Error('Такой папки больше нет');
+  if (!stdout.includes('__DU_OK__')) throw new Error('Не удалось посчитать размер');
+  const norm = path.length > 1 ? path.replace(/\/+$/, '') : path;
+  let total = 0;
+  const entries: DuEntry[] = [];
+  for (const line of stdout.split('\n')) {
+    const [t, k, ...rest] = line.split('\t');
+    const p = rest.join('\t');
+    if ((t !== 'd' && t !== 'f') || !p) continue;
+    const size = Number(k) * 1024;
+    if (p.replace(/\/+$/, '') === norm || (norm === '/' && p === '/')) {
+      total = size;
+      continue;
+    }
+    entries.push({ path: p, name: p.split('/').pop() || p, size, dir: t === 'd' });
+  }
+  if (!total) total = entries.reduce((s, e) => s + e.size, 0);
+  return { path: norm, total, entries, partial: stdout.includes('__PARTIAL__') };
+}
+
+// ---------- cleanup ----------
+
+export type CleanupId =
+  | 'journal'
+  | 'pkgcache'
+  | 'oldlogs'
+  | 'cores'
+  | 'autoremove'
+  | 'docker-images'
+  | 'docker-build'
+  | 'docker-volumes';
+
+export type CleanupItem = {
+  id: CleanupId;
+  title: string;
+  hint: string;
+  /** Bytes it should free (estimate). */
+  size: number;
+  /** Package names (autoremove) or volume names (docker-volumes). */
+  names?: string[];
+  /** Deletes data someone might need: never preselected. */
+  risky?: boolean;
+};
+
+export type CleanupScan = { items: CleanupItem[]; pm: 'apt' | 'dnf' | null; docker: boolean };
+
+/** journald keeps this much after cleanup. */
+const JOURNAL_KEEP_MB = 200;
+const OLD_LOGS =
+  "find /var/log -xdev -type f \\( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -regex '.*\\.[0-9]+' \\)";
+
+export const CLEANUP_SCAN = [
+  'export LC_ALL=C',
+  'sz() { du -skx "$@" 2>/dev/null | awk \'{s+=$1} END {print s+0}\'; }',
+  'command -v journalctl >/dev/null 2>&1 && echo "journal $(sz /var/log/journal /run/log/journal)"',
+  'if command -v apt-get >/dev/null 2>&1; then',
+  '  echo "pm apt"; echo "pkgcache $(sz /var/cache/apt/archives)"',
+  "  pk=$(apt-get -s autoremove 2>/dev/null | awk '/^Remv /{print $2}' | head -80 | tr '\\n' ' ')",
+  '  [ -n "$pk" ] && echo "autoremove $(dpkg-query -W -f=\'${Installed-Size}\\n\' $pk 2>/dev/null | awk \'{s+=$1} END {print s+0}\') $pk"',
+  'elif command -v dnf >/dev/null 2>&1; then',
+  '  echo "pm dnf"; echo "pkgcache $(sz /var/cache/dnf /var/cache/yum)"',
+  "  pk=$(dnf -q repoquery --installonly --latest-limit=-2 2>/dev/null | grep -v \"$(uname -r)\" | head -40 | tr '\\n' ' ')",
+  '  [ -n "$pk" ] && echo "autoremove $(rpm -q --qf \'%{SIZE}\\n\' $pk 2>/dev/null | awk \'{s+=$1} END {print int(s/1024)}\') $pk"',
+  'fi',
+  `echo "oldlogs $(${OLD_LOGS} -printf '%k\\n' 2>/dev/null | awk '{s+=$1} END {print s+0}')"`,
+  'echo "cores $(sz /var/lib/systemd/coredump /var/crash)"',
+  'if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then',
+  '  echo docker=1',
+  "  docker system df --format '{{.Type}}|{{.Reclaimable}}' 2>/dev/null | sed 's/^/D /'",
+  "  echo \"V $(docker volume ls -q -f dangling=true 2>/dev/null | head -50 | tr '\\n' ' ')\"",
+  'fi',
+  'echo __CLEAN_OK__',
+].join('\n');
+
+/** Docker sizes: "1.23GB (45%)", "512.5MB", "0B" (decimal units). */
+export function parseDockerSize(s: string) {
+  const m = s.trim().match(/^([\d.]+)\s*([kKMGT]?B)/);
+  if (!m) return 0;
+  const mult: Record<string, number> = { B: 1, kB: 1e3, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
+  return Math.round(Number(m[1]) * (mult[m[2]] ?? 1));
+}
+
+export function parseCleanup(stdout: string): CleanupScan {
+  if (!stdout.includes('__CLEAN_OK__')) throw new Error('Сервер не ответил на проверку');
+  const scan: CleanupScan = { items: [], pm: null, docker: false };
+  const kb = (v: string | undefined) => (Number(v) || 0) * 1024;
+  let volumes: string[] = [];
+  const docker: Record<string, number> = {};
+  for (const raw of stdout.split('\n')) {
+    const line = raw.trim();
+    const [key, ...rest] = line.split(' ');
+    switch (key) {
+      case 'pm':
+        scan.pm = rest[0] === 'apt' ? 'apt' : rest[0] === 'dnf' ? 'dnf' : null;
+        break;
+      case 'docker=1':
+        scan.docker = true;
+        break;
+      case 'journal': {
+        const size = Math.max(0, kb(rest[0]) - JOURNAL_KEEP_MB * 1024 * 1024);
+        scan.items.push({
+          id: 'journal',
+          title: 'Системный журнал',
+          hint: `journald: оставить последние ${JOURNAL_KEEP_MB} МБ`,
+          size,
+        });
+        break;
+      }
+      case 'pkgcache':
+        scan.items.push({
+          id: 'pkgcache',
+          title: 'Кэш пакетов',
+          hint: 'Скачанные установщики пакетов, скачаются снова при надобности',
+          size: kb(rest[0]),
+        });
+        break;
+      case 'autoremove':
+        scan.items.push({
+          id: 'autoremove',
+          title: 'Старые ядра и ненужные пакеты',
+          hint: '',
+          size: kb(rest[0]),
+          names: rest.slice(1).filter(Boolean),
+        });
+        break;
+      case 'oldlogs':
+        scan.items.push({
+          id: 'oldlogs',
+          title: 'Старые архивы логов',
+          hint: 'Сжатые и ротированные файлы в /var/log (*.gz, *.1…)',
+          size: kb(rest[0]),
+        });
+        break;
+      case 'cores':
+        scan.items.push({
+          id: 'cores',
+          title: 'Дампы падений программ',
+          hint: '/var/lib/systemd/coredump, /var/crash',
+          size: kb(rest[0]),
+        });
+        break;
+      case 'D': {
+        const [type, rec] = rest.join(' ').split('|');
+        docker[type] = parseDockerSize(rec ?? '');
+        break;
+      }
+      case 'V':
+        volumes = rest.filter(Boolean);
+        break;
+    }
+  }
+  const auto = scan.items.find((i) => i.id === 'autoremove');
+  if (auto) {
+    const kernels = auto.names?.filter((n) => /^(linux-(image|modules|headers)|kernel)/.test(n));
+    auto.title = kernels?.length ? 'Старые ядра и ненужные пакеты' : 'Ненужные пакеты';
+    auto.hint =
+      scan.pm === 'dnf'
+        ? 'Старые ядра, кроме двух последних и текущего'
+        : 'Установлены как зависимости и больше ничему не нужны (apt autoremove). Текущее ядро не трогается';
+  }
+  if (scan.docker) {
+    scan.items.push({
+      id: 'docker-images',
+      title: 'Docker: неиспользуемые образы',
+      hint: 'Образы, которые не нужны ни одному контейнеру (даже остановленному)',
+      size: docker.Images ?? 0,
+    });
+    scan.items.push({
+      id: 'docker-build',
+      title: 'Docker: кэш сборки',
+      hint: 'Промежуточные слои docker build',
+      size: docker['Build Cache'] ?? 0,
+    });
+    if (volumes.length)
+      scan.items.push({
+        id: 'docker-volumes',
+        title: 'Docker: тома без контейнеров',
+        hint: 'Могут хранить данные (базы, загрузки) — удаляйте, только если уверены',
+        size: docker['Local Volumes'] ?? 0,
+        names: volumes,
+        risky: true,
+      });
+  }
+  return scan;
+}
+
+const SAFE_NAME = /^[\w.+:~@-]+$/;
+
+function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
+  const names = (item.names ?? []).filter((n) => SAFE_NAME.test(n));
+  switch (item.id) {
+    case 'journal':
+      return `journalctl --vacuum-size=${JOURNAL_KEEP_MB}M`;
+    case 'pkgcache':
+      return pm === 'apt' ? 'apt-get clean' : 'dnf clean all';
+    case 'oldlogs':
+      return `${OLD_LOGS} -delete`;
+    case 'cores':
+      return 'rm -rf /var/lib/systemd/coredump/* /var/crash/* 2>/dev/null; true';
+    case 'autoremove':
+      if (pm === 'apt')
+        return 'DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=120 autoremove --purge';
+      if (!names.length) return 'true';
+      return `dnf -y -q remove ${names.join(' ')}`;
+    case 'docker-images':
+      return 'docker image prune -af';
+    case 'docker-build':
+      return 'docker builder prune -af';
+    case 'docker-volumes':
+      // Only the volumes that were unused at scan time; one in use now just fails.
+      return names.length ? `for v in ${names.join(' ')}; do docker volume rm "$v"; done` : 'true';
+  }
+}
+
+/** Free space on all local filesystems, KB. */
+const FREE_KB = "df -kPl 2>/dev/null | awk 'NR>1 {s+=$4} END {print s+0}'";
+
+/**
+ * Runs the chosen cleanups one by one; returns bytes actually freed (from
+ * df before/after) and the steps that failed.
+ */
+export async function runCleanup(
+  server: Server,
+  items: CleanupItem[],
+  pm: CleanupScan['pm'],
+): Promise<{ freed: number; failed: { title: string; error: string }[] }> {
+  const steps = items.map((it, i) =>
+    [
+      `echo "__STEP__ ${i}"`,
+      // Ignore SIGHUP: a dropped connection mustn't stop apt halfway.
+      `nohup sh -c ${shq(cleanupCommand(it, pm))} > /tmp/sm-clean.$$ 2>&1 < /dev/null; rc=$?`,
+      `[ $rc = 0 ] || { echo "__FAIL__ ${i}"; tail -3 /tmp/sm-clean.$$; }`,
+    ].join('\n'),
+  );
+  const cmd = [
+    'export LC_ALL=C',
+    '[ -s /run/servermonitor-job ] && [ -d "/proc/$(cut -d" " -f2 /run/servermonitor-job)" ] && { echo __BUSY__; exit 0; }',
+    `b=$(${FREE_KB})`,
+    ...steps,
+    'rm -f /tmp/sm-clean.$$',
+    `a=$(${FREE_KB})`,
+    'echo "__FREED__ $((a - b))"',
+  ].join('\n');
+  const r = await runShell(server, cmd, { root: true });
+  if (r.stdout.includes('__BUSY__'))
+    throw new Error('На сервере идёт обновление пакетов — дождитесь его окончания');
+  const m = r.stdout.match(/__FREED__ (-?\d+)/);
+  if (!m)
+    throw new Error(
+      (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n') || 'Очистка не завершилась',
+    );
+  const failed: { title: string; error: string }[] = [];
+  const parts = r.stdout.split(/^__FAIL__ /m).slice(1);
+  for (const p of parts) {
+    const [idx, ...lines] = p.split('\n');
+    const it = items[Number(idx)];
+    if (!it) continue;
+    const err = lines
+      .filter((l) => l.trim() && !l.startsWith('__'))
+      .slice(0, 3)
+      .join('\n');
+    failed.push({ title: it.title, error: err || 'ошибка' });
+  }
+  return { freed: Math.max(0, Number(m[1]) * 1024), failed };
+}

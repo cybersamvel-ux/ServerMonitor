@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
+import { recordDisk } from './disk-history';
 import { metricsCommand, parseMetrics, percent, type CpuSample, type Metrics } from './metrics';
 import { levelOf, type Severity } from './levels';
 import { connectionKey, getServer, onServerChange } from './servers';
@@ -134,6 +135,7 @@ class Monitor {
       const { metrics, cpuSample } = parseMetrics(res.stdout, this.prevCpu);
       this.prevCpu = cpuSample;
       this.failures = 0;
+      if (metrics.disk) recordDisk(this.serverId, metrics.disk.used, metrics.disk.total);
       const prev = this.state;
       this.setState({
         status: 'online',

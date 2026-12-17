@@ -47,6 +47,8 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/security" options={{ title: 'Безопасность' }} />
           <Stack.Screen name="server/[id]/updates" options={{ title: 'Обновления' }} />
           <Stack.Screen name="server/[id]/ssl" options={{ title: 'SSL-сертификаты' }} />
+          <Stack.Screen name="server/[id]/disk" options={{ title: 'Диск' }} />
+          <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
         </Stack>
         <AnimatedSplashOverlay />
         <AppLock />

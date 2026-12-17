@@ -63,6 +63,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
   },
   {
+    path: 'disk',
+    title: 'Диск',
+    hint: 'Что занимает место, очистка',
+    color: '#FF9500',
+    icon: { ios: 'internaldrive.fill', android: 'storage', web: 'storage' },
+  },
+  {
     path: 'updates',
     title: 'Обновления',
     hint: 'Пакеты, обновления безопасности',
@@ -378,7 +385,13 @@ export default function ServerDashboard() {
             icon={t.icon}
             iconColor={t.color}
             title={t.title}
-            subtitle={t.path === 'updates' && m?.rebootRequired ? 'Нужна перезагрузка' : t.hint}
+            subtitle={
+              t.path === 'updates' && m?.rebootRequired
+                ? 'Нужна перезагрузка'
+                : t.path === 'disk' && disk != null && disk >= 85
+                  ? `Занято ${Math.round(disk)}% — пора почистить`
+                  : t.hint
+            }
             chevron
             onPress={() => router.push(`/server/${server.id}/${t.path}` as Href)}
           />
