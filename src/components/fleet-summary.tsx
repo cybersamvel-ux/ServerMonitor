@@ -3,10 +3,17 @@ import { router } from 'expo-router';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
-import { useLevelColor } from '@/components/metric-bar';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import {
+  SEVERITY_LABEL,
+  SEVERITY_ORDER,
+  useLevelColor,
+  useSeverityColor,
+  WARN_PERCENT,
+  type Severity,
+} from '@/lib/levels';
 import { formatBytes, percent } from '@/lib/metrics';
 import { serverHealth, type MonitorState } from '@/lib/monitor';
 import type { Server } from '@/lib/servers';
@@ -19,7 +26,8 @@ export function plural(n: number, one: string, few: string, many: string) {
   return many;
 }
 
-type Issue = { server: Server; text: string; severity: 'offline' | 'hot' };
+type Issue = { server: Server; text: string; severity: 'offline' | 'critical' | 'warn' };
+type Counts = Record<Severity, number>;
 
 /** What exactly is wrong with a server, worst first. */
 function issueText(s: MonitorState): string | null {
@@ -31,7 +39,7 @@ function issueText(s: MonitorState): string | null {
     ['RAM', percent(m.memory.used, m.memory.total)],
     ['Диск', m.disk ? percent(m.disk.used, m.disk.total) : 0],
   ];
-  const hot = parts.filter(([, v]) => v >= 85).sort((a, b) => b[1] - a[1]);
+  const hot = parts.filter(([, v]) => v >= WARN_PERCENT).sort((a, b) => b[1] - a[1]);
   return hot.length ? hot.map(([k, v]) => `${k} ${Math.round(v)}%`).join(' · ') : null;
 }
 
@@ -51,16 +59,13 @@ export function FleetSummary({
 }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
+  const severityColor = useSeverityColor();
 
   const health = states.map(serverHealth);
-  const n = (h: string) => health.filter((x) => x === h).length;
-  const counts = {
-    ok: n('ok'),
-    hot: n('hot'),
-    offline: n('offline'),
-    unknown: n('unknown'),
-  };
-  const online = counts.ok + counts.hot;
+  const counts = Object.fromEntries(
+    SEVERITY_ORDER.map((sev) => [sev, health.filter((h) => h === sev).length]),
+  ) as Counts;
+  const online = counts.ok + counts.warn + counts.critical;
 
   // Combined resources of online servers: CPU weighted by cores, RAM/disk by bytes.
   const live = states.filter((s) => s.status === 'online' && s.metrics).map((s) => s.metrics!);
@@ -76,19 +81,23 @@ export function FleetSummary({
     .map((server, i) => {
       const text = issueText(states[i]);
       const h = health[i];
-      return text && (h === 'offline' || h === 'hot') ? { server, text, severity: h } : null;
+      return text && (h === 'offline' || h === 'critical' || h === 'warn')
+        ? { server, text, severity: h }
+        : null;
     })
-    .filter((x): x is Issue => x != null)
-    .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'offline' ? -1 : 1));
+    .filter((x) => x != null)
+    .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
 
   const headline =
     counts.offline > 0
-      ? { text: 'Есть недоступные серверы', color: theme.danger }
-      : counts.hot > 0
-        ? { text: 'Высокая нагрузка', color: theme.warning }
-        : online === 0
-          ? { text: 'Подключение…', color: theme.textSecondary }
-          : { text: 'Всё в порядке', color: theme.success };
+      ? { text: 'Есть недоступные серверы', color: severityColor('offline') }
+      : counts.critical > 0
+        ? { text: 'Критическая нагрузка', color: severityColor('critical') }
+        : counts.warn > 0
+          ? { text: 'Повышенная нагрузка', color: severityColor('warn') }
+          : online === 0
+            ? { text: 'Подключение…', color: severityColor('unknown') }
+            : { text: 'Всё в порядке', color: severityColor('ok') };
 
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -99,16 +108,9 @@ export function FleetSummary({
             {headline.text}
           </ThemedText>
           <Legend
-            items={(
-              [
-                [counts.ok, theme.success, 'в норме'],
-                [counts.hot, theme.warning, 'нагрузка'],
-                [counts.offline, theme.danger, 'нет связи'],
-                [counts.unknown, theme.border, 'не проверено'],
-              ] as const
-            )
-              .filter(([count]) => count > 0)
-              .map(([count, color, text]) => [color, `${count} ${text}`] as const)}
+            items={SEVERITY_ORDER.filter((sev) => counts[sev] > 0).map(
+              (sev) => [severityColor(sev), `${counts[sev]} ${SEVERITY_LABEL[sev]}`] as const,
+            )}
           />
           <ThemedText type="small" themeColor="textSecondary" style={styles.meta}>
             {cores ? `${cores} ${plural(cores, 'ядро', 'ядра', 'ядер')} · ` : ''}
@@ -169,7 +171,7 @@ export function FleetSummary({
                         }
                   }
                   size={18}
-                  tintColor={it.severity === 'offline' ? theme.danger : theme.warning}
+                  tintColor={severityColor(it.severity)}
                 />
                 <ThemedText style={styles.issueName} numberOfLines={1}>
                   {it.server.name}
@@ -208,23 +210,22 @@ function StatusRing({
   counts,
   total,
 }: {
-  counts: { ok: number; hot: number; offline: number; unknown: number };
+  counts: Counts;
   total: number;
 }) {
   const theme = useTheme();
+  const severityColor = useSeverityColor();
   const size = 76;
   const stroke = 9;
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   const gap = total > 1 ? 4 : 0;
-  const segments = [
-    [counts.ok, theme.success],
-    [counts.hot, theme.warning],
-    [counts.offline, theme.danger],
-    [counts.unknown, theme.backgroundSelected],
-  ] as const;
+  // Clockwise from the top: OK, then load, then trouble, then not checked.
+  const segments = (['ok', 'warn', 'critical', 'offline', 'unknown'] as const).map(
+    (sev) => [counts[sev], sev === 'unknown' ? theme.border : severityColor(sev)] as const,
+  );
   let offset = 0;
-  const online = counts.ok + counts.hot;
+  const online = counts.ok + counts.warn + counts.critical;
 
   return (
     <View style={{ width: size, height: size }}>

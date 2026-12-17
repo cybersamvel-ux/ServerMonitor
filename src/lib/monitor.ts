@@ -2,6 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
 import { metricsCommand, parseMetrics, percent, type CpuSample, type Metrics } from './metrics';
+import { levelOf, type Severity } from './levels';
 import { connectionKey, getServer, onServerChange } from './servers';
 import { acquire, closeServer, exec } from './ssh/connection-manager';
 import { SshClientError, type SshErrorCode } from './ssh/types';
@@ -190,22 +191,23 @@ export async function refreshMonitors() {
   await Promise.all([...monitors.values()].filter((m) => m.active).map((m) => m.refreshNow()));
 }
 
-export type ServerHealth = 'ok' | 'hot' | 'offline' | 'unknown';
-export const HOT_PERCENT = 85;
+export type ServerHealth = Severity;
 
 /** Data older than this isn't trusted: the server counts as "not checked". */
 export const STALE_MS = 5 * 60_000;
+
+/** Worst of CPU, RAM and disk, 0..100. */
+export function worstUsage(m: Metrics) {
+  const disk = m.disk ? percent(m.disk.used, m.disk.total) : 0;
+  return Math.max(m.cpu.usage, percent(m.memory.used, m.memory.total), disk);
+}
 
 /** Overall health from the last known state; 'unknown' = not checked or stale. */
 export function serverHealth(s: MonitorState): ServerHealth {
   if (s.updatedAt == null || Date.now() - s.updatedAt > STALE_MS) return 'unknown';
   if (s.status === 'offline') return 'offline';
-  const m = s.metrics;
-  if (s.status !== 'online' || !m) return 'unknown';
-  const disk = m.disk ? percent(m.disk.used, m.disk.total) : 0;
-  return Math.max(m.cpu.usage, percent(m.memory.used, m.memory.total), disk) >= HOT_PERCENT
-    ? 'hot'
-    : 'ok';
+  if (s.status !== 'online' || !s.metrics) return 'unknown';
+  return levelOf(worstUsage(s.metrics));
 }
 
 /** Current states of the given servers. Doesn't poll by itself: cards on screen do. */

@@ -118,7 +118,7 @@ export function ServerCard({ server }: { server: Server }) {
 function StatusPill({ status, latency }: { status: ConnectionStatus; latency: number | null }) {
   const theme = useTheme();
   const color =
-    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.warning;
+    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.textSecondary;
   const text =
     status === 'online'
       ? latency != null

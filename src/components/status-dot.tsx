@@ -10,7 +10,7 @@ export function statusLabel(status: ConnectionStatus) {
 export function StatusDot({ status, size = 10 }: { status: ConnectionStatus; size?: number }) {
   const theme = useTheme();
   const color =
-    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.warning;
+    status === 'online' ? theme.success : status === 'offline' ? theme.danger : theme.textSecondary;
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />
   );

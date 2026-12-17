@@ -8,6 +8,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Badge, Card, Chip, ErrorText, Field, Input, Row, SectionTitle, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
+import { CRITICAL_PERCENT } from '@/lib/levels';
 import { base64Encode, runAgent, useAgentQuery } from '@/lib/agent';
 import {
   METRIC_LABELS,
@@ -48,7 +49,7 @@ export default function AlertsScreen() {
 
   const [metric, setMetric] = useState<AlertMetric>('cpu');
   const [op, setOp] = useState<'>' | '<'>('>');
-  const [threshold, setThreshold] = useState('90');
+  const [threshold, setThreshold] = useState(String(CRITICAL_PERCENT));
   const [minutes, setMinutes] = useState('2');
   const [target, setTarget] = useState('');
 

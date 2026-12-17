@@ -59,7 +59,7 @@ export default function ServersScreen() {
     servers
       .filter((_, i) => {
         const h = serverHealth(states[i]);
-        return h === 'offline' || h === 'hot';
+        return h === 'offline' || h === 'critical' || h === 'warn';
       })
       .map((s) => s.id),
   );

@@ -4,10 +4,9 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
-export function useLevelColor() {
-  const theme = useTheme();
-  return (value: number) => (value >= 85 ? theme.danger : value >= 65 ? theme.warning : theme.success);
-}
+import { useLevelColor } from '@/lib/levels';
+
+export { useLevelColor };
 
 type Props = {
   label: string;
