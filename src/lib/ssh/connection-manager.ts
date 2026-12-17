@@ -1,0 +1,226 @@
+import { AppState } from 'react-native';
+
+import { loadSecret, type SshSecret } from '../secrets';
+import { connectionKey, getServer, onServerChange, updateServer, type Server } from '../servers';
+import { demoExecOutput } from '../metrics';
+import { openConnection } from './native-client';
+import { SshClientError, type Connection, type ExecResult, type SshAuth } from './types';
+
+/**
+ * Connection pool: at most ONE SSH connection per server.
+ *
+ * - Concurrent callers share the same in-flight connect (no connect storms).
+ * - Commands are queued and run one at a time over that connection.
+ * - Users of a server `acquire()` it; when the last one releases, the
+ *   connection is closed after IDLE_MS (so quick screen switches reuse it).
+ * - Editing/removing a server or backgrounding the app closes its connection.
+ */
+const IDLE_MS = 30_000;
+
+type Entry = {
+  key: string;
+  conn: Connection | null;
+  connecting: Promise<Connection> | null;
+  refs: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  queue: Promise<unknown>;
+};
+
+const entries = new Map<string, Entry>();
+const listeners = new Set<() => void>();
+
+function emit() {
+  listeners.forEach((l) => l());
+}
+
+function entryFor(server: Server): Entry {
+  const key = connectionKey(server);
+  let entry = entries.get(server.id);
+  if (entry && entry.key !== key) {
+    closeEntry(server.id);
+    entry = undefined;
+  }
+  if (!entry) {
+    entry = { key, conn: null, connecting: null, refs: 0, idleTimer: null, queue: Promise.resolve() };
+    entries.set(server.id, entry);
+  }
+  return entry;
+}
+
+function closeEntry(serverId: string) {
+  const entry = entries.get(serverId);
+  if (!entry) return;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entries.delete(serverId);
+  const conn = entry.conn;
+  entry.conn = null;
+  conn?.disconnect().catch(() => {});
+  // A connect still in flight is closed as soon as it lands.
+  entry.connecting?.then((c) => c.disconnect()).catch(() => {});
+  emit();
+}
+
+function toAuth(server: Server, secret: SshSecret | null): SshAuth {
+  if (server.authType === 'key') {
+    if (!secret?.privateKey) throw new SshClientError('NO_CREDENTIALS', 'Не задан приватный ключ');
+    return { type: 'privateKey', privateKey: secret.privateKey, passphrase: secret.passphrase || undefined };
+  }
+  if (!secret?.password) throw new SshClientError('NO_CREDENTIALS', 'Не задан пароль');
+  return { type: 'password', password: secret.password };
+}
+
+/** Opens a connection. Shared by the pool and by the one-off "test" in the form. */
+export async function connectTo(
+  server: Server,
+  secret: SshSecret | null,
+  opts: {
+    onHostKey?: (fingerprint: string) => void;
+    onDisconnected?: () => void;
+  } = {},
+): Promise<Connection> {
+  if (server.host === 'demo') return createDemoConnection();
+  return openConnection({
+    host: server.host,
+    port: server.port,
+    username: server.username,
+    auth: toAuth(server, secret),
+    verifyHostKey: (key) => {
+      // Trust on first use: remember the fingerprint, then require it to match.
+      if (server.hostKeyFingerprint && server.hostKeyFingerprint !== key.fingerprint) return false;
+      opts.onHostKey?.(key.fingerprint);
+      return true;
+    },
+    onDisconnected: () => opts.onDisconnected?.(),
+  });
+}
+
+async function getConnection(server: Server): Promise<Connection> {
+  const entry = entryFor(server);
+  if (entry.conn?.isConnected) return entry.conn;
+  if (entry.connecting) return entry.connecting;
+
+  const promise = (async () => {
+    const secret = await loadSecret(server.id);
+    const conn = await connectTo(getServer(server.id) ?? server, secret, {
+      onHostKey: (fingerprint) => {
+        if (!getServer(server.id)?.hostKeyFingerprint) {
+          updateServer(server.id, { hostKeyFingerprint: fingerprint });
+        }
+      },
+      onDisconnected: () => {
+        if (entries.get(server.id)?.conn === conn) {
+          entry.conn = null;
+          emit();
+        }
+      },
+    });
+    return conn;
+  })();
+
+  entry.connecting = promise;
+  try {
+    const conn = await promise;
+    if (entries.get(server.id) !== entry) {
+      // Server was edited/removed while connecting.
+      conn.disconnect().catch(() => {});
+      throw new SshClientError('UNKNOWN', 'Подключение отменено');
+    }
+    entry.conn = conn;
+    emit();
+    return conn;
+  } finally {
+    if (entry.connecting === promise) entry.connecting = null;
+  }
+}
+
+/** Run a command over the server's shared connection (queued, one at a time). */
+export function exec(server: Server, command: string): Promise<ExecResult> {
+  const entry = entryFor(server);
+  const run = entry.queue.then(async () => {
+    const conn = await getConnection(server);
+    try {
+      return await conn.exec(command);
+    } catch (e) {
+      // Broken connection: drop it so the next call reconnects.
+      if (!conn.isConnected && entry.conn === conn) {
+        entry.conn = null;
+        emit();
+      }
+      throw e;
+    }
+  });
+  entry.queue = run.catch(() => {});
+  return run;
+}
+
+/** Mark the server as in use. Returns a release function. */
+export function acquire(server: Server): () => void {
+  const entry = entryFor(server);
+  entry.refs++;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    entry.refs--;
+    if (entry.refs <= 0 && entries.get(server.id) === entry) {
+      entry.idleTimer = setTimeout(() => closeEntry(server.id), IDLE_MS);
+    }
+  };
+}
+
+/** Close the pooled connection of one server (it reconnects on next use). */
+export function closeServer(serverId: string) {
+  closeEntry(serverId);
+}
+
+export function closeAll() {
+  [...entries.keys()].forEach(closeEntry);
+}
+
+/** Number of currently open SSH connections (for display/debugging). */
+export function openConnectionCount() {
+  let n = 0;
+  entries.forEach((e) => {
+    if (e.conn?.isConnected) n++;
+  });
+  return n;
+}
+
+export function subscribeConnections(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+onServerChange((id, kind) => {
+  const entry = entries.get(id);
+  const server = getServer(id);
+  if (!entry) return;
+  if (kind === 'removed' || !server || connectionKey(server) !== entry.key) closeEntry(id);
+});
+
+AppState.addEventListener('change', (state) => {
+  // The OS kills sockets in the background anyway; close them cleanly.
+  if (state === 'background') closeAll();
+});
+
+// ---------- demo ----------
+
+function createDemoConnection(): Connection {
+  let connected = true;
+  return {
+    get isConnected() {
+      return connected;
+    },
+    async exec(command) {
+      await new Promise((r) => setTimeout(r, 40 + Math.random() * 80));
+      return { stdout: demoExecOutput(command), stderr: '', exitCode: 0 };
+    },
+    async disconnect() {
+      connected = false;
+    },
+  };
+}

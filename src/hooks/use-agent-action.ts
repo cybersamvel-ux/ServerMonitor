@@ -1,0 +1,39 @@
+import * as Haptics from 'expo-haptics';
+import { useState } from 'react';
+import { Platform } from 'react-native';
+
+import { confirmAction, notify } from '@/components/ui';
+import { runAgent } from '@/lib/agent';
+import { getServer } from '@/lib/servers';
+
+type RunOptions = {
+  /** Ask before running: [title, message]. */
+  confirm?: [string, string];
+  onDone?: () => void;
+};
+
+/** Runs a root-level agent command with confirmation, busy state and haptics. */
+export function useAgentAction(serverId: string | undefined) {
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const run = async (args: string[], opts: RunOptions = {}) => {
+    const server = serverId ? getServer(serverId) : undefined;
+    if (!server || busy) return false;
+    if (opts.confirm && !(await confirmAction(opts.confirm[0], opts.confirm[1], 'Да'))) return false;
+    setBusy(args.join(' '));
+    try {
+      await runAgent(server, args, { root: true });
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      opts.onDone?.();
+      return true;
+    } catch (e) {
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      notify('Не получилось', e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return { run, busy };
+}

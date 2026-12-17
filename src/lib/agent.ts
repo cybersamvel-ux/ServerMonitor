@@ -1,0 +1,307 @@
+import { useCallback, useEffect, useState } from 'react';
+
+import { loadSecret } from './secrets';
+import { getServer, type Server } from './servers';
+import { exec } from './ssh/connection-manager';
+
+/** GitHub repo that publishes agent releases (install.sh + binaries). */
+export const AGENT_REPO = 'cybersamvel-ux/ServerMonitor';
+export const AGENT_BIN = '/usr/local/bin/smagent';
+const INSTALL_URL = `https://github.com/${AGENT_REPO}/releases/latest/download/install.sh`;
+
+export type AgentErrorCode =
+  | 'NOT_ROOT'
+  | 'NOT_SUPPORTED'
+  | 'NOT_FOUND'
+  | 'BAD_ARGS'
+  | 'FAILED'
+  | 'NOT_INSTALLED'
+  | 'SUDO'
+  | 'PARSE';
+
+export class AgentError extends Error {
+  constructor(
+    public code: AgentErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AgentError';
+  }
+}
+
+/** POSIX single-quote escaping. */
+export function shq(value: string) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Wraps a command with sudo when the SSH user isn't root.
+ * Password auth: the password goes through `printf` (a shell builtin, so it
+ * never shows up in `ps`) into `sudo -S`. Key auth: requires NOPASSWD sudo.
+ */
+async function withSudo(server: Server, command: string) {
+  if (server.username === 'root' || server.host === 'demo') return command;
+  const secret = await loadSecret(server.id);
+  if (server.authType === 'password' && secret?.password) {
+    return `printf '%s\\n' ${shq(secret.password)} | sudo -S -p '' sh -c ${shq(command)}`;
+  }
+  return `sudo -n sh -c ${shq(command)}`;
+}
+
+function sudoError(stderr: string): AgentError | null {
+  if (/a password is required|incorrect password|Sorry, try again|no tty present/i.test(stderr)) {
+    return new AgentError(
+      'SUDO',
+      'Нет прав sudo: для входа по ключу нужен NOPASSWD sudo, либо подключайтесь под root',
+    );
+  }
+  if (/is not in the sudoers file|not allowed to execute/i.test(stderr)) {
+    return new AgentError('SUDO', 'Пользователь не может выполнять sudo');
+  }
+  return null;
+}
+
+type AgentResponse<T> = { ok: true; data: T } | { ok: false; error: string; code: AgentErrorCode };
+
+function parseResponse<T>(stdout: string, stderr: string, exitCode: number): T {
+  const line = stdout.trim().split('\n').reverse().find((l) => l.startsWith('{'));
+  if (!line) {
+    if (exitCode === 127 || /smagent: (command )?not found|No such file/.test(stderr)) {
+      throw new AgentError('NOT_INSTALLED', 'Агент не установлен на сервере');
+    }
+    throw sudoError(stderr) ?? new AgentError('PARSE', stderr.trim() || 'Пустой ответ агента');
+  }
+  let res: AgentResponse<T>;
+  try {
+    res = JSON.parse(line) as AgentResponse<T>;
+  } catch {
+    throw new AgentError('PARSE', 'Не удалось разобрать ответ агента');
+  }
+  if (!res.ok) throw new AgentError(res.code ?? 'FAILED', res.error);
+  return res.data;
+}
+
+/** Runs `smagent <args>` over the server's shared SSH connection. */
+export async function runAgent<T>(server: Server, args: string[], opts: { root?: boolean } = {}) {
+  if (server.host === 'demo') return demoAgent<T>(args);
+  const base = [AGENT_BIN, ...args].map(shq).join(' ');
+  const command = opts.root ? await withSudo(server, base) : base;
+  const res = await exec(server, command);
+  return parseResponse<T>(res.stdout, res.stderr, res.exitCode);
+}
+
+export type AgentVersion = { version: string; commit: string };
+
+export type AgentStatus = { installed: false } | { installed: true; version: string };
+
+export async function agentStatus(server: Server): Promise<AgentStatus> {
+  try {
+    const v = await runAgent<AgentVersion>(server, ['version']);
+    return { installed: true, version: v.version };
+  } catch (e) {
+    if (e instanceof AgentError && e.code === 'NOT_INSTALLED') return { installed: false };
+    throw e;
+  }
+}
+
+/** Downloads install.sh from the GitHub release and runs it (as root). */
+export async function installAgent(server: Server, uninstall = false) {
+  if (server.host === 'demo') return 'demo: агент уже «установлен»';
+  const script = [
+    'set -e',
+    'tmp=$(mktemp)',
+    `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
+      `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi`,
+    `sh "$tmp"${uninstall ? ' --uninstall' : ''}`,
+    'rc=$?',
+    'rm -f "$tmp"',
+    'exit $rc',
+  ].join('; ');
+  const res = await exec(server, await withSudo(server, script));
+  const output = `${res.stdout}\n${res.stderr}`.trim();
+  if (res.exitCode !== 0) {
+    throw sudoError(res.stderr) ?? new AgentError('FAILED', output.split('\n').slice(-5).join('\n'));
+  }
+  return output;
+}
+
+// ---------- React helpers ----------
+
+export type QueryState<T> = {
+  data: T | null;
+  error: AgentError | Error | null;
+  loading: boolean;
+  refresh: () => void;
+};
+
+/** Fetches `smagent <args>` once on mount and on refresh(). */
+export function useAgentQuery<T>(
+  serverId: string | undefined,
+  args: string[],
+  opts: { root?: boolean } = {},
+): QueryState<T> {
+  const [state, setState] = useState<{ data: T | null; error: Error | null; loading: boolean }>({
+    data: null,
+    error: null,
+    loading: true,
+  });
+  const [nonce, setNonce] = useState(0);
+  const key = args.join('\u0000');
+  const root = !!opts.root;
+
+  useEffect(() => {
+    const server = serverId ? getServer(serverId) : undefined;
+    if (!server) return;
+    let cancelled = false;
+    runAgent<T>(server, key.split('\u0000'), { root }).then(
+      (data) => !cancelled && setState({ data, error: null, loading: false }),
+      (error: Error) => !cancelled && setState((s) => ({ data: s.data, error, loading: false })),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [serverId, key, root, nonce]);
+
+  const refresh = useCallback(() => {
+    setState((s) => ({ ...s, loading: true }));
+    setNonce((n) => n + 1);
+  }, []);
+
+  return { ...state, refresh };
+}
+
+// ---------- demo ----------
+
+const demoDb = {
+  containers: [
+    { id: 'a1b2c3d4e5f6', name: 'web', image: 'nginx:1.27', state: 'running', status: 'Up 3 days', ports: '0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp', createdAt: '' },
+    { id: 'b2c3d4e5f6a1', name: 'api', image: 'node:22-alpine', state: 'running', status: 'Up 3 days', ports: '127.0.0.1:3000->3000/tcp', createdAt: '' },
+    { id: 'c3d4e5f6a1b2', name: 'postgres', image: 'postgres:17', state: 'running', status: 'Up 12 days', ports: '5432/tcp', createdAt: '' },
+    { id: 'd4e5f6a1b2c3', name: 'old-worker', image: 'worker:0.9', state: 'exited', status: 'Exited (0) 2 weeks ago', ports: '', createdAt: '' },
+  ],
+  firewall: {
+    backend: 'ufw',
+    active: true,
+    defaultIncoming: 'deny',
+    defaultOutgoing: 'allow',
+    rules: [
+      { num: 1, to: '22/tcp', action: 'ALLOW IN', from: 'Anywhere', v6: false },
+      { num: 2, to: '80/tcp', action: 'ALLOW IN', from: 'Anywhere', v6: false },
+      { num: 3, to: '443/tcp', action: 'ALLOW IN', from: 'Anywhere', v6: false },
+    ],
+  },
+  swap: { total: 0, used: 0, swappiness: 60, devices: [] as { path: string; type: string; size: number; used: number }[] },
+  rules: [
+    { id: 'r1', name: 'CPU > 90%', enabled: true, metric: 'cpu', op: '>', threshold: 90, forSeconds: 120 },
+    { id: 'r2', name: 'Диск > 85%', enabled: true, metric: 'disk', op: '>', threshold: 85, forSeconds: 0 },
+  ] as unknown[],
+};
+
+async function demoAgent<T>(args: string[]): Promise<T> {
+  await new Promise((r) => setTimeout(r, 150));
+  const [cmd, sub, a1, ...rest] = args;
+  const done = (v: unknown) => v as T;
+  switch (cmd) {
+    case 'version':
+      return done({ version: 'demo', commit: 'demo' });
+    case 'info':
+      return done({ hostname: 'demo-vps', os: 'Ubuntu 24.04.1 LTS', kernel: '6.8.0-demo', arch: 'amd64', isRoot: true, docker: true, firewall: 'ufw', systemd: true, daemonRunning: true, agentVersion: 'demo' });
+    case 'docker':
+      if (sub === 'ps') return done(demoDb.containers);
+      if (sub === 'logs') return done({ logs: Array.from({ length: 30 }, (_, i) => `2026-12-17T12:${String(i).padStart(2, '0')}:00Z GET /api/health 200 ${3 + (i % 7)}ms`).join('\n') });
+      if (sub === 'action') {
+        const c = demoDb.containers.find((x) => x.id === rest[0] || x.name === rest[0]);
+        if (c) {
+          if (a1 === 'rm') demoDb.containers = demoDb.containers.filter((x) => x !== c);
+          else {
+            c.state = a1 === 'stop' ? 'exited' : a1 === 'pause' ? 'paused' : 'running';
+            c.status = c.state === 'running' ? 'Up 1 second' : c.state === 'paused' ? 'Up (Paused)' : 'Exited (0) 1 second ago';
+          }
+        }
+        return done({});
+      }
+      break;
+    case 'ports':
+      return done([
+        { proto: 'tcp', address: '0.0.0.0', port: 22, process: 'sshd', pid: 812 },
+        { proto: 'tcp', address: '0.0.0.0', port: 80, process: 'docker-proxy', pid: 2101 },
+        { proto: 'tcp', address: '0.0.0.0', port: 443, process: 'docker-proxy', pid: 2102 },
+        { proto: 'tcp', address: '127.0.0.1', port: 3000, process: 'docker-proxy', pid: 2103 },
+        { proto: 'udp', address: '127.0.0.53', port: 53, process: 'systemd-resolve', pid: 501 },
+      ]);
+    case 'firewall': {
+      const fw = demoDb.firewall;
+      if (sub === 'status') return done(fw);
+      if (sub === 'allow' || sub === 'deny') {
+        fw.rules.push({ num: fw.rules.length + 1, to: a1, action: sub === 'allow' ? 'ALLOW IN' : 'DENY IN', from: rest[1] ?? 'Anywhere', v6: false });
+      }
+      if (sub === 'delete') fw.rules = fw.rules.filter((r) => r.num !== Number(a1)).map((r, i) => ({ ...r, num: i + 1 }));
+      if (sub === 'enable') fw.active = true;
+      if (sub === 'disable') fw.active = false;
+      return done({});
+    }
+    case 'swap': {
+      const s = demoDb.swap;
+      if (sub === 'status') return done(s);
+      if (sub === 'create') {
+        const size = Number(a1) * 1024 * 1024;
+        s.devices = [{ path: '/swapfile', type: 'file', size, used: 0 }];
+        s.total = size;
+      }
+      if (sub === 'remove') Object.assign(s, { devices: [], total: 0, used: 0 });
+      if (sub === 'swappiness') s.swappiness = Number(a1);
+      return done({});
+    }
+    case 'services':
+      return done([
+        { name: 'docker.service', active: 'active', sub: 'running', description: 'Docker Application Container Engine' },
+        { name: 'nginx.service', active: 'active', sub: 'running', description: 'A high performance web server' },
+        { name: 'ssh.service', active: 'active', sub: 'running', description: 'OpenBSD Secure Shell server' },
+        { name: 'cron.service', active: 'active', sub: 'running', description: 'Regular background program processing daemon' },
+        { name: 'smagent.service', active: 'active', sub: 'running', description: 'ServerMonitor agent' },
+      ]);
+    case 'service':
+      return done({});
+    case 'alerts':
+      if (sub === 'get') return done({ rules: demoDb.rules });
+      if (sub === 'set') {
+        demoDb.rules = (JSON.parse(base64Decode(a1)) as { rules: unknown[] }).rules;
+        return done({});
+      }
+      if (sub === 'events') return done([]);
+      if (sub === 'check') return done({ firing: [] });
+      break;
+    case 'push':
+      return done(sub === 'test' ? { sent: 0 } : {});
+  }
+  throw new AgentError('NOT_SUPPORTED', `demo: команда ${args.join(' ')} не поддерживается`);
+}
+
+// ---------- base64 for JSON args (UTF-8 safe, no Buffer in RN) ----------
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export function base64Encode(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const [a, b = 0, c = 0] = [bytes[i], bytes[i + 1], bytes[i + 2]];
+    const n = (a << 16) | (b << 8) | c;
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? B64[(n >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? B64[n & 63] : '=';
+  }
+  return out;
+}
+
+function base64Decode(b64: string) {
+  const clean = b64.replace(/=+$/, '');
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const n = [0, 1, 2, 3].reduce((acc, k) => (acc << 6) | Math.max(0, B64.indexOf(clean[i + k] ?? 'A')), 0);
+    bytes.push((n >> 16) & 255);
+    if (i + 2 < clean.length) bytes.push((n >> 8) & 255);
+    if (i + 3 < clean.length) bytes.push(n & 255);
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}

@@ -1,0 +1,57 @@
+name: agent-release
+
+on:
+  push:
+    tags:
+      - "agent-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#agent-v}"
+          mkdir -p dist
+          for ARCH in amd64 arm64; do
+            GOOS=linux GOARCH="$ARCH" go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${GITHUB_SHA}" \
+              -o "dist/smagent-linux-${ARCH}" .
+          done
+          cp install.sh dist/install.sh
+          chmod 0755 dist/*
+          ./dist/smagent-linux-amd64 version
+          (cd dist && sha256sum smagent-linux-* install.sh > SHA256SUMS)
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: smagent ${{ github.ref_name }}
+          make_latest: "true"
+          files: |
+            agent/dist/smagent-linux-amd64
+            agent/dist/smagent-linux-arm64
+            agent/dist/install.sh
+            agent/dist/SHA256SUMS

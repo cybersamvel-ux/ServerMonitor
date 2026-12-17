@@ -1,0 +1,168 @@
+import { SshClientError } from './ssh/types';
+
+export type Metrics = {
+  hostname: string;
+  platform: string;
+  uptime: number; // seconds
+  cpu: { usage: number; cores: number; model: string }; // usage 0..100
+  load: [number, number, number];
+  memory: { total: number; used: number }; // bytes
+  disk: { total: number; used: number } | null; // bytes
+  swap?: { total: number; used: number }; // bytes, only from the agent
+  timestamp: number;
+  /** true when the numbers came from smagent rather than raw /proc parsing */
+  viaAgent?: boolean;
+};
+
+export type CpuSample = { idle: number; total: number };
+
+const SEP = '__SM__';
+
+/**
+ * One shell command collects everything, so each poll costs a single SSH
+ * channel on the shared connection. CPU usage needs two /proc/stat samples:
+ * on the first poll we take both in-command, later we diff against the
+ * previous poll.
+ */
+export function metricsCommand(withWarmup: boolean) {
+  // Prefer the agent when it's installed; fall back to reading /proc directly.
+  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; else ${procCommand(withWarmup)}; fi`;
+}
+
+function procCommand(withWarmup: boolean) {
+  const stat = withWarmup ? 'head -1 /proc/stat; sleep 0.5; head -1 /proc/stat' : 'head -1 /proc/stat';
+  return [
+    stat,
+    'cat /proc/meminfo',
+    'cat /proc/loadavg',
+    'cat /proc/uptime',
+    'nproc',
+    'hostname',
+    'uname -sr',
+    'df -kP / | tail -1',
+    "grep -m1 'model name' /proc/cpuinfo",
+  ].join(`; echo ${SEP}; `);
+}
+
+function parseCpuLine(line: string): CpuSample | null {
+  const parts = line.trim().split(/\s+/);
+  if (parts[0] !== 'cpu') return null;
+  const n = parts.slice(1, 9).map(Number);
+  const idle = (n[3] ?? 0) + (n[4] ?? 0); // idle + iowait
+  const total = n.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
+  return { idle, total };
+}
+
+function cpuUsage(a: CpuSample, b: CpuSample) {
+  const total = b.total - a.total;
+  const idle = b.idle - a.idle;
+  return total > 0 ? Math.min(100, Math.max(0, (1 - idle / total) * 100)) : 0;
+}
+
+export function parseMetrics(
+  stdout: string,
+  prevCpu: CpuSample | null,
+): { metrics: Metrics; cpuSample: CpuSample | null } {
+  const trimmed = stdout.trim();
+  if (trimmed.startsWith('{')) {
+    const res = JSON.parse(trimmed) as { ok: boolean; data?: Metrics; error?: string };
+    if (!res.ok || !res.data) throw new Error(res.error ?? 'Агент вернул ошибку');
+    return { metrics: { ...res.data, viaAgent: true }, cpuSample: null };
+  }
+  const sections = stdout.split(new RegExp(`^${SEP}$`, 'm')).map((s) => s.trim());
+  const [statS, memS, loadS, uptimeS, nprocS, hostS, unameS, dfS, modelS] = sections;
+
+  const meminfo: Record<string, number> = {};
+  for (const line of (memS ?? '').split('\n')) {
+    const m = line.match(/^(\w+):\s+(\d+)/);
+    if (m) meminfo[m[1]] = Number(m[2]) * 1024;
+  }
+  const cpuLines = (statS ?? '').split('\n').map(parseCpuLine).filter((x) => x != null);
+  if (!meminfo.MemTotal || cpuLines.length === 0) {
+    throw new SshClientError('UNSUPPORTED_OS', 'Пока поддерживаются только Linux-серверы (/proc)');
+  }
+
+  const cpuSample = cpuLines[cpuLines.length - 1];
+  const base = cpuLines.length > 1 ? cpuLines[0] : prevCpu;
+  const usage = base ? cpuUsage(base, cpuSample) : 0;
+
+  const loadParts = (loadS ?? '').split(/\s+/).map(Number);
+  const dfParts = (dfS ?? '').split(/\s+/);
+  const diskTotal = Number(dfParts[1]) * 1024;
+  const diskUsed = Number(dfParts[2]) * 1024;
+  const memAvailable = meminfo.MemAvailable ?? meminfo.MemFree ?? 0;
+
+  return {
+    cpuSample,
+    metrics: {
+      hostname: hostS || 'unknown',
+      platform: unameS || 'Linux',
+      uptime: Number((uptimeS ?? '').split(/\s+/)[0]) || 0,
+      cpu: {
+        usage,
+        cores: Number(nprocS) || 1,
+        model: (modelS ?? '').split(':').slice(1).join(':').trim() || 'unknown',
+      },
+      load: [loadParts[0] || 0, loadParts[1] || 0, loadParts[2] || 0],
+      memory: { total: meminfo.MemTotal, used: meminfo.MemTotal - memAvailable },
+      disk: Number.isFinite(diskTotal) && diskTotal > 0 ? { total: diskTotal, used: diskUsed } : null,
+      timestamp: Date.now(),
+    },
+  };
+}
+
+// ---------- demo server: fakes the shell output of a Linux box ----------
+
+const demoState = { idle: 1_000_000, total: 2_000_000, cpu: 30, mem: 0.45, bootedAt: Date.now() - 1.06e9 };
+
+export function demoExecOutput(command: string): string {
+  const GB = 1024 ** 3;
+  const step = () => {
+    demoState.cpu = Math.min(97, Math.max(3, demoState.cpu + (Math.random() - 0.5) * 18));
+    const ticks = 400;
+    demoState.total += ticks;
+    demoState.idle += Math.round(ticks * (1 - demoState.cpu / 100));
+    return `cpu  ${demoState.total - demoState.idle} 0 0 ${demoState.idle} 0 0 0 0 0 0`;
+  };
+  demoState.mem = Math.min(0.92, Math.max(0.2, demoState.mem + (Math.random() - 0.5) * 0.04));
+  const memTotalKb = (8 * GB) / 1024;
+  const stat = command.includes('sleep') ? `${step()}\n${step()}` : step();
+  const load = (demoState.cpu / 100) * 4;
+  return [
+    stat,
+    `MemTotal:       ${memTotalKb} kB\nMemFree:        ${Math.round(memTotalKb * 0.1)} kB\nMemAvailable:   ${Math.round(memTotalKb * (1 - demoState.mem))} kB`,
+    `${load.toFixed(2)} ${(load * 0.9).toFixed(2)} ${(load * 0.8).toFixed(2)} 1/123 4567`,
+    `${((Date.now() - demoState.bootedAt) / 1000).toFixed(2)} 0.00`,
+    '4',
+    'demo-vps',
+    'Linux 6.8.0-demo',
+    `/dev/vda1 ${(80 * GB) / 1024} ${(31.4 * GB) / 1024} ${(48.6 * GB) / 1024} 40% /`,
+    'model name\t: Demo vCPU @ 2.4GHz',
+  ].join(`\n${SEP}\n`);
+}
+
+// ---------- formatting ----------
+
+export function formatBytes(bytes: number) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = bytes;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+export function formatUptime(seconds: number) {
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (d > 0) return `${d}д ${h}ч`;
+  if (h > 0) return `${h}ч ${m}м`;
+  return `${m}м`;
+}
+
+export function percent(used: number, total: number) {
+  return total > 0 ? (used / total) * 100 : 0;
+}

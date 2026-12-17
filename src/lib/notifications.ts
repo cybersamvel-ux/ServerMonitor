@@ -1,0 +1,50 @@
+import Constants from 'expo-constants';
+import * as Notifications from 'expo-notifications';
+import { Platform } from 'react-native';
+
+export const ALERTS_CHANNEL = 'alerts';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+
+async function ensureChannel() {
+  if (Platform.OS !== 'android') return;
+  await Notifications.setNotificationChannelAsync(ALERTS_CHANNEL, {
+    name: 'Алерты серверов',
+    // eslint-disable-next-line import/namespace -- re-exported enum, the plugin can't follow `export *` from .types
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 250, 250],
+  });
+}
+
+export async function requestNotificationPermission(): Promise<boolean> {
+  await ensureChannel();
+  const current = await Notifications.getPermissionsAsync();
+  if (current.granted) return true;
+  const asked = await Notifications.requestPermissionsAsync();
+  return asked.granted;
+}
+
+/** Expo push token, or null when the app isn't linked to an EAS project yet. */
+export async function getPushToken(): Promise<string | null> {
+  const projectId =
+    Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId ?? null;
+  if (!projectId) return null;
+  if (!(await requestNotificationPermission())) return null;
+  const token = await Notifications.getExpoPushTokenAsync({ projectId });
+  return token.data;
+}
+
+export async function showLocalNotification(title: string, body: string, data?: Record<string, unknown>) {
+  await ensureChannel();
+  await Notifications.scheduleNotificationAsync({
+    content: { title, body, data, sound: 'default' },
+    trigger: null,
+  });
+}

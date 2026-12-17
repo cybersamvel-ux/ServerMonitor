@@ -1,0 +1,84 @@
+import { SshClientError, type ConnectParams, type Connection, type ExecResult } from './types';
+
+/**
+ * Thin wrapper around @osuki-dev/react-native-ssh (russh via Nitro Modules).
+ * The module is required lazily so the app still starts in Expo Go / web,
+ * where the native code is missing — SSH then fails with a clear error.
+ */
+type NativeConnection = {
+  exec(command: string): Promise<ExecResult>;
+  disconnect(): Promise<void>;
+  readonly isConnected: boolean;
+};
+
+type NativeModule = {
+  connect(options: {
+    host: string;
+    port?: number;
+    username: string;
+    auth: ConnectParams['auth'];
+    verifyHostKey: ConnectParams['verifyHostKey'];
+    onDisconnected?: (reason: string) => void;
+    connectTimeoutMs?: number;
+    keepaliveIntervalMs?: number;
+    keepaliveMax?: number;
+  }): Promise<NativeConnection>;
+};
+
+let cached: NativeModule | null | undefined;
+
+function loadNative(): NativeModule | null {
+  if (cached !== undefined) return cached;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cached = require('@osuki-dev/react-native-ssh') as NativeModule;
+  } catch {
+    cached = null;
+  }
+  return cached;
+}
+
+export async function openConnection(params: ConnectParams): Promise<Connection> {
+  const native = loadNative();
+  if (!native) {
+    throw new SshClientError(
+      'UNAVAILABLE',
+      'SSH недоступен в этой сборке — нужен development build (Expo Go не подходит)',
+    );
+  }
+  try {
+    return await native.connect({
+      host: params.host,
+      port: params.port,
+      username: params.username,
+      auth: params.auth,
+      verifyHostKey: params.verifyHostKey,
+      onDisconnected: params.onDisconnected,
+      connectTimeoutMs: 10_000,
+      keepaliveIntervalMs: 15_000,
+      keepaliveMax: 3,
+    });
+  } catch (e) {
+    throw mapError(e);
+  }
+}
+
+function mapError(e: unknown): SshClientError {
+  const code = (e as { code?: string })?.code;
+  const message = e instanceof Error ? e.message : String(e);
+  switch (code) {
+    case 'AUTH_FAILED':
+      return new SshClientError('AUTH_FAILED', 'Неверный логин, пароль или ключ');
+    case 'HOST_KEY_REJECTED':
+      return new SshClientError(
+        'HOST_KEY_REJECTED',
+        'Ключ хоста не совпадает с сохранённым. Если сервер переустанавливали — сбросьте отпечаток в настройках сервера.',
+      );
+    case 'TIMEOUT':
+      return new SshClientError('TIMEOUT', 'Таймаут подключения');
+    case 'KEY':
+      return new SshClientError('AUTH_FAILED', 'Не удалось прочитать приватный ключ (или неверная passphrase)');
+    default:
+      return new SshClientError('UNKNOWN', message || 'Не удалось подключиться');
+  }
+}

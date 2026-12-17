@@ -1,0 +1,159 @@
+// Command smagent is the ServerMonitor server agent. See PROTOCOL.md.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+var (
+	version = "dev"
+	commit  = "dev"
+)
+
+type okResponse struct {
+	OK   bool `json:"ok"`
+	Data any  `json:"data"`
+}
+
+type errResponse struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+	Code  string `json:"code"`
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout))
+}
+
+// run dispatches a command and prints exactly one JSON object. Never panics.
+func run(args []string, out io.Writer) (code int) {
+	defer func() {
+		if r := recover(); r != nil {
+			writeErr(out, failed("Внутренняя ошибка агента: %v", r))
+			code = 1
+		}
+	}()
+	if len(args) == 1 && args[0] == "daemon" {
+		// The daemon logs to stderr; stdout gets JSON only if it cannot start.
+		if err := runDaemon(); err != nil {
+			writeErr(out, err)
+			return 1
+		}
+		return 0
+	}
+	data, err := dispatch(args)
+	if err != nil {
+		writeErr(out, err)
+		return 1
+	}
+	if data == nil {
+		data = empty{}
+	}
+	b, err := json.Marshal(okResponse{OK: true, Data: data})
+	if err != nil {
+		writeErr(out, failed("Не удалось сформировать JSON: %v", err))
+		return 1
+	}
+	fmt.Fprintln(out, string(b))
+	return 0
+}
+
+func writeErr(out io.Writer, err error) {
+	var ae *agentError
+	resp := errResponse{OK: false, Error: err.Error(), Code: codeFailed}
+	if errors.As(err, &ae) {
+		resp.Code = ae.Code
+		resp.Error = ae.Msg
+	}
+	b, _ := json.Marshal(resp)
+	fmt.Fprintln(out, string(b))
+}
+
+const usage = "Использование: smagent <version|info|metrics|docker|ports|firewall|swap|services|service|alerts|push|daemon> ..."
+
+func dispatch(args []string) (any, error) {
+	if len(args) == 0 {
+		return nil, badArgs(usage)
+	}
+	cmd, rest := args[0], args[1:]
+	sub := ""
+	if len(rest) > 0 {
+		sub = rest[0]
+	}
+	noArgs := func(n int) error {
+		if len(rest) > n {
+			return badArgs("Лишние аргументы: %s", strings.Join(rest[n:], " "))
+		}
+		return nil
+	}
+	switch cmd {
+	case "version", "--version":
+		return map[string]string{"version": version, "commit": commit}, nil
+	case "info":
+		if err := noArgs(0); err != nil {
+			return nil, err
+		}
+		return cmdInfo()
+	case "metrics":
+		if err := noArgs(0); err != nil {
+			return nil, err
+		}
+		return cmdMetrics()
+	case "docker":
+		switch sub {
+		case "ps":
+			if err := noArgs(1); err != nil {
+				return nil, err
+			}
+			return cmdDockerPs()
+		case "action":
+			return cmdDockerAction(rest[1:])
+		case "logs":
+			return cmdDockerLogs(rest[1:])
+		}
+		return nil, badArgs("Использование: smagent docker <ps|action|logs> ...")
+	case "ports":
+		if err := noArgs(0); err != nil {
+			return nil, err
+		}
+		return cmdPorts()
+	case "firewall":
+		if sub == "" {
+			return nil, badArgs("Использование: smagent firewall <status|allow|deny|delete|enable|disable> ...")
+		}
+		return cmdFirewall(sub, rest[1:])
+	case "swap":
+		if sub == "" {
+			return nil, badArgs("Использование: smagent swap <status|create|remove|swappiness> ...")
+		}
+		return cmdSwap(sub, rest[1:])
+	case "services":
+		if err := noArgs(0); err != nil {
+			return nil, err
+		}
+		return cmdServices()
+	case "service":
+		if sub == "action" {
+			return cmdServiceAction(rest[1:])
+		}
+		return nil, badArgs("Использование: smagent service action <start|stop|restart> <name>")
+	case "alerts":
+		if sub == "" {
+			return nil, badArgs("Использование: smagent alerts <get|set|events|check> ...")
+		}
+		return cmdAlerts(sub, rest[1:])
+	case "push":
+		if sub == "" {
+			return nil, badArgs("Использование: smagent push <add|remove|test> ...")
+		}
+		return cmdPush(sub, rest[1:])
+	case "daemon":
+		return nil, badArgs("Команда daemon не принимает аргументов")
+	}
+	return nil, badArgs("Неизвестная команда %q. %s", cmd, usage)
+}

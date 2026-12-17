@@ -1,56 +1,50 @@
-# Welcome to your Expo app 👋
+# ServerMonitor
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Мобильное приложение (Expo SDK 58) для мониторинга и управления Linux-серверами по SSH.
 
-## Get started
+- Подключение по SSH прямо с телефона (пароль или ключ, секреты в SecureStore).
+- **Одно SSH-соединение на сервер** — общий пул, все экраны и фоновые проверки ходят через него.
+- Дашборд: CPU, RAM, диск, swap, load, аптайм.
+- Агент `smagent` (Go, папка [agent/](agent/)) ставится на сервер из GitHub Releases кнопкой в приложении и даёт:
+  Docker (старт/стоп/рестарт/логи), порты и файрвол ufw, swap, сервисы systemd, правила алертов и push.
+- Алерты: демон агента проверяет правила каждые 15 с и шлёт Expo push; телефон дополнительно
+  проверяет события в фоне (expo-background-task, раз в 15+ минут).
+- Демо-сервер (хост `demo`) — чтобы посмотреть всё без настоящего сервера.
 
-1. Install dependencies
+## Запуск на телефоне (dev client)
 
-   ```bash
-   npm install
-   ```
+Expo Go больше не подходит: SSH, клавиатура и push — нативные модули. Нужна своя сборка с `expo-dev-client`.
 
-2. Start the app
+### Android
 
-   ```bash
-   npx expo start
-   ```
+1. Собрать и поставить dev client — один раз и после добавления нативных модулей:
+   - локально (нужен Android SDK + телефон с USB-отладкой или эмулятор): `npm run android`
+   - или готовый APK: `cd android && ./gradlew assembleDebug` → `android/app/build/outputs/apk/debug/app-debug.apk`
+   - или в облаке: `npx eas-cli@latest build --profile development --platform android`
+2. Запустить dev-сервер: `npm start` (телефон и ПК в одной Wi‑Fi сети), открыть приложение и
+   отсканировать QR / выбрать сервер из списка. Если сеть не пускает — `npm run start:tunnel`.
 
-In the output, you'll find options to open the app in a
+### iPhone
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+Локальная сборка для iOS требует Mac с Xcode. С Windows — только облачная сборка EAS и
+Apple Developer аккаунт: `npx eas-cli@latest build --profile development --platform ios`
+(устройство нужно зарегистрировать: `npx eas-cli@latest device:create`).
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+### Push-уведомления от агента
 
-## Get a fresh project
+Нужен EAS-проект: `npx eas-cli@latest init` — он пропишет `extra.eas.projectId` в app.json.
+После пересборки в экране «Алерты» кнопка «Push от сервера» зарегистрирует токен на сервере.
 
-When you're ready, run:
+## Агент
+
+См. [agent/README.md](agent/README.md) и протокол [agent/PROTOCOL.md](agent/PROTOCOL.md).
+Релиз: `git tag agent-v0.1.0 && git push --tags` — GitHub Actions соберёт бинарники и `install.sh`.
+
+## Команды
 
 ```bash
-npm run reset-project
+npm start              # dev-сервер для dev client
+npm run android        # собрать и запустить на Android
+npx expo lint          # линт
+npx tsc --noEmit       # типы
 ```
-
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
-
-### Other setup steps
-
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
-
-## Learn more
-
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
