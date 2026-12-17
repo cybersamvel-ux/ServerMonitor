@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import {
@@ -216,6 +216,14 @@ export default function SitesScreen() {
   const actions = (s: SiteView) => {
     const items = [
       { label: 'Проверить сейчас', run: () => checkNow(s) },
+      {
+        label: 'Проверить с телефона и из разных стран',
+        run: () =>
+          router.push({
+            pathname: '/site-check',
+            params: { url: s.url, keyword: s.keyword ?? '' },
+          }),
+      },
       { label: 'Открыть в браузере', run: () => Linking.openURL(s.url).catch(() => {}) },
       { label: 'Изменить', run: () => edit(s) },
       { label: 'Удалить', run: () => remove(s), destructive: true },

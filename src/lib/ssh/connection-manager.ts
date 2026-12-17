@@ -4,7 +4,13 @@ import { loadSecret, type SshSecret } from '../secrets';
 import { connectionKey, getServer, onServerChange, updateServer, type Server } from '../servers';
 import { demoExecOutput } from '../metrics';
 import { openConnection } from './native-client';
-import { SshClientError, type Connection, type ExecResult, type SshAuth } from './types';
+import {
+  SshClientError,
+  type Connection,
+  type ExecResult,
+  type LocalForward,
+  type SshAuth,
+} from './types';
 
 /**
  * Connection pool: at most ONE SSH connection per server.
@@ -259,4 +265,40 @@ function createDemoConnection(): Connection {
       connected = false;
     },
   };
+}
+
+/**
+ * Forward 127.0.0.1:<free port> on the phone to remoteHost:remotePort as seen
+ * from the server, over the server's one shared connection. Keeps the
+ * connection in use until the tunnel is closed.
+ */
+export async function openTunnel(
+  server: Server,
+  remotePort: number,
+  remoteHost = '127.0.0.1',
+  onClosed?: (reason: string | undefined) => void,
+): Promise<LocalForward> {
+  if (server.host === 'demo') throw new SshClientError('UNAVAILABLE', 'В демо-режиме туннелей нет');
+  const release = acquire(server);
+  try {
+    const conn = await getConnection(server);
+    if (typeof conn.forwardLocal !== 'function')
+      throw new SshClientError(
+        'UNAVAILABLE',
+        'Туннели заработают после обновления приложения (нужна новая сборка)',
+      );
+    const fwd = await conn.forwardLocal(
+      { remoteHost, remotePort },
+      {
+        onClosed: (reason) => {
+          release();
+          onClosed?.(reason);
+        },
+      },
+    );
+    return fwd;
+  } catch (e) {
+    release();
+    throw e;
+  }
 }

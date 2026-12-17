@@ -77,7 +77,10 @@ function mapError(e: unknown): SshClientError {
     case 'TIMEOUT':
       return new SshClientError('TIMEOUT', 'Таймаут подключения');
     case 'KEY':
-      return new SshClientError('AUTH_FAILED', 'Не удалось прочитать приватный ключ (или неверная passphrase)');
+      return new SshClientError(
+        'AUTH_FAILED',
+        'Не удалось прочитать приватный ключ (или неверная passphrase)',
+      );
     default:
       return new SshClientError('UNKNOWN', message || 'Не удалось подключиться');
   }

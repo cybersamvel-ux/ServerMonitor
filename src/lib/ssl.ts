@@ -403,3 +403,111 @@ export function enableAutoRenew(server: Server, unit: string) {
 export function reloadWebServer(server: Server, web: SslInfo['webServer']) {
   return logged(server, 'Перезагрузка веб-сервера', () => reloadWebServerRaw(server, web));
 }
+
+// ---------- issuing a new certificate ----------
+
+export type IssuePlugin = 'nginx' | 'apache' | 'standalone';
+
+export const ISSUE_PRECHECK = String.raw`export LC_ALL=C
+command -v certbot >/dev/null 2>&1 && echo certbot=1
+certbot plugins 2>/dev/null | grep -oE '^\* (nginx|apache|standalone)' | sed 's/^\* /plugin=/'
+ls /etc/letsencrypt/accounts/*/directory/* >/dev/null 2>&1 && echo account=1
+ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE ':80$' && echo port80=1
+if command -v apt-get >/dev/null 2>&1; then echo pm=apt; elif command -v dnf >/dev/null 2>&1; then echo pm=dnf; elif command -v yum >/dev/null 2>&1; then echo pm=yum; fi
+echo __PRE_OK__`;
+
+export type IssuePrecheck = {
+  certbot: boolean;
+  plugins: IssuePlugin[];
+  account: boolean;
+  port80: boolean;
+  pm: 'apt' | 'dnf' | 'yum' | null;
+};
+
+export function parsePrecheck(stdout: string): IssuePrecheck {
+  if (!stdout.includes('__PRE_OK__')) throw new Error('Сервер не ответил');
+  return {
+    certbot: /^certbot=1/m.test(stdout),
+    plugins: [...stdout.matchAll(/^plugin=(\w+)/gm)].map((m) => m[1] as IssuePlugin),
+    account: /^account=1/m.test(stdout),
+    port80: /^port80=1/m.test(stdout),
+    pm: (stdout.match(/^pm=(\w+)/m)?.[1] as IssuePrecheck['pm']) ?? null,
+  };
+}
+
+const DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+export const validDomain = (d: string) => DOMAIN.test(d) && !d.startsWith('*.');
+
+/** certbot plus the plugin for the running web server. */
+export function installCertbot(server: Server, pm: IssuePrecheck['pm'], plugin: IssuePlugin) {
+  const pkgs = ['certbot', plugin === 'standalone' ? '' : `python3-certbot-${plugin}`]
+    .filter(Boolean)
+    .join(' ');
+  const cmd =
+    pm === 'apt'
+      ? `DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${pkgs} >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${pkgs} 2>&1 | tail -n 3; }`
+      : `${pm} install -y -q ${pkgs} 2>&1 | tail -n 3 || { ${pm} install -y -q epel-release >/dev/null 2>&1 && ${pm} install -y -q ${pkgs} 2>&1 | tail -n 3; }`;
+  return logged(server, 'Установлен certbot', async () => {
+    const r = await runShell(server, `${cmd}; command -v certbot >/dev/null && echo __OK__`, {
+      root: true,
+    });
+    if (!r.stdout.includes('__OK__')) throw new Error(tail(r) || 'Не удалось установить certbot');
+  });
+}
+
+/** Explains certbot's most common failures in plain words. */
+function issueHint(out: string) {
+  if (/NXDOMAIN|DNS problem|no valid A records/i.test(out))
+    return 'Домен не смотрит на этот сервер: проверьте A-запись в DNS (экран «Домены»).';
+  if (/Timeout during connect|Connection refused|firewall/i.test(out))
+    return 'Let’s Encrypt не достучался до сервера по порту 80 — откройте его в файрволе.';
+  if (/too many certificates|rateLimited/i.test(out))
+    return 'Лимит Let’s Encrypt: слишком много сертификатов на этот домен за неделю. Подождите.';
+  if (/Could not automatically find a matching server block/i.test(out))
+    return 'В конфиге nginx нет server_name с этим доменом — добавьте сайт и повторите.';
+  if (/Problem binding to port 80/i.test(out))
+    return 'Порт 80 занят — выберите nginx или Apache вместо отдельного режима.';
+  return '';
+}
+
+export function issueCert(
+  server: Server,
+  opts: { domains: string[]; email?: string; plugin: IssuePlugin; redirect: boolean },
+) {
+  const domains = opts.domains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+  if (!domains.length || !domains.every(validDomain)) throw new Error('Проверьте домены');
+  const email = opts.email?.trim();
+  if (email && !/^[^\s@'"]+@[^\s@'"]+\.[^\s@'"]+$/.test(email))
+    throw new Error('Некорректный email');
+  const args = [
+    'certbot',
+    opts.plugin === 'standalone' ? 'certonly --standalone' : `--${opts.plugin}`,
+    ...domains.map((d) => `-d ${shq(d)}`),
+    '--non-interactive --agree-tos --keep-until-expiring',
+    email ? `--email ${shq(email)}` : '--register-unsafely-without-email',
+    opts.plugin === 'standalone' ? '' : opts.redirect ? '--redirect' : '--no-redirect',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return logged(
+    server,
+    `Выпуск сертификата ${domains[0]}`,
+    async () => {
+      const r = await runShell(server, `${args} 2>&1; echo "__RC__$?"`, { root: true });
+      const rc = Number(r.stdout.match(/__RC__(\d+)/)?.[1] ?? 1);
+      if (rc !== 0) {
+        const out = r.stdout.replace(/__RC__\d+/, '');
+        const hint = issueHint(out);
+        throw new Error(
+          (hint ? `${hint}\n\n` : '') +
+            out
+              .split('\n')
+              .filter((l) => l.trim() && !/^Saving debug log|^Ask for help|^Requesting/.test(l))
+              .slice(-6)
+              .join('\n'),
+        );
+      }
+    },
+    domains.join(', '),
+  );
+}

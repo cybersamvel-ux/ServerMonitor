@@ -16,8 +16,20 @@ export type ConnectParams = {
 };
 
 /** One live SSH connection. Commands run as separate channels over it. */
+export type LocalForward = {
+  readonly localPort: number;
+  readonly isOpen: boolean;
+  readonly httpUrl: string;
+  close(): Promise<void>;
+};
+
 export interface Connection {
   exec(command: string): Promise<ExecResult>;
+  /** Local port forward over this connection (newer native builds only). */
+  forwardLocal?(
+    options: { remoteHost: string; remotePort: number },
+    events?: { onClosed?: (reason: string | undefined) => void },
+  ): Promise<LocalForward>;
   disconnect(): Promise<void>;
   readonly isConnected: boolean;
 }

@@ -61,6 +61,12 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/files" options={{ title: 'Файлы' }} />
           <Stack.Screen name="server/[id]/edit-file" options={{ title: 'Файл' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
+          <Stack.Screen name="server/[id]/webserver" options={{ title: 'Веб-сервер' }} />
+          <Stack.Screen name="server/[id]/ssl-issue" options={{ title: 'Новый сертификат' }} />
+          <Stack.Screen name="server/[id]/domains" options={{ title: 'Домены' }} />
+          <Stack.Screen name="server/[id]/tunnel" options={{ title: 'Туннель' }} />
+          <Stack.Screen name="server/[id]/databases" options={{ title: 'Базы данных' }} />
+          <Stack.Screen name="site-check" options={{ title: 'Проверка снаружи' }} />
           <Stack.Screen name="server/[id]/disk-health" options={{ title: 'Состояние дисков' }} />
           <Stack.Screen name="server/[id]/backups" options={{ title: 'Бэкапы' }} />
         </Stack>

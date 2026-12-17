@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import {
@@ -399,6 +399,33 @@ export default function SslScreen() {
             );
           })}
         </View>
+      )}
+
+      {info && (
+        <Pressable
+          onPress={() => router.push({ pathname: '/server/[id]/ssl-issue', params: { id } })}
+          style={({ pressed }) => [
+            styles.list,
+            styles.row,
+            { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
+          ]}>
+          <SymbolView
+            name={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+            size={22}
+            tintColor={theme.accent}
+          />
+          <View style={styles.flex}>
+            <ThemedText style={styles.rowTitle}>Выпустить сертификат</ThemedText>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              Let’s Encrypt для нового домена — certbot сам настроит nginx или Apache
+            </ThemedText>
+          </View>
+          <SymbolView
+            name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+            size={14}
+            tintColor={theme.textSecondary}
+          />
+        </Pressable>
       )}
 
       {info && (
