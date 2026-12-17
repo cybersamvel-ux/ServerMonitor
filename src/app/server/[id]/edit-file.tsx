@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams, usePreventRemove } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useEffect, useState } from 'react';
 import { SymbolView } from 'expo-symbols';
 import {
@@ -42,6 +43,8 @@ export default function EditFileScreen() {
   const root = rootParam === '1' || server?.username === 'root';
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  // The iOS header is transparent: start below it.
+  const headerHeight = useHeaderHeight();
   const { width } = useWindowDimensions();
   const checker = checkerFor(path);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -187,7 +190,7 @@ export default function EditFileScreen() {
   );
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.background }]}>
+    <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: headerHeight }]}>
       <Stack.Screen options={{ title: name }} />
 
       {/* File: folder, facts, warnings */}

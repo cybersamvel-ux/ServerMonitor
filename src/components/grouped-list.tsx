@@ -63,6 +63,7 @@ export function ListRow({
   right,
   onPress,
   chevron,
+  extra,
 }: {
   icon: SymbolViewProps['name'];
   iconColor: string;
@@ -73,6 +74,8 @@ export function ListRow({
   onPress?: () => void;
   /** Show a disclosure chevron (navigates somewhere). */
   chevron?: boolean;
+  /** More content under the subtitle (tags, a code line…). */
+  extra?: ReactNode;
 }) {
   const theme = useTheme();
   return (
@@ -95,6 +98,7 @@ export function ListRow({
             {subtitle}
           </ThemedText>
         )}
+        {extra}
       </View>
       {right}
       {chevron && (

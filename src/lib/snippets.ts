@@ -21,6 +21,30 @@ export type Snippet = {
   confirm?: boolean;
 };
 
+/** What the built-in commands do, in words (only while their command is unchanged). */
+const HINTS: Record<string, string> = {
+  'd-uptime': tr(
+    'Сколько сервер работает и средняя нагрузка',
+    'How long the server is up and the load average',
+  ),
+  'd-df': tr('Свободное место на разделах', 'Free space on each partition'),
+  'd-free': tr('Сколько памяти занято и свободно', 'Used and free memory'),
+  'd-docker': tr(
+    'Запущенные контейнеры: имя, статус, образ',
+    'Running containers: name, status, image',
+  ),
+  'd-failed': tr('Сервисы systemd, которые упали', 'systemd services that failed'),
+  'd-nginx': tr(
+    'Проверка конфига и перезагрузка, если он без ошибок',
+    'Checks the config and reloads if it has no errors',
+  ),
+};
+
+export function snippetDescription(s: Snippet): string | undefined {
+  const d = DEFAULTS.find((x) => x.id === s.id);
+  return d && d.command === s.command ? HINTS[s.id] : undefined;
+}
+
 const KEY = 'snippets';
 
 const DEFAULTS: Snippet[] = [

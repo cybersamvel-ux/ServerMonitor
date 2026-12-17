@@ -13,6 +13,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   TextInput,
   View,
@@ -398,7 +399,11 @@ export default function FilesScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen
         options={{
-          title: dir ? (dir === '/' ? '/' : (dir.split('/').pop() ?? dir)) : tr('Файлы', 'Files'),
+          title: atTop
+            ? tr('Файлы', 'Files')
+            : dir === '/'
+              ? tr('Весь диск', 'Whole disk')
+              : (dir.split(/[\\/]/).filter(Boolean).pop() ?? dir),
           headerRight: () => (
             <Pressable onPress={addMenu} hitSlop={10} disabled={!q.data}>
               <SymbolView
@@ -505,37 +510,7 @@ export default function FilesScreen() {
       )}
 
       {/* Path + options: they apply to the listing below */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.crumbs}>
-        {(dir || '~')
-          .split('/')
-          .map((part, i, all) => ({ part: part || '/', p: all.slice(0, i + 1).join('/') || '/' }))
-          .filter((x, i) => i === 0 || x.part !== '/')
-          .map((x, i, all) => (
-            <Pressable
-              key={x.p}
-              disabled={i === all.length - 1}
-              onPress={() => go(x.p)}
-              style={styles.crumb}>
-              <ThemedText
-                style={[
-                  styles.crumbText,
-                  { color: i === all.length - 1 ? theme.text : theme.accent },
-                ]}>
-                {x.part}
-              </ThemedText>
-              {i < all.length - 1 && (
-                <SymbolView
-                  name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-                  size={11}
-                  tintColor={theme.textSecondary}
-                />
-              )}
-            </Pressable>
-          ))}
-      </ScrollView>
+      {dir ? <PathBar dir={dir} onGo={go} /> : null}
       <View style={styles.chips}>
         {(['name', 'date', 'size'] as Sort[]).map((k) => (
           <Chip
@@ -674,6 +649,82 @@ export default function FilesScreen() {
   );
 }
 
+type Crumb = { label: string; p: string; root?: boolean };
+
+/** "/var/www/site" → Disk › var › www › site; "C:\\Users\\x" → C: › Users › x. */
+function crumbsOf(dir: string): Crumb[] {
+  const win = /^[A-Za-z]:/.test(dir);
+  const sep = win ? '\\' : '/';
+  const parts = dir.split(/[\\/]/).filter(Boolean);
+  if (win) {
+    const drive = parts.shift() ?? dir.slice(0, 2);
+    const out: Crumb[] = [{ label: drive, p: `${drive}\\`, root: true }];
+    parts.forEach((x, i) => out.push({ label: x, p: [drive, ...parts.slice(0, i + 1)].join(sep) }));
+    return out;
+  }
+  const out: Crumb[] = [{ label: tr('Диск', 'Disk'), p: '/', root: true }];
+  parts.forEach((x, i) => out.push({ label: x, p: `/${parts.slice(0, i + 1).join('/')}` }));
+  return out;
+}
+
+/** Where we are: tap a folder to go up to it; scrolled to the end on long paths. */
+function PathBar({ dir, onGo }: { dir: string; onGo: (p: string) => void }) {
+  const theme = useTheme();
+  const ref = useRef<ScrollViewInstance>(null);
+  const crumbs = crumbsOf(dir);
+  return (
+    <View style={[styles.pathBar, { backgroundColor: theme.backgroundElement }]}>
+      <ScrollView
+        ref={ref}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        onContentSizeChange={() => ref.current?.scrollToEnd({ animated: false })}
+        contentContainerStyle={styles.crumbs}>
+        {crumbs.map((c, i) => {
+          const last = i === crumbs.length - 1;
+          return (
+            <View key={c.p} style={styles.crumb}>
+              <Pressable
+                disabled={last}
+                onPress={() => onGo(c.p)}
+                hitSlop={6}
+                style={({ pressed }) => [
+                  styles.crumbBtn,
+                  last && { backgroundColor: theme.backgroundSelected },
+                  pressed && { opacity: 0.5 },
+                ]}>
+                {c.root && (
+                  <SymbolView
+                    name={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
+                    size={14}
+                    tintColor={last ? theme.text : theme.accent}
+                  />
+                )}
+                <ThemedText
+                  numberOfLines={1}
+                  style={[
+                    styles.crumbText,
+                    { color: last ? theme.text : theme.accent },
+                    last && styles.crumbLast,
+                  ]}>
+                  {c.label}
+                </ThemedText>
+              </Pressable>
+              {!last && (
+                <SymbolView
+                  name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+                  size={10}
+                  tintColor={theme.textSecondary}
+                />
+              )}
+            </View>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
 function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   const theme = useTheme();
   return (
@@ -759,9 +810,20 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   row: { flexDirection: 'row', gap: 10 },
   loader: { marginTop: 40 },
-  crumbs: { alignItems: 'center', gap: 2, paddingVertical: 2 },
+  pathBar: { borderRadius: 12, paddingHorizontal: 6, paddingVertical: 6 },
+  crumbs: { alignItems: 'center', gap: 2 },
   crumb: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  crumbText: { fontSize: 15, lineHeight: 20, fontWeight: '500', paddingHorizontal: 2 },
+  crumbBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    maxWidth: 220,
+  },
+  crumbText: { fontSize: 14, lineHeight: 18, fontWeight: '500' },
+  crumbLast: { fontWeight: '600' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   chipText: { fontSize: 13, lineHeight: 17, fontWeight: '500' },

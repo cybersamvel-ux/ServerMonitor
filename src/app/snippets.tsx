@@ -32,6 +32,7 @@ import {
   useSnippets,
   type RunResult,
   type Snippet,
+  snippetDescription,
 } from '@/lib/snippets';
 
 type Draft = { id?: string; name: string; command: string; root: boolean; confirm: boolean };
@@ -192,17 +193,53 @@ export default function SnippetsScreen() {
       <ListSection
         header={tr('Команды', 'Commands')}
         footer={tr(
-          `Хранятся на телефоне. Выполняются через SSH, не дольше ${RUN_TIMEOUT_SEC / 60} мин; без интерактивного ввода.`,
-          `Stored on the phone. Run over SSH for up to ${RUN_TIMEOUT_SEC / 60} min; no interactive input.`,
+          `Нажмите на команду, чтобы запустить или изменить её. Хранятся на телефоне, выполняются через SSH не дольше ${RUN_TIMEOUT_SEC / 60} мин, без интерактивного ввода.`,
+          `Tap a command to run or edit it. Stored on the phone, run over SSH for up to ${RUN_TIMEOUT_SEC / 60} min, no interactive input.`,
         )}>
         {!snippets && <ActivityIndicator style={styles.loader} />}
         {snippets?.map((s, i) => (
           <ListRow
             key={s.id}
-            icon={{ ios: 'terminal.fill', android: 'terminal', web: 'terminal' }}
+            icon={
+              s.confirm
+                ? { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+                : s.root
+                  ? {
+                      ios: 'lock.fill',
+                      android: 'admin_panel_settings',
+                      web: 'admin_panel_settings',
+                    }
+                  : { ios: 'terminal.fill', android: 'terminal', web: 'terminal' }
+            }
             iconColor={s.confirm ? '#FF3B30' : s.root ? '#FF9500' : '#34C759'}
             title={s.name}
-            subtitle={`${s.root ? 'sudo · ' : ''}${s.command}`}
+            subtitle={snippetDescription(s)}
+            extra={
+              <View style={styles.cmdBox}>
+                <ThemedText
+                  style={[styles.cmdLine, { color: theme.textSecondary }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {`$ ${s.command}`}
+                </ThemedText>
+                {(s.root || s.confirm) && (
+                  <View style={styles.tags}>
+                    {s.root && (
+                      <View style={[styles.tag, { backgroundColor: '#FF950022' }]}>
+                        <ThemedText style={[styles.tagText, { color: '#FF9500' }]}>sudo</ThemedText>
+                      </View>
+                    )}
+                    {s.confirm && (
+                      <View style={[styles.tag, { backgroundColor: '#FF3B3022' }]}>
+                        <ThemedText style={[styles.tagText, { color: '#FF3B30' }]}>
+                          {tr('спросит перед запуском', 'asks before running')}
+                        </ThemedText>
+                      </View>
+                    )}
+                  </View>
+                )}
+              </View>
+            }
             onPress={() => open(s, i)}
           />
         ))}
@@ -452,7 +489,14 @@ function ResultsModal({ run, onClose }: { run: Run | null; onClose: () => void }
   );
 }
 
+const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+
 const styles = StyleSheet.create({
+  cmdBox: { gap: 5, marginTop: 3 },
+  cmdLine: { fontFamily: MONO, fontSize: 11.5, lineHeight: 16 },
+  tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  tag: { borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1 },
+  tagText: { fontSize: 11, lineHeight: 15, fontWeight: '600' },
   flex: { flex: 1 },
   loader: { margin: 16 },
   pad: { padding: 20 },
