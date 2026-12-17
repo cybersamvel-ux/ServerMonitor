@@ -11,7 +11,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { useAgentQuery } from '@/lib/agent';
+import { runShell, useAgentQuery } from '@/lib/agent';
 import {
   emptySpec,
   isLocalBind,
@@ -31,6 +31,7 @@ import {
 } from '@/lib/docker-run';
 import { TEMPLATES } from '@/lib/docker-catalog';
 import { imageDefaults } from '@/lib/docker-hub';
+import { canRandom, seedEntropy } from '@/lib/random';
 import type { Firewall } from '@/lib/firewall';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
@@ -53,9 +54,35 @@ export default function DockerRunScreen() {
   const theme = useTheme();
   const server = useServer(id);
   const tpl = TEMPLATES.find((t) => t.id === template);
-  const [spec, setSpec] = useState<RunSpec>(() =>
-    tpl ? tpl.spec() : { ...emptySpec(), image: image ?? '' },
+  // Template passwords need secure random bytes; a build without ExpoCrypto
+  // gets them from the server's /dev/urandom first.
+  const [entropy, setEntropy] = useState<'ok' | 'wait' | 'fail'>(() =>
+    !tpl || canRandom(4096) ? 'ok' : 'wait',
   );
+  const [spec, setSpec] = useState<RunSpec>(() =>
+    tpl && entropy === 'ok' ? tpl.spec() : { ...emptySpec(), image: tpl ? '' : (image ?? '') },
+  );
+  useEffect(() => {
+    if (entropy !== 'wait' || !tpl || !id) return;
+    const s = getServer(id);
+    if (!s) return;
+    let alive = true;
+    runShell(s, "head -c 3072 /dev/urandom | od -An -v -tx1 | tr -d ' \\n'")
+      .then((r) => {
+        const hex = r.stdout.trim().match(/^[0-9a-f]+$/)?.[0] ?? '';
+        const b = new Uint8Array(hex.length >> 1);
+        for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        if (b.length < 3000) throw new Error('short');
+        seedEntropy(b);
+        if (!alive) return;
+        setSpec(tpl.spec());
+        setEntropy('ok');
+      })
+      .catch(() => alive && setEntropy('fail'));
+    return () => {
+      alive = false;
+    };
+  }, [entropy, tpl, id]);
   const [pasteText, setPasteText] = useState('');
   const [notes, setNotes] = useState<string[]>([]);
   const [reveal, setReveal] = useState(false);
@@ -216,6 +243,22 @@ export default function DockerRunScreen() {
       ? tpl.name
       : tr('Новый контейнер', 'New container');
 
+  if (entropy !== 'ok')
+    return (
+      <Screen>
+        <Stack.Screen options={{ title }} />
+        {entropy === 'wait' ? (
+          <ActivityIndicator style={styles.loader} />
+        ) : (
+          <ErrorText
+            error={tr(
+              'Не удалось сгенерировать пароли для шаблона: в этой сборке нет модуля криптографии, а сервер не ответил. Обновите приложение или запустите контейнер без шаблона.',
+              'Could not generate passwords for the template: this build has no crypto module and the server did not answer. Update the app or start the container without a template.',
+            )}
+          />
+        )}
+      </Screen>
+    );
   if (loading)
     return (
       <Screen>

@@ -10,6 +10,7 @@ import * as Sharing from 'expo-sharing';
 
 import { adoptDeviceKey, loadDeviceKey, type DeviceKey } from './device-key';
 import { syncPayReminder } from './pay-reminder';
+import { randomBytes } from './random';
 import { loadSecret, saveSecret, type SshSecret } from './secrets';
 import {
   addServer,
@@ -31,19 +32,15 @@ type Payload = {
 };
 
 function random(n: number) {
-  // Lazy: a client built before expo-crypto was added gets a clear message.
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const c = require('expo-crypto') as typeof import('expo-crypto');
-    return c.getRandomBytes(n);
-  } catch {
+  const b = randomBytes(n);
+  if (!b)
     throw new Error(
       tr(
         'Экспорт заработает после обновления приложения (нужна новая сборка).',
         'Export will work after an app update (a new build is needed).',
       ),
     );
-  }
+  return b;
 }
 
 /** Fields that belong to this phone's state, not to the server. */

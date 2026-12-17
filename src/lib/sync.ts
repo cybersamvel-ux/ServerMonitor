@@ -19,6 +19,7 @@ import { AppState } from 'react-native';
 import { ICloudKv } from '../../modules/icloud-kv';
 import { adoptDeviceKey, loadDeviceKey, type DeviceKey } from './device-key';
 import { tr } from './i18n';
+import { randomBytes } from './random';
 import { deleteSecret, loadSecret, saveSecret, type SshSecret } from './secrets';
 import {
   allServers,
@@ -115,19 +116,15 @@ function fromB64(s: string) {
   return out;
 }
 function random(n: number) {
-  // Lazy: a client built before expo-crypto was added gets a clear message.
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const c = require('expo-crypto') as typeof import('expo-crypto');
-    return c.getRandomBytes(n);
-  } catch {
+  const b = randomBytes(n);
+  if (!b)
     throw new Error(
       tr(
         'Синхронизация заработает после обновления приложения (нужна новая сборка).',
         'Sync will work after an app update (a new build is needed).',
       ),
     );
-  }
+  return b;
 }
 
 let keyCache: { pw: string; salt: string; key: Uint8Array } | null = null;

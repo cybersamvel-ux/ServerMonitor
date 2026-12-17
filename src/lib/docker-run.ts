@@ -6,6 +6,7 @@
  * containers, new Compose projects and registry logins.
  */
 import { logged } from './action-log';
+import { randomBytes } from './random';
 import { AgentError, base64Encode, runAgent, runShell, shq } from './agent';
 import { tr } from './i18n';
 import { runJob, type JobProgress } from './jobs';
@@ -563,15 +564,8 @@ export function portConflicts(spec: RunSpec, listening: ListenPort[]): PortConfl
 /** Random password: letters and digits only (safe in env files and URLs). */
 export function genPassword(len = 24): string {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  let bytes: Uint8Array | null = null;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    bytes = (require('expo-crypto') as typeof import('expo-crypto')).getRandomBytes(len * 2);
-  } catch {
-    const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } })
-      .crypto;
-    if (c?.getRandomValues) bytes = c.getRandomValues(new Uint8Array(len * 2));
-  }
+  // Extra bytes: rejection sampling drops some.
+  const bytes = randomBytes(len * 2);
   if (!bytes) return '';
   let s = '';
   // Rejection sampling: no modulo bias.
