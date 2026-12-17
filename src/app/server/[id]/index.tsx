@@ -8,8 +8,13 @@ import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { KeyLoginSection } from '@/components/key-login-row';
 import { useRebooting } from '@/lib/reboot-state';
-import { ActivityLine, useServerActivity } from '@/components/activity-line';
-import { RebootSection } from '@/components/server-reboot';
+import {
+  ActivityLine,
+  OutcomeLine,
+  jobOutcome,
+  useServerActivity,
+} from '@/components/activity-line';
+import { RebootSection, useServerReboot } from '@/components/server-reboot';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
 import { Screen } from '@/components/screen';
@@ -141,6 +146,8 @@ export default function ServerDashboard() {
     id,
     state.status === 'online' ? state.metrics?.job : undefined,
   );
+  const outcome = state.status === 'online' && !activity ? jobOutcome(state.metrics) : null;
+  const { reboot } = useServerReboot(id);
 
   if (!server) {
     return (
@@ -258,6 +265,19 @@ export default function ServerDashboard() {
           <ActivityLine
             text={activity}
             onPress={m?.job ? () => router.push(`/server/${server.id}/updates`) : undefined}
+          />
+        )}
+        {!rebooting && outcome && (
+          <OutcomeLine
+            outcome={outcome}
+            action={outcome.kind === 'reboot' ? 'Перезагрузить' : undefined}
+            onPress={
+              outcome.kind === 'reboot'
+                ? reboot
+                : outcome.kind === 'failed'
+                  ? () => router.push(`/server/${server.id}/updates`)
+                  : undefined
+            }
           />
         )}
         {rebooting ? (

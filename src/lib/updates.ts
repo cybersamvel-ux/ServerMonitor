@@ -156,6 +156,8 @@ export const JOB_ACTIVITY: Record<string, string> = {
 
 const DIR = '/var/lib/servermonitor';
 export const JOB_MARK = '/run/servermonitor-job';
+/** Last finished job: "<kind> <exit> <epoch> <reboot 0|1>"; gone after reboot. */
+export const JOB_DONE = '/run/servermonitor-job-done';
 const BACKUPS = '/var/backups/servermonitor';
 
 const APT_ENV = [
@@ -328,7 +330,9 @@ export async function startJob(
     'SS=; command -v setsid >/dev/null 2>&1 && SS=setsid',
     // /run/servermonitor-job (readable by anyone, gone after reboot) lets the
     // metrics poll of any user see that a job runs: "<kind> <pid>".
-    `$SS nohup sh -c 'echo $$ > ${DIR}/job.pid; (umask 022; echo "${kind} $$" > ${JOB_MARK}) 2>/dev/null; sh ${DIR}/job.sh > ${DIR}/job.log 2>&1; echo $? > ${DIR}/job.exit; rm -f ${JOB_MARK}' > /dev/null 2>&1 < /dev/null &`,
+    // When it ends, /run/servermonitor-job-done keeps the outcome and whether
+    // a reboot is needed (Debian flag file, or dnf's needs-restarting -r).
+    `$SS nohup sh -c 'echo $$ > ${DIR}/job.pid; rm -f ${JOB_DONE}; (umask 022; echo "${kind} $$" > ${JOB_MARK}) 2>/dev/null; sh ${DIR}/job.sh > ${DIR}/job.log 2>&1; rc=$?; echo $rc > ${DIR}/job.exit; rb=0; [ -f /var/run/reboot-required ] && rb=1; command -v needs-restarting >/dev/null 2>&1 && ! needs-restarting -r >/dev/null 2>&1 && rb=1; (umask 022; echo "${kind} $rc $(date +%s) $rb" > ${JOB_DONE}) 2>/dev/null; rm -f ${JOB_MARK}' > /dev/null 2>&1 < /dev/null &`,
     'echo __STARTED__',
   ].join('\n');
   const r = await runShell(server, command, { root: true });

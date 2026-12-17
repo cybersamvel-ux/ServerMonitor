@@ -18,6 +18,8 @@ export type Metrics = {
   rebootRequired?: boolean;
   /** A package job runs on the server: refresh, upgrade-…, rollback. */
   job?: string;
+  /** The last package job the app ran, until the server reboots. */
+  lastJob?: { kind: string; ok: boolean; ageSec: number; reboot: boolean };
 };
 
 export type CpuSample = { idle: number; total: number };
@@ -25,8 +27,9 @@ export type CpuSample = { idle: number; total: number };
 const SEP = '__SM__';
 const REBOOT_MARK = '__SM_REBOOT__';
 const JOB_PREFIX = '__SM_JOB__';
+const DONE_PREFIX = '__SM_DONE__';
 /** A package job started by the app is running (see lib/updates startJob). */
-const JOB_CHECK = `j=$(cat /run/servermonitor-job 2>/dev/null) && [ -n "$j" ] && [ -d "/proc/\${j##* }" ] && echo "${JOB_PREFIX}\${j%% *}" || true`;
+const JOB_CHECK = `j=$(cat /run/servermonitor-job 2>/dev/null) && [ -n "$j" ] && [ -d "/proc/\${j##* }" ] && echo "${JOB_PREFIX}\${j%% *}" || true; d=$(cat /run/servermonitor-job-done 2>/dev/null) && [ -n "$d" ] && echo "${DONE_PREFIX}$d $(date +%s)" || true`;
 
 /**
  * One shell command collects everything, so each poll costs a single SSH
@@ -77,10 +80,23 @@ export function parseMetrics(
 ): { metrics: Metrics; cpuSample: CpuSample | null } {
   const rebootRequired = raw.includes(REBOOT_MARK);
   const job = raw.match(new RegExp(`^${JOB_PREFIX}(\\S+)`, 'm'))?.[1];
-  const stdout = raw.replace(REBOOT_MARK, '').replace(new RegExp(`^${JOB_PREFIX}.*$`, 'gm'), '');
+  const done = raw.match(new RegExp(`^${DONE_PREFIX}(\\S+) (\\d+) (\\d+) ([01]) (\\d+)`, 'm'));
+  const stdout = raw
+    .replace(REBOOT_MARK, '')
+    .replace(new RegExp(`^(${JOB_PREFIX}|${DONE_PREFIX}).*$`, 'gm'), '');
   const r = parseMetricsBody(stdout, prevCpu);
   if (rebootRequired) r.metrics.rebootRequired = true;
   if (job) r.metrics.job = job;
+  if (done) {
+    const reboot = done[4] === '1';
+    r.metrics.lastJob = {
+      kind: done[1],
+      ok: done[2] === '0',
+      ageSec: Math.max(0, Number(done[5]) - Number(done[3])),
+      reboot,
+    };
+    if (reboot) r.metrics.rebootRequired = true;
+  }
   return r;
 }
 
