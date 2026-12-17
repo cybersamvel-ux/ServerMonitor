@@ -26,7 +26,10 @@ import { useAgentQuery } from '@/lib/agent';
 import {
   ACTION_LABEL,
   KNOWN_PORTS,
+  OTHER_FW_COMMAND,
   SENSITIVE,
+  otherExposure,
+  parseOtherFirewall,
   describeTo,
   exposure,
   groupRules,
@@ -42,6 +45,7 @@ import {
 import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
 import { isLinuxish, isWindows, useServerPlatform } from '@/lib/platform';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
@@ -84,12 +88,28 @@ export default function FirewallScreen() {
 
   const f = fw.data;
   const ufw = f?.backend === 'ufw';
+  // firewalld or hand-written nftables/iptables rules: ufw isn't what filters here.
+  const otherQ = useShellQuery(
+    id,
+    linux && f && !(ufw && f.active) && server?.host !== 'demo' ? OTHER_FW_COMMAND : null,
+    (r) => parseOtherFirewall(r.stdout),
+    { root: true },
+  );
+  const other = otherQ.data ?? null;
   const list = uniquePorts(ports.data ?? []);
   const external = list.filter((p) => !isLocal(p.address));
   const local = list.filter((p) => isLocal(p.address));
   const sshPorts = new Set([22, ...list.filter((p) => /sshd/.test(p.process)).map((p) => p.port)]);
   const groups = f ? groupRules(f.rules) : [];
-  const exposed = external.map((p) => ({ p, ...exposure(p, f ?? null) }));
+  const exposed = external.map((p) =>
+    other
+      ? { p, kind: otherExposure(p, other), rule: undefined }
+      : { p, ...exposure(p, f ?? null) },
+  );
+  const otherName =
+    other?.kind === 'firewalld'
+      ? `firewalld${other.zone ? ` (${tr('зона', 'zone')} ${other.zone})` : ''}`
+      : other?.kind;
   const openCount = exposed.filter((x) => x.kind === 'open' || x.kind === 'docker').length;
 
   // ---------- actions ----------
@@ -162,9 +182,24 @@ export default function FirewallScreen() {
       Alert.alert(
         `${tr('Порт', 'Port')} ${name}`,
         tr(
-          `Этот порт публикует Docker, и он обходит правила ufw. Чтобы закрыть порт, в docker-compose укажите "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
-          `Docker publishes this port, bypassing ufw rules. To close it, use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
+          `Этот порт публикует Docker, и он обходит правила файрвола. Чтобы закрыть порт, в docker-compose укажите "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
+          `Docker publishes this port, bypassing the firewall rules. To close it, use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
         ),
+      );
+      return;
+    }
+    if (other) {
+      Alert.alert(
+        `${tr('Порт', 'Port')} ${name}`,
+        other.kind === 'firewalld'
+          ? tr(
+              `Порты здесь открывает firewalld. Открыть: firewall-cmd --permanent --add-port=${p.port}/${p.proto} && firewall-cmd --reload; закрыть — то же с --remove-port.`,
+              `firewalld opens ports here. To open: firewall-cmd --permanent --add-port=${p.port}/${p.proto} && firewall-cmd --reload; to close — the same with --remove-port.`,
+            )
+          : tr(
+              `На сервере свои правила ${other.kind}. Приложение их не меняет и не может точно сказать, пропускают ли они этот порт.`,
+              `The server has its own ${other.kind} rules. The app doesn’t change them and can’t tell for sure whether they let this port in.`,
+            ),
       );
       return;
     }
@@ -270,16 +305,18 @@ export default function FirewallScreen() {
               style={[
                 styles.shield,
                 {
-                  backgroundColor: !ufw
-                    ? theme.textSecondary
-                    : f.active
-                      ? theme.success
-                      : theme.danger,
+                  backgroundColor: other
+                    ? theme.success
+                    : !ufw
+                      ? theme.textSecondary
+                      : f.active
+                        ? theme.success
+                        : theme.danger,
                 },
               ]}>
               <SymbolView
                 name={
-                  f.active
+                  f.active || other
                     ? { ios: 'checkmark.shield.fill', android: 'shield', web: 'shield' }
                     : {
                         ios: 'shield.slash.fill',
@@ -293,24 +330,40 @@ export default function FirewallScreen() {
             </View>
             <View style={styles.flex}>
               <ThemedText style={styles.statusTitle}>
-                {!ufw
-                  ? tr('Файрвол не установлен', 'Firewall not installed')
-                  : f.active
-                    ? tr('Файрвол включён', 'Firewall is on')
-                    : tr('Файрвол выключен', 'Firewall is off')}
+                {other
+                  ? tr('Файрвол включён', 'Firewall is on')
+                  : !ufw
+                    ? !otherQ.updatedAt && !otherQ.error
+                      ? tr('Проверяю файрвол…', 'Checking the firewall…')
+                      : tr('Файрвол не установлен', 'Firewall not installed')
+                    : f.active
+                      ? tr('Файрвол включён', 'Firewall is on')
+                      : tr('Файрвол выключен', 'Firewall is off')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {!ufw
-                  ? tr(
-                      'Сейчас все порты открыты для интернета',
-                      'All ports are open to the internet now',
-                    )
-                  : f.active
-                    ? `ufw · ${groups.length} ${pl(groups.length, 'правило', 'правила', 'правил', 'rule', 'rules')}`
-                    : tr('ufw · правила не действуют', 'ufw · rules not in effect')}
+                {other
+                  ? other.kind === 'firewalld'
+                    ? tr(
+                        `${otherName} · управляется firewall-cmd`,
+                        `${otherName} · managed with firewall-cmd`,
+                      )
+                    : tr(
+                        `свои правила ${other.kind} — приложение их не меняет`,
+                        `custom ${other.kind} rules — the app doesn’t change them`,
+                      )
+                  : !ufw
+                    ? !otherQ.updatedAt && !otherQ.error
+                      ? ''
+                      : tr(
+                          'Сейчас все порты открыты для интернета',
+                          'All ports are open to the internet now',
+                        )
+                    : f.active
+                      ? `ufw · ${groups.length} ${pl(groups.length, 'правило', 'правила', 'правил', 'rule', 'rules')}`
+                      : tr('ufw · правила не действуют', 'ufw · rules not in effect')}
               </ThemedText>
             </View>
-            {ufw && (
+            {ufw && !other && (
               <Switch
                 value={f.active}
                 disabled={!!busy}
@@ -327,9 +380,21 @@ export default function FirewallScreen() {
         </View>
       )}
 
-      {linux && f && !ufw && ports.data && server && server.host !== 'demo' && (
-        <FirewallInstall server={server} ports={external} sshPorts={sshPorts} onDone={refreshAll} />
-      )}
+      {linux &&
+        f &&
+        !ufw &&
+        !other &&
+        !!otherQ.updatedAt &&
+        ports.data &&
+        server &&
+        server.host !== 'demo' && (
+          <FirewallInstall
+            server={server}
+            ports={external}
+            sshPorts={sshPorts}
+            onDone={refreshAll}
+          />
+        )}
 
       {linux && server && server.host !== 'demo' && <Fail2banCard server={server} />}
 
@@ -651,7 +716,8 @@ const EXPOSURE: Record<
   { label: string; tone: 'danger' | 'warning' | 'success' | 'accent' | 'muted' }
 > = {
   open: { label: tr('открыт всем', 'open to all'), tone: 'warning' },
-  docker: { label: tr('Docker, мимо ufw', 'Docker, bypasses ufw'), tone: 'warning' },
+  docker: { label: tr('Docker, мимо файрвола', 'Docker, bypasses firewall'), tone: 'warning' },
+  filtered: { label: tr('по правилам сервера', 'server’s own rules'), tone: 'muted' },
   allowed: { label: tr('разрешён всем', 'allowed for all'), tone: 'accent' },
   restricted: { label: tr('только с IP', 'specific IPs'), tone: 'success' },
   blocked: { label: tr('закрыт', 'closed'), tone: 'success' },

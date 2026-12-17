@@ -85,6 +85,7 @@ export function parseFilesystems(stdout: string): Filesystem[] {
   }
   const seen = new Set<string>();
   return out
+    .sort((a, b) => a.mount.length - b.mount.length)
     .filter((f) => {
       // Bind mounts of one device: keep the shortest mount point.
       const k = `${f.device}|${f.total}`;
@@ -109,15 +110,15 @@ export function duCommand(path: string) {
     'NI=; command -v ionice >/dev/null 2>&1 && NI="ionice -c3"',
     'TO=; command -v timeout >/dev/null 2>&1 && TO="timeout 100"',
     // One filesystem only (-x): other mounts are listed separately.
+    'T=$(mktemp) || exit 1; trap \'rm -f "$T"\' EXIT',
     'if du --version >/dev/null 2>&1; then',
-    '  $TO nice -n 19 $NI du -akx --max-depth=1 -- "$P" 2>/dev/null > /tmp/sm-du.$$; rc=$?',
+    '  $TO nice -n 19 $NI du -akx --max-depth=1 -- "$P" 2>/dev/null > "$T"; rc=$?',
     'else',
     // BusyBox and BSD du: -d 1 for folders (BSD refuses -a with -d), files listed separately.
-    '  $TO nice -n 19 $NI du -kx -d 1 "$P" 2>/dev/null > /tmp/sm-du.$$; rc=$?',
-    '  find "$P" -mindepth 1 -maxdepth 1 ! -type d -exec du -k {} + 2>/dev/null >> /tmp/sm-du.$$',
+    '  $TO nice -n 19 $NI du -kx -d 1 "$P" 2>/dev/null > "$T"; rc=$?',
+    '  find "$P" -mindepth 1 -maxdepth 1 ! -type d -exec du -k {} + 2>/dev/null >> "$T"',
     'fi',
-    'sort -rn /tmp/sm-du.$$ | head -61 | while IFS="$(printf \'\\t\')" read -r k p; do t=f; [ -d "$p" ] && t=d; printf "%s\\t%s\\t%s\\n" "$t" "$k" "$p"; done',
-    'rm -f /tmp/sm-du.$$',
+    'sort -rn "$T" | head -61 | while IFS="$(printf \'\\t\')" read -r k p; do t=f; [ -d "$p" ] && t=d; printf "%s\\t%s\\t%s\\n" "$t" "$k" "$p"; done',
     '[ "$rc" = 124 ] && echo __PARTIAL__',
     'echo __DU_OK__',
   ].join('\n');
@@ -432,16 +433,17 @@ async function runCleanupRaw(
     [
       `echo "__STEP__ ${i}"`,
       // Ignore SIGHUP: a dropped connection mustn't stop apt halfway.
-      `nohup sh -c ${shq(cleanupCommand(it, pm))} > /tmp/sm-clean.$$ 2>&1 < /dev/null; rc=$?`,
-      `[ $rc = 0 ] || { echo "__FAIL__ ${i}"; tail -3 /tmp/sm-clean.$$; }`,
+      `nohup sh -c ${shq(cleanupCommand(it, pm))} > "$O" 2>&1 < /dev/null; rc=$?`,
+      `[ $rc = 0 ] || { echo "__FAIL__ ${i}"; tail -3 "$O"; }`,
     ].join('\n'),
   );
   const cmd = [
     'export LC_ALL=C',
     `if ${JOB_RUNNING}; then echo __BUSY__; exit 0; fi`,
+    'O=$(mktemp) || exit 1',
     `b=$(${FREE_KB})`,
     ...steps,
-    'rm -f /tmp/sm-clean.$$',
+    'rm -f "$O"',
     `a=$(${FREE_KB})`,
     'echo "__FREED__ $((a - b))"',
   ].join('\n');

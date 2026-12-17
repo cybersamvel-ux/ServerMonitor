@@ -144,7 +144,9 @@ export type Exposure =
   /** Docker publishes it itself, past ufw. */
   | 'docker'
   /** Listens on localhost only. */
-  | 'local';
+  | 'local'
+  /** nftables/iptables rules exist; whether they let this port in isn't known. */
+  | 'filtered';
 
 /** Whether a listening port can be reached from outside, and why. */
 export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?: RuleGroup } {
@@ -158,14 +160,19 @@ export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?:
     if (t.proto && t.proto !== p.proto.replace(/6$/, '')) return false;
     return t.ranges.some(([a, b]) => p.port >= a && p.port <= b);
   });
-  // ufw applies the first matching rule.
-  const first = matching[0];
-  if (first) {
-    if (first.action === 'deny' || first.action === 'reject')
-      return { kind: 'blocked', rule: first };
-    return { kind: isAny(first.from) ? 'allowed' : 'restricted', rule: first };
+  // ufw applies the first matching rule for each source: a rule for some addresses
+  // doesn't decide for everyone else, so read on until a rule for "Anywhere".
+  let some: RuleGroup | undefined;
+  for (const g of matching) {
+    const blocks = g.action === 'deny' || g.action === 'reject';
+    if (isAny(g.from))
+      return blocks
+        ? { kind: some ? 'restricted' : 'blocked', rule: some ?? g }
+        : { kind: 'allowed', rule: g };
+    if (!blocks) some ??= g;
   }
-  return { kind: /allow/i.test(fw.defaultIncoming) ? 'open' : 'blocked' };
+  if (/allow/i.test(fw.defaultIncoming)) return { kind: 'open' };
+  return some ? { kind: 'restricted', rule: some } : { kind: 'blocked' };
 }
 
 /** One row per port: IPv4 and IPv6 listeners of the same port merge. */
@@ -181,4 +188,60 @@ export function uniquePorts(ports: Port[]): Port[] {
     }
   }
   return [...map.values()].sort((a, b) => a.port - b.port);
+}
+
+// ---------- firewalls the app doesn't manage ----------
+
+/** firewalld, or hand-written nftables/iptables rules, where ufw isn't used. */
+export type OtherFirewall = {
+  kind: 'firewalld' | 'nftables' | 'iptables';
+  /** firewalld: what the default zone opens ("22/tcp 80/tcp 8000-8100/udp"). */
+  open?: string;
+  zone?: string;
+};
+
+export const OTHER_FW_COMMAND = [
+  'export LC_ALL=C',
+  'if [ "$(systemctl is-active firewalld 2>/dev/null)" = active ] || pgrep -x firewalld >/dev/null 2>&1; then',
+  '  echo fw=firewalld',
+  '  if command -v firewall-cmd >/dev/null 2>&1; then',
+  '    echo "zone=$(firewall-cmd --get-default-zone 2>/dev/null)"',
+  '    echo "open=$(firewall-cmd --list-ports 2>/dev/null)"',
+  // Services ("ssh", "http") are port lists of their own.
+  '    for s in $(firewall-cmd --list-services 2>/dev/null); do echo "open=$(firewall-cmd --info-service="$s" 2>/dev/null | awk \'/^ +ports:/ { $1 = ""; print }\')"; done',
+  '  fi',
+  'elif command -v nft >/dev/null 2>&1 && [ "$(nft list ruleset 2>/dev/null | awk \'/hook input/ { inp = 1; if (/policy drop/) n++ } /^[[:space:]]*}/ { inp = 0 } inp && /^[[:space:]]*(counter( packets [0-9]+ bytes [0-9]+)?[[:space:]]+)?(drop|reject)([[:space:]]|$)/ { n++ } END { print n + 0 }\')" -gt 0 ]; then',
+  '  echo fw=nftables',
+  "elif command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT (DROP|REJECT)|^-A INPUT( -i [^ ]+)? -j (DROP|REJECT)'; then",
+  '  echo fw=iptables',
+  'fi',
+  'echo __FW_OK__',
+].join('\n');
+
+export function parseOtherFirewall(stdout: string): OtherFirewall | null {
+  const kind = stdout.match(/^fw=(\w+)/m)?.[1];
+  if (kind !== 'firewalld' && kind !== 'nftables' && kind !== 'iptables') return null;
+  const open = [...stdout.matchAll(/^open=(.*)$/gm)]
+    .map((m) => m[1].trim())
+    .filter(Boolean)
+    .join(' ');
+  return { kind, open, zone: stdout.match(/^zone=(\S+)/m)?.[1] };
+}
+
+/** "22/tcp 8000-8100/udp" allows this port? */
+function firewalldAllows(open: string, port: number, proto: string) {
+  return open.split(/\s+/).some((spec) => {
+    const [range, pr] = spec.split('/');
+    if (!range) return false;
+    const [a, b] = range.split('-').map(Number);
+    return port >= a && port <= (b || a) && (!pr || pr === proto.replace(/6$/, ''));
+  });
+}
+
+/** Exposure under firewalld (its zone's ports and services); hand-made rules can't be read. */
+export function otherExposure(p: Port, other: OtherFirewall): Exposure {
+  if (isLocal(p.address)) return 'local';
+  if (/docker-proxy/.test(p.process)) return 'docker';
+  if (other.kind !== 'firewalld') return 'filtered';
+  return firewalldAllows(other.open ?? '', p.port, p.proto) ? 'allowed' : 'blocked';
 }
