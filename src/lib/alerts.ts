@@ -23,7 +23,10 @@ export type AlertMetric =
   | 'container_down'
   | 'container_unhealthy'
   | 'container_cpu'
-  | 'container_memory';
+  | 'container_memory'
+  | 'k8s_pod'
+  | 'k8s_node'
+  | 'k8s_workload';
 
 export type AlertRule = {
   id: string;
@@ -80,6 +83,9 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   container_unhealthy: tr('Контейнер нездоров', 'Container unhealthy'),
   container_cpu: tr('CPU контейнера', 'Container CPU'),
   container_memory: tr('Память контейнера', 'Container memory'),
+  k8s_pod: tr('Под в аварии', 'Pod failing'),
+  k8s_node: tr('Нода не готова', 'Node not ready'),
+  k8s_workload: tr('Не хватает реплик', 'Replicas missing'),
 };
 
 export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
@@ -91,13 +97,18 @@ export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
     metrics: ['container_down', 'container_unhealthy', 'container_cpu', 'container_memory'],
   },
   { title: tr('Сервисы', 'Services'), metrics: ['service_down'] },
+  { title: 'Kubernetes', metrics: ['k8s_pod', 'k8s_node', 'k8s_workload'] },
 ];
+
+export const isKubeMetric = (m: AlertMetric) => m.startsWith('k8s_');
 
 export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
 export const needsTarget = (m: AlertMetric) =>
   isContainerMetric(m) || m === 'service_down' || m === 'site_down' || m === 'host_down';
 export const hasThreshold = (m: AlertMetric) =>
-  (!needsTarget(m) && m !== 'login_new') || m === 'container_cpu' || m === 'container_memory';
+  (!needsTarget(m) && m !== 'login_new' && !m.startsWith('k8s_')) ||
+  m === 'container_cpu' ||
+  m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
 const isPercent = (m: AlertMetric) =>
   !['load1', 'ssl_days', 'security_updates', 'disk_days', 'backup_age', 'disk_health'].includes(
@@ -129,6 +140,22 @@ export function describeRule(r: AlertRule) {
       ? tr('любой контейнер', 'any container')
       : tr(`«${r.target ?? '?'}»`, `"${r.target ?? '?'}"`);
   switch (r.metric) {
+    case 'k8s_pod':
+      return (
+        tr(
+          'Под в CrashLoop, ImagePull, OOM или Pending',
+          'Pod in CrashLoop, ImagePull, OOM or Pending',
+        ) + minutes(r.forSeconds)
+      );
+    case 'k8s_node':
+      return tr('Нода Kubernetes NotReady', 'Kubernetes node NotReady') + minutes(r.forSeconds);
+    case 'k8s_workload':
+      return (
+        tr(
+          'Deployment / StatefulSet / DaemonSet: не хватает реплик',
+          'Deployment / StatefulSet / DaemonSet short of replicas',
+        ) + minutes(r.forSeconds)
+      );
     case 'container_down':
       return r.target === ANY_CONTAINER
         ? tr(`Любой контейнер упал`, `Any container down`) + minutes(r.forSeconds)
@@ -433,3 +460,37 @@ export function setSingleRule(
 }
 
 export const backupRules = (rules: AlertRule[]) => rules.filter((r) => r.metric === 'backup_age');
+
+// ---------- Kubernetes (agent 0.3.3+) ----------
+
+export const K8S_MIN_AGENT = '0.3.3';
+export type KubeMetric = 'k8s_pod' | 'k8s_node' | 'k8s_workload';
+export const KUBE_METRICS: KubeMetric[] = ['k8s_pod', 'k8s_node', 'k8s_workload'];
+/** Pending pods and short deployments are normal for a minute or two during a rollout. */
+const KUBE_DEFAULT_FOR: Record<KubeMetric, number> = {
+  k8s_pod: 300,
+  k8s_node: 120,
+  k8s_workload: 300,
+};
+
+export const kubeRule = (rules: AlertRule[], metric: KubeMetric) =>
+  rules.find((r) => r.metric === metric && r.target === ANY_CONTAINER);
+
+export function setKubeRule(
+  rules: AlertRule[],
+  metric: KubeMetric,
+  patch: Partial<Pick<AlertRule, 'enabled' | 'forSeconds' | 'exclude'>>,
+): AlertRule[] {
+  const current = kubeRule(rules, metric);
+  if (!current)
+    return [
+      ...rules,
+      blank(metric, { target: ANY_CONTAINER, forSeconds: KUBE_DEFAULT_FOR[metric], ...patch }),
+    ];
+  return rules.map((r) => {
+    if (r !== current) return r;
+    const next = { ...r, ...patch };
+    if (r.name === describeRule(r)) next.name = describeRule(next);
+    return next;
+  });
+}

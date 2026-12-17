@@ -1,0 +1,499 @@
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { SymbolView } from 'expo-symbols';
+import { useCallback, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+
+import { Button } from '@/components/button';
+import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
+import { JobLog } from '@/components/job-log';
+import { Screen } from '@/components/screen';
+import { ThemedText } from '@/components/themed-text';
+import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+import { showSheet } from '@/lib/action-sheet';
+import { tr } from '@/lib/i18n';
+import type { JobProgress } from '@/lib/jobs';
+import {
+  clusterServers,
+  installK3s,
+  k3sJoinInfo,
+  kubeSelection,
+  NoKubeError,
+  overviewCommand,
+  parseOverview,
+  setKubeSelection,
+  STATUS_COLOR,
+} from '@/lib/k8s';
+import { getServer, updateServer, useServers } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
+
+/** Kubernetes on this server: cluster, nodes, and the way to everything else. */
+export default function KubeScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const theme = useTheme();
+  const { servers } = useServers();
+  const [sel, setSel] = useState(() => kubeSelection(id));
+  const ctx = sel.context;
+  const q = useShellQuery(id, overviewCommand(ctx), (r) => parseOverview(r.stdout, ctx), {
+    root: true,
+  });
+  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  // Back from a sub-screen: the namespace may have changed there.
+  const seen = useRef(false);
+  const { refresh } = q;
+  useFocusEffect(
+    useCallback(() => {
+      setSel(kubeSelection(id));
+      if (seen.current) refresh();
+      seen.current = true;
+    }, [id, refresh]),
+  );
+
+  const noKube = q.error instanceof NoKubeError;
+  const ov = q.data;
+  const nsTitle = sel.ns ?? tr('все пространства', 'all namespaces');
+
+  const pickNs = () => {
+    if (!ov) return;
+    showSheet(tr('Пространство имён', 'Namespace'), undefined, [
+      {
+        text: tr('Все пространства', 'All namespaces'),
+        run: () => setSel(setKubeSelection(id, { ns: null })),
+      },
+      ...ov.namespaces.map((n) => ({
+        text: n === sel.ns ? `✓ ${n}` : n,
+        run: () => setSel(setKubeSelection(id, { ns: n })),
+      })),
+    ]);
+  };
+
+  const run = async (
+    key: string,
+    title: string,
+    fn: (p: (j: JobProgress) => void) => Promise<unknown>,
+  ) => {
+    setBusy(key);
+    setJob(null);
+    try {
+      await fn(setJob);
+      notify(title, tr('Готово', 'Done'));
+      q.refresh();
+    } catch (e) {
+      notify(title, e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const install = async () => {
+    const s = getServer(id);
+    if (!s) return;
+    if (
+      !(await confirmAction(
+        tr('Установить k3s?', 'Install k3s?'),
+        tr(
+          'k3s — лёгкий Kubernetes в одном сервисе. Скрипт с get.k3s.io поставит его, займёт порты 6443, 10250, а также 80 и 443 (встроенный Traefik). Если на сервере уже работает веб-сервер на 80/443, будут конфликты.',
+          'k3s is a lightweight Kubernetes in one service. The get.k3s.io script installs it and takes ports 6443, 10250, plus 80 and 443 (built-in Traefik). If a web server already uses 80/443 here, they will conflict.',
+        ),
+        tr('Установить', 'Install'),
+        false,
+      ))
+    )
+      return;
+    await run('install', tr('Установка k3s', 'Install k3s'), (p) => installK3s(s, {}, p));
+  };
+
+  /** Join this server to a k3s cluster that runs on another app server. */
+  const join = () => {
+    const others = servers.filter((x) => x.id !== id && x.host !== 'demo');
+    if (!others.length) {
+      notify(
+        tr('Нет других серверов', 'No other servers'),
+        tr('Добавьте сервер с k3s.', 'Add a server that runs k3s.'),
+      );
+      return;
+    }
+    showSheet(
+      tr('Где работает k3s-сервер?', 'Where does the k3s server run?'),
+      tr('Этот сервер станет его рабочей нодой.', 'This server becomes its worker node.'),
+      others.map((o) => ({
+        text: o.name,
+        run: () => {
+          const s = getServer(id);
+          if (!s) return;
+          void run('join', tr('Присоединение к k3s', 'Join k3s'), async (p) => {
+            const info = await k3sJoinInfo(o);
+            if (
+              !(await confirmAction(
+                tr('Присоединить?', 'Join?'),
+                tr(
+                  `${s.name} станет нодой кластера ${o.name} (${info.url}). Порт 6443 на ${o.name} должен быть доступен отсюда.`,
+                  `${s.name} becomes a node of the ${o.name} cluster (${info.url}). Port 6443 on ${o.name} must be reachable from here.`,
+                ),
+                tr('Присоединить', 'Join'),
+                false,
+              ))
+            )
+              throw new Error(tr('Отменено', 'Cancelled'));
+            return installK3s(s, { join: info }, p);
+          });
+        },
+      })),
+    );
+  };
+
+  /** This k3s server takes another app server as a node. */
+  const addNode = () => {
+    const others = servers.filter((x) => x.id !== id && x.host !== 'demo');
+    if (!others.length) {
+      notify(
+        tr('Нет других серверов', 'No other servers'),
+        tr('Сначала добавьте сервер в приложение.', 'Add a server to the app first.'),
+      );
+      return;
+    }
+    showSheet(
+      tr('Какой сервер добавить нодой?', 'Which server to add as a node?'),
+      tr('На нём поставится k3s-agent.', 'k3s-agent will be installed there.'),
+      others.map((o) => ({
+        text: o.name,
+        run: () => {
+          const s = getServer(id);
+          if (!s) return;
+          void run('add', tr('Добавление ноды', 'Adding a node'), async (p) => {
+            const info = await k3sJoinInfo(s);
+            if (
+              !(await confirmAction(
+                tr(`Добавить ${o.name}?`, `Add ${o.name}?`),
+                tr(
+                  `На ${o.name} установится k3s-agent и подключится к ${info.url}. Порт 6443 этого сервера должен быть доступен с ${o.name}.`,
+                  `k3s-agent will be installed on ${o.name} and connect to ${info.url}. Port 6443 of this server must be reachable from ${o.name}.`,
+                ),
+                tr('Добавить', 'Add'),
+                false,
+              ))
+            )
+              throw new Error(tr('Отменено', 'Cancelled'));
+            return installK3s(o, { join: info }, p);
+          });
+        },
+      })),
+    );
+  };
+
+  const matched = ov ? clusterServers(ov.nodes, servers) : [];
+  const groupTag = ov ? `k8s ${ov.context || 'cluster'}`.slice(0, 40) : '';
+  const grouped = matched.length > 0 && matched.every((m) => m.server.tags?.includes(groupTag));
+  const makeGroup = async () => {
+    if (
+      !(await confirmAction(
+        tr('Сделать группу?', 'Make a group?'),
+        tr(
+          `Серверы ${matched.map((m) => m.server.name).join(', ')} получат группу «${groupTag}» — на главном экране их можно будет показать вместе.`,
+          `Servers ${matched.map((m) => m.server.name).join(', ')} get the group "${groupTag}" so the home screen can show them together.`,
+        ),
+        tr('Сделать', 'Make'),
+        false,
+      ))
+    )
+      return;
+    for (const m of matched)
+      updateServer(m.server.id, { tags: [...new Set([...(m.server.tags ?? []), groupTag])] });
+    notify(tr('Группа готова', 'Group created'), groupTag);
+  };
+
+  const readyNodes = ov?.nodes.filter((n) => n.ready).length ?? 0;
+
+  return (
+    <Screen refreshing={q.loading && !!ov} onRefresh={q.refresh}>
+      <Stack.Screen
+        options={{
+          title: 'Kubernetes',
+          headerRight: ov
+            ? () => (
+                <Pressable onPress={pickNs} style={styles.headerBtn} hitSlop={8}>
+                  <SymbolView
+                    name={{ ios: 'square.stack.3d.up', android: 'layers', web: 'layers' }}
+                    size={19}
+                    weight="medium"
+                    tintColor={sel.ns ? theme.accent : theme.text}
+                  />
+                </Pressable>
+              )
+            : undefined,
+        }}
+      />
+
+      {q.loading && !ov && !q.error && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+
+      {noKube && (
+        <>
+          <ListSection
+            header={tr('Kubernetes не найден', 'Kubernetes not found')}
+            footer={tr(
+              'Не нашли kubectl, k3s, microk8s или rke2. Можно поставить k3s — это полноценный Kubernetes для одного сервера или небольшого кластера.',
+              'No kubectl, k3s, microk8s or rke2 here. You can install k3s: full Kubernetes for one server or a small cluster.',
+            )}>
+            <ListRow
+              icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+              iconColor="#326CE5"
+              title={tr('Установить k3s', 'Install k3s')}
+              subtitle={tr('Этот сервер станет кластером', 'This server becomes a cluster')}
+              onPress={busy ? undefined : install}
+              right={busy === 'install' ? <ActivityIndicator /> : undefined}
+            />
+            <ListRow
+              icon={{ ios: 'link.circle.fill', android: 'link', web: 'link' }}
+              iconColor="#5856D6"
+              title={tr('Присоединить к кластеру', 'Join a cluster')}
+              subtitle={tr(
+                'k3s-сервер — другой сервер из приложения',
+                'The k3s server is another app server',
+              )}
+              onPress={busy ? undefined : join}
+              right={busy === 'join' ? <ActivityIndicator /> : undefined}
+            />
+          </ListSection>
+        </>
+      )}
+      {q.error && !noKube && <ErrorText error={q.error} />}
+
+      {ov && (
+        <>
+          {ov.contexts.length > 1 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chips}>
+              {ov.contexts.map((c) => (
+                <Chip
+                  key={c}
+                  label={c}
+                  active={c === ov.context}
+                  onPress={() => setSel(setKubeSelection(id, { context: c, ns: null }))}
+                />
+              ))}
+            </ScrollView>
+          )}
+
+          <ListSection header={tr('Кластер', 'Cluster')}>
+            <InfoRow label={tr('Контекст', 'Context')} value={ov.context || '—'} />
+            <InfoRow label={tr('Версия', 'Version')} value={ov.server || '—'} />
+            <InfoRow
+              label={tr('Ноды', 'Nodes')}
+              value={tr(
+                `${readyNodes} из ${ov.nodes.length} готовы`,
+                `${readyNodes} of ${ov.nodes.length} ready`,
+              )}
+            />
+            <InfoRow label="kubectl" value={`${ov.binary} ${ov.client}`.trim()} />
+          </ListSection>
+
+          <ListSection
+            header={tr('Ноды', 'Nodes')}
+            footer={
+              ov.metrics
+                ? undefined
+                : tr(
+                    'Загрузка CPU и памяти появится, когда в кластере работает metrics-server (в k3s он есть сразу).',
+                    'CPU and memory show up when metrics-server runs in the cluster (k3s has it out of the box).',
+                  )
+            }>
+            {ov.nodes.map((n) => (
+              <ListRow
+                key={n.name}
+                icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
+                iconColor={n.ready ? STATUS_COLOR.ok : STATUS_COLOR.bad}
+                title={n.name}
+                subtitle={[
+                  n.ready ? 'Ready' : 'NotReady',
+                  n.roles,
+                  n.ip,
+                  n.cpuPct !== undefined ? `CPU ${n.cpuPct}%` : '',
+                  n.memPct !== undefined ? `RAM ${n.memPct}%` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                onPress={() => {
+                  const m = matched.find((x) => x.node.name === n.name);
+                  if (m && m.server.id !== id)
+                    router.push({ pathname: '/server/[id]', params: { id: m.server.id } });
+                }}
+              />
+            ))}
+          </ListSection>
+
+          <ListSection header={tr(`Ресурсы · ${nsTitle}`, `Resources · ${nsTitle}`)}>
+            <NavRow
+              id={id}
+              path="k8s-pods"
+              title={tr('Поды', 'Pods')}
+              hint={tr('Статус, логи, события', 'Status, logs, events')}
+              icon="pods"
+            />
+            <NavRow
+              id={id}
+              path="k8s-workloads"
+              title={tr('Рабочие нагрузки', 'Workloads')}
+              hint="Deployment, StatefulSet, DaemonSet"
+              icon="workloads"
+            />
+            <NavRow
+              id={id}
+              path="k8s-net"
+              title={tr('Сервисы и Ingress', 'Services & Ingress')}
+              hint={tr('Адреса, порты, туннель', 'Addresses, ports, tunnel')}
+              icon="net"
+            />
+            <NavRow
+              id={id}
+              path="k8s-config"
+              title="ConfigMap / Secret"
+              hint={tr('Просмотр и правка', 'View and edit')}
+              icon="config"
+            />
+            <NavRow
+              id={id}
+              path="k8s-helm"
+              title="Helm"
+              hint={ov.helm || tr('не установлен', 'not installed')}
+              icon="helm"
+            />
+            <NavRow
+              id={id}
+              path="k8s-apply"
+              title={tr('Применить манифест', 'Apply a manifest')}
+              hint={tr('YAML → diff → apply', 'YAML → diff → apply')}
+              icon="apply"
+            />
+          </ListSection>
+
+          <ListSection
+            header={tr('Ноды и серверы', 'Nodes & servers')}
+            footer={
+              matched.length
+                ? tr(
+                    `Серверы из приложения в этом кластере: ${matched.map((m) => m.server.name).join(', ')}.`,
+                    `App servers in this cluster: ${matched.map((m) => m.server.name).join(', ')}.`,
+                  )
+                : undefined
+            }>
+            {ov.k3sServer && (
+              <ListRow
+                icon={{
+                  ios: 'plus.square.on.square',
+                  android: 'add_to_queue',
+                  web: 'add_to_queue',
+                }}
+                iconColor="#326CE5"
+                title={tr('Добавить ноду', 'Add a node')}
+                subtitle={tr(
+                  'Поставить k3s-agent на другой сервер',
+                  'Install k3s-agent on another server',
+                )}
+                onPress={busy ? undefined : addNode}
+                right={busy === 'add' ? <ActivityIndicator /> : undefined}
+              />
+            )}
+            {matched.length > 0 && (
+              <ListRow
+                icon={{ ios: 'rectangle.3.group', android: 'workspaces', web: 'workspaces' }}
+                iconColor="#5856D6"
+                title={
+                  grouped
+                    ? tr('Группа серверов готова', 'Server group ready')
+                    : tr('Сделать группу серверов', 'Make a server group')
+                }
+                subtitle={groupTag}
+                onPress={grouped ? undefined : makeGroup}
+              />
+            )}
+            <ListRow
+              icon={{ ios: 'bell.badge', android: 'notifications', web: 'notifications' }}
+              iconColor="#FF3B30"
+              title={tr('Алерты', 'Alerts')}
+              subtitle={tr(
+                'Под в аварии, нода NotReady, мало реплик',
+                'Pod failing, node NotReady, replicas missing',
+              )}
+              chevron
+              onPress={() => router.push({ pathname: '/server/[id]/alerts', params: { id } })}
+            />
+          </ListSection>
+        </>
+      )}
+
+      {(busy || job) && (
+        <View style={styles.job}>
+          <JobLog title={tr('Выполнение', 'Progress')} job={job} running={!!busy} />
+        </View>
+      )}
+      {noKube && !busy && job && (
+        <Button
+          title={tr('Проверить снова', 'Check again')}
+          variant="secondary"
+          onPress={q.refresh}
+        />
+      )}
+      <ThemedText type="small" themeColor="textSecondary" style={styles.note}>
+        {tr(
+          'Команды выполняются через kubectl на сервере, с правами root.',
+          'Commands run through kubectl on the server, as root.',
+        )}
+      </ThemedText>
+    </Screen>
+  );
+}
+
+const ICONS = {
+  pods: {
+    icon: { ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' },
+    color: '#326CE5',
+  },
+  workloads: {
+    icon: { ios: 'square.stack.3d.up.fill', android: 'layers', web: 'layers' },
+    color: '#5856D6',
+  },
+  net: { icon: { ios: 'network', android: 'lan', web: 'lan' }, color: '#34C759' },
+  config: { icon: { ios: 'key.fill', android: 'key', web: 'key' }, color: '#FF9500' },
+  helm: { icon: { ios: 'helm', android: 'sailing', web: 'sailing' }, color: '#0F1689' },
+  apply: {
+    icon: { ios: 'doc.text.fill', android: 'description', web: 'description' },
+    color: '#8E8E93',
+  },
+} as const;
+
+function NavRow({
+  id,
+  path,
+  title,
+  hint,
+  icon,
+}: {
+  id: string;
+  path: 'k8s-pods' | 'k8s-workloads' | 'k8s-net' | 'k8s-config' | 'k8s-helm' | 'k8s-apply';
+  title: string;
+  hint: string;
+  icon: keyof typeof ICONS;
+}) {
+  return (
+    <ListRow
+      icon={ICONS[icon].icon}
+      iconColor={ICONS[icon].color}
+      title={title}
+      subtitle={hint}
+      chevron
+      onPress={() => router.push({ pathname: `/server/[id]/${path}`, params: { id } })}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  headerBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  chips: { gap: Spacing.two, paddingVertical: Spacing.two },
+  job: { marginTop: Spacing.three },
+  note: { textAlign: 'center', marginTop: Spacing.three },
+});

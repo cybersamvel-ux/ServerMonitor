@@ -224,6 +224,18 @@ func validateRules(rules []Rule) error {
 			if len(r.Exclude) > maxSites {
 				return badArgs(tooManyExcl, where)
 			}
+		case k8sMetrics[r.Metric]:
+			if r.Target != AnyContainer {
+				return badArgs(T("%s: для Kubernetes target — только *", "%s: for Kubernetes the target must be *"), where)
+			}
+			if len(r.Exclude) > 500 {
+				return badArgs(tooManyExcl, where)
+			}
+			for _, x := range r.Exclude {
+				if !validKubeExclude(x) {
+					return badArgs(T("%s: некорректное исключение %q", "%s: invalid exclusion %q"), where, x)
+				}
+			}
 		default:
 			return badArgs(T("%s: неизвестная метрика %q", "%s: unknown metric %q"), where, r.Metric)
 		}
@@ -350,6 +362,7 @@ type Snapshot struct {
 	SSL                            *sslSnap                  // soonest certificate; nil = none found
 	Sites                          map[string]siteResult     // by site name; nil = no sites
 	Hosts                          map[string]hostResult     // host_down targets
+	Kube                           *kubeSnap                 // nil = no kubectl / not needed
 }
 
 func (s Snapshot) findContainer(target string) (container, bool) {
@@ -403,6 +416,11 @@ var restarts restartTracker
 // evaluateAll evaluates a rule; a "*" container rule yields one result per
 // container (Subject = name). known=false: the data isn't available this time.
 func evaluateAll(r Rule, s Snapshot) (res []subResult, known bool) {
+	if k8sMetrics[r.Metric] {
+		res, known = kubeResults(r, s)
+		sort.Slice(res, func(i, j int) bool { return res[i].Subject < res[j].Subject })
+		return res, known
+	}
 	if r.Metric == "site_down" && r.Target == AnyContainer {
 		if s.Sites == nil {
 			return nil, false
@@ -774,6 +792,9 @@ func formatValue(metric string, v float64, lg lang) string {
 func eventMessage(r Rule, state string, res evalResult, lg lang) string {
 	t := func(ru, en string) string { return TL(lg, ru, en) }
 	detail := res.detail(lg)
+	if k8sMetrics[r.Metric] {
+		return kubeMessage(r, state, res, lg)
+	}
 	switch r.Metric {
 	case "disk_days":
 		if state == "firing" {
@@ -902,7 +923,7 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 			out = append(out, makeSubjectEvent(r, res.Subject, tr, res.evalResult, now))
 		}
 	}
-	if (containerMetrics[r.Metric] || r.Metric == "site_down") && r.Target == AnyContainer {
+	if (containerMetrics[r.Metric] || k8sMetrics[r.Metric] || r.Metric == "site_down") && r.Target == AnyContainer {
 		for _, key := range t.SubjectKeys(r.ID) {
 			if seen[key] {
 				continue
@@ -1005,6 +1026,9 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 		if u, err := containerStats(); err == nil {
 			s.Usage = u
 		}
+	}
+	if need["k8s_pod"] || need["k8s_node"] || need["k8s_workload"] {
+		s.Kube = kubeSnapshot(need)
 	}
 	if _, err := serviceInit(); need["service_down"] && err == nil {
 		s.Services = map[string]string{}

@@ -165,6 +165,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'arrow.triangle.branch', android: 'fork_right', web: 'fork_right' },
   },
   {
+    path: 'k8s',
+    title: 'Kubernetes',
+    hint: tr('Поды, деплойменты, Helm, k3s', 'Pods, deployments, Helm, k3s'),
+    color: '#326CE5',
+    icon: { ios: 'helm', android: 'sailing', web: 'sailing' },
+  },
+  {
     path: 'tunnel',
     title: tr('Туннель', 'Tunnel'),
     hint: tr('Открыть веб-панель без публичного порта', 'Open a web panel without a public port'),

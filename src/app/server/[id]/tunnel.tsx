@@ -25,7 +25,14 @@ type Open = { port: number; https: boolean; title: string; fwd: LocalForward };
 
 /** A web panel on the server opened through the SSH connection, no public port needed. */
 export default function TunnelScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // host/port/title: open a forward right away (Kubernetes service → ClusterIP:port).
+  const params = useLocalSearchParams<{
+    id: string;
+    host?: string;
+    port?: string;
+    title?: string;
+  }>();
+  const { id } = params;
   const theme = useTheme();
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, portsCommand(platform), parse, { root: true });
@@ -39,7 +46,9 @@ export default function TunnelScreen() {
 
   const [reconnecting, setReconnecting] = useState(false);
   /** What the user opened; null once they closed it or left the screen. */
-  const wanted = useRef<{ port: number; https: boolean; title: string } | null>(null);
+  const wanted = useRef<{ port: number; https: boolean; title: string; host?: string } | null>(
+    null,
+  );
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Close the tunnel when leaving the screen.
@@ -58,7 +67,7 @@ export default function TunnelScreen() {
     const w = wanted.current;
     if (!s || !w) return false;
     try {
-      const fwd = await openTunnel(s, w.port, '127.0.0.1', (reason) => {
+      const fwd = await openTunnel(s, w.port, w.host ?? '127.0.0.1', (reason) => {
         if (current.current !== fwd) return;
         current.current = null;
         if (!wanted.current) return;
@@ -101,7 +110,7 @@ export default function TunnelScreen() {
     setClosed(reason ?? tr('соединение пропало', 'connection lost'));
   };
 
-  const start = async (p: number, secure: boolean, title: string) => {
+  const start = async (p: number, secure: boolean, title: string, host?: string) => {
     const s = getServer(id);
     if (!s) return;
     setConnecting(p);
@@ -110,12 +119,29 @@ export default function TunnelScreen() {
     const prev = current.current;
     current.current = null;
     await prev?.close().catch(() => {});
-    wanted.current = { port: p, https: secure, title };
+    wanted.current = { port: p, https: secure, title, host };
     if (await connect(0))
-      logAction(s, tr(`Туннель к порту ${p}`, `Tunnel to port ${p}`), { detail: title, ok: true });
+      logAction(s, tr(`Туннель к порту ${p}`, `Tunnel to port ${p}`), {
+        detail: host ? `${title} (${host})` : title,
+        ok: true,
+      });
     else wanted.current = null;
     setConnecting(null);
   };
+
+  // Opened from another screen with a target: connect at once.
+  const auto = useRef(false);
+  useEffect(() => {
+    const p = Number(params.port);
+    if (auto.current || !params.port || !Number.isInteger(p) || p < 1 || p > 65535) return;
+    if (params.host && !/^[0-9a-fA-F.:]+$/.test(params.host)) return;
+    const t = setTimeout(() => {
+      auto.current = true;
+      void start(p, p === 443 || p === 8443, params.title || `:${p}`, params.host);
+    }, 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.port, params.host]);
 
   const stop = async () => {
     wanted.current = null;

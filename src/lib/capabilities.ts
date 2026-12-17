@@ -43,7 +43,8 @@ export type Feature =
   | 'fail2ban'
   | 'disk-health'
   | 'backups'
-  | 'git';
+  | 'git'
+  | 'k8s';
 
 type Rule = (p: ServerPlatform) => boolean;
 
@@ -56,6 +57,7 @@ const linuxPm: Rule = (p) =>
   p.family === 'linux' && ['apt', 'dnf', 'yum', 'apk', 'pacman', 'zypper'].includes(p.pm);
 
 const RULES: Record<Feature, Rule> = {
+  k8s: linux,
   notes: all,
   syslog: all,
   traffic: all,

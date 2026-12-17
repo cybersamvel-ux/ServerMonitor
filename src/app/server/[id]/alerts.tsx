@@ -28,11 +28,17 @@ import {
 } from '@/lib/agent';
 import { syncNotifyPrefs } from '@/lib/notify-extras';
 import { SITES_MIN_AGENT } from '@/lib/sites';
+import { useShellQuery } from '@/lib/shell-query';
 import { useDeviceKey } from '@/lib/device-key';
 import { SegmentedControl } from '@/components/segmented-control';
 import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
+  K8S_MIN_AGENT,
+  KUBE_METRICS,
+  kubeRule,
+  setKubeRule,
+  type KubeMetric,
   NET_METRICS,
   SSL_METRICS,
   setSiteRule,
@@ -239,6 +245,12 @@ export default function AlertsScreen() {
   const sslOk = agentAtLeast(version.data?.version, '0.2.5');
   const sitesOk = agentAtLeast(version.data?.version, SITES_MIN_AGENT);
   const loginsOk = agentAtLeast(version.data?.version, LOGINS_MIN_AGENT);
+  const k8sAgentOk = agentAtLeast(version.data?.version, K8S_MIN_AGENT);
+  const hasKube = useShellQuery(
+    id,
+    server?.platform?.family === 'windows' ? null : KUBE_PRESENT,
+    (r) => r.stdout.includes('yes'),
+  ).data;
   const phoneKey = useDeviceKey().key;
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
   const muted = !!server?.alertsMuted;
@@ -393,6 +405,8 @@ export default function AlertsScreen() {
   const hr = singleRule(rules, 'disk_health');
   const backups = backupRules(rules);
   if (loginsOk) [ir, dr, hr, ...backups].forEach((r) => r && shown.add(r));
+  const kubeOn = k8sAgentOk && (hasKube || KUBE_METRICS.some((m) => kubeRule(rules, m)));
+  if (kubeOn) KUBE_METRICS.forEach((m) => kubeRule(rules, m) && shown.add(kubeRule(rules, m)!));
   const other = rules.filter((r) => !shown.has(r));
 
   // ---------- status ----------
@@ -1014,6 +1028,38 @@ export default function AlertsScreen() {
                   })}
                 </Group>
               </>
+            )}
+
+            {/* Kubernetes */}
+            {kubeOn && (
+              <Group
+                header="Kubernetes"
+                footer={tr(
+                  'Агент раз в минуту спрашивает kubectl на этом сервере. Под — CrashLoopBackOff, ImagePullBackOff, OOMKilled или долго Pending; нода — NotReady; рабочая нагрузка — готовых реплик меньше, чем нужно.',
+                  'Once a minute the agent asks kubectl on this server. Pod: CrashLoopBackOff, ImagePullBackOff, OOMKilled or stuck Pending; node: NotReady; workload: fewer ready replicas than wanted.',
+                )}>
+                {KUBE_METRICS.map((m) => {
+                  const r = kubeRule(rules, m);
+                  return (
+                    <ToggleRow
+                      key={m}
+                      icon={KUBE_ICONS[m]}
+                      iconColor="#326CE5"
+                      title={KUBE_TITLES[m]}
+                      subtitle={
+                        r?.enabled
+                          ? tr(
+                              `дольше ${Math.round(r.forSeconds / 60)} мин${r.exclude?.length ? `, исключений: ${r.exclude.length}` : ''}`,
+                              `for over ${Math.round(r.forSeconds / 60)} min${r.exclude?.length ? `, exclusions: ${r.exclude.length}` : ''}`,
+                            )
+                          : tr('не следим', 'off')
+                      }
+                      on={!!r?.enabled}
+                      onToggle={(v) => setDraft(setKubeRule(rules, m, { enabled: v }))}
+                    />
+                  );
+                })}
+              </Group>
             )}
 
             {/* Services */}
@@ -1813,3 +1859,16 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
 });
+
+const KUBE_PRESENT =
+  'if command -v kubectl >/dev/null 2>&1 || command -v k3s >/dev/null 2>&1 || command -v microk8s >/dev/null 2>&1 || [ -x /var/lib/rancher/rke2/bin/kubectl ]; then echo yes; else echo no; fi';
+const KUBE_TITLES: Record<KubeMetric, string> = {
+  k8s_pod: tr('Под в аварии', 'Pod failing'),
+  k8s_node: tr('Нода не готова', 'Node not ready'),
+  k8s_workload: tr('Не хватает реплик', 'Replicas missing'),
+};
+const KUBE_ICONS: Record<KubeMetric, Icon> = {
+  k8s_pod: { ios: 'shippingbox', android: 'inventory_2', web: 'inventory_2' },
+  k8s_node: { ios: 'server.rack', android: 'dns', web: 'dns' },
+  k8s_workload: { ios: 'square.stack.3d.up', android: 'layers', web: 'layers' },
+};
