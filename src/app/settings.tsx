@@ -1,7 +1,17 @@
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
+import { SymbolView } from 'expo-symbols';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, useColorScheme, View } from 'react-native';
+import {
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  useColorScheme,
+  View,
+} from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { PinFlow, type PinFlowMode } from '@/components/pin-flow';
@@ -14,6 +24,7 @@ import { lockSupported } from '@/lib/app-lock';
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
+import { plural } from '@/lib/format';
 import { useServers } from '@/lib/servers';
 import { REFRESH_OPTIONS, updateSettings, useSettings, type ThemeMode } from '@/lib/settings';
 import { closeAll, openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
@@ -28,14 +39,20 @@ export default function SettingsScreen() {
   const theme = useTheme();
   const settings = useSettings();
   const { servers } = useServers();
-  const connections = useSyncExternalStore(subscribeConnections, openConnectionCount, openConnectionCount);
+  const connections = useSyncExternalStore(
+    subscribeConnections,
+    openConnectionCount,
+    openConnectionCount,
+  );
   const [background, setBackground] = useState<boolean | null>(null);
   const [lockLabel, setLockLabel] = useState<string | null>(null);
   const [pinFlow, setPinFlow] = useState<PinFlowMode | null>(null);
 
   useEffect(() => {
     loadAlertSettings().then((s) => setBackground(s.background));
-    biometricLabel().then(setLockLabel).catch(() => {});
+    biometricLabel()
+      .then(setLockLabel)
+      .catch(() => {});
   }, []);
 
   const toggleBackground = async (enabled: boolean) => {
@@ -52,7 +69,10 @@ export default function SettingsScreen() {
       notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
       return;
     }
-    await showLocalNotification('🔔 Проверка уведомлений', 'Если вы это видите, уведомления работают.');
+    await showLocalNotification(
+      '🔔 Проверка уведомлений',
+      'Если вы это видите, уведомления работают.',
+    );
   };
 
   const toggleBiometrics = async (enabled: boolean) => {
@@ -75,30 +95,77 @@ export default function SettingsScreen() {
       )
     ) {
       closeAll();
-      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
   };
 
   const version = Constants.expoConfig?.version ?? '—';
+  const muted = servers.filter((s) => s.alertsMuted).length;
 
   return (
     <ScrollView
       style={{ backgroundColor: theme.background }}
       contentContainerStyle={styles.content}
       contentInsetAdjustmentBehavior="automatic">
-      <ListSection header="Оформление">
-        <View style={styles.padded}>
-          <Segmented
-            value={settings.theme}
-            options={THEMES}
-            onChange={(theme) => updateSettings({ theme })}
+      {/* App card */}
+      <View style={[styles.appCard, { backgroundColor: theme.backgroundElement }]}>
+        <View style={styles.appIcon}>
+          <SymbolView
+            name={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
+            size={30}
+            tintColor="#fff"
           />
+        </View>
+        <View style={styles.flex}>
+          <ThemedText style={styles.appName}>ServerMonitor</ThemedText>
+          <ThemedText style={[styles.appSub, { color: theme.textSecondary }]}>
+            Версия {version} · {servers.length}{' '}
+            {plural(servers.length, 'сервер', 'сервера', 'серверов')}
+          </ThemedText>
+          <View style={styles.tags}>
+            <Tag
+              icon={
+                settings.pinEnabled
+                  ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
+                  : { ios: 'lock.open', android: 'lock_open', web: 'lock_open' }
+              }
+              text={settings.pinEnabled ? 'Защищено' : 'Без код-пароля'}
+              color={settings.pinEnabled ? theme.success : theme.warning}
+            />
+            <Tag
+              icon={
+                background
+                  ? { ios: 'bell.fill', android: 'notifications', web: 'notifications' }
+                  : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
+              }
+              text={background ? 'Фон вкл.' : 'Фон выкл.'}
+              color={background ? theme.success : theme.textSecondary}
+            />
+          </View>
+        </View>
+      </View>
+
+      <ListSection header="Оформление">
+        <View style={styles.themes}>
+          {THEMES.map(([mode, label]) => (
+            <ThemeTile
+              key={mode}
+              mode={mode}
+              label={label}
+              active={settings.theme === mode}
+              onPress={() => {
+                if (settings.theme !== mode && Platform.OS !== 'web') Haptics.selectionAsync();
+                updateSettings({ theme: mode });
+              }}
+            />
+          ))}
         </View>
       </ListSection>
 
       <ListSection
-        header="Мониторинг"
-        footer="Как часто обновляются карточки, видимые на главном экране. Остальные серверы (до 20) проверяются в фоне реже, раз в 30 секунд или реже. На каждый сервер одно SSH-соединение.">
+        header="Обновление данных"
+        footer="Как часто обновляются карточки серверов, которые видны на экране. Остальные проверяются реже, раз в 30 секунд. Меньше интервал — свежее данные, но больше трафика и заряда.">
         <View style={styles.padded}>
           <Segmented
             value={settings.refreshSeconds}
@@ -110,11 +177,12 @@ export default function SettingsScreen() {
 
       <ListSection
         header="Уведомления"
-        footer="Телефон проверяет алерты серверов примерно раз в 15 минут (когда разрешит система) и при каждом открытии приложения. Правила алертов настраиваются на экране сервера.">
+        footer="Что именно присылать, настраивается для каждого сервера на экране «Алерты».">
         <ListRow
           icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
           iconColor={theme.danger}
           title="Фоновая проверка"
+          subtitle="примерно раз в 15 мин, когда разрешит iOS"
           right={
             <Switch
               value={!!background}
@@ -129,8 +197,31 @@ export default function SettingsScreen() {
           icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
           iconColor={theme.accent}
           title="Тестовое уведомление"
+          subtitle="проверить, что уведомления приходят"
           onPress={testNotification}
         />
+        {muted > 0 && (
+          <ListRow
+            icon={{
+              ios: 'bell.slash.fill',
+              android: 'notifications_off',
+              web: 'notifications_off',
+            }}
+            iconColor="#8E8E93"
+            title="Серверы без уведомлений"
+            subtitle="выключены на экране «Алерты» сервера"
+            right={<Value text={String(muted)} />}
+          />
+        )}
+        {Platform.OS !== 'web' && (
+          <ListRow
+            icon={{ ios: 'gear', android: 'settings', web: 'settings' }}
+            iconColor="#8E8E93"
+            title="Разрешения в настройках телефона"
+            onPress={() => Linking.openSettings()}
+            chevron
+          />
+        )}
       </ListSection>
 
       {lockSupported && (
@@ -145,6 +236,7 @@ export default function SettingsScreen() {
             icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
             iconColor={theme.success}
             title="Код-пароль"
+            subtitle={settings.pinEnabled ? 'при запуске и возврате в приложение' : 'выключен'}
             right={
               <Switch
                 value={settings.pinEnabled}
@@ -186,11 +278,12 @@ export default function SettingsScreen() {
 
       <ListSection
         header="Конфиденциальность"
-        footer="IP-адреса и имена хостов показываются как •••.•••.•••.87 или w•••.com: удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.">
+        footer="Удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.">
         <ListRow
           icon={{ ios: 'eye.slash.fill', android: 'visibility_off', web: 'visibility_off' }}
           iconColor="#5856D6"
           title="Скрывать IP и хосты"
+          subtitle="•••.•••.•••.87 и w•••.com"
           right={
             <Switch
               value={settings.hideAddresses}
@@ -200,42 +293,37 @@ export default function SettingsScreen() {
         />
       </ListSection>
 
-      <ListSection header="Подключения">
+      <ListSection
+        header="Подключения"
+        footer="На каждый сервер одно SSH-соединение, его используют все экраны. Закройте все, если что-то зависло — экраны переподключатся сами.">
         <ListRow
           icon={{ ios: 'network', android: 'lan', web: 'lan' }}
           iconColor="#5856D6"
-          title="Открытых SSH-соединений"
+          title="Открыто SSH-соединений"
           right={<Value text={String(connections)} />}
         />
         <ListRow
           icon={{ ios: 'xmark.circle.fill', android: 'link_off', web: 'link_off' }}
           iconColor={theme.warning}
           title="Закрыть все соединения"
-          onPress={resetConnections}
+          titleColor={connections ? theme.danger : undefined}
+          onPress={connections ? resetConnections : undefined}
         />
       </ListSection>
 
       <ListSection header="О приложении">
         <ListRow
-          icon={{ ios: 'info.circle.fill', android: 'info', web: 'info' }}
-          iconColor="#8E8E93"
-          title="Версия"
-          right={<Value text={version} />}
-        />
-        <ListRow
-          icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
-          iconColor="#8E8E93"
-          title="Серверов"
-          right={<Value text={String(servers.length)} />}
-        />
-        <ListRow
           icon={{ ios: 'chevron.left.forwardslash.chevron.right', android: 'code', web: 'code' }}
-          iconColor="#6E5494"
-          title="Агент smagent на GitHub"
+          iconColor="#24292F"
+          title="Исходный код на GitHub"
+          subtitle="приложение и агент smagent"
           onPress={() => Linking.openURL(`https://github.com/${AGENT_REPO}`)}
-          right={<Chevron />}
+          chevron
         />
       </ListSection>
+      <ThemedText style={[styles.bottom, { color: theme.textSecondary }]}>
+        ServerMonitor {version}
+      </ThemedText>
     </ScrollView>
   );
 }
@@ -248,10 +336,89 @@ function Value({ text }: { text: string }) {
   );
 }
 
-function Chevron() {
+function Tag({
+  icon,
+  text,
+  color,
+}: {
+  icon: React.ComponentProps<typeof SymbolView>['name'];
+  text: string;
+  color: string;
+}) {
+  return (
+    <View style={[styles.tag, { backgroundColor: `${color}1F` }]}>
+      <SymbolView name={icon} size={11} tintColor={color} />
+      <ThemedText style={[styles.tagText, { color }]}>{text}</ThemedText>
+    </View>
+  );
+}
+
+const PREVIEW = {
+  light: { bg: '#F2F2F7', card: '#FFFFFF', line: '#D1D1D6' },
+  dark: { bg: '#000000', card: '#1C1C1E', line: '#3A3A3C' },
+};
+
+function MiniScreen({ scheme }: { scheme: 'light' | 'dark' }) {
+  const c = PREVIEW[scheme];
+  return (
+    <View style={[styles.mini, { backgroundColor: c.bg }]}>
+      <View style={[styles.miniCard, { backgroundColor: c.card }]}>
+        <View style={[styles.miniDot, { backgroundColor: '#34C759' }]} />
+        <View style={[styles.miniLine, { backgroundColor: c.line }]} />
+      </View>
+      <View style={[styles.miniCard, { backgroundColor: c.card }]}>
+        <View style={[styles.miniDot, { backgroundColor: '#FF9500' }]} />
+        <View style={[styles.miniLine, { backgroundColor: c.line, width: '50%' }]} />
+      </View>
+    </View>
+  );
+}
+
+function ThemeTile({
+  mode,
+  label,
+  active,
+  onPress,
+}: {
+  mode: ThemeMode;
+  label: string;
+  active: boolean;
+  onPress: () => void;
+}) {
   const theme = useTheme();
   return (
-    <ThemedText style={[styles.value, { color: theme.border }]}>›</ThemedText>
+    <Pressable onPress={onPress} style={styles.themeTile}>
+      <View
+        style={[
+          styles.themeFrame,
+          { borderColor: active ? theme.accent : theme.border, borderWidth: active ? 2 : 1 },
+        ]}>
+        {mode === 'auto' ? (
+          <View style={styles.split}>
+            <View style={styles.half}>
+              <MiniScreen scheme="light" />
+            </View>
+            <View style={styles.half}>
+              <MiniScreen scheme="dark" />
+            </View>
+          </View>
+        ) : (
+          <MiniScreen scheme={mode} />
+        )}
+      </View>
+      <ThemedText style={[styles.themeLabel, active && { color: theme.accent, fontWeight: '600' }]}>
+        {label}
+      </ThemedText>
+      <SymbolView
+        name={
+          active
+            ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
+            : { ios: 'circle', android: 'radio_button_unchecked', web: 'radio_button_unchecked' }
+        }
+        size={20}
+        tintColor={active ? theme.accent : theme.border}
+      />
+    </Pressable>
   );
 }
 
@@ -285,7 +452,9 @@ function Segmented<T extends string | number>({
                 { backgroundColor: scheme === 'dark' ? '#636366' : theme.backgroundElement },
               ],
             ]}>
-            <ThemedText type="small" style={[styles.segmentText, active && styles.segmentTextActive]}>
+            <ThemedText
+              type="small"
+              style={[styles.segmentText, active && styles.segmentTextActive]}>
               {label}
             </ThemedText>
           </Pressable>
@@ -305,6 +474,39 @@ const styles = StyleSheet.create({
     gap: Spacing.four,
   },
   padded: { padding: 12 },
+  flex: { flex: 1 },
+  appCard: { borderRadius: 16, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  appIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 14,
+    backgroundColor: '#0A84FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appName: { fontSize: 20, lineHeight: 25, fontWeight: '700' },
+  appSub: { fontSize: 13, lineHeight: 18 },
+  tags: { flexDirection: 'row', gap: 6, marginTop: 6, flexWrap: 'wrap' },
+  tag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  tagText: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
+  themes: { flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 16 },
+  themeTile: { alignItems: 'center', gap: 6, width: 90 },
+  themeFrame: { width: 64, height: 100, borderRadius: 12, overflow: 'hidden' },
+  split: { flex: 1, flexDirection: 'row' },
+  half: { flex: 1, overflow: 'hidden' },
+  mini: { flex: 1, padding: 5, gap: 4, paddingTop: 14 },
+  miniCard: { borderRadius: 4, padding: 4, gap: 3 },
+  miniDot: { width: 5, height: 5, borderRadius: 2.5 },
+  miniLine: { height: 3, borderRadius: 1.5, width: '80%' },
+  themeLabel: { fontSize: 14, lineHeight: 18 },
+  bottom: { fontSize: 12, lineHeight: 16, textAlign: 'center' },
   value: { fontSize: 17, lineHeight: 22 },
   segmented: { flexDirection: 'row', borderRadius: 9, padding: 2 },
   segment: { flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 7 },
