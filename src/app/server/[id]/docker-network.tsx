@@ -74,7 +74,7 @@ export default function DockerNetworkScreen() {
           </ListSection>
 
           {local.length > 0 && (
-            <ListSection header={tr('Только для сервера', 'Server only')}>
+            <ListSection header={tr('Доступны только с сервера', 'Reachable from the server only')}>
               {local.map((p) => (
                 <ListRow
                   key={`${p.container}-${p.port}-${p.proto}`}
@@ -85,7 +85,19 @@ export default function DockerNetworkScreen() {
                     'Открыть на телефоне — через «Туннель»',
                     'Open on your phone via Tunnel',
                   )}
-                  onPress={() => router.push(`/server/${id}/tunnel`)}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/server/[id]/tunnel',
+                      params: {
+                        id,
+                        port: String(p.port),
+                        title: p.container,
+                        ...(p.host && p.host !== '127.0.0.1' && p.host !== '0.0.0.0'
+                          ? { host: p.host }
+                          : {}),
+                      },
+                    })
+                  }
                 />
               ))}
             </ListSection>

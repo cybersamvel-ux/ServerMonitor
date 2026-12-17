@@ -282,16 +282,23 @@ export default function TunnelScreen() {
       key={p.port}
       icon={{ ios: 'arrow.left.arrow.right.circle.fill', android: 'swap_horiz', web: 'swap_horiz' }}
       iconColor={p.local ? '#5856D6' : '#8E8E93'}
-      title={`${p.port}${p.hint ? ` · ${p.hint.name}` : ''}`}
-      subtitle={`${p.process || tr('процесс неизвестен', 'unknown process')}${p.target !== '127.0.0.1' ? ` · ${p.target}` : ''}`}
+      title={`${p.label} · ${p.port}`}
+      subtitle={
+        [
+          p.container
+            ? tr(`контейнер ${p.container}`, `container ${p.container}`)
+            : p.process && p.process !== p.label
+              ? p.process
+              : '',
+          p.guess ? tr(`обычно здесь ${p.guess}`, `usually ${p.guess}`) : '',
+          p.target !== '127.0.0.1' ? tr(`адрес ${p.target}`, `address ${p.target}`) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || undefined
+      }
       right={connecting === p.port ? <ActivityIndicator /> : undefined}
       onPress={() =>
-        start(
-          p.port,
-          !!p.hint?.https,
-          p.hint?.name ?? (p.process || tr('Порт', 'Port')),
-          p.target !== '127.0.0.1' ? p.target : undefined,
-        )
+        start(p.port, !!p.hint?.https, p.label, p.target !== '127.0.0.1' ? p.target : undefined)
       }
     />
   );
@@ -308,10 +315,10 @@ export default function TunnelScreen() {
       {q.data && (
         <>
           <ListSection
-            header={tr('Только для сервера', 'Server-only')}
+            header={tr('Доступны только с сервера', 'Reachable from the server only')}
             footer={tr(
-              'Эти программы слушают только 127.0.0.1 — снаружи их не открыть. Туннель проводит их через то же SSH-соединение прямо в приложение: порт в интернет не открывается.',
-              'These programs listen on 127.0.0.1 only, so they can’t be reached from outside. The tunnel brings them into the app over the same SSH connection; no port is opened to the internet.',
+              'Эти программы слушают только 127.0.0.1 — из интернета их не открыть. Туннель проводит их в приложение через то же SSH-соединение, наружу ничего не открывается.',
+              'These programs listen on 127.0.0.1 only, so the internet can’t reach them. The tunnel brings them into the app over the same SSH connection; nothing is opened to the outside.',
             )}>
             {local.length ? (
               local.map(row)
@@ -319,23 +326,28 @@ export default function TunnelScreen() {
               <ListRow
                 icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
                 iconColor="#8E8E93"
-                title={tr('Таких портов нет', 'No such ports')}
+                title={tr('Таких программ нет', 'No such programs')}
               />
             )}
           </ListSection>
           {pub.length > 0 && (
             <ListSection
-              header={tr('Открытые наружу', 'Publicly open')}
+              header={tr('Открыты в интернет', 'Open to the internet')}
               footer={tr(
-                'Их можно открыть и через туннель — трафик пойдёт зашифрованным внутри SSH.',
-                'You can open these through the tunnel too — traffic goes encrypted inside SSH.',
+                'Они доступны и снаружи, но через туннель трафик идёт зашифрованным внутри SSH. Базы данных, почта, SSH и прочее не-веб здесь не показываются.',
+                'They are reachable from outside too, but through the tunnel the traffic goes encrypted inside SSH. Databases, mail, SSH and other non-web services are not listed.',
               )}>
               {pub.map(row)}
             </ListSection>
           )}
         </>
       )}
-      <ListSection header={tr('Другой порт', 'Other port')}>
+      <ListSection
+        header={tr('Другой порт', 'Other port')}
+        footer={tr(
+          'Порт на самом сервере (127.0.0.1). http или https определится само; переключатель — на случай, если сервер не ответит.',
+          'A port on the server itself (127.0.0.1). http or https is detected; the switch is for when the server can’t tell.',
+        )}>
         <View style={styles.pad}>
           <View style={styles.portRow}>
             <View style={styles.flex}>
@@ -363,7 +375,7 @@ export default function TunnelScreen() {
             title={tr('Открыть', 'Open')}
             loading={connecting === Number(port)}
             disabled={!port || Number(port) < 1 || Number(port) > 65535 || connecting != null}
-            onPress={() => start(Number(port), https, tr('Порт', 'Port'))}
+            onPress={() => start(Number(port), https, tr(`Порт ${port}`, `Port ${port}`))}
           />
         </View>
       </ListSection>
