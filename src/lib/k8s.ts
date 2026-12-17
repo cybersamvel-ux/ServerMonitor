@@ -844,6 +844,20 @@ exit $rc`;
   return job;
 }
 
+export function helmUninstall(
+  server: Server,
+  context: string | undefined,
+  ns: string,
+  name: string,
+) {
+  check(ns, name);
+  return kubeAction(
+    server,
+    tr(`Helm: удалён релиз ${name}`, `Helm: release ${name} uninstalled`),
+    `${kubePrelude(context)}\nH uninstall ${name} -n ${ns} --wait --timeout 5m`,
+  );
+}
+
 // ---------- k3s install / join ----------
 
 export async function installK3s(
@@ -925,13 +939,60 @@ helm version --short`;
   return job;
 }
 
+/** Removes the helm binary and (optionally) its repos and cache. Releases in the cluster stay. */
+export function uninstallHelm(server: Server, withData: boolean) {
+  const data = withData
+    ? 'rm -rf /root/.config/helm /root/.cache/helm /root/.local/share/helm'
+    : '';
+  return logged(server, tr('Helm удалён', 'Helm removed'), async () => {
+    const r = await runShell(
+      server,
+      `for b in /usr/local/bin/helm /usr/bin/helm; do [ -f "$b" ] && ! { command -v dpkg >/dev/null 2>&1 && dpkg -S "$b" >/dev/null 2>&1; } && rm -f "$b"; done
+command -v snap >/dev/null 2>&1 && snap list helm >/dev/null 2>&1 && snap remove helm >/dev/null 2>&1
+command -v dpkg >/dev/null 2>&1 && dpkg -s helm >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq helm >/dev/null 2>&1
+${data}
+command -v helm >/dev/null 2>&1 && { echo "${tr('Остался', 'Still present:')} $(command -v helm)"; exit 1; }
+echo __RM_OK__`,
+      { root: true },
+    );
+    if (!r.stdout.includes('__RM_OK__'))
+      throw new Error(r.stdout.trim().split('\n').slice(-2).join('\n') || 'helm');
+  });
+}
+
+/**
+ * Removes k3s with its own uninstall script: the server (all workloads and
+ * cluster data!) or the agent (this node leaves the cluster).
+ */
+export async function uninstallK3s(server: Server, onProgress?: (j: JobProgress) => void) {
+  const script = `echo "==> ${tr('Удаление k3s', 'Removing k3s')}"
+if [ -x /usr/local/bin/k3s-uninstall.sh ]; then U=/usr/local/bin/k3s-uninstall.sh
+elif [ -x /usr/local/bin/k3s-agent-uninstall.sh ]; then U=/usr/local/bin/k3s-agent-uninstall.sh
+else echo "${tr('Скрипт удаления k3s не найден — k3s ставился не через get.k3s.io', 'k3s uninstall script not found — k3s was not installed via get.k3s.io')}"; exit 1; fi
+"$U" > /tmp/sm-k3s-rm.log 2>&1; rc=$?
+tail -n 8 /tmp/sm-k3s-rm.log; rm -f /tmp/sm-k3s-rm.log
+[ $rc -eq 0 ] || exit $rc
+command -v k3s >/dev/null 2>&1 && { echo "${tr('k3s всё ещё на месте', 'k3s is still there')}"; exit 1; }
+echo "==> ${tr('Готово', 'Done')}"`;
+  const job = await runJob(server, tr('Удаление k3s', 'Remove k3s'), script, onProgress, {
+    maxMinutes: 15,
+  });
+  if (job.rc !== 0)
+    throw new Error(
+      job.lines
+        .filter((l) => !l.startsWith('==> '))
+        .slice(-5)
+        .join('\n') || tr('Удалить не получилось', 'Removal failed'),
+    );
+  return job;
+}
+
 // ---------- nodes ↔ app servers ----------
 
 /** App servers that are nodes of this cluster (by address or name). */
-export function clusterServers<S extends { id: string; host: string; name: string; tags?: string[] }>(
-  nodes: KubeNode[],
-  servers: S[],
-): { node: KubeNode; server: S }[] {
+export function clusterServers<
+  S extends { id: string; host: string; name: string; tags?: string[] },
+>(nodes: KubeNode[], servers: S[]): { node: KubeNode; server: S }[] {
   const out: { node: KubeNode; server: S }[] = [];
   for (const node of nodes) {
     const s = servers.find(

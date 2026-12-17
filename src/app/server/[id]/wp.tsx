@@ -14,6 +14,7 @@ import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   installWpCli,
+  uninstallWpCli,
   parseWpList,
   siteHost,
   WP_BLUE,
@@ -63,6 +64,31 @@ export default function WordPressScreen() {
         tr('WP-CLI не установлен', 'WP-CLI not installed'),
         e instanceof Error ? e.message : String(e),
       );
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const removeCli = async () => {
+    const s = getServer(id);
+    if (!s) return;
+    if (
+      !(await confirmAction(
+        tr('Удалить WP-CLI?', 'Remove WP-CLI?'),
+        tr(
+          'Удалится /usr/local/bin/wp и его кеш. Сайты и PHP останутся, но управлять сайтами отсюда будет нельзя, пока WP-CLI не поставите снова.',
+          'Removes /usr/local/bin/wp and its cache. Sites and PHP stay, but you cannot manage the sites here until WP-CLI is installed again.',
+        ),
+        tr('Удалить', 'Remove'),
+      ))
+    )
+      return;
+    setInstalling(true);
+    try {
+      await uninstallWpCli(s);
+      q.refresh();
+    } catch (e) {
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
     }
@@ -136,6 +162,16 @@ export default function WordPressScreen() {
                 iconColor="#8E8E93"
                 title="WP-CLI"
                 subtitle={`${ov.wpcli}${ov.php ? ` · PHP ${ov.php}` : ''}`}
+                onPress={installing ? undefined : removeCli}
+                right={
+                  installing ? (
+                    <ActivityIndicator />
+                  ) : (
+                    <ThemedText type="small" style={{ color: '#FF3B30' }}>
+                      {tr('удалить', 'remove')}
+                    </ThemedText>
+                  )
+                }
               />
             ) : (
               <ListRow

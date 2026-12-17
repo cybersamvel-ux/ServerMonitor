@@ -194,6 +194,68 @@ export async function installDocker(server: Server, onProgress?: (p: JobProgress
   );
 }
 
+/**
+ * Removes Docker Engine packages (any distro). With withData also deletes
+ * /var/lib/docker and /var/lib/containerd: every container, image and volume.
+ */
+export async function uninstallDocker(
+  server: Server,
+  withData: boolean,
+  onProgress?: (p: JobProgress) => void,
+) {
+  const p = (await ensurePlatform(server)) ?? undefined;
+  if (isWindows(p))
+    throw new Error(
+      tr('На Windows Docker удаляется через «Приложения»', 'On Windows, remove Docker in Apps'),
+    );
+  const pkgs =
+    'docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose-v2 docker docker-cli docker-cli-compose docker-compose docker-buildx moby-engine';
+  const script = String.raw`export DEBIAN_FRONTEND=noninteractive
+echo "==> ${tr('Остановка контейнеров и службы', 'Stopping containers and the service')}"
+command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | xargs -r docker stop >/dev/null 2>&1
+for u in docker.socket docker containerd; do systemctl disable --now $u >/dev/null 2>&1 || rc-service $u stop >/dev/null 2>&1 || service $u stop >/dev/null 2>&1; done
+echo "==> ${tr('Удаление пакетов', 'Removing packages')}"
+if command -v dpkg >/dev/null 2>&1; then
+  L=""; for x in ${pkgs}; do dpkg -s $x >/dev/null 2>&1 && L="$L $x"; done
+  [ -n "$L" ] && apt-get purge -y -q $L </dev/null 2>&1 | tail -n 3
+  apt-get autoremove -y -q </dev/null >/dev/null 2>&1
+  rm -f /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc
+elif command -v rpm >/dev/null 2>&1; then
+  L=""; for x in ${pkgs}; do rpm -q $x >/dev/null 2>&1 && L="$L $x"; done
+  if [ -n "$L" ]; then
+    if command -v dnf >/dev/null 2>&1; then dnf remove -y -q $L; elif command -v zypper >/dev/null 2>&1; then zypper -n rm $L; else yum remove -y -q $L; fi </dev/null 2>&1 | tail -n 3
+  fi
+  rm -f /etc/yum.repos.d/docker-ce.repo
+elif command -v apk >/dev/null 2>&1; then
+  L=""; for x in ${pkgs}; do apk info -e $x >/dev/null 2>&1 && L="$L $x"; done
+  [ -n "$L" ] && apk del -q $L
+elif command -v pacman >/dev/null 2>&1; then
+  L=""; for x in ${pkgs}; do pacman -Q $x >/dev/null 2>&1 && L="$L $x"; done
+  [ -n "$L" ] && pacman -Rns --noconfirm $L >/dev/null
+elif command -v pkg >/dev/null 2>&1; then
+  pkg delete -y docker >/dev/null 2>&1
+fi
+${
+  withData
+    ? `echo "==> ${tr('Удаление данных: контейнеры, образы, тома', 'Removing data: containers, images, volumes')}"
+rm -rf /var/lib/docker /var/lib/containerd /etc/docker`
+    : ''
+}
+if command -v dockerd >/dev/null 2>&1; then echo "${tr('Docker остался', 'Docker is still there:')} $(command -v dockerd) — ${tr('он ставился не пакетом', 'it was not installed as a package')}"; exit 1; fi
+echo "==> ${tr('Готово', 'Done')}"`;
+  const job = await runJob(server, tr('Удаление Docker', 'Remove Docker'), script, onProgress, {
+    maxMinutes: 20,
+  });
+  if (job.rc !== 0)
+    throw new Error(
+      job.lines
+        .filter((l) => !l.startsWith('==> '))
+        .slice(-4)
+        .join('\n') || tr('Удалить не получилось', 'Removal failed'),
+    );
+  return job;
+}
+
 /** The compose plugin by its name in each distro. */
 const COMPOSE_PKG = {
   apt: ['docker-compose-plugin', 'docker-compose-v2'],
@@ -321,7 +383,7 @@ export function parseCompose(raw: string): ComposeProject[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export type ComposeAction = 'up' | 'down' | 'restart' | 'pull' | 'update' | 'stop';
+export type ComposeAction = 'up' | 'down' | 'restart' | 'pull' | 'update' | 'stop' | 'purge';
 
 const ACTION_TITLE: Record<ComposeAction, string> = {
   up: tr('запуск', 'start'),
@@ -330,6 +392,7 @@ const ACTION_TITLE: Record<ComposeAction, string> = {
   restart: tr('перезапуск', 'restart'),
   pull: tr('скачивание образов', 'pull images'),
   update: tr('обновление', 'update'),
+  purge: tr('полное удаление', 'full removal'),
 };
 
 function composeBase(p: ComposeProject) {
@@ -338,6 +401,30 @@ function composeBase(p: ComposeProject) {
   const files = p.files.filter((f) => f.startsWith('/'));
   const dir = files[0]?.replace(/\/[^/]+$/, '') || '/';
   return `cd ${shq(dir)} && docker compose -p ${shq(p.name)}${files.map((f) => ` -f ${shq(f)}`).join('')}`;
+}
+
+/**
+ * After `down -v --rmi all`, the project folder goes too, but only one made
+ * by us (/opt/stacks/<name>) or one deep enough not to be a system folder.
+ */
+export function composeProjectDir(p: ComposeProject) {
+  const f = p.files.find((x) => x.startsWith('/'));
+  const dir = f?.replace(/\/[^/]+$/, '') ?? '';
+  const safe =
+    /^\/[A-Za-z0-9._\-/]+$/.test(dir) &&
+    !dir.includes('..') &&
+    dir.split('/').filter(Boolean).length >= 2 &&
+    !/^\/(home\/[^/]+|root|etc|usr(\/local)?|var(\/lib|\/www)?|opt|srv|boot|bin|sbin|lib|mnt|media)\/?$/.test(
+      dir,
+    );
+  return safe ? dir : null;
+}
+
+function composePurgeDir(p: ComposeProject) {
+  const dir = composeProjectDir(p);
+  return dir
+    ? ` && cd / && rm -rf --one-file-system ${shq(dir)} && echo "${tr('Папка удалена', 'Folder removed')}: ${dir}"`
+    : '';
 }
 
 /** The same in PowerShell (Windows paths, single-quoted). */
@@ -380,6 +467,7 @@ export async function composeAction(
     restart: `${base} restart${svc}`,
     pull: `${base} pull${svc}`,
     update: `${base} pull${svc} && ${base} up -d --remove-orphans${svc} && docker image prune -f`,
+    purge: `${base} down -v --rmi all --remove-orphans${composePurgeDir(p)}`,
   };
   return runJob(
     server,
@@ -414,6 +502,7 @@ async function composeActionWin(
     restart: [run(`restart${svc}`)],
     pull: [run(`pull${svc}`)],
     update: [run(`pull${svc}`), run(`up -d --remove-orphans${svc}`), exe('docker image prune -f')],
+    purge: [run('down -v --rmi all --remove-orphans')],
   };
   const script = [
     PS_HEAD,

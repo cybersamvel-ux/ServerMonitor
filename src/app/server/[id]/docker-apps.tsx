@@ -1,16 +1,21 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import type { SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
-import { Chip, Input } from '@/components/ui';
+import { Chip, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { CATEGORIES, findTemplates, type Category } from '@/lib/docker-catalog';
+import { showSheet } from '@/lib/action-sheet';
+import { uninstallDocker } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
+import type { JobProgress } from '@/lib/jobs';
 import { isWindows, useServerPlatform } from '@/lib/platform';
+import { getServer } from '@/lib/servers';
 
 /** Starting things in Docker: a new container, a pasted command, templates, scripts, Compose. */
 export default function DockerAppsScreen() {
@@ -25,6 +30,51 @@ export default function DockerAppsScreen() {
     ...c,
     items: found.filter((t) => t.category === c.id),
   })).filter((g) => g.items.length);
+  const [removing, setRemoving] = useState(false);
+  const [job, setJob] = useState<JobProgress | null>(null);
+
+  const removeDocker = () => {
+    const s = getServer(id);
+    if (!s) return;
+    const run = async (withData: boolean) => {
+      setRemoving(true);
+      setJob(null);
+      try {
+        await uninstallDocker(s, withData, setJob);
+        notify(tr('Docker удалён', 'Docker removed'), '');
+        router.dismissTo({ pathname: '/server/[id]', params: { id } });
+      } catch (e) {
+        notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      } finally {
+        setRemoving(false);
+      }
+    };
+    showSheet(
+      tr('Удалить Docker с сервера?', 'Remove Docker from the server?'),
+      tr(
+        'Все контейнеры остановятся. Сайты-прокси для них перестанут открываться.',
+        'Every container stops. Proxy sites for them stop working.',
+      ),
+      [
+        {
+          text: tr(
+            'Удалить Docker и все данные: контейнеры, образы, тома',
+            'Remove Docker and all data: containers, images, volumes',
+          ),
+          destructive: true,
+          run: () => void run(true),
+        },
+        {
+          text: tr(
+            'Удалить только Docker (данные в /var/lib/docker останутся)',
+            'Remove only Docker (data in /var/lib/docker stays)',
+          ),
+          run: () => void run(false),
+        },
+      ],
+    );
+  };
+
   const go = (pathname: string, params: Record<string, string> = {}) =>
     router.push({ pathname: pathname as never, params: { id, ...params } });
 
@@ -195,6 +245,26 @@ export default function DockerAppsScreen() {
             chevron
           />
         </ListSection>
+      )}
+
+      {!win && (
+        <ListSection
+          footer={tr(
+            'Пакеты Docker Engine, containerd, Compose и репозиторий Docker.',
+            'Docker Engine, containerd and Compose packages plus the Docker repository.',
+          )}>
+          <ListRow
+            icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+            iconColor="#FF3B30"
+            title={tr('Удалить Docker с сервера', 'Remove Docker from the server')}
+            titleColor="#FF3B30"
+            onPress={removing ? undefined : removeDocker}
+            right={removing ? <ActivityIndicator /> : undefined}
+          />
+        </ListSection>
+      )}
+      {(job || removing) && (
+        <JobLog title={tr('Удаление Docker', 'Removing Docker')} job={job} running={removing} />
       )}
     </Screen>
   );

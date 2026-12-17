@@ -10,6 +10,7 @@ import { showSheet } from '@/lib/action-sheet';
 import {
   composeAction,
   composeCommand,
+  composeProjectDir,
   parseCompose,
   type ComposeAction,
   type ComposeProject,
@@ -25,6 +26,10 @@ const parse = (r: { stdout: string }) => parseCompose(r.stdout);
 const RUNNING_TEXT: Record<ComposeAction, string> = {
   up: tr('Запускаю', 'Starting'),
   down: tr('Останавливаю и удаляю контейнеры', 'Stopping and removing containers'),
+  purge: tr(
+    'Удаляю проект: контейнеры, тома, образы',
+    'Removing the project: containers, volumes, images',
+  ),
   stop: tr('Останавливаю', 'Stopping'),
   restart: tr('Перезапускаю', 'Restarting'),
   pull: tr('Скачиваю образы', 'Pulling images'),
@@ -158,6 +163,23 @@ export default function ComposeScreen() {
             () => run(p, 'down'),
             true,
           ),
+      },
+      {
+        text: tr('Удалить проект полностью', 'Remove the project entirely'),
+        destructive: true,
+        run: () => {
+          const dir = composeProjectDir(p);
+          confirm(
+            tr(`Удалить ${p.name} полностью?`, `Remove ${p.name} entirely?`),
+            tr(
+              `Контейнеры, сеть, тома с данными и образы проекта удалятся безвозвратно.${dir ? ` Папка ${dir} тоже.` : ''}`,
+              `The project's containers, network, data volumes and images are deleted for good.${dir ? ` So is the folder ${dir}.` : ''}`,
+            ),
+            tr('Удалить всё', 'Remove everything'),
+            () => run(p, 'purge'),
+            true,
+          );
+        },
       },
     ]);
   };

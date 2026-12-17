@@ -14,6 +14,7 @@ import {
   forgeLogout,
   GIT_STATUS_COMMAND,
   installForge,
+  uninstallForge,
   LOCAL_REPOS_COMMAND,
   parseGitStatus,
   parseLocalRepos,
@@ -21,6 +22,7 @@ import {
   type Forge,
 } from '@/lib/git-forge';
 import { when } from '@/lib/history';
+import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { useServerPlatform } from '@/lib/platform';
@@ -88,6 +90,35 @@ export default function GitScreen() {
     }
   };
 
+  const uninstall = (forge: Forge) => {
+    const s = id ? getServer(id) : undefined;
+    if (!s) return;
+    const cli = FORGE_CLI[forge];
+    const go = async (withLogin: boolean) => {
+      setBusy(`rm-${forge}`);
+      try {
+        await uninstallForge(s, forge, withLogin);
+        st.refresh();
+      } catch (e) {
+        notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(null);
+      }
+    };
+    showSheet(
+      tr(`Удалить ${cli}?`, `Remove ${cli}?`),
+      tr('Склонированные репозитории и git останутся.', 'Cloned repositories and git itself stay.'),
+      [
+        {
+          text: tr(`Удалить ${cli} и выйти из аккаунтов`, `Remove ${cli} and log out`),
+          destructive: true,
+          run: () => go(true),
+        },
+        { text: tr(`Удалить только ${cli}`, `Remove only ${cli}`), run: () => go(false) },
+      ],
+    );
+  };
+
   const forgeSection = (forge: Forge) => {
     const f = st.data?.[forge];
     if (!f) return null;
@@ -152,6 +183,14 @@ export default function GitScreen() {
               }
               onPress={() => go('/server/[id]/git-login', { forge })}
               chevron
+            />
+            <ListRow
+              icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+              iconColor="#FF3B30"
+              title={tr(`Удалить ${FORGE_CLI[forge]}`, `Remove ${FORGE_CLI[forge]}`)}
+              titleColor="#FF3B30"
+              onPress={busy ? undefined : () => uninstall(forge)}
+              right={busy === `rm-${forge}` ? <ActivityIndicator /> : undefined}
             />
           </>
         )}

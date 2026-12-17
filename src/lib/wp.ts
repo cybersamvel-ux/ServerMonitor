@@ -1095,3 +1095,141 @@ export async function createWpSite(
     return { path, password, url, httpsError: e instanceof Error ? e.message : String(e) };
   }
 }
+
+// ---------- removal ----------
+
+/** Removes WP-CLI (our /usr/local/bin/wp) and its cache. Sites are untouched. */
+export function uninstallWpCli(server: Server) {
+  return logged(server, tr('WP-CLI удалён', 'WP-CLI removed'), async () => {
+    const r = await runShell(
+      server,
+      `rm -f ${WP_CLI}; rm -rf /root/.wp-cli /tmp/wp-cli-*
+command -v wp >/dev/null 2>&1 && { echo "${tr('Остался', 'Still present:')} $(command -v wp)"; exit 1; }
+echo __RM_OK__`,
+      { root: true },
+    );
+    if (!r.stdout.includes('__RM_OK__')) throw new Error(r.stdout.trim().split('\n').pop() || 'wp');
+  });
+}
+
+export type WpRemoval = {
+  /** Values read from wp-config.php; db is dropped only if requested. */
+  dbName: string;
+  dbUser: string;
+  dbHost: string;
+  vhosts: string[];
+};
+
+/** What removing a site touches: its database and the web server configs that point at it. */
+export const removalInfoCommand = (path: string) => {
+  if (!validWpPath(path)) throw new Error('bad path');
+  return String.raw`P=${shq(path)}; CFG="$P/wp-config.php"; [ -f "$CFG" ] || CFG="$(dirname "$P")/wp-config.php"
+v() { grep -oE "define\( *['\"]$1['\"] *, *['\"][^'\"]*" "$CFG" | head -n 1 | sed -E "s/.*['\"]//"; }
+echo "db=$(v DB_NAME)"; echo "user=$(v DB_USER)"; echo "host=$(v DB_HOST)"
+for f in /etc/nginx/sites-available/* /etc/nginx/conf.d/*.conf /etc/nginx/http.d/*.conf /etc/apache2/sites-available/*.conf /etc/httpd/conf.d/*.conf; do
+  [ -f "$f" ] || continue
+  awk -v p="$P" '($1=="root"||$1=="DocumentRoot"){v=$2; gsub(/[";]/,"",v); sub(/\/$/,"",v); if (v==p) {f=1}} END{exit !f}' "$f" && echo "vhost=$f"
+done
+[ -f /etc/caddy/Caddyfile ] && awk -v p="$P" '$1=="root"{v=$NF; sub(/\/$/,"",v); if (v==p) f=1} END{exit !f}' /etc/caddy/Caddyfile && echo "vhost=/etc/caddy/Caddyfile"
+echo __INFO_OK__`;
+};
+
+export function parseRemovalInfo(out: string): WpRemoval {
+  if (!out.includes('__INFO_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const get = (k: string) => out.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1]?.trim() ?? '';
+  return {
+    dbName: get('db'),
+    dbUser: get('user'),
+    dbHost: get('host'),
+    vhosts: [...out.matchAll(/^vhost=(.+)$/gm)].map((m) => m[1].trim()),
+  };
+}
+
+const RE_DB_ID = /^[A-Za-z0-9_$-]{1,64}$/;
+
+/**
+ * Removes a WordPress site: a final backup first (unless skipped), then the
+ * web server config, the files and (optionally) the database and its user.
+ */
+export async function removeSite(
+  server: Server,
+  path: string,
+  o: { info: WpRemoval; dropDb: boolean; backup: boolean },
+  onProgress?: (j: JobProgress) => void,
+) {
+  if (!validWpPath(path) || /^\/(var\/www|srv|home|opt|root|usr\/share\/nginx)?\/?$/.test(path))
+    throw new Error(tr('Эту папку удалять нельзя', 'This folder cannot be removed'));
+  const local = !o.info.dbHost || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(o.info.dbHost);
+  if (o.dropDb && (!local || !RE_DB_ID.test(o.info.dbName) || !RE_DB_ID.test(o.info.dbUser)))
+    throw new Error(
+      tr(
+        'База не на этом сервере — её удалять не буду',
+        'The database is not on this server — not dropping it',
+      ),
+    );
+  const slug = backupSlug(path);
+  const vhostLines = o.info.vhosts
+    .filter((f) => /^\/etc\/[A-Za-z0-9._\-/]+$/.test(f) && f !== '/etc/caddy/Caddyfile')
+    .map(
+      (f) =>
+        `rm -f ${shq(f)} "/etc/nginx/sites-enabled/$(basename ${shq(f)})" "/etc/apache2/sites-enabled/$(basename ${shq(f)})"`,
+    );
+  const script = `${wpPrelude(path)}
+set -e
+${
+  o.backup
+    ? `echo "==> ${tr('Последний бэкап', 'Final backup')}"
+B=${WP_BACKUPS}/${slug}; mkdir -p "$B"; chmod 700 ${WP_BACKUPS} "$B"; TS=$(date +%Y%m%d-%H%M%S)
+W db export - 2>/dev/null | gzip > "$B/$TS-full-db.sql.gz" || true
+tar -czf "$B/$TS-full-files.tar.gz" -C "$P" . 2>/dev/null || tar -czf "$B/$TS-full-files.tar.gz" -C "$P" --ignore-failed-read . || true
+[ -f "$CFG" ] && [ "$CFG" != "$P/wp-config.php" ] && cp "$CFG" "$B/$TS-wp-config.php"
+echo "${tr('Бэкап', 'Backup')}: $B"`
+    : ''
+}
+${
+  o.dropDb
+    ? `echo "==> ${tr('База данных', 'Database')}"
+M=$(command -v mariadb || command -v mysql)
+"$M" -e ${shq(`DROP DATABASE IF EXISTS \`${o.info.dbName}\`; DROP USER IF EXISTS '${o.info.dbUser}'@'localhost'; DROP USER IF EXISTS '${o.info.dbUser}'@'127.0.0.1'; FLUSH PRIVILEGES;`)}`
+    : ''
+}
+echo "==> ${tr('Настройки веб-сервера', 'Web server config')}"
+${vhostLines.join('\n') || 'true'}
+${
+  o.info.vhosts.includes('/etc/caddy/Caddyfile')
+    ? String.raw`C=/etc/caddy/Caddyfile; cp "$C" "$C.sm-bak"
+awk -v p="$P" 'function flush(){ if (!drop) printf "%s", buf; buf=""; drop=0 }
+  inb==0 && /\{[[:space:]]*$/ && $0 !~ /^[[:space:]]/ { flush(); inb=1 }
+  { buf = buf $0 "\n" }
+  inb && $1=="root" { v=$NF; sub(/\/$/,"",v); if (v==p) drop=1 }
+  inb && /^}/ { inb=0; flush() }
+  END { flush() }' "$C.sm-bak" > "$C"
+if caddy validate --config "$C" --adapter caddyfile >/dev/null 2>&1; then systemctl reload caddy 2>/dev/null || caddy reload --config "$C" --adapter caddyfile >/dev/null 2>&1 || true
+else cat "$C.sm-bak" > "$C"; echo "${tr('Caddyfile после правки не прошёл проверку — оставлен прежний, уберите блок сайта вручную', 'The edited Caddyfile failed validation — kept the old one, remove the site block by hand')}"; fi`
+    : ''
+}
+if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1 && (systemctl reload nginx 2>/dev/null || nginx -s reload) || true; fi
+for s in apache2 httpd; do systemctl reload $s 2>/dev/null && break; done || true
+echo "==> ${tr('Файлы', 'Files')}"
+rm -rf --one-file-system "$P"
+if [ "$CFG" != "$P/wp-config.php" ]; then rm -f "$CFG"; fi
+echo "${tr('Сайт удалён', 'Site removed')}"`;
+  const job = await runJob(
+    server,
+    tr('Удаление сайта WordPress', 'Remove WordPress site'),
+    script,
+    onProgress,
+    {
+      maxMinutes: 30,
+    },
+  );
+  if (job.rc !== 0)
+    throw new Error(
+      job.lines
+        .filter((l) => !l.startsWith('==> '))
+        .slice(-4)
+        .join('\n') || tr('Удалить не получилось', 'Removal failed'),
+    );
+  return job;
+}

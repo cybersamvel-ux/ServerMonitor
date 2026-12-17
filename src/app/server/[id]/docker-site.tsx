@@ -3,15 +3,19 @@ import { useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, Switch, View } from 'react-native';
 
 import { Button } from '@/components/button';
-import { ListSection } from '@/components/grouped-list';
+import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
-import { Chip, ErrorText, Input } from '@/components/ui';
+import { Chip, ErrorText, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
+  CONTAINER_SITES_COMMAND,
   createContainerSite,
+  parseContainerSites,
+  removeContainerSite,
+  type ContainerSite,
   parseWebDetect,
   canUse,
   caddyInDocker,
@@ -21,6 +25,7 @@ import {
   type ProxyWeb,
   type SiteResult,
 } from '@/lib/docker-extras';
+import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
@@ -100,6 +105,55 @@ export default function DockerSiteScreen() {
   const [job, setJob] = useState<JobProgress | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<SiteResult | null>(null);
+  const sites = useShellQuery(id, CONTAINER_SITES_COMMAND, (r) => parseContainerSites(r.stdout), {
+    root: true,
+  });
+  const [removing, setRemoving] = useState<string | null>(null);
+
+  const removeSite = (x: ContainerSite) => {
+    const s = id ? getServer(id) : undefined;
+    if (!s) return;
+    const run = async (withCert: boolean) => {
+      setRemoving(x.file + x.domain);
+      try {
+        await removeContainerSite(s, x, withCert);
+        sites.refresh();
+      } catch (e) {
+        notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      } finally {
+        setRemoving(null);
+      }
+    };
+    showSheet(
+      tr(`Удалить сайт ${x.domain}?`, `Remove site ${x.domain}?`),
+      tr(
+        `Домен перестанет открывать порт ${x.port}. Сам контейнер не тронется.`,
+        `The domain stops opening port ${x.port}. The container itself is not touched.`,
+      ),
+      x.kind === 'nginx' || x.kind === 'apache'
+        ? [
+            {
+              text: tr('Удалить сайт и сертификат', 'Remove the site and certificate'),
+              destructive: true,
+              run: () => void run(true),
+            },
+            {
+              text: tr(
+                'Удалить сайт, сертификат оставить',
+                'Remove the site, keep the certificate',
+              ),
+              run: () => void run(false),
+            },
+          ]
+        : [
+            {
+              text: tr('Удалить сайт', 'Remove the site'),
+              destructive: true,
+              run: () => void run(false),
+            },
+          ],
+    );
+  };
 
   const chosen = web ?? (q.data ? pickWeb(q.data) : null);
   const d = domain.trim().toLowerCase();
@@ -151,6 +205,30 @@ export default function DockerSiteScreen() {
       </ThemedText>
       <ErrorText error={q.error} />
       {q.loading && !q.data && <ActivityIndicator />}
+
+      {!!sites.data?.length && (
+        <ListSection header={tr('Уже настроены', 'Already set up')}>
+          {sites.data.map((x) => (
+            <ListRow
+              key={x.file + x.domain}
+              icon={{ ios: 'globe', android: 'language', web: 'language' }}
+              iconColor="#34C759"
+              title={x.domain}
+              subtitle={`→ 127.0.0.1:${x.port} · ${WEB_LABEL[x.kind === 'caddy-docker' ? 'caddy' : x.kind]}`}
+              onPress={removing ? undefined : () => removeSite(x)}
+              right={
+                removing === x.file + x.domain ? (
+                  <ActivityIndicator />
+                ) : (
+                  <ThemedText type="small" style={{ color: '#FF3B30' }}>
+                    {tr('удалить', 'remove')}
+                  </ThemedText>
+                )
+              }
+            />
+          ))}
+        </ListSection>
+      )}
 
       <ListSection header={tr('Домен и порт', 'Domain and port')}>
         <View style={styles.pad}>

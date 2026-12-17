@@ -9,12 +9,14 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
+import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import {
   agentAtLeast,
   base64Encode,
   runAgent,
+  runShell,
   useAgentQuery,
   type AgentVersion,
 } from '@/lib/agent';
@@ -27,6 +29,9 @@ import {
   monitorSite,
   NoWpCliError,
   parseDetails,
+  parseRemovalInfo,
+  removalInfoCommand,
+  removeSite,
   updateSite,
   WP_BLUE,
 } from '@/lib/wp';
@@ -159,6 +164,109 @@ export default function WpSiteScreen() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const remove = async () => {
+    const s = getServer(id);
+    if (!s || !d) return;
+    let info;
+    try {
+      info = parseRemovalInfo((await runShell(s, removalInfoCommand(path), { root: true })).stdout);
+    } catch (e) {
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const host = (d.home || d.url).replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const localDb = !info.dbHost || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(info.dbHost);
+    const go = async (dropDb: boolean, backup: boolean) => {
+      if (
+        !(await confirmAction(
+          tr(`Удалить ${host}?`, `Remove ${host}?`),
+          [
+            tr(`Папка ${path} удалится целиком.`, `The folder ${path} is deleted entirely.`),
+            dropDb
+              ? tr(
+                  `База ${info.dbName} и её пользователь удалятся.`,
+                  `Database ${info.dbName} and its user are dropped.`,
+                )
+              : tr(`База ${info.dbName} останется.`, `Database ${info.dbName} stays.`),
+            info.vhosts.length
+              ? tr(
+                  `Настройки веб-сервера: ${info.vhosts.join(', ')}.`,
+                  `Web server config: ${info.vhosts.join(', ')}.`,
+                )
+              : '',
+            backup
+              ? tr(
+                  'Перед этим — последний бэкап в /var/backups/wordpress.',
+                  'A final backup goes to /var/backups/wordpress first.',
+                )
+              : tr('Без бэкапа — вернуть будет нельзя.', 'No backup: this cannot be undone.'),
+          ]
+            .filter(Boolean)
+            .join(' '),
+          tr('Удалить сайт', 'Remove site'),
+        ))
+      )
+        return;
+      setBusy('remove');
+      setJob(null);
+      try {
+        await removeSite(s, path, { info, dropDb, backup }, setJob);
+        const rules = rulesQ.data?.rules;
+        if (rules && wpRule(rules, path)) {
+          const next = rules.filter((r) => !(r.metric === 'wp_updates' && r.target === path));
+          await runAgent(s, ['alerts', 'set', base64Encode(JSON.stringify({ rules: next }))], {
+            root: true,
+          }).catch(() => undefined);
+        }
+        notify(tr('Сайт удалён', 'Site removed'), host);
+        router.back();
+      } catch (e) {
+        notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(null);
+      }
+    };
+    showSheet(
+      tr(`Удалить сайт ${host}?`, `Remove site ${host}?`),
+      localDb
+        ? tr(`База: ${info.dbName || '?'}`, `Database: ${info.dbName || '?'}`)
+        : tr(
+            `База на ${info.dbHost} — её не трогаю.`,
+            `The database is on ${info.dbHost} — not touching it.`,
+          ),
+      [
+        ...(localDb && info.dbName
+          ? [
+              {
+                text: tr(
+                  'Удалить сайт и базу (с последним бэкапом)',
+                  'Remove site and database (with a final backup)',
+                ),
+                destructive: true,
+                run: () => go(true, true),
+              },
+            ]
+          : []),
+        {
+          text: tr(
+            'Удалить файлы, базу оставить (с бэкапом)',
+            'Remove files, keep the database (with a backup)',
+          ),
+          run: () => go(false, true),
+        },
+        ...(localDb && info.dbName
+          ? [
+              {
+                text: tr('Удалить всё без бэкапа', 'Remove everything without a backup'),
+                destructive: true,
+                run: () => go(true, false),
+              },
+            ]
+          : []),
+      ],
+    );
   };
 
   const nav = (pathname: Nav, extra: Record<string, string> = {}) =>
@@ -414,6 +522,20 @@ export default function WpSiteScreen() {
               onPress={() =>
                 void Linking.openURL(`${(d.url || d.home).replace(/\/$/, '')}/wp-admin/`)
               }
+            />
+          </ListSection>
+          <ListSection
+            footer={tr(
+              'Файлы, база (по выбору), настройки nginx/Apache/Caddy. Бэкапы в /var/backups/wordpress остаются.',
+              'Files, the database (optional), the nginx/Apache/Caddy config. Backups in /var/backups/wordpress stay.',
+            )}>
+            <ListRow
+              icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+              iconColor="#FF3B30"
+              title={tr('Удалить сайт', 'Remove site')}
+              titleColor="#FF3B30"
+              onPress={busy ? undefined : remove}
+              right={busy === 'remove' ? <ActivityIndicator /> : undefined}
             />
           </ListSection>
         </>

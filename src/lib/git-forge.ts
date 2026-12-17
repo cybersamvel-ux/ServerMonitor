@@ -233,6 +233,43 @@ export function forgeLogout(server: Server, forge: Forge, host: string) {
   );
 }
 
+/**
+ * Removes gh / glab: its package or the binary we put in /usr/local/bin, and
+ * (optionally) its login data: config folder and our git credential lines.
+ */
+export function uninstallForge(server: Server, forge: Forge, withLogin: boolean) {
+  const cli = FORGE_CLI[forge];
+  const conf = forge === 'github' ? '"$HOME/.config/gh"' : '"$HOME/.config/glab-cli"';
+  const login = withLogin
+    ? forge === 'github'
+      ? `gh auth status 2>&1 | grep -oE 'Logged in to [^ ]+' | awk '{print $4}' | while read -r h; do git config --global --unset-all "credential.https://$h.helper" 2>/dev/null; done
+rm -rf ${conf}`
+      : `for h in $(grep -oE '^ *[a-z0-9.-]+\\.[a-z]+:' "$HOME/.config/glab-cli/config.yml" 2>/dev/null | tr -d ' :'); do git config --global --unset-all "credential.https://$h.helper" 2>/dev/null; f="$HOME/.git-credentials"; [ -f "$f" ] && { grep -v "@$h\$" "$f" > "$f.sm"; mv "$f.sm" "$f"; chmod 600 "$f"; }; done
+rm -rf ${conf}`
+    : '';
+  const pkg = forge === 'github' ? 'gh github-cli' : 'glab';
+  const cmd = `${HOME}
+${login}
+for p in ${pkg}; do
+  if command -v dpkg >/dev/null 2>&1 && dpkg -s $p >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $p >/dev/null 2>&1
+  elif command -v rpm >/dev/null 2>&1 && rpm -q $p >/dev/null 2>&1; then (dnf remove -y -q $p || yum remove -y -q $p || zypper -n rm $p) >/dev/null 2>&1
+  elif command -v apk >/dev/null 2>&1 && apk info -e $p >/dev/null 2>&1; then apk del -q $p
+  elif command -v pacman >/dev/null 2>&1 && pacman -Q $p >/dev/null 2>&1; then pacman -R --noconfirm $p >/dev/null
+  elif command -v pkg >/dev/null 2>&1 && pkg info -e $p >/dev/null 2>&1; then pkg delete -y $p >/dev/null; fi
+done
+rm -f /usr/local/bin/${cli}
+command -v ${cli} >/dev/null 2>&1 && { echo "${tr('Остался', 'Still present:')} $(command -v ${cli})"; exit 1; }
+echo __RM_OK__`;
+  return logged(server, tr(`${cli} удалён`, `${cli} removed`), async () => {
+    const r = await runShell(server, cmd, { root: true });
+    if (!r.stdout.includes('__RM_OK__'))
+      throw new Error(
+        r.stdout.trim().split('\n').slice(-3).join('\n') ||
+          tr('Не удалось удалить', 'Could not remove'),
+      );
+  });
+}
+
 // ---------- account repositories ----------
 
 export type RemoteRepo = {

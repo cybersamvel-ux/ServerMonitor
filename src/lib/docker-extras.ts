@@ -561,3 +561,131 @@ export function deleteVolumeBackup(server: Server, file: string) {
 }
 
 export const backupPath = (file: string) => `${VOLUME_BACKUPS}/${file}`;
+
+// ---------- removing what we created ----------
+
+export type ContainerSite = {
+  kind: 'nginx' | 'apache' | 'caddy' | 'caddy-docker' | 'traefik';
+  file: string;
+  domain: string;
+  port: number;
+};
+
+/** Our proxy sites: every config we write starts with "# ServerMonitor: domain -> … 127.0.0.1:port". */
+export const CONTAINER_SITES_COMMAND = String.raw`for f in /etc/nginx/conf.d/sm-*.conf /etc/nginx/http.d/sm-*.conf; do [ -f "$f" ] && grep -m1 '^# ServerMonitor: ' "$f" | sed "s#^#nginx	$f	#"; done
+for f in /etc/apache2/sites-available/sm-*.conf /etc/httpd/conf.d/sm-*.conf /etc/apache2/vhosts.d/sm-*.conf /usr/local/etc/apache24/Includes/sm-*.conf; do [ -f "$f" ] && grep -m1 '^# ServerMonitor: ' "$f" | sed "s#^#apache	$f	#"; done
+[ -f /etc/caddy/Caddyfile ] && grep '^# ServerMonitor: ' /etc/caddy/Caddyfile | sed "s#^#caddy	/etc/caddy/Caddyfile	#"
+[ -f /opt/caddy/Caddyfile ] && grep '^# ServerMonitor: ' /opt/caddy/Caddyfile | sed "s#^#caddy-docker	/opt/caddy/Caddyfile	#"
+for f in /opt/traefik/dynamic/sm-*.yml; do [ -f "$f" ] && grep -m1 '^# ServerMonitor: ' "$f" | sed "s#^#traefik	$f	#"; done
+echo __SITES_OK__`;
+
+export function parseContainerSites(stdout: string): ContainerSite[] {
+  if (!stdout.includes('__SITES_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const out: ContainerSite[] = [];
+  for (const line of stdout.split('\n')) {
+    const [kind, file, text] = line.split('\t');
+    const m = text?.match(/^# ServerMonitor: (\S+) -> .*?:(\d+)\s*$/);
+    if (!m || !file) continue;
+    out.push({ kind: kind as ContainerSite['kind'], file, domain: m[1], port: Number(m[2]) });
+  }
+  return out;
+}
+
+const RE_SM_FILE = /^\/[A-Za-z0-9._\-/]+$/;
+
+/** Script that removes one of our proxy sites and reloads the web server. */
+export function removeSiteScript(site: ContainerSite, withCert: boolean) {
+  if (!validDomain(site.domain) || !RE_SM_FILE.test(site.file)) throw new Error('bad site');
+  const d = shq(site.domain);
+  const cert = withCert
+    ? `command -v certbot >/dev/null 2>&1 && certbot certificates 2>/dev/null | grep -q "Certificate Name: ${site.domain}$" && certbot delete --cert-name ${d} --non-interactive 2>&1 | tail -n 1`
+    : '';
+  // Caddy: drop our comment line and the block after it (up to its closing "}").
+  const caddyCut = `awk -v d=${d} 'skip==2 { if ($0 ~ /^}/) { skip=0 } ; next } skip==1 { skip=2; next } index($0, "# ServerMonitor: " d " ->")==1 { skip=1; next } { print }'`;
+  switch (site.kind) {
+    case 'nginx':
+      return `F=${shq(site.file)}; rm -f "$F" "/etc/nginx/sites-enabled/$(basename "$F")"
+nginx -t 2>&1 | tail -n 1; nginx -s reload 2>/dev/null || systemctl reload nginx 2>&1 || rc-service nginx reload 2>&1
+${cert}`;
+    case 'apache':
+      return `F=${shq(site.file)}
+command -v a2dissite >/dev/null 2>&1 && a2dissite -q "$(basename "$F" .conf)" >/dev/null 2>&1
+rm -f "$F"
+for s in apache2 httpd apache24; do systemctl reload $s 2>/dev/null && break; service $s reload 2>/dev/null && break; done
+${cert}`;
+    case 'caddy':
+      return `C=/etc/caddy/Caddyfile; cp "$C" "$C.sm-bak"
+${caddyCut} "$C.sm-bak" > "$C"
+caddy validate --config "$C" --adapter caddyfile >/dev/null 2>&1 || { cat "$C.sm-bak" > "$C"; echo "${tr('Caddyfile не прошёл проверку — оставлен прежний', 'The Caddyfile failed validation — kept the old one')}"; exit 1; }
+systemctl reload caddy 2>&1 || caddy reload --config "$C" --adapter caddyfile 2>&1`;
+    case 'caddy-docker':
+      return `C=/opt/caddy/Caddyfile; cp "$C" "$C.sm-bak"
+${caddyCut} "$C.sm-bak" > /tmp/sm-caddy.$$ && cat /tmp/sm-caddy.$$ > "$C"; rm -f /tmp/sm-caddy.$$
+docker exec ${SM_CADDY} caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | tail -n 2`;
+    case 'traefik':
+      return `rm -f ${shq(site.file)}`;
+  }
+}
+
+export function removeContainerSite(server: Server, site: ContainerSite, withCert = true) {
+  return logged(
+    server,
+    tr(`Сайт ${site.domain} удалён`, `Site ${site.domain} removed`),
+    async () => {
+      const r = await runShell(server, `${removeSiteScript(site, withCert)}\necho __RM_OK__`, {
+        root: true,
+      });
+      if (!r.stdout.includes('__RM_OK__'))
+        throw new Error(
+          r.stdout.trim().split('\n').slice(-3).join('\n') || tr('Не получилось', "Didn't work"),
+        );
+    },
+  );
+}
+
+const RE_DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.\-/:@]*$/;
+
+/**
+ * Removes an app container and, on request, its named volumes (data!), its
+ * image and the proxy sites pointing at its ports.
+ */
+export function removeApp(
+  server: Server,
+  o: {
+    name: string;
+    image: string;
+    volumes: string[];
+    sites: ContainerSite[];
+    withVolumes: boolean;
+    withImage: boolean;
+  },
+) {
+  if (!RE_DOCKER_NAME.test(o.name) || (o.withImage && !RE_DOCKER_NAME.test(o.image)))
+    throw new Error('bad name');
+  o.volumes.forEach((v) => {
+    if (!RE_DOCKER_NAME.test(v)) throw new Error('bad volume');
+  });
+  const lines = [
+    `docker rm -f ${shq(o.name)} >/dev/null || exit 1`,
+    ...o.sites.map((s) => removeSiteScript(s, true)),
+    ...(o.withVolumes
+      ? o.volumes.map(
+          (v) =>
+            `docker volume rm ${shq(v)} >/dev/null 2>&1 || echo "${tr('Том занят другим контейнером', 'Volume in use by another container')}: ${v}"`,
+        )
+      : []),
+    o.withImage
+      ? `docker image rm ${shq(o.image)} >/dev/null 2>&1 || echo "${tr('Образ используется другими контейнерами — оставлен', 'The image is used by other containers — kept')}"`
+      : '',
+    'echo __RM_OK__',
+  ];
+  return logged(server, tr(`Приложение ${o.name} удалено`, `App ${o.name} removed`), async () => {
+    const r = await runShell(server, lines.filter(Boolean).join('\n'), { root: true });
+    if (!r.stdout.includes('__RM_OK__'))
+      throw new Error(
+        r.stdout.trim().split('\n').slice(-3).join('\n') || tr('Не получилось', "Didn't work"),
+      );
+    return r.stdout.replace('__RM_OK__', '').trim();
+  });
+}

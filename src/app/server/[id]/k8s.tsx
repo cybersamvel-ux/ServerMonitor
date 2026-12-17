@@ -17,6 +17,7 @@ import type { JobProgress } from '@/lib/jobs';
 import {
   clusterServers,
   installK3s,
+  uninstallK3s,
   k3sJoinInfo,
   kubeSelection,
   NoKubeError,
@@ -70,6 +71,13 @@ export default function KubeScreen() {
     ]);
   };
 
+  const k3s = useShellQuery(
+    id,
+    'if [ -x /usr/local/bin/k3s-uninstall.sh ]; then echo server; elif [ -x /usr/local/bin/k3s-agent-uninstall.sh ]; then echo agent; fi',
+    (r) => (r.stdout.trim() === 'server' ? 'server' : r.stdout.trim() === 'agent' ? 'agent' : null),
+    { root: true },
+  );
+
   const run = async (
     key: string,
     title: string,
@@ -86,6 +94,34 @@ export default function KubeScreen() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const removeK3s = async () => {
+    const s = getServer(id);
+    if (!s || !k3s.data) return;
+    const server = k3s.data === 'server';
+    if (
+      !(await confirmAction(
+        server
+          ? tr('Удалить k3s-сервер?', 'Remove the k3s server?')
+          : tr('Удалить k3s-agent?', 'Remove k3s-agent?'),
+        server
+          ? tr(
+              'Кластер будет уничтожен: все поды, сервисы, секреты, тома в /var/lib/rancher и данные etcd удалятся безвозвратно. Ноды-агенты потеряют связь.',
+              'The cluster is destroyed: all pods, services, secrets, volumes in /var/lib/rancher and the etcd data are deleted for good. Agent nodes lose their server.',
+            )
+          : tr(
+              'Этот сервер выйдет из кластера, его поды переедут на другие ноды. Из списка нод кластера его потом уберите на k3s-сервере.',
+              'This server leaves the cluster and its pods move to other nodes. Remove it from the node list on the k3s server afterwards.',
+            ),
+        tr('Удалить', 'Remove'),
+      ))
+    )
+      return;
+    await run('rm-k3s', tr('Удаление k3s', 'Remove k3s'), async (p) => {
+      await uninstallK3s(s, p);
+      k3s.refresh();
+    });
   };
 
   const install = async () => {
@@ -424,6 +460,31 @@ export default function KubeScreen() {
             />
           </ListSection>
         </>
+      )}
+
+      {k3s.data && (
+        <ListSection
+          footer={
+            k3s.data === 'server'
+              ? tr(
+                  'Удаляет k3s и весь кластер на этом сервере.',
+                  'Removes k3s and the whole cluster on this server.',
+                )
+              : tr('Этот сервер — нода k3s (агент).', 'This server is a k3s node (agent).')
+          }>
+          <ListRow
+            icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+            iconColor="#FF3B30"
+            title={
+              k3s.data === 'server'
+                ? tr('Удалить k3s', 'Remove k3s')
+                : tr('Удалить k3s-agent', 'Remove k3s-agent')
+            }
+            titleColor="#FF3B30"
+            onPress={busy ? undefined : removeK3s}
+            right={busy === 'rm-k3s' ? <ActivityIndicator /> : undefined}
+          />
+        </ListSection>
       )}
 
       {(busy || job) && (

@@ -9,14 +9,17 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
+import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import {
   helmHistoryCommand,
   helmListCommand,
   helmRollback,
+  helmUninstall,
   helmUpgrade,
   installHelm,
+  uninstallHelm,
   kubeSelection,
   parseHelmHistory,
   parseHelmList,
@@ -93,6 +96,66 @@ export default function KubeHelmScreen() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const removeRelease = async () => {
+    const s = getServer(id);
+    if (!s || !open) return;
+    if (
+      !(await confirmAction(
+        tr(`Удалить релиз ${open.name}?`, `Uninstall release ${open.name}?`),
+        tr(
+          `helm uninstall удалит всё, что поставил чарт ${open.chart}, в пространстве ${open.ns}. Тома (PVC) обычно остаются — их удаляют отдельно.`,
+          `helm uninstall removes everything chart ${open.chart} created in namespace ${open.ns}. Volumes (PVCs) usually stay and are removed separately.`,
+        ),
+        tr('Удалить', 'Uninstall'),
+      ))
+    )
+      return;
+    setBusy('rm-release');
+    try {
+      await helmUninstall(s, context, open.ns, open.name);
+      setOpen(null);
+      q.refresh();
+    } catch (e) {
+      notify(
+        tr('Не удалось удалить', 'Uninstall failed'),
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeHelm = () => {
+    const s = getServer(id);
+    if (!s) return;
+    const go = async (withData: boolean) => {
+      setBusy('rm-helm');
+      try {
+        await uninstallHelm(s, withData);
+        q.refresh();
+      } catch (e) {
+        notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(null);
+      }
+    };
+    showSheet(
+      tr('Удалить Helm?', 'Remove Helm?'),
+      tr(
+        'Релизы в кластере продолжат работать, но управлять ими отсюда будет нельзя, пока Helm не поставите снова.',
+        'Releases in the cluster keep running, but you cannot manage them here until Helm is installed again.',
+      ),
+      [
+        {
+          text: tr('Удалить helm и его репозитории', 'Remove helm and its repositories'),
+          destructive: true,
+          run: () => go(true),
+        },
+        { text: tr('Удалить только helm', 'Remove only helm'), run: () => go(false) },
+      ],
+    );
   };
 
   const rollback = async (rev: number) => {
@@ -281,7 +344,30 @@ export default function KubeHelmScreen() {
               />
             </View>
           </ListSection>
+          <ListSection>
+            <ListRow
+              icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+              iconColor="#FF3B30"
+              title={tr(`Удалить релиз ${open.name}`, `Uninstall release ${open.name}`)}
+              titleColor="#FF3B30"
+              onPress={busy ? undefined : removeRelease}
+              right={busy === 'rm-release' ? <ActivityIndicator /> : undefined}
+            />
+          </ListSection>
         </>
+      )}
+
+      {q.data && !open && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+            iconColor="#FF3B30"
+            title={tr('Удалить Helm с сервера', 'Remove Helm from the server')}
+            titleColor="#FF3B30"
+            onPress={busy ? undefined : removeHelm}
+            right={busy === 'rm-helm' ? <ActivityIndicator /> : undefined}
+          />
+        </ListSection>
       )}
 
       {(job || busy === 'install' || busy === 'upgrade') && (

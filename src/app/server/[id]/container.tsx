@@ -10,6 +10,9 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { execInContainer, inspectCommand, parseInspect } from '@/lib/docker-tools';
+import { showSheet } from '@/lib/action-sheet';
+import { runShell } from '@/lib/agent';
+import { CONTAINER_SITES_COMMAND, parseContainerSites, removeApp } from '@/lib/docker-extras';
 import { tr } from '@/lib/i18n';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
@@ -50,6 +53,114 @@ export default function ContainerScreen() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const [removing, setRemoving] = useState(false);
+  const removeAll = async () => {
+    const s = getServer(id);
+    if (!s || !d) return;
+    const volumes = d.mounts.filter((m) => m.type === 'volume' && m.name).map((m) => m.name!);
+    const hostPorts = new Set(d.ports.map((p) => Number(p.host.split(':').pop())).filter(Boolean));
+    let sites: ReturnType<typeof parseContainerSites> = [];
+    if (hostPorts.size)
+      try {
+        sites = parseContainerSites(
+          (await runShell(s, CONTAINER_SITES_COMMAND, { root: true })).stdout,
+        ).filter((x) => hostPorts.has(x.port));
+      } catch {
+        sites = [];
+      }
+    const go = (withVolumes: boolean, withImage: boolean) => {
+      const parts = [
+        tr(`Контейнер ${d.name}`, `Container ${d.name}`),
+        sites.length
+          ? tr(
+              `сайт ${sites.map((x) => x.domain).join(', ')}`,
+              `site ${sites.map((x) => x.domain).join(', ')}`,
+            )
+          : '',
+        withVolumes && volumes.length
+          ? tr(
+              `тома ${volumes.join(', ')} — данные пропадут`,
+              `volumes ${volumes.join(', ')}: the data is lost`,
+            )
+          : '',
+        withImage ? tr(`образ ${d.image}`, `image ${d.image}`) : '',
+      ].filter(Boolean);
+      Alert.alert(tr('Удалить безвозвратно?', 'Delete for good?'), parts.join('; ') + '.', [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Удалить', 'Delete'),
+          style: 'destructive',
+          onPress: async () => {
+            setRemoving(true);
+            try {
+              const note = await removeApp(s, {
+                name: d.name,
+                image: d.image,
+                volumes,
+                sites,
+                withVolumes,
+                withImage,
+              });
+              if (note) Alert.alert(tr('Удалено', 'Removed'), note);
+              router.back();
+            } catch (e) {
+              Alert.alert(
+                tr('Не получилось', "Didn't work"),
+                e instanceof Error ? e.message : String(e),
+              );
+            } finally {
+              setRemoving(false);
+            }
+          },
+        },
+      ]);
+    };
+    showSheet(
+      tr(`Удалить ${d.name}?`, `Remove ${d.name}?`),
+      [
+        d.project
+          ? tr(
+              `Контейнер из Compose-проекта ${d.project}: после «docker compose up» он появится снова — удаляйте весь проект на экране Compose.`,
+              `This container belongs to Compose project ${d.project}: "docker compose up" brings it back. Remove the whole project on the Compose screen.`,
+            )
+          : '',
+        sites.length
+          ? tr(
+              `Сайт-прокси ${sites.map((x) => x.domain).join(', ')} удалится вместе с ним.`,
+              `Proxy site ${sites.map((x) => x.domain).join(', ')} is removed too.`,
+            )
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ') || undefined,
+      [
+        ...(volumes.length
+          ? [
+              {
+                text: tr(
+                  'Удалить вместе с данными (тома) и образом',
+                  'Remove with its data (volumes) and image',
+                ),
+                destructive: true,
+                run: () => go(true, true),
+              },
+            ]
+          : []),
+        {
+          text: volumes.length
+            ? tr('Удалить, данные (тома) оставить', 'Remove, keep the data (volumes)')
+            : tr('Удалить контейнер и образ', 'Remove the container and image'),
+          destructive: !volumes.length,
+          run: () => go(false, true),
+        },
+        {
+          text: tr('Удалить только контейнер', 'Remove only the container'),
+          run: () => go(false, false),
+        },
+      ],
+    );
   };
 
   const reveal = (key: string) =>
@@ -285,6 +396,23 @@ export default function ContainerScreen() {
                   }
                 />
               ))}
+            </ListSection>
+          )}
+
+          {!isWindows(platform) && (
+            <ListSection
+              footer={tr(
+                'Контейнер, а по выбору — его тома, образ и сайт-прокси с сертификатом.',
+                'The container and, if you choose, its volumes, image and proxy site with its certificate.',
+              )}>
+              <ListRow
+                icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+                iconColor="#FF3B30"
+                title={tr('Удалить приложение', 'Remove the app')}
+                titleColor="#FF3B30"
+                onPress={removing ? undefined : removeAll}
+                right={removing ? <ActivityIndicator /> : undefined}
+              />
             </ListSection>
           )}
 
