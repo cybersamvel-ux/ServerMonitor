@@ -1,113 +1,193 @@
-import { useEffect, useRef, useState } from "react";
-import { AppState, Modal, StyleSheet, View } from "react-native";
+import { SymbolView } from 'expo-symbols';
+import { useEffect, useState } from 'react';
+import { AppState, Modal, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { PinPad } from "@/components/pin-pad";
-import { useTheme } from "@/hooks/use-theme";
+import { PinPad } from '@/components/pin-pad';
+import { ThemedText } from '@/components/themed-text';
+import { confirmAction } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 import {
+  eraseAllAndUnlock,
   isLocked,
   lockApp,
   lockReady,
+  lockSupported,
   unlockApp,
   useLocked,
   verifyPin,
-} from "@/lib/app-lock";
-import { authenticate, biometricLabel } from "@/lib/biometrics";
-import { getSettings, useSettings } from "@/lib/settings";
+  waitSeconds,
+} from '@/lib/app-lock';
+import { authenticate, biometricLabel } from '@/lib/biometrics';
+import { getSettings, useSettings } from '@/lib/settings';
 
 /**
- * Covers the app while it's locked. Locks when the app goes to the background
- * (not on "inactive": the Face ID prompt itself makes the app inactive).
- * Face ID is offered automatically once per lock; the passcode always works.
+ * Full-screen lock. It's a Modal so it covers native modal screens too, and the
+ * Android back button can't dismiss it. Locks when the app goes to the
+ * background; Face ID is offered once per lock (not on "inactive": the Face ID
+ * prompt itself makes the app inactive).
  */
 export function AppLock() {
-  const theme = useTheme();
   const locked = useLocked();
-  const { biometrics } = useSettings();
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState(false);
-  const [bioLabel, setBioLabel] = useState<string | null>(null);
-  const prompting = useRef(false);
+  const { pinEnabled } = useSettings();
+  const [covered, setCovered] = useState(false);
 
-  const tryBiometrics = async () => {
-    if (prompting.current || !isLocked() || !getSettings().biometrics) return;
-    prompting.current = true;
-    try {
-      if (await authenticate("Разблокировать ServerMonitor")) unlockApp();
-    } catch {
-      // prompt failed or was cancelled: the keypad is still there
-    } finally {
-      prompting.current = false;
-    }
-  };
-
+  // Hide content in the app switcher snapshot while a passcode is set.
   useEffect(() => {
-    biometricLabel()
-      .then(setBioLabel)
-      .catch(() => {});
-    lockReady.then(tryBiometrics);
-    let prev = AppState.currentState;
-    const sub = AppState.addEventListener("change", (state) => {
-      if (state === "background") lockApp();
-      // Prompt only when really coming back from the background.
-      if (state === "active" && prev === "background") tryBiometrics();
-      prev = state;
-    });
+    if (!lockSupported) return;
+    const sub = AppState.addEventListener('change', (s) => setCovered(s !== 'active'));
     return () => sub.remove();
   }, []);
 
-  if (!locked) return null;
+  if (locked) return <LockScreen />;
+  if (covered && pinEnabled) return <PrivacyCover />;
+  return null;
+}
 
-  const onComplete = async (pin: string) => {
-    const res = await verifyPin(pin);
-    if (res.ok) {
-      setMessage(null);
-      setError(false);
-      unlockApp();
-      return true;
-    }
-    setError(true);
-    setMessage(
-      res.wait > 0
-        ? `Слишком много попыток. Подождите ${res.wait} с`
-        : `Неверный код${res.left > 0 && res.left <= 3 ? `. Осталось попыток: ${res.left}` : ""}`,
-    );
-    return false;
-  };
-
+function PrivacyCover() {
+  const theme = useTheme();
   return (
-    // A Modal, so the lock also covers native modal screens (add server etc.).
-    <Modal
-      visible
-      animationType="none"
-      presentationStyle="fullScreen"
-      onRequestClose={() => {}}
-    >
-      <View style={[styles.wrap, { backgroundColor: theme.background }]}>
-        {getSettings().pinEnabled && (
-          <PinPad
-            title="Введите код-пароль"
-            message={message}
-            error={error}
-            onComplete={onComplete}
-            biometric={
-              biometrics && bioLabel
-                ? {
-                    icon: {
-                      ios: bioLabel === "Touch ID" ? "touchid" : "faceid",
-                      android: "fingerprint",
-                      web: "fingerprint",
-                    },
-                    onPress: tryBiometrics,
-                  }
-                : null
-            }
-          />
-        )}
+    <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+      <View style={[styles.center, { backgroundColor: theme.background }]}>
+        <SymbolView
+          name={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
+          size={44}
+          tintColor={theme.textSecondary}
+        />
       </View>
     </Modal>
   );
 }
 
+function LockScreen() {
+  const theme = useTheme();
+  const { biometrics, pinEnabled } = useSettings();
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const [wait, setWait] = useState(0);
+  const [bioLabel, setBioLabel] = useState<string | null>(null);
+
+  // Live countdown while tries are blocked.
+  useEffect(() => {
+    const tick = () => setWait(waitSeconds());
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    biometricLabel().then(setBioLabel).catch(() => {});
+    // On launch: offer Face ID right away (returns from background are handled below).
+    lockReady.then(() => {
+      if (AppState.currentState === 'active') tryBiometrics();
+    });
+  }, []);
+
+  const onComplete = async (pin: string) => {
+    const res = await verifyPin(pin);
+    if (res.ok) {
+      unlockApp();
+      return true;
+    }
+    setWait(res.wait);
+    setError(true);
+    setMessage(
+      res.wait > 0
+        ? null
+        : `Неверный код${res.left > 0 && res.left <= 3 ? `. Осталось попыток: ${res.left}` : ''}`,
+    );
+    return false;
+  };
+
+  const forgot = async () => {
+    const ok = await confirmAction(
+      'Забыли код-пароль?',
+      'Сбросить код можно только вместе с данными: будут удалены все серверы, их пароли и ключи. Агенты на самих серверах не пострадают.',
+      'Удалить всё',
+    );
+    if (ok) await eraseAllAndUnlock();
+  };
+
+  const waitText =
+    wait >= 60 ? `${Math.floor(wait / 60)} мин ${wait % 60} с` : `${wait} с`;
+
+  return (
+    <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+      <SafeAreaView style={[styles.screen, { backgroundColor: theme.background }]}>
+        <View style={styles.brand}>
+          <SymbolView
+            name={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
+            size={22}
+            tintColor={theme.textSecondary}
+          />
+          <ThemedText type="small" themeColor="textSecondary">
+            ServerMonitor
+          </ThemedText>
+        </View>
+        <View style={styles.center}>
+          {pinEnabled && (
+            <PinPad
+              title="Введите код-пароль"
+              message={wait > 0 ? `Слишком много попыток. Повторите через ${waitText}` : message}
+              error={error || wait > 0}
+              disabled={wait > 0}
+              onComplete={onComplete}
+              biometric={
+                biometrics && bioLabel
+                  ? {
+                      icon: {
+                        ios: bioLabel === 'Touch ID' ? 'touchid' : 'faceid',
+                        android: 'fingerprint',
+                        web: 'fingerprint',
+                      },
+                      onPress: tryBiometrics,
+                    }
+                  : null
+              }
+              footer={{ label: 'Забыли код?', onPress: forgot }}
+            />
+          )}
+        </View>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+// Lock as soon as the app leaves the screen, even if no component is mounted yet.
+AppState.addEventListener('change', (s) => {
+  if (s === 'background') lockApp();
+});
+
+// One Face ID prompt at a time, only while locked.
+let prompting = false;
+async function tryBiometrics() {
+  if (prompting || !isLocked() || !getSettings().biometrics) return;
+  prompting = true;
+  try {
+    if (await authenticate('Разблокировать ServerMonitor')) unlockApp();
+  } catch {
+    // cancelled or failed: the keypad stays
+  } finally {
+    prompting = false;
+  }
+}
+
+// After returning from the background, offer Face ID once.
+let prevState = AppState.currentState;
+AppState.addEventListener('change', (s) => {
+  if (s === 'active' && prevState === 'background') tryBiometrics();
+  prevState = s;
+});
+
 const styles = StyleSheet.create({
-  wrap: { flex: 1, alignItems: "center", justifyContent: "center" },
+  screen: { flex: 1 },
+  brand: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.two,
+    paddingTop: Spacing.three,
+  },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

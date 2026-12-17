@@ -20,6 +20,8 @@ type Props = {
   /** Bottom-left key when there's no biometric one. */
   onCancel?: () => void;
   disabled?: boolean;
+  /** Link under the keypad, e.g. "Забыли код?". */
+  footer?: { label: string; onPress: () => void } | null;
 };
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -28,7 +30,16 @@ const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
  * iOS-style passcode keypad with dots, shake on a wrong code and haptics.
  * Give it a new `key` for each step so it starts with an empty code.
  */
-export function PinPad({ title, message, error, onComplete, biometric, onCancel, disabled }: Props) {
+export function PinPad({
+  title,
+  message,
+  error,
+  onComplete,
+  biometric,
+  onCancel,
+  disabled,
+  footer,
+}: Props) {
   const theme = useTheme();
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
@@ -112,6 +123,10 @@ export function PinPad({ title, message, error, onComplete, biometric, onCancel,
           )}
         </Pressable>
       </View>
+
+      <Pressable onPress={footer?.onPress} disabled={!footer} hitSlop={10}>
+        <ThemedText style={[styles.footer, { color: theme.accent }]}>{footer?.label ?? ' '}</ThemedText>
+      </Pressable>
     </View>
   );
 }
@@ -136,7 +151,7 @@ function Key({ label, onPress, disabled }: { label: string; onPress: () => void;
 const KEY = 78;
 
 const styles = StyleSheet.create({
-  wrap: { alignItems: 'center', gap: Spacing.five },
+  wrap: { alignItems: 'center', gap: Spacing.four },
   top: { alignItems: 'center', gap: Spacing.three },
   title: { fontSize: 20, lineHeight: 26, fontWeight: '600', textAlign: 'center' },
   dots: { flexDirection: 'row', gap: 20 },
@@ -153,5 +168,6 @@ const styles = StyleSheet.create({
   digitKey: { borderRadius: KEY / 2 },
   digit: { fontSize: 32, lineHeight: 38, fontWeight: '400' },
   textKey: { fontSize: 16 },
+  footer: { fontSize: 15, lineHeight: 20 },
   dim: { opacity: 0.4 },
 });
