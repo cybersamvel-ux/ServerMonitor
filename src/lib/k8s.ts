@@ -900,6 +900,19 @@ export async function installK3s(
 command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo "${tr('Нужен curl или wget', 'curl or wget is required')}"; exit 1; }
 if command -v k3s >/dev/null 2>&1 && [ -z "${o.join ? '1' : ''}" ]; then echo "${tr('k3s уже установлен', 'k3s is already installed')}"; k3s --version | head -n 1; exit 0; fi
 echo "==> ${o.join ? tr('Присоединение к кластеру', 'Joining the cluster') : tr('Установка k3s', 'Installing k3s')}"
+# firewalld (AlmaLinux, Rocky, CentOS) drops pod and service traffic: without this DNS inside the cluster fails.
+if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  echo "${tr('firewalld: сети подов 10.42.0.0/16 и сервисов 10.43.0.0/16 добавлены в доверенные', 'firewalld: pod network 10.42.0.0/16 and service network 10.43.0.0/16 added as trusted')}"
+  firewall-cmd -q --permanent --zone=trusted --add-source=10.42.0.0/16 || true
+  firewall-cmd -q --permanent --zone=trusted --add-source=10.43.0.0/16 || true
+${
+  o.join
+    ? `  # A node: kubelet metrics and flannel VXLAN between nodes.
+  firewall-cmd -q --permanent --add-port=10250/tcp --add-port=8472/udp || true
+`
+    : ''
+}  firewall-cmd -q --reload || true
+fi
 if command -v curl >/dev/null 2>&1; then curl -sfL https://get.k3s.io -o /tmp/sm-k3s-install.sh; else wget -qO /tmp/sm-k3s-install.sh https://get.k3s.io; fi || { echo "${tr('Не скачался установщик с get.k3s.io', 'Could not download the installer from get.k3s.io')}"; exit 1; }
 ${env}sh /tmp/sm-k3s-install.sh > /tmp/sm-k3s.log 2>&1 || { tail -n 30 /tmp/sm-k3s.log; exit 1; }
 grep -vE 'Skipping|Finding' /tmp/sm-k3s.log | tail -n 20
@@ -931,9 +944,11 @@ ${
 
 /** URL and token for joining nodes to the k3s server on this host. */
 export async function k3sJoinInfo(server: Server): Promise<{ url: string; token: string }> {
+  // Nodes are about to join: firewalld must let in the API (6443), kubelet and flannel.
+  const fw = `if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd -q --permanent --add-port=6443/tcp --add-port=10250/tcp --add-port=8472/udp && firewall-cmd -q --reload; fi >/dev/null 2>&1`;
   const r = await runShell(
     server,
-    `cat /var/lib/rancher/k3s/server/node-token 2>/dev/null; echo; echo "ip=$(k3s kubectl get node "$(hostname)" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"`,
+    `cat /var/lib/rancher/k3s/server/node-token 2>/dev/null; echo; ${fw}; echo "ip=$(k3s kubectl get node "$(hostname)" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"`,
     { root: true },
   );
   const token = r.stdout.split('\n')[0].trim();

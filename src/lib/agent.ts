@@ -53,13 +53,16 @@ export async function withSudo(server: Server, command: string) {
   if (server.username === 'root' || server.host === 'demo') return command;
   const p = await ensurePlatform(server);
   if (isWindows(p ?? undefined)) return command;
-  if (p?.sudo === 'doas') return `doas -n sh -c ${shq(command)}`;
+  // sudo's secure_path (RHEL, AlmaLinux, CentOS, Rocky) leaves out /usr/local/bin,
+  // where k3s, kubectl, helm, wp and other installers put their programs.
+  const cmd = `PATH="/usr/local/sbin:/usr/local/bin:$PATH"; export PATH\n${command}`;
+  if (p?.sudo === 'doas') return `doas -n sh -c ${shq(cmd)}`;
   const secret = await loadSecret(server.id);
   // With key login a saved password is still there for sudo.
   if (secret?.password) {
-    return `printf '%s\\n' ${shq(secret.password)} | sudo -S -p '' sh -c ${shq(command)}`;
+    return `printf '%s\\n' ${shq(secret.password)} | sudo -S -p '' sh -c ${shq(cmd)}`;
   }
-  return `sudo -n sh -c ${shq(command)}`;
+  return `sudo -n sh -c ${shq(cmd)}`;
 }
 
 export function sudoError(stderr: string): AgentError | null {
