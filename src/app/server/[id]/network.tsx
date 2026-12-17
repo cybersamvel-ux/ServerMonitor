@@ -14,6 +14,7 @@ import {
 
 import { Button } from '@/components/button';
 import { Fail2banCard } from '@/components/fail2ban-card';
+import { FirewallInstall } from '@/components/firewall-install';
 import { ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -248,7 +249,7 @@ export default function FirewallScreen() {
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {!ufw
-                  ? 'Нужен ufw: apt install ufw'
+                  ? 'Сейчас все порты открыты для интернета'
                   : f.active
                     ? `ufw · ${groups.length} ${plural(groups.length, 'правило', 'правила', 'правил')}`
                     : 'ufw · правила не действуют'}
@@ -269,6 +270,10 @@ export default function FirewallScreen() {
             </View>
           )}
         </View>
+      )}
+
+      {f && !ufw && ports.data && server && server.host !== 'demo' && (
+        <FirewallInstall server={server} ports={external} sshPorts={sshPorts} onDone={refreshAll} />
       )}
 
       {/* Exposure */}

@@ -1,0 +1,212 @@
+import { SymbolView } from 'expo-symbols';
+import { useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
+
+import { ThemedText } from '@/components/themed-text';
+import { useTheme } from '@/hooks/use-theme';
+import { runShell } from '@/lib/agent';
+import { KNOWN_PORTS, type Port } from '@/lib/firewall';
+import type { Server } from '@/lib/servers';
+
+type Opt = { port: number; proto: 'tcp' | 'udp'; label: string; locked?: boolean };
+
+/**
+ * Shell script: installs ufw, allows the chosen ports (SSH always) and only
+ * then turns it on. Refuses when firewalld is running, to avoid two firewalls.
+ */
+export function ufwInstallCommand(allow: Opt[]) {
+  const rules = allow.map((o) => `ufw allow ${o.port}/${o.proto} >/dev/null`);
+  return [
+    'set -e',
+    'if systemctl is-active --quiet firewalld 2>/dev/null; then echo "На сервере уже работает firewalld. Два файрвола одновременно мешают друг другу — управляйте firewalld или отключите его." >&2; exit 3; fi',
+    'if ! command -v ufw >/dev/null 2>&1; then',
+    '  if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq </dev/null; apt-get install -y -qq ufw </dev/null;',
+    '  elif command -v dnf >/dev/null 2>&1; then dnf install -y epel-release </dev/null || true; dnf install -y ufw </dev/null;',
+    '  elif command -v yum >/dev/null 2>&1; then yum install -y epel-release </dev/null || true; yum install -y ufw </dev/null;',
+    '  else echo "Не найден пакетный менеджер (apt, dnf, yum)" >&2; exit 1; fi',
+    'fi',
+    'ufw default deny incoming >/dev/null',
+    'ufw default allow outgoing >/dev/null',
+    ...rules,
+    'ufw --force enable',
+    'ufw status | head -1',
+  ].join('\n');
+}
+
+/** Shown on the firewall screen when ufw isn't there. */
+export function FirewallInstall({
+  server,
+  ports,
+  sshPorts,
+  onDone,
+}: {
+  server: Server;
+  ports: Port[];
+  sshPorts: Set<number>;
+  onDone: () => void;
+}) {
+  const theme = useTheme();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // SSH (locked), the usual web ports, and whatever already listens publicly.
+  const ssh = [...new Set([server.port, ...sshPorts])];
+  const options: Opt[] = [
+    ...ssh.map((p) => ({ port: p, proto: 'tcp' as const, label: 'SSH', locked: true })),
+    { port: 80, proto: 'tcp', label: 'HTTP' },
+    { port: 443, proto: 'tcp', label: 'HTTPS' },
+  ];
+  for (const p of ports) {
+    const proto = p.proto.startsWith('udp') ? 'udp' : 'tcp';
+    if (options.some((o) => o.port === p.port && o.proto === proto)) continue;
+    options.push({ port: p.port, proto, label: KNOWN_PORTS[p.port] ?? p.process ?? '' });
+  }
+  const listening = new Set(ports.map((p) => p.port));
+  const key = (o: Opt) => `${o.port}/${o.proto}`;
+  // Ports in use stay open by default, so nothing that works now breaks.
+  const [picked, setPicked] = useState<Set<string>>(
+    () => new Set(options.filter((o) => o.locked || listening.has(o.port)).map((o) => key(o))),
+  );
+
+  const toggle = (o: Opt) => {
+    if (o.locked) {
+      Alert.alert('SSH всегда открыт', 'Иначе вы потеряете доступ к серверу из приложения.');
+      return;
+    }
+    setPicked((s) => {
+      const n = new Set(s);
+      if (n.has(key(o))) n.delete(key(o));
+      else n.add(key(o));
+      return n;
+    });
+  };
+
+  const install = () => {
+    const allow = options.filter((o) => picked.has(key(o)));
+    const closed = options.filter((o) => !picked.has(key(o)) && listening.has(o.port));
+    Alert.alert(
+      'Установить файрвол?',
+      [
+        `Будут открыты: ${allow.map((o) => o.port).join(', ')}.`,
+        closed.length ? `Закроются из интернета: ${closed.map((o) => o.port).join(', ')}.` : '',
+        'Остальные входящие подключения будут запрещены. Сначала добавляются правила, потом файрвол включается.',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Установить',
+          onPress: async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await runShell(server, ufwInstallCommand(allow), { root: true });
+              if (r.exitCode !== 0) {
+                const msg = (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
+                throw new Error(msg || `Код выхода ${r.exitCode}`);
+              }
+            } catch (e) {
+              setError(e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusy(false);
+              onDone();
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+      <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+        Файрвол ufw закрывает всё, что не разрешено явно. Отметьте порты, которые должны быть
+        доступны из интернета: те, что сейчас слушают, уже отмечены.
+      </ThemedText>
+      <View style={styles.chips}>
+        {options.map((o) => {
+          const on = picked.has(key(o));
+          return (
+            <Pressable
+              key={key(o)}
+              onPress={() => toggle(o)}
+              disabled={busy}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: on ? `${theme.accent}22` : theme.backgroundSelected,
+                  borderColor: on ? theme.accent : 'transparent',
+                },
+              ]}>
+              <SymbolView
+                name={
+                  o.locked
+                    ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
+                    : on
+                      ? { ios: 'checkmark', android: 'check', web: 'check' }
+                      : { ios: 'xmark', android: 'close', web: 'close' }
+                }
+                size={11}
+                weight="bold"
+                tintColor={on ? theme.accent : theme.textSecondary}
+              />
+              <ThemedText style={[styles.chipText, { color: on ? theme.accent : theme.text }]}>
+                {o.port}
+                {o.proto === 'udp' ? '/udp' : ''}
+              </ThemedText>
+              {!!o.label && (
+                <ThemedText style={[styles.chipLabel, { color: theme.textSecondary }]}>
+                  {o.label}
+                </ThemedText>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+      {error && (
+        <ThemedText style={[styles.sub, { color: theme.danger }]} selectable>
+          {error}
+        </ThemedText>
+      )}
+      <Pressable
+        disabled={busy}
+        onPress={install}
+        style={({ pressed }) => [
+          styles.primary,
+          { backgroundColor: theme.accent, opacity: busy ? 0.5 : pressed ? 0.8 : 1 },
+        ]}>
+        {busy ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <ThemedText style={styles.primaryText}>Установить и включить</ThemedText>
+        )}
+      </Pressable>
+      {busy && (
+        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+          Устанавливаю ufw… обычно до минуты
+        </ThemedText>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: { borderRadius: 16, padding: 16, gap: 14 },
+  sub: { fontSize: 13, lineHeight: 18 },
+  small: { fontSize: 12, lineHeight: 16, textAlign: 'center' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  chipText: { fontSize: 14, lineHeight: 18, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  chipLabel: { fontSize: 12, lineHeight: 16 },
+  primary: { height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { color: '#fff', fontSize: 16, lineHeight: 21, fontWeight: '600' },
+});

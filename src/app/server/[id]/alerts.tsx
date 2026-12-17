@@ -458,7 +458,7 @@ export default function AlertsScreen() {
               <>
                 <Group
                   header="Все контейнеры Docker"
-                  footer="Действует на каждый контейнер, в том числе новые. Для отдельного контейнера правило можно выключить ниже.">
+                  footer="Действует на каждый контейнер, в том числе новые. «Упал» — ошибка, нехватка памяти или перезапуски по кругу. Остановку вручную и разовые задачи, завершившиеся успешно, агент тревогой не считает. Чтобы задача точно не тревожила, добавьте ей метку monitor.oneshot=true в docker-compose.">
                   {(['container_down', 'container_unhealthy'] as const).map((m) => {
                     const r = anyRule(rules, m);
                     const ex = r?.exclude?.length ?? 0;
