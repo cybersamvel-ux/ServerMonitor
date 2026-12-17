@@ -196,3 +196,9 @@ curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh
 Последняя строка вывода — результат `smagent version` (JSON). `install.sh --uninstall` — удаление.
 
 Релизы собирает GitHub Actions по тегу `agent-v*`.
+
+### История метрик (с 0.3.1)
+
+- Демон раз в 5 минут пишет точку в `/var/lib/smagent/history/ГГГГ-ММ-ДД.jsonl` (UTC), хранит 31 день.
+- `smagent history <часы 1..744> [--summary]` → `{ "now", "step": 300, "summary": {…}, "points": [[ts, cpu, cpuMax, mem, disk, load, rx, tx], …] }` — точки усреднены до ≤300 (cpuMax и load — максимум), `rx`/`tx` — байт/с.
+  `summary`: `from`, `to`, `covered` (с), `uptimePct`, `downtimes: [{from, to}]` (разрывы дольше 12 мин, включая молчание до текущего момента), `cpuAvg`, `cpuPeak: {v, ts}`, `memAvg`, `memPeak`, `loadPeak`, `diskFrom`, `diskTo`, `rxBytes`, `txBytes`, `boots`. С `--summary` точек нет.

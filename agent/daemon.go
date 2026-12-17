@@ -101,6 +101,7 @@ func (d *daemon) tick() {
 	trafficTick(time.Now())
 	sitesTick(time.Now())
 	diskHistoryTick(time.Now())
+	historyTick(time.Now(), usage)
 
 	rules, err := loadRules()
 	if err != nil {

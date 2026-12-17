@@ -62,6 +62,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/edit-file" options={{ title: 'Файл' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
           <Stack.Screen name="server/[id]/compose" options={{ title: 'Docker Compose' }} />
+          <Stack.Screen name="server/[id]/report" options={{ title: 'История и отчёт' }} />
           <Stack.Screen
             name="server/[id]/docker-images"
             options={{ title: 'Обновления образов' }}
@@ -77,6 +78,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/tunnel" options={{ title: 'Туннель' }} />
           <Stack.Screen name="server/[id]/databases" options={{ title: 'Базы данных' }} />
           <Stack.Screen name="site-check" options={{ title: 'Проверка снаружи' }} />
+          <Stack.Screen name="compare" options={{ title: 'Сравнение серверов' }} />
           <Stack.Screen name="server/[id]/disk-health" options={{ title: 'Состояние дисков' }} />
           <Stack.Screen name="server/[id]/backups" options={{ title: 'Бэкапы' }} />
         </Stack>

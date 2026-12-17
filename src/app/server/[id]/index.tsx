@@ -206,6 +206,13 @@ const TOOLS: {
     icon: { ios: 'memorychip.fill', android: 'memory', web: 'memory' },
   },
   {
+    path: 'report',
+    title: 'История и отчёт',
+    hint: 'Графики за месяц, аптайм, пики',
+    color: '#30B0C7',
+    icon: { ios: 'chart.xyaxis.line', android: 'monitoring', web: 'monitoring' },
+  },
+  {
     path: 'alerts',
     title: 'Алерты',
     hint: 'Правила и уведомления',

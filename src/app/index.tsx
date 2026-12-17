@@ -322,6 +322,16 @@ export default function ServersScreen() {
         <FleetSummary servers={servers} states={states} connections={openConnections} />
       )}
 
+      {servers.filter((s) => s.host !== 'demo').length > 1 && !selecting && (
+        <Pressable
+          onPress={() => router.push('/compare')}
+          style={({ pressed }) => [styles.compareLink, pressed && { opacity: 0.6 }]}>
+          <ThemedText type="small" style={{ color: theme.accent }}>
+            Сравнить серверы за неделю ›
+          </ThemedText>
+        </Pressable>
+      )}
+
       {outdated.length > 0 && !selecting && (
         <AgentUpdateBanner
           title={`Доступен агент ${latestAgent}`}
@@ -557,6 +567,7 @@ function Separator() {
 }
 
 const styles = StyleSheet.create({
+  compareLink: { alignSelf: 'flex-start', paddingVertical: 2 },
   content: {
     width: '100%',
     maxWidth: MaxContentWidth,

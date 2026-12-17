@@ -159,6 +159,8 @@ func dispatch(args []string) (any, error) {
 		return cmdLogins(sub, rest[1:])
 	case "disk":
 		return cmdDisk(sub)
+	case "history":
+		return cmdHistory(rest)
 	case "backups":
 		return cmdBackups(sub)
 	case "secupdates":
