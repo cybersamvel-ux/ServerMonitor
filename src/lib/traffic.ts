@@ -1,11 +1,25 @@
 /** Network traffic from /proc/net/dev and established connections from `ss`. */
-import type { ShellResult } from './shell-query';
 
 export type Iface = { name: string; rx: number; tx: number };
 export type Conn = { local: string; localPort: number; peer: string; peerIp: string };
-export type TrafficSample = { at: number; ifaces: Iface[]; conns: Conn[] | null };
+export type Rate = { rx: number; tx: number }; // bytes/s
+export type TrafficSample = {
+  at: number;
+  ifaces: Iface[];
+  /** Speed per interface, measured over ~1 s inside one command. */
+  rates: Record<string, Rate>;
+  conns: Conn[] | null;
+};
 
+/**
+ * Reads the counters twice, a second apart, so every answer carries a
+ * speed of its own — no state between polls needed.
+ */
 export const TRAFFIC_COMMAND = [
+  'echo "__T1__ $(date +%s%N)"',
+  'cat /proc/net/dev',
+  'sleep 1',
+  'echo "__T2__ $(date +%s%N)"',
   'cat /proc/net/dev',
   'echo __SS__',
   // Recv-Q Send-Q Local Peer
@@ -21,15 +35,39 @@ function splitHostPort(s: string): [string, number] {
   return [host, Number(s.slice(i + 1))];
 }
 
-export function parseTraffic(r: ShellResult): TrafficSample {
-  const [dev, ss = ''] = r.stdout.split('__SS__');
+function parseDev(text: string): Iface[] {
   const ifaces: Iface[] = [];
-  for (const line of dev.split('\n')) {
+  for (const line of text.split('\n')) {
     const m = line.match(/^\s*([^:\s]+):\s*(.*)$/);
     if (!m) continue;
     const f = m[2].trim().split(/\s+/).map(Number);
     if (f.length < 9) continue;
     ifaces.push({ name: m[1], rx: f[0], tx: f[8] });
+  }
+  return ifaces;
+}
+
+/** Nanoseconds from `date +%s%N`; busybox prints a literal N, then it's whole seconds. */
+function stamp(line: string | undefined) {
+  const v = line?.trim() ?? '';
+  if (/^\d{16,}$/.test(v)) return Number(v) / 1e9;
+  const sec = v.match(/^(\d+)/);
+  return sec ? Number(sec[1]) : NaN;
+}
+
+export function parseTraffic(r: { stdout: string }): TrafficSample {
+  const [devs, ss = ''] = r.stdout.split('__SS__');
+  const [, first = '', second = ''] = devs.split(/__T[12]__/);
+  const t1 = stamp(first.split('\n')[0]);
+  const t2 = stamp(second.split('\n')[0]);
+  const dt = t2 > t1 && t2 - t1 < 10 ? t2 - t1 : 1;
+  const a = parseDev(first);
+  const ifaces = parseDev(second);
+  const rates: Record<string, Rate> = {};
+  for (const i of ifaces) {
+    const p = a.find((x) => x.name === i.name);
+    if (p)
+      rates[i.name] = { rx: Math.max(0, (i.rx - p.rx) / dt), tx: Math.max(0, (i.tx - p.tx) / dt) };
   }
   let conns: Conn[] | null = [];
   if (ss.includes('__NOSS__')) conns = null;
@@ -42,7 +80,7 @@ export function parseTraffic(r: ShellResult): TrafficSample {
       conns.push({ local: lh, localPort: lp, peer: f[3], peerIp: ph });
     }
   }
-  return { at: Date.now(), ifaces, conns };
+  return { at: Date.now(), ifaces, rates, conns };
 }
 
 /** Interfaces worth showing: no loopback and no per-container veth pairs. */

@@ -10,7 +10,7 @@ import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { useLevelColor } from '@/lib/levels';
 
 type DayTotal = { date: string; rx: number; tx: number };
-type TrafficStatus = {
+export type TrafficStatus = {
   config: {
     iface: string;
     quotaGB: number;
@@ -70,16 +70,29 @@ const localDate = (ms: number) => {
 const countBytes = (c: TrafficStatus['config']['count'], d: DayTotal) =>
   c === 'in' ? d.rx : c === 'out' ? d.tx : d.rx + d.tx;
 
-/** Monthly traffic against the hosting plan's limit, with its settings. */
-export function TrafficQuota({ serverId }: { serverId: string }) {
-  const theme = useTheme();
-  const levelColor = useLevelColor();
+/** Agent traffic accounting (0.2.4+); shared by the screen and the card. */
+export function useTrafficStatus(serverId: string | undefined) {
   const version = useAgentQuery<AgentVersion>(serverId, ['version']);
   const supported = agentAtLeast(version.data?.version, '0.2.4');
   const q = useAgentQuery<TrafficStatus>(supported ? serverId : undefined, ['traffic', 'status'], {
     root: true,
     pollMs: 30_000,
   });
+  return { version, supported, q };
+}
+
+export type TrafficStatusQuery = ReturnType<typeof useTrafficStatus>;
+
+/** Monthly traffic against the hosting plan's limit, with its settings. */
+export function TrafficQuota({
+  serverId,
+  status: { version, supported, q },
+}: {
+  serverId: string;
+  status: TrafficStatusQuery;
+}) {
+  const theme = useTheme();
+  const levelColor = useLevelColor();
   const { run, busy } = useAgentAction(serverId);
   const [editing, setEditing] = useState(false);
 
@@ -167,6 +180,13 @@ export function TrafficQuota({ serverId }: { serverId: string }) {
           ? ` · считается только ${cfg.count === 'out' ? 'исходящий' : 'входящий'}`
           : ''}
       </ThemedText>
+      {pct == null && !editing && (
+        <Pressable onPress={() => setEditing(true)} hitSlop={6}>
+          <ThemedText style={[styles.sub, { color: theme.accent }]}>
+            Указать лимит тарифа и скорость порта
+          </ThemedText>
+        </Pressable>
+      )}
       {startedLate && (
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
           {`Учёт идёт с ${new Date(s.since).toLocaleDateString('ru-RU')}: что было раньше, агент не видел.`}
