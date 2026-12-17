@@ -4,7 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { SymbolView } from 'expo-symbols';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -78,6 +78,19 @@ export default function SystemLogsScreen() {
 
   const listRef = useRef<FlatList<JournalEntry>>(null);
   const atBottom = useRef(true);
+  // A new load or filter starts at the newest line; Live keeps it there unless scrolled up.
+  const filterKey = `${source}|${rangeKey}|${level}|${needle}`;
+  const lastFilter = useRef(filterKey);
+  useEffect(() => {
+    if (lastFilter.current !== filterKey) {
+      lastFilter.current = filterKey;
+      atBottom.current = true;
+      setScrolledUp(false);
+    }
+    if (!atBottom.current) return;
+    const t = setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 60);
+    return () => clearTimeout(t);
+  }, [filterKey, q.updatedAt]);
   const clock = (t: number | null) =>
     t ? new Date(t).toLocaleTimeString('ru-RU', { hour12: false }) : '';
 
