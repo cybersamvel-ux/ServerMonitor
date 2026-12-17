@@ -4,6 +4,7 @@ import { useColorScheme } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { AppLock } from '@/components/app-lock';
 import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
@@ -26,6 +27,7 @@ export default function RootLayout() {
       <ThemeProvider value={colorScheme === 'dark' ? navDark : navLight}>
         <Stack screenOptions={{ headerBackTitle: 'Назад' }}>
           <Stack.Screen name="index" options={{ title: 'Серверы' }} />
+          <Stack.Screen name="settings" options={{ title: 'Настройки' }} />
           <Stack.Screen name="add-server" options={{ presentation: 'modal', title: 'Сервер' }} />
           <Stack.Screen name="server/[id]/index" options={{ title: 'Сервер' }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />
@@ -36,6 +38,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/alerts" options={{ title: 'Алерты' }} />
         </Stack>
         <AnimatedSplashOverlay />
+        <AppLock />
       </ThemeProvider>
     </KeyboardProvider>
   );

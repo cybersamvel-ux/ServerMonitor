@@ -70,22 +70,40 @@ export default function ServersScreen() {
     <View style={styles.headerBlock}>
       <View style={styles.titleRow}>
         <ThemedText style={styles.title}>Серверы</ThemedText>
-        <Pressable
-          accessibilityLabel="Добавить сервер"
-          hitSlop={8}
-          onPress={() => router.push('/add-server')}
-          style={({ pressed }) => [
-            styles.addButton,
-            { backgroundColor: theme.backgroundElement },
-            pressed && styles.pressed,
-          ]}>
-          <SymbolView
-            name={{ ios: 'plus', android: 'add', web: 'add' }}
-            size={20}
-            weight="semibold"
-            tintColor={theme.accent}
-          />
-        </Pressable>
+        <View style={styles.headerButtons}>
+          <Pressable
+            accessibilityLabel="Настройки"
+            hitSlop={8}
+            onPress={() => router.push('/settings')}
+            style={({ pressed }) => [
+              styles.addButton,
+              { backgroundColor: theme.backgroundElement },
+              pressed && styles.pressed,
+            ]}>
+            <SymbolView
+              name={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
+              size={20}
+              weight="medium"
+              tintColor={theme.accent}
+            />
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Добавить сервер"
+            hitSlop={8}
+            onPress={() => router.push('/add-server')}
+            style={({ pressed }) => [
+              styles.addButton,
+              { backgroundColor: theme.backgroundElement },
+              pressed && styles.pressed,
+            ]}>
+            <SymbolView
+              name={{ ios: 'plus', android: 'add', web: 'add' }}
+              size={20}
+              weight="semibold"
+              tintColor={theme.accent}
+            />
+          </Pressable>
+        </View>
       </View>
 
       {servers.length > 0 && <FleetSummary states={states} connections={openConnections} />}
@@ -219,6 +237,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingTop: Spacing.two,
   },
+  headerButtons: { flexDirection: 'row', gap: Spacing.two + 4 },
   title: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   addButton: {
     width: 36,

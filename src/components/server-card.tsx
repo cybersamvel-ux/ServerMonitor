@@ -12,11 +12,16 @@ import { formatUptime, percent } from '@/lib/metrics';
 import { useServerMonitor, type ConnectionStatus } from '@/lib/monitor';
 import { deleteSecret } from '@/lib/secrets';
 import { removeServer, serverAddress, type Server } from '@/lib/servers';
+import { useSettings } from '@/lib/settings';
 
 export function ServerCard({ server }: { server: Server }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
-  const { status, metrics: m, error, latency, cpuHistory } = useServerMonitor(server.id, 10000);
+  const { refreshSeconds } = useSettings();
+  const { status, metrics: m, error, latency, cpuHistory } = useServerMonitor(
+    server.id,
+    refreshSeconds * 1000,
+  );
 
   const cpu = m && status === 'online' ? m.cpu.usage : null;
   const ram = m && status === 'online' ? percent(m.memory.used, m.memory.total) : null;
