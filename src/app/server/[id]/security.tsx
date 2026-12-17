@@ -308,6 +308,16 @@ export default function SecurityScreen() {
         </Pressable>
       )}
 
+      <Group title="Инструменты">
+        <ToolRow
+          first
+          icon={{ ios: 'list.bullet.rectangle', android: 'list_alt', web: 'list_alt' }}
+          title="Журнал действий"
+          subtitle="что делалось на этом сервере с телефона"
+          onPress={() => router.push({ pathname: '/action-log', params: { serverId: id } })}
+        />
+      </Group>
+
       {audit && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
           Проверка только читает настройки. Сервер меняется лишь по кнопке «Исправить» и после
@@ -327,6 +337,46 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
       </ThemedText>
       <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>{children}</View>
     </View>
+  );
+}
+
+function ToolRow({
+  icon,
+  title,
+  subtitle,
+  first,
+  onPress,
+}: {
+  icon: SymbolViewProps['name'];
+  title: string;
+  subtitle?: string;
+  first?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.row,
+        styles.toolRow,
+        !first && styles.rowLine,
+        { borderTopColor: theme.border },
+        pressed && { backgroundColor: theme.backgroundSelected },
+      ]}>
+      <SymbolView name={icon} size={22} tintColor={theme.accent} style={styles.rowIcon} />
+      <View style={styles.flex}>
+        <ThemedText style={styles.rowTitle}>{title}</ThemedText>
+        {subtitle && (
+          <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{subtitle}</ThemedText>
+        )}
+      </View>
+      <SymbolView
+        name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+        size={14}
+        tintColor={theme.textSecondary}
+      />
+    </Pressable>
   );
 }
 
@@ -431,6 +481,7 @@ const styles = StyleSheet.create({
   list: { borderRadius: 16, overflow: 'hidden' },
   row: { flexDirection: 'row', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
   rowLine: { borderTopWidth: StyleSheet.hairlineWidth },
+  toolRow: { alignItems: 'center' },
   rowIcon: { width: 22, height: 22, marginTop: 1 },
   rowTitle: { fontSize: 16, lineHeight: 21, fontWeight: '500' },
   advice: { marginTop: 4 },

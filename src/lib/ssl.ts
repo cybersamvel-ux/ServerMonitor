@@ -5,6 +5,7 @@
  */
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
+import { logged } from './action-log';
 
 /** docker: a file in a container's volume; served: what a TLS port answers with. */
 export type CertSource = 'certbot' | 'nginx' | 'apache' | 'caddy' | 'docker' | 'served';
@@ -327,7 +328,7 @@ function reloadCommand(web: SslInfo['webServer']) {
 }
 
 /** Reloads nginx/Apache after checking the config (doesn't drop connections). */
-export async function reloadWebServer(server: Server, web: SslInfo['webServer']) {
+async function reloadWebServerRaw(server: Server, web: SslInfo['webServer']) {
   const cmd = reloadCommand(web);
   if (!cmd) return;
   const r = await runShell(server, `${cmd} && echo __OK__`, { root: true });
@@ -336,7 +337,7 @@ export async function reloadWebServer(server: Server, web: SslInfo['webServer'])
 }
 
 /** certbot renew for one certificate; reloads the web server when it worked. */
-export async function renewCert(
+async function renewCertRaw(
   server: Server,
   name: string,
   opts: { force: boolean; web: SslInfo['webServer'] },
@@ -375,10 +376,30 @@ export async function dryRun(server: Server, name: string) {
     );
 }
 
-export async function enableAutoRenew(server: Server, unit: string) {
+async function enableAutoRenewRaw(server: Server, unit: string) {
   if (!/^[\w.@-]+\.timer$/.test(unit)) throw new Error('Некорректный таймер');
   const r = await runShell(server, `systemctl enable --now ${unit} 2>&1 && echo __OK__`, {
     root: true,
   });
   if (!r.stdout.includes('__OK__')) throw new Error(tail(r) || 'Не удалось включить таймер');
+}
+
+// ---------- journalled entry points ----------
+
+export function renewCert(
+  server: Server,
+  name: string,
+  opts: { force: boolean; web: SslInfo['webServer'] },
+) {
+  return logged(server, `Продление сертификата ${name}`, () => renewCertRaw(server, name, opts));
+}
+
+export function enableAutoRenew(server: Server, unit: string) {
+  return logged(server, 'Включено автопродление сертификатов', () =>
+    enableAutoRenewRaw(server, unit),
+  );
+}
+
+export function reloadWebServer(server: Server, web: SslInfo['webServer']) {
+  return logged(server, 'Перезагрузка веб-сервера', () => reloadWebServerRaw(server, web));
 }

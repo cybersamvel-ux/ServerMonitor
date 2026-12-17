@@ -5,6 +5,7 @@
  */
 import { runShell } from './agent';
 import type { Server } from './servers';
+import { logged } from './action-log';
 
 export type Proc = {
   pid: number;
@@ -135,7 +136,7 @@ export function riskyReason(p: Proc): string | null {
  * Ends a process: TERM, wait up to 5 s; with `force` KILL right away.
  * Returns 'gone' or 'alive' (still running after TERM).
  */
-export async function endProcess(server: Server, pid: number, force: boolean) {
+async function endProcessRaw(server: Server, pid: number, force: boolean) {
   if (!Number.isInteger(pid) || pid <= 1) throw new Error('Некорректный PID');
   const cmd = force
     ? `kill -KILL ${pid} 2>&1 || exit 0; sleep 0.5; kill -0 ${pid} 2>/dev/null && echo __ALIVE__ || echo __GONE__`
@@ -147,7 +148,7 @@ export async function endProcess(server: Server, pid: number, force: boolean) {
   throw new Error(`${r.stdout}\n${r.stderr}`.trim() || 'Не удалось завершить процесс');
 }
 
-export async function restartUnit(server: Server, unit: string) {
+async function restartUnitRaw(server: Server, unit: string) {
   if (!/^[\w@.-]+\.service$/.test(unit)) throw new Error('Некорректное имя сервиса');
   const r = await runShell(server, `systemctl restart ${unit} 2>&1 && echo __OK__`, { root: true });
   if (!r.stdout.includes('__OK__'))
@@ -160,4 +161,19 @@ export function ageText(sec: number) {
   if (sec >= 3600) return `${Math.floor(sec / 3600)} ч`;
   if (sec >= 60) return `${Math.floor(sec / 60)} мин`;
   return `${sec} с`;
+}
+
+// ---------- journalled entry points ----------
+
+export function endProcess(server: Server, pid: number, force: boolean) {
+  return logged(
+    server,
+    force ? 'Процесс убит (KILL)' : 'Процесс завершён (TERM)',
+    () => endProcessRaw(server, pid, force),
+    `PID ${pid}`,
+  );
+}
+
+export function restartUnit(server: Server, unit: string) {
+  return logged(server, `Перезапуск ${unit}`, () => restartUnitRaw(server, unit));
 }

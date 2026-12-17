@@ -5,6 +5,7 @@ import { setBusy } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { exec } from './ssh/connection-manager';
+import { describeAgentArgs, logged } from './action-log';
 
 /** GitHub repo that publishes agent releases (install.sh + binaries). */
 export const AGENT_REPO = 'cybersamvel-ux/ServerMonitor';
@@ -93,8 +94,15 @@ export async function runAgent<T>(server: Server, args: string[], opts: { root?:
   if (server.host === 'demo') return demoAgent<T>(args);
   const base = [AGENT_BIN, ...args].map(shq).join(' ');
   const command = opts.root ? await withSudo(server, base) : base;
-  const res = await exec(server, command);
-  return parseResponse<T>(res.stdout, res.stderr, res.exitCode);
+  const title = opts.root ? describeAgentArgs(args) : null;
+  if (!title) {
+    const res = await exec(server, command);
+    return parseResponse<T>(res.stdout, res.stderr, res.exitCode);
+  }
+  return logged(server, title, async () => {
+    const res = await exec(server, command);
+    return parseResponse<T>(res.stdout, res.stderr, res.exitCode);
+  });
 }
 
 export type AgentVersion = { version: string; commit: string };
@@ -160,7 +168,7 @@ export async function agentStatus(server: Server): Promise<AgentStatus> {
 }
 
 /** Downloads install.sh from the GitHub release and runs it (as root). */
-export async function installAgent(server: Server, uninstall = false) {
+async function installAgentRaw(server: Server, uninstall = false) {
   if (server.host === 'demo') return 'demo: агент уже «установлен»';
   const bin = shq(AGENT_BIN);
   const script = uninstall
@@ -611,4 +619,12 @@ function base64Decode(b64: string) {
     if (i + 3 < clean.length) bytes.push(n & 255);
   }
   return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+// ---------- journalled entry points ----------
+
+export function installAgent(server: Server, uninstall = false) {
+  return logged(server, uninstall ? 'Агент удалён' : 'Агент установлен / обновлён', () =>
+    installAgentRaw(server, uninstall),
+  );
 }

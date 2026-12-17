@@ -11,6 +11,7 @@ import { setRebooting } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { closeServer, connectTo } from './ssh/connection-manager';
+import { logged } from './action-log';
 
 export type Pkg = {
   name: string;
@@ -310,7 +311,7 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
 }
 
 /** Starts a job unless one is running. Returns false if one already is. */
-export async function startJob(
+async function startJobRaw(
   server: Server,
   pm: 'apt' | 'dnf',
   kind: JobKind,
@@ -574,7 +575,7 @@ export async function rebootPreflight(server: Server) {
  * Reboots the server and waits until it is back (a new boot id). The app's
  * connection is closed first so the next command reconnects.
  */
-export async function rebootAndWait(
+async function rebootAndWaitRaw(
   server: Server,
   onProgress?: (text: string) => void,
   timeoutMs = 6 * 60_000,
@@ -621,3 +622,24 @@ export async function rebootAndWait(
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- journalled entry points ----------
+
+export function startJob(
+  server: Server,
+  pm: 'apt' | 'dnf',
+  kind: JobKind,
+  opts: { safe?: boolean } = {},
+) {
+  return logged(server, JOB_LABEL[kind], () => startJobRaw(server, pm, kind, opts));
+}
+
+export function rebootAndWait(
+  server: Server,
+  onProgress?: (text: string) => void,
+  timeoutMs = 6 * 60_000,
+) {
+  return logged(server, 'Перезагрузка сервера', () =>
+    rebootAndWaitRaw(server, onProgress, timeoutMs),
+  );
+}

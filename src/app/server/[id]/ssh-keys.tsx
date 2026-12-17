@@ -18,6 +18,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
+import { logAction } from '@/lib/action-log';
 import { runShell } from '@/lib/agent';
 import {
   READ_COMMAND,
@@ -90,8 +91,11 @@ export default function SshKeysScreen() {
     try {
       const r = await runShell(s, command);
       if (!r.stdout.includes('__KEY_OK__')) {
-        throw new Error((r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n'));
+        const err = new Error((r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n'));
+        logAction(s, label === 'add' ? 'SSH-ключ добавлен' : 'SSH-ключ удалён', { error: err });
+        throw err;
       }
+      logAction(s, label === 'add' ? 'SSH-ключ добавлен' : 'SSH-ключ удалён');
       done();
       return true;
     } catch (e) {

@@ -4,6 +4,7 @@
  */
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
+import { logged } from './action-log';
 
 // ---------- filesystems ----------
 
@@ -303,7 +304,7 @@ const FREE_KB = "df -kPl 2>/dev/null | awk 'NR>1 {s+=$4} END {print s+0}'";
  * Runs the chosen cleanups one by one; returns bytes actually freed (from
  * df before/after) and the steps that failed.
  */
-export async function runCleanup(
+async function runCleanupRaw(
   server: Server,
   items: CleanupItem[],
   pm: CleanupScan['pm'],
@@ -346,4 +347,15 @@ export async function runCleanup(
     failed.push({ title: it.title, error: err || 'ошибка' });
   }
   return { freed: Math.max(0, Number(m[1]) * 1024), failed };
+}
+
+// ---------- journalled entry points ----------
+
+export function runCleanup(server: Server, items: CleanupItem[], pm: CleanupScan['pm']) {
+  return logged(
+    server,
+    'Очистка диска',
+    () => runCleanupRaw(server, items, pm),
+    items.map((i) => i.title).join(', '),
+  );
 }

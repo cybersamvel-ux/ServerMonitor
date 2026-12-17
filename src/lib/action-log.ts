@@ -1,0 +1,178 @@
+/**
+ * Journal of what was done from this phone: which change, on which server,
+ * when, and whether it worked. Kept on the phone only (90 days, 1000 entries).
+ */
+import { useEffect, useState } from 'react';
+
+import { loadItem, saveItem } from './storage';
+
+export type ActionEntry = {
+  id: string;
+  ts: number;
+  serverId: string;
+  serverName: string;
+  title: string;
+  detail?: string;
+  ok: boolean;
+  error?: string;
+};
+
+const KEY = 'action_log';
+const KEEP_MS = 90 * 86_400_000;
+const MAX = 1000;
+
+let entries: ActionEntry[] | null = null;
+let loading: Promise<ActionEntry[]> | null = null;
+const listeners = new Set<() => void>();
+
+function load(): Promise<ActionEntry[]> {
+  if (entries) return Promise.resolve(entries);
+  loading ??= loadItem(KEY)
+    .then((raw) => {
+      const v = raw ? (JSON.parse(raw) as ActionEntry[]) : [];
+      return Array.isArray(v) ? v : [];
+    })
+    .catch(() => [] as ActionEntry[])
+    .then((v) => (entries = v));
+  return loading;
+}
+
+let saving = Promise.resolve();
+function persist() {
+  const snapshot = entries ?? [];
+  saving = saving.then(() => saveItem(KEY, JSON.stringify(snapshot)).catch(() => {}));
+}
+
+/** Records one action. Never throws: the journal must not break the action itself. */
+export function logAction(
+  server: { id: string; name: string },
+  title: string,
+  opts: { detail?: string; ok?: boolean; error?: unknown } = {},
+) {
+  const now = Date.now();
+  const entry: ActionEntry = {
+    id: `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    ts: now,
+    serverId: server.id,
+    serverName: server.name,
+    title,
+    ...(opts.detail ? { detail: opts.detail.slice(0, 500) } : {}),
+    ok: opts.ok ?? !opts.error,
+    ...(opts.error
+      ? {
+          error: (opts.error instanceof Error ? opts.error.message : String(opts.error)).slice(
+            0,
+            300,
+          ),
+        }
+      : {}),
+  };
+  load()
+    .then((list) => {
+      entries = [entry, ...list.filter((e) => now - e.ts < KEEP_MS)].slice(0, MAX);
+      persist();
+      listeners.forEach((l) => l());
+    })
+    .catch(() => {});
+}
+
+/**
+ * Runs an action and records it with its outcome. The error is re-thrown
+ * so callers keep their own handling.
+ */
+export async function logged<T>(
+  server: { id: string; name: string },
+  title: string,
+  fn: () => Promise<T>,
+  detail?: string,
+): Promise<T> {
+  try {
+    const r = await fn();
+    logAction(server, title, { detail });
+    return r;
+  } catch (e) {
+    logAction(server, title, { detail, error: e });
+    throw e;
+  }
+}
+
+export async function clearActionLog(serverId?: string) {
+  const list = await load();
+  entries = serverId ? list.filter((e) => e.serverId !== serverId) : [];
+  persist();
+  listeners.forEach((l) => l());
+}
+
+export function useActionLog(serverId?: string) {
+  const [list, setList] = useState<ActionEntry[] | null>(entries);
+  useEffect(() => {
+    let alive = true;
+    const update = () => {
+      if (alive) setList(entries ? [...entries] : []);
+    };
+    load().then(update);
+    listeners.add(update);
+    return () => {
+      alive = false;
+      listeners.delete(update);
+    };
+  }, []);
+  return list && serverId ? list.filter((e) => e.serverId === serverId) : list;
+}
+
+// ---------- agent commands in words ----------
+
+const AGENT_LABELS: [RegExp, (a: string[]) => string][] = [
+  [
+    /^docker (start|stop|restart|rm|pause|unpause) /,
+    (a) => `Docker: ${DOCKER_VERB[a[1]] ?? a[1]} ${a[2]}`,
+  ],
+  [/^docker prune/, () => 'Docker: очистка'],
+  [
+    /^service (start|stop|restart|enable|disable|reload) /,
+    (a) => `Сервис ${a[2]}: ${SERVICE_VERB[a[1]] ?? a[1]}`,
+  ],
+  [/^firewall /, (a) => `Файрвол: ${a.slice(1, 4).join(' ')}`],
+  [/^swap /, (a) => `Swap: ${a.slice(1, 3).join(' ')}`],
+  [/^alerts set/, () => 'Алерты: правила изменены'],
+  [/^alerts events clear/, () => 'Алерты: история очищена'],
+  [/^push (add|remove)/, (a) => (a[1] === 'add' ? 'Push включён' : 'Push выключен')],
+  [/^push mute/, (a) => (a[2] === '0' ? 'Тишина выключена' : 'Включена тишина')],
+  [/^push quiet/, () => 'Тихие часы'],
+  [
+    /^traffic (set|reset)/,
+    (a) => (a[1] === 'set' ? 'Лимит трафика изменён' : 'Счётчик трафика сброшен'),
+  ],
+  [/^sites set/, () => 'Список сайтов изменён'],
+];
+const DOCKER_VERB: Record<string, string> = {
+  start: 'запуск',
+  stop: 'остановка',
+  restart: 'перезапуск',
+  rm: 'удаление',
+  pause: 'пауза',
+  unpause: 'продолжить',
+};
+const SERVICE_VERB: Record<string, string> = {
+  start: 'запуск',
+  stop: 'остановка',
+  restart: 'перезапуск',
+  enable: 'автозапуск вкл.',
+  disable: 'автозапуск выкл.',
+  reload: 'перечитать конфиг',
+};
+
+/** Read-only agent calls aren't journalled. */
+const READ_ONLY =
+  /^(version|info|metrics|docker (ps|stats|logs|inspect)|service (list|status|logs)|firewall status|swap status|alerts (get|defaults|events$|events --|check)|push (status|test)|traffic status|sites (list|check))/;
+
+/** Human title for a changing agent call, or null for reads. */
+export function describeAgentArgs(args: string[]): string | null {
+  const line = args.join(' ');
+  if (READ_ONLY.test(line)) return null;
+  for (const [re, f] of AGENT_LABELS) if (re.test(line)) return f(args);
+  return `smagent ${args
+    .slice(0, 3)
+    .map((a) => (a.length > 40 ? `${a.slice(0, 12)}…` : a))
+    .join(' ')}`;
+}

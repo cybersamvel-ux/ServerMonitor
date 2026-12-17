@@ -32,6 +32,7 @@ export default function RootLayout() {
           }}>
           <Stack.Screen name="index" options={{ title: 'Серверы' }} />
           <Stack.Screen name="settings" options={{ title: 'Настройки' }} />
+          <Stack.Screen name="action-log" options={{ title: 'Журнал действий' }} />
           <Stack.Screen name="add-server" options={{ presentation: 'modal', title: 'Сервер' }} />
           <Stack.Screen name="server/[id]/index" options={{ title: 'Сервер' }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />
@@ -51,6 +52,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/logins" options={{ title: 'Кто заходил' }} />
           <Stack.Screen name="server/[id]/processes" options={{ title: 'Процессы' }} />
           <Stack.Screen name="server/[id]/sites" options={{ title: 'Сайты' }} />
+          <Stack.Screen name="server/[id]/host-key" options={{ title: 'Ключ сервера' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
         </Stack>
         <AnimatedSplashOverlay />

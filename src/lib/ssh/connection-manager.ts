@@ -85,7 +85,8 @@ export async function connectTo(
   server: Server,
   secret: SshSecret | null,
   opts: {
-    onHostKey?: (fingerprint: string) => void;
+    onHostKey?: (fingerprint: string, algorithm: string) => void;
+    onHostKeyMismatch?: (fingerprint: string, algorithm: string) => void;
     onDisconnected?: () => void;
   } = {},
 ): Promise<Connection> {
@@ -105,8 +106,11 @@ export async function connectTo(
     auth: toAuth(server, secret),
     verifyHostKey: (key) => {
       // Trust on first use: remember the fingerprint, then require it to match.
-      if (server.hostKeyFingerprint && server.hostKeyFingerprint !== key.fingerprint) return false;
-      opts.onHostKey?.(key.fingerprint);
+      if (server.hostKeyFingerprint && server.hostKeyFingerprint !== key.fingerprint) {
+        opts.onHostKeyMismatch?.(key.fingerprint, key.algorithm);
+        return false;
+      }
+      opts.onHostKey?.(key.fingerprint, key.algorithm);
       return true;
     },
     onDisconnected: () => opts.onDisconnected?.(),
@@ -121,9 +125,22 @@ async function getConnection(server: Server): Promise<Connection> {
   const promise = (async () => {
     const secret = await loadSecret(server.id);
     const conn = await connectTo(getServer(server.id) ?? server, secret, {
-      onHostKey: (fingerprint) => {
-        if (!getServer(server.id)?.hostKeyFingerprint) {
-          updateServer(server.id, { hostKeyFingerprint: fingerprint });
+      onHostKey: (fingerprint, algorithm) => {
+        const s = getServer(server.id);
+        if (!s) return;
+        if (!s.hostKeyFingerprint) {
+          updateServer(server.id, { hostKeyFingerprint: fingerprint, hostKeyAlgorithm: algorithm });
+        } else if (s.hostKeyMismatch || !s.hostKeyAlgorithm) {
+          // The trusted key is back (e.g. a DNS / IP mix-up was fixed).
+          updateServer(server.id, { hostKeyMismatch: undefined, hostKeyAlgorithm: algorithm });
+        }
+      },
+      onHostKeyMismatch: (fingerprint, algorithm) => {
+        const s = getServer(server.id);
+        if (s && s.hostKeyMismatch?.fingerprint !== fingerprint) {
+          updateServer(server.id, {
+            hostKeyMismatch: { fingerprint, algorithm, seenAt: Date.now() },
+          });
         }
       },
       onDisconnected: () => {

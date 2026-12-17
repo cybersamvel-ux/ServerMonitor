@@ -6,6 +6,7 @@
 import { runShell, shq } from './agent';
 import { validIp } from './fail2ban';
 import type { Server } from './servers';
+import { logged } from './action-log';
 
 export type Session = { user: string; tty: string; since: string; from: string };
 
@@ -199,7 +200,7 @@ export type BlockMethod = 'fail2ban' | 'ufw' | 'firewalld' | 'iptables';
  * Blocks an address: fail2ban's sshd jail (for its ban time) when it runs,
  * else a ufw / firewalld rule, else iptables (until reboot).
  */
-export async function blockIp(server: Server, ip: string, me: string): Promise<BlockMethod> {
+async function blockIpRaw(server: Server, ip: string, me: string): Promise<BlockMethod> {
   const addr = ip.trim();
   if (!validIp(addr) || addr.includes('/')) throw new Error('Некорректный адрес');
   if (addr === me) throw new Error('Это адрес, с которого сейчас подключено приложение');
@@ -222,8 +223,18 @@ export async function blockIp(server: Server, ip: string, me: string): Promise<B
 }
 
 /** Ends a login session by its terminal (pts/3). */
-export async function endSession(server: Server, tty: string) {
+async function endSessionRaw(server: Server, tty: string) {
   if (!/^(pts\/\d+|tty\d+)$/.test(tty)) throw new Error('Некорректный терминал');
   const r = await runShell(server, `pkill -KILL -t ${tty} && echo __OK__`, { root: true });
   if (!r.stdout.includes('__OK__')) throw new Error('Сессия уже завершена');
+}
+
+// ---------- journalled entry points ----------
+
+export function endSession(server: Server, tty: string) {
+  return logged(server, `Сессия ${tty} завершена`, () => endSessionRaw(server, tty));
+}
+
+export function blockIp(server: Server, ip: string, me: string) {
+  return logged(server, `Заблокирован ${ip}`, () => blockIpRaw(server, ip, me));
 }

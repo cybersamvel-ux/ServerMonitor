@@ -13,6 +13,7 @@ import { appendKeyCommand, blobOf, revokeKeyCommand } from './authorized-keys';
 import { updateServer, type Server } from './servers';
 import { loadSecret, saveSecret } from './secrets';
 import { connectTo } from './ssh/connection-manager';
+import { logged } from './action-log';
 
 export type DeviceKey = {
   privateKey: string;
@@ -102,7 +103,7 @@ export async function verifyDeviceKeyLogin(server: Server, privateKey?: string) 
  * Puts the phone key on the server over the current connection and checks a
  * login with it. Nothing about how the app logs in changes here.
  */
-export async function installDeviceKey(server: Server) {
+async function installDeviceKeyRaw(server: Server) {
   const key = await createDeviceKey();
   const r = await runShell(server, appendKeyCommand(key.publicKey));
   if (!r.stdout.includes('__KEY_OK__')) {
@@ -123,7 +124,7 @@ export async function installDeviceKey(server: Server) {
  * Switches the server to the phone key after one more login check. The
  * password stays saved: sudo still needs it for a non-root user.
  */
-export async function switchToDeviceKey(server: Server) {
+async function switchToDeviceKeyRaw(server: Server) {
   await verifyDeviceKeyLogin(server);
   const secret = await loadSecret(server.id);
   await saveSecret(server.id, { deviceKey: true, password: secret?.password });
@@ -300,4 +301,14 @@ export function describeKeyResults(results: KeyResult[]) {
   for (const r of results.filter((x) => x.ok && x.message).slice(0, 3))
     lines.push(`${r.server.name}: ${r.message}`);
   return lines.join('\n');
+}
+
+// ---------- journalled entry points ----------
+
+export function installDeviceKey(server: Server) {
+  return logged(server, 'Ключ телефона добавлен на сервер', () => installDeviceKeyRaw(server));
+}
+
+export function switchToDeviceKey(server: Server) {
+  return logged(server, 'Вход по ключу телефона', () => switchToDeviceKeyRaw(server));
 }

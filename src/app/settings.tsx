@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -317,6 +318,16 @@ export default function SettingsScreen() {
         </ListSection>
       )}
       <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
+
+      <ListSection footer="Что и когда делалось с этого телефона на серверах.">
+        <ListRow
+          icon={{ ios: 'list.bullet.rectangle.fill', android: 'list_alt', web: 'list_alt' }}
+          iconColor="#5856D6"
+          title="Журнал действий"
+          chevron
+          onPress={() => router.push('/action-log')}
+        />
+      </ListSection>
 
       <ListSection
         header="Агент smagent"

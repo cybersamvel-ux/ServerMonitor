@@ -15,6 +15,10 @@ export type Server = {
   authType: AuthType;
   /** SHA256 host key fingerprint, remembered on first connect (trust on first use). */
   hostKeyFingerprint?: string;
+  /** Key type of the trusted host key (ssh-ed25519, …). */
+  hostKeyAlgorithm?: string;
+  /** The server offered a different host key: the app refuses to connect until the user decides. */
+  hostKeyMismatch?: { fingerprint: string; algorithm: string; seenAt: number };
   /** `hostname` reported by the server; maps agent push notifications back to this server. */
   agentHostname?: string;
   /** Alerts from this server don't notify the phone (no push, no background alerts). */

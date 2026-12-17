@@ -213,6 +213,21 @@ export function ServerCard({
               Данные обновятся сами, когда сервер вернётся
             </ThemedText>
           </View>
+        ) : server.hostKeyMismatch ? (
+          <Pressable
+            onPress={() => router.push(`/server/${server.id}/host-key`)}
+            style={({ pressed }) => [
+              styles.errorBox,
+              { backgroundColor: theme.backgroundSelected },
+              pressed && { opacity: 0.7 },
+            ]}>
+            <ThemedText type="smallBold" style={{ color: theme.danger }}>
+              Ключ сервера изменился
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              Приложение не подключается, пока вы не проверите. Нажмите, чтобы разобраться
+            </ThemedText>
+          </Pressable>
         ) : status === 'offline' ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
             <ThemedText type="small" style={{ color: theme.danger }} numberOfLines={2}>

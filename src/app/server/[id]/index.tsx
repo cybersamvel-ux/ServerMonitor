@@ -318,6 +318,22 @@ export default function ServerDashboard() {
               Экран обновится сам, когда сервер вернётся.
             </ThemedText>
           </View>
+        ) : server.hostKeyMismatch ? (
+          <Pressable
+            onPress={() => router.push(`/server/${server.id}/host-key`)}
+            style={({ pressed }) => [
+              styles.errorBox,
+              { backgroundColor: theme.backgroundSelected },
+              pressed && { opacity: 0.7 },
+            ]}>
+            <ThemedText type="smallBold" style={{ color: theme.danger }}>
+              Ключ сервера изменился
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              Приложение не подключается к серверу, пока вы не сверите ключ. Нажмите, чтобы
+              разобраться.
+            </ThemedText>
+          </Pressable>
         ) : (
           status === 'offline' && (
             <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>

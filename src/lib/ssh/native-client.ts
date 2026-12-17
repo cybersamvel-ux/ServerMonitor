@@ -72,7 +72,7 @@ function mapError(e: unknown): SshClientError {
     case 'HOST_KEY_REJECTED':
       return new SshClientError(
         'HOST_KEY_REJECTED',
-        'Ключ хоста не совпадает с сохранённым. Если сервер переустанавливали — сбросьте отпечаток в настройках сервера.',
+        'Ключ сервера изменился — приложение не подключается. Откройте сервер, чтобы сверить ключ.',
       );
     case 'TIMEOUT':
       return new SshClientError('TIMEOUT', 'Таймаут подключения');

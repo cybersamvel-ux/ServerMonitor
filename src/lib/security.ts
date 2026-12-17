@@ -8,6 +8,7 @@ import { runShell, shq } from './agent';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { connectTo } from './ssh/connection-manager';
+import { logged } from './action-log';
 
 // ---------- the audit ----------
 
@@ -500,7 +501,7 @@ function sudoCheck(raw: Raw): Check {
   };
 }
 
-export async function removeFromSudo(server: Server, u: SudoUser) {
+async function removeFromSudoRaw(server: Server, u: SudoUser) {
   if (u.me) throw new Error('Нельзя убрать из sudo пользователя, под которым входит приложение');
   if (!USER_RE.test(u.user) || !u.groups.length)
     throw new Error('Этого пользователя нужно убрать вручную');
@@ -833,7 +834,7 @@ export function fixBlocker(server: Server, check: Check, audit: Audit): string |
   return null;
 }
 
-export async function applyFix(server: Server, check: Check, audit: Audit) {
+async function applyFixRaw(server: Server, check: Check, audit: Audit) {
   switch (check.fix) {
     case 'root-login':
       return applySshd(server, [
@@ -866,6 +867,30 @@ export async function applyFix(server: Server, check: Check, audit: Audit) {
   }
 }
 
-export async function resetSshdSettings(server: Server) {
+async function resetSshdSettingsRaw(server: Server) {
   await runFix(server, SSHD_RESET);
+}
+
+// ---------- journalled entry points ----------
+
+const FIX_TITLE: Record<string, string> = {
+  'root-login': 'Запрещён вход root по паролю',
+  'password-login': 'Выключен вход по паролю',
+  'auto-updates': 'Включены автообновления безопасности',
+  'lock-empty': 'Заблокированы пустые пароли',
+  ntp: 'Включена синхронизация времени',
+};
+
+export function applyFix(server: Server, check: Check, audit: Audit) {
+  return logged(server, FIX_TITLE[check.fix ?? ''] ?? check.title, () =>
+    applyFixRaw(server, check, audit),
+  );
+}
+
+export function resetSshdSettings(server: Server) {
+  return logged(server, 'Сброс настроек SSH от приложения', () => resetSshdSettingsRaw(server));
+}
+
+export function removeFromSudo(server: Server, u: SudoUser) {
+  return logged(server, `${u.user} убран из sudo`, () => removeFromSudoRaw(server, u));
 }

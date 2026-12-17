@@ -149,6 +149,10 @@ export default function AddServerScreen() {
     username: username.trim(),
     authType,
     hostKeyFingerprint: fingerprint,
+    // Key reset or re-learned here: the old mismatch no longer applies.
+    ...(fingerprint !== existing?.hostKeyFingerprint
+      ? { hostKeyMismatch: undefined, hostKeyAlgorithm: undefined }
+      : {}),
   });
 
   // With a key the password stays saved for sudo (non-root users).
