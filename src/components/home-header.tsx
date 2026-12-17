@@ -1,11 +1,18 @@
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
-import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { Animated, Pressable, StyleSheet, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import { SymbolView, type SymbolViewProps } from "expo-symbols";
+import { useEffect, useState } from "react";
+import {
+  Animated,
+  Pressable,
+  StyleSheet,
+  useColorScheme,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { ThemedText } from '@/components/themed-text';
-import { Spacing } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { ThemedText } from "@/components/themed-text";
+import { Spacing } from "@/constants/theme";
+import { useTheme } from "@/hooks/use-theme";
 
 export const BAR_HEIGHT = 52;
 /** Scroll distance after which the large title is gone under the bar. */
@@ -35,47 +42,81 @@ export function HomeHeader({
   onAdd: () => void;
 }) {
   const theme = useTheme();
+  const scheme = useColorScheme();
   const insets = useSafeAreaInsets();
+  // Glass can't be faded with opacity, so its style switches (natively animated).
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const id = scrollY.addListener(({ value }) => setScrolled(value > 4));
+    return () => scrollY.removeListener(id);
+  }, [scrollY]);
   const bgOpacity = scrollY.interpolate({
     inputRange: [0, 24],
     outputRange: [0, 1],
-    extrapolate: 'clamp',
+    extrapolate: "clamp",
   });
   const titleOpacity = scrollY.interpolate({
     inputRange: [LARGE_TITLE_HEIGHT - 24, LARGE_TITLE_HEIGHT],
     outputRange: [0, 1],
-    extrapolate: 'clamp',
+    extrapolate: "clamp",
   });
   const titleShift = scrollY.interpolate({
     inputRange: [LARGE_TITLE_HEIGHT - 24, LARGE_TITLE_HEIGHT],
     outputRange: [6, 0],
-    extrapolate: 'clamp',
+    extrapolate: "clamp",
   });
 
   return (
-    <View style={[styles.wrap, { height: insets.top + BAR_HEIGHT }]} pointerEvents="box-none">
+    <View
+      style={[styles.wrap, { height: insets.top + BAR_HEIGHT }]}
+      pointerEvents="box-none"
+    >
+      {glass ? (
+        // Light blur: Liquid Glass behind the bar once the list scrolls under it.
+        <GlassView
+          style={[StyleSheet.absoluteFill, styles.glassBg]}
+          glassEffectStyle={{
+            style: scrolled ? "regular" : "none",
+            animate: true,
+            animationDuration: 0.25,
+          }}
+          colorScheme={scheme === "dark" ? "dark" : "light"}
+        />
+      ) : (
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: theme.background, opacity: bgOpacity },
+          ]}
+        />
+      )}
       <Animated.View
         style={[
-          StyleSheet.absoluteFill,
-          { backgroundColor: theme.background, opacity: bgOpacity },
-          styles.bg,
-        ]}>
-        <View style={[styles.hairline, { backgroundColor: theme.border }]} />
-      </Animated.View>
-      <View style={[styles.bar, { marginTop: insets.top }]} pointerEvents="box-none">
+          styles.hairline,
+          { backgroundColor: theme.border, opacity: bgOpacity },
+        ]}
+      />
+      <View
+        style={[styles.bar, { marginTop: insets.top }]}
+        pointerEvents="box-none"
+      >
         <HeaderButton
           label="Настройки"
-          icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
+          icon={{ ios: "gearshape", android: "settings", web: "settings" }}
           onPress={onSettings}
         />
         <Animated.View
-          style={{ opacity: titleOpacity, transform: [{ translateY: titleShift }] }}
-          pointerEvents="none">
+          style={{
+            opacity: titleOpacity,
+            transform: [{ translateY: titleShift }],
+          }}
+          pointerEvents="none"
+        >
           <ThemedText style={styles.smallTitle}>{title}</ThemedText>
         </Animated.View>
         <HeaderButton
           label="Добавить сервер"
-          icon={{ ios: 'plus', android: 'add', web: 'add' }}
+          icon={{ ios: "plus", android: "add", web: "add" }}
           onPress={onAdd}
           weight="semibold"
         />
@@ -88,28 +129,35 @@ function HeaderButton({
   label,
   icon,
   onPress,
-  weight = 'medium',
+  weight = "medium",
 }: {
   label: string;
-  icon: SymbolViewProps['name'];
+  icon: SymbolViewProps["name"];
   onPress: () => void;
-  weight?: SymbolViewProps['weight'];
+  weight?: SymbolViewProps["weight"];
 }) {
   const theme = useTheme();
-  const content = <SymbolView name={icon} size={20} weight={weight} tintColor={theme.text} />;
+  const content = (
+    <SymbolView name={icon} size={20} weight={weight} tintColor={theme.text} />
+  );
   return (
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
       hitSlop={8}
       onPress={onPress}
-      style={({ pressed }) => pressed && !glass && styles.pressed}>
+      style={({ pressed }) => pressed && !glass && styles.pressed}
+    >
       {glass ? (
         <GlassView isInteractive style={styles.button}>
           {content}
         </GlassView>
       ) : (
-        <View style={[styles.button, { backgroundColor: theme.backgroundElement }]}>{content}</View>
+        <View
+          style={[styles.button, { backgroundColor: theme.backgroundElement }]}
+        >
+          {content}
+        </View>
       )}
     </Pressable>
   );
@@ -117,10 +165,10 @@ function HeaderButton({
 
 /** Big title that scrolls away under the bar, with today's date above it. */
 export function LargeTitle({ title }: { title: string }) {
-  const date = new Date().toLocaleDateString('ru-RU', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
+  const date = new Date().toLocaleDateString("ru-RU", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
   });
   return (
     <View style={styles.large}>
@@ -133,27 +181,33 @@ export function LargeTitle({ title }: { title: string }) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10 },
-  bg: { justifyContent: 'flex-end' },
-  hairline: { height: StyleSheet.hairlineWidth },
+  wrap: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 10 },
+  glassBg: { borderRadius: 0 },
+  hairline: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+  },
   bar: {
     height: BAR_HEIGHT,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: Spacing.three,
   },
   button: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
   },
   pressed: { opacity: 0.6 },
-  smallTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
-  large: { gap: 2, height: LARGE_TITLE_HEIGHT, justifyContent: 'flex-end' },
-  date: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.3 },
-  largeTitle: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
+  smallTitle: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
+  large: { gap: 2, height: LARGE_TITLE_HEIGHT, justifyContent: "flex-end" },
+  date: { fontSize: 13, lineHeight: 18, fontWeight: "600", letterSpacing: 0.3 },
+  largeTitle: { fontSize: 34, lineHeight: 41, fontWeight: "700" },
 });
