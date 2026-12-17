@@ -10,11 +10,17 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
-import { useAgentQuery } from '@/lib/agent';
+import { logged } from '@/lib/action-log';
+import { runShell, useAgentQuery } from '@/lib/agent';
+import { getServer } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
 import { pl, tr } from '@/lib/i18n';
 import { useServerPlatform } from '@/lib/platform';
 import {
+  AUTOSTART_COMMAND,
   SERVICE_STATE as KIND_LABEL,
+  autostartCommand,
+  parseAutostart,
   isSystemService,
   serviceKind as kindOf,
   shortService as short,
@@ -56,6 +62,14 @@ export default function ServicesScreen() {
   const platform = useServerPlatform(id);
   const systemd = !platform || platform.init === 'systemd';
   const { run, busy } = useAgentAction(id);
+  const windows = platform?.family === 'windows';
+  // Start at boot, and the installed-but-stopped services the running list leaves out.
+  const auto = useShellQuery(id, windows ? null : AUTOSTART_COMMAND, (r) =>
+    parseAutostart(r.stdout),
+  );
+  const [autoBusy, setAutoBusy] = useState<string | null>(null);
+  const autoOf = (name: string) =>
+    auto.data?.get(name) ?? auto.data?.get(`${name}.service`) ?? auto.data?.get(short(name));
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [showSystem, setShowSystem] = useState(false);
@@ -69,7 +83,14 @@ export default function ServicesScreen() {
           ? theme.warning
           : theme.textSecondary;
 
-  const all = (q.data ?? []).map((s) => ({
+  const listed = q.data ?? [];
+  const known = new Set(listed.map((s) => short(s.name)));
+  const extra: Service[] = q.data
+    ? [...(auto.data?.entries() ?? [])]
+        .filter(([n, a]) => a !== 'fixed' && !known.has(short(n)))
+        .map(([n]) => ({ name: n, active: 'inactive', sub: 'dead', description: '' }))
+    : [];
+  const all = [...listed, ...extra].map((s) => ({
     s,
     k: kindOf(s),
     system: isSystemService(s.name, platform),
@@ -109,16 +130,50 @@ export default function ServicesScreen() {
             critical && action === 'stop'
               ? critical
               : action === 'stop'
-                ? tr(
-                    `${describe(s)}. Сервис не запустится сам до перезагрузки сервера.`,
-                    `${describe(s)}. The service will not start by itself until the server reboots.`,
-                  )
+                ? autoOf(s.name) === 'on'
+                  ? tr(
+                      `${describe(s)}. После перезагрузки сервера он снова запустится сам — чтобы этого не было, выключите автозапуск.`,
+                      `${describe(s)}. It will start again after a server reboot — turn off start at boot to prevent that.`,
+                    )
+                  : tr(
+                      `${describe(s)}. Сам он больше не запустится.`,
+                      `${describe(s)}. It won’t start again by itself.`,
+                    )
                 : tr(
                     `${describe(s)}. Сервис будет недоступен несколько секунд.`,
                     `${describe(s)}. The service will be unavailable for a few seconds.`,
                   ),
           ];
     await run(['service', 'action', action, s.name], { confirm, onDone: q.refresh });
+  };
+
+  const setAutostart = async (s: Service, on: boolean, now = false) => {
+    const srv = getServer(id);
+    if (!srv) return;
+    const name = short(s.name);
+    setAutoBusy(s.name);
+    try {
+      await logged(
+        srv,
+        on
+          ? tr(`Автозапуск ${name} включён`, `Start at boot on: ${name}`)
+          : tr(`Автозапуск ${name} выключен`, `Start at boot off: ${name}`),
+        async () => {
+          const r = await runShell(srv, autostartCommand(s.name, on, now), { root: true });
+          if (!r.stdout.includes('__OK__'))
+            throw new Error(
+              (r.stdout + '\n' + r.stderr).trim().split('\n').slice(-3).join('\n') ||
+                tr('Не получилось', 'Failed'),
+            );
+        },
+      );
+      auto.refresh();
+      q.refresh();
+    } catch (e) {
+      Alert.alert(tr('Не получилось', 'Failed'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setAutoBusy(null);
+    }
   };
 
   const open = (s: Service, k: Kind) => {
@@ -135,6 +190,40 @@ export default function ServicesScreen() {
       if (k === 'failed')
         buttons.push({ text: tr('Перезапустить', 'Restart'), onPress: () => act(s, 'restart') });
     }
+    const a = windows ? undefined : autoOf(s.name);
+    const name = short(s.name);
+    if (a === 'off' && k !== 'running' && k !== 'starting')
+      buttons.unshift({
+        text: tr('Запустить и включить автозапуск', 'Start and start at boot'),
+        onPress: () => void setAutostart(s, true, true),
+      });
+    if (a === 'off')
+      buttons.push({
+        text: tr('Включить автозапуск', 'Start at boot'),
+        onPress: () => void setAutostart(s, true),
+      });
+    if (a === 'on')
+      buttons.push({
+        text: tr('Выключить автозапуск', 'Don’t start at boot'),
+        style: 'destructive',
+        onPress: () =>
+          Alert.alert(
+            tr(`Выключить автозапуск ${name}?`, `Stop ${name} starting at boot?`),
+            CRITICAL[name] ??
+              tr(
+                'Сейчас сервис продолжит работать, но после перезагрузки сервера сам не запустится.',
+                'The service keeps running now, but won’t start by itself after a server reboot.',
+              ),
+            [
+              { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+              {
+                text: tr('Выключить', 'Turn off'),
+                style: 'destructive',
+                onPress: () => void setAutostart(s, false),
+              },
+            ],
+          ),
+      });
     // journalctl -u with systemd; the service's own log or the system log elsewhere; Windows event logs.
     buttons.push({
       text: tr('Журнал', 'Log'),
@@ -146,9 +235,15 @@ export default function ServicesScreen() {
         router.push({ pathname: '/server/[id]/alerts', params: { id, service: s.name } }),
     });
     buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
+    const bootLine =
+      a === 'on'
+        ? tr('\nПосле перезагрузки: запустится сам', '\nAfter reboot: starts by itself')
+        : a === 'off'
+          ? tr('\nПосле перезагрузки: сам не запустится', '\nAfter reboot: won’t start by itself')
+          : '';
     Alert.alert(
-      short(s.name),
-      `${describe(s)}\n${tr('Состояние', 'State')}: ${KIND_LABEL[k]} (${s.active}/${s.sub})`,
+      name,
+      `${describe(s)}\n${tr('Состояние', 'State')}: ${KIND_LABEL[k]} (${s.active}/${s.sub})${bootLine}`,
       buttons,
     );
   };
@@ -242,11 +337,12 @@ export default function ServicesScreen() {
             ) : (
               shown.map(({ s, k }) => {
                 const c = color(k);
-                const working = !!busy?.includes(s.name);
+                const working = !!busy?.includes(s.name) || autoBusy === s.name;
+                const boot = windows ? undefined : autoOf(s.name);
                 return (
                   <Pressable
                     key={s.name}
-                    disabled={!!busy}
+                    disabled={!!busy || !!autoBusy}
                     onPress={() => open(s, k)}
                     style={({ pressed }) => [
                       styles.row,
@@ -260,7 +356,14 @@ export default function ServicesScreen() {
                       <ThemedText
                         style={[styles.sub, { color: theme.textSecondary }]}
                         numberOfLines={1}>
-                        {s.description || ' '}
+                        {[
+                          s.description,
+                          boot === 'off' && (k === 'running' || k === 'starting')
+                            ? tr('без автозапуска', 'not started at boot')
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || ' '}
                       </ThemedText>
                     </View>
                     {working ? (

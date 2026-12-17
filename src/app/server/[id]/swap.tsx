@@ -1,7 +1,7 @@
 import { useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { InfoRow, ListSection } from '@/components/grouped-list';
@@ -10,7 +10,17 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
-import { useAgentQuery } from '@/lib/agent';
+import { logged } from '@/lib/action-log';
+import { runShell, useAgentQuery } from '@/lib/agent';
+import { getServer } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
+import {
+  SWAP_BOOT_COMMAND,
+  parseSwapBoot,
+  swapBootFixCommand,
+  swapBootOk,
+  swapBootProblems,
+} from '@/lib/swap-boot';
 import { tr } from '@/lib/i18n';
 import { useLevelColor } from '@/lib/levels';
 import { formatBytes, percent } from '@/lib/metrics';
@@ -62,6 +72,43 @@ export default function SwapScreen() {
   const q = useAgentQuery<Swap>(id, ['swap', 'status'], { pollMs: 10_000 });
   const mon = useServerMonitor(id, 5000);
   const { run, busy } = useAgentAction(id);
+  // Will it all still be there after a reboot?
+  const boot = useShellQuery(id, SWAP_BOOT_COMMAND, (r) => parseSwapBoot(r.stdout), {
+    root: true,
+  });
+  const [fixing, setFixing] = useState(false);
+  /** Makes the current swap and swappiness the boot state; quiet = after our own action. */
+  const fixBoot = async (quiet: boolean) => {
+    const srv = getServer(id);
+    const b = parseSwapBoot(
+      (srv && (await runShell(srv, SWAP_BOOT_COMMAND, { root: true })).stdout) || '',
+    );
+    if (!srv || !b || swapBootOk(b)) {
+      boot.refresh();
+      return;
+    }
+    setFixing(true);
+    try {
+      await logged(
+        srv,
+        tr('Swap: сохранён для перезагрузки', 'Swap: kept across reboots'),
+        async () => {
+          const r = await runShell(srv, swapBootFixCommand(b), { root: true });
+          if (!r.stdout.includes('__OK__'))
+            throw new Error(
+              (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n') ||
+                tr('Не получилось', 'Failed'),
+            );
+        },
+      );
+    } catch (e) {
+      if (!quiet)
+        Alert.alert(tr('Не получилось', 'Failed'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setFixing(false);
+      boot.refresh();
+    }
+  };
   const [sizeChoice, setSize] = useState<number | null>(null);
   const [custom, setCustom] = useState('');
   const [customOpen, setCustomOpen] = useState(false);
@@ -91,6 +138,7 @@ export default function SwapScreen() {
         setCustom('');
         setCustomOpen(false);
         q.refresh();
+        void fixBoot(true);
       },
     });
 
@@ -178,6 +226,52 @@ export default function SwapScreen() {
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>{verdict}</ThemedText>
           </View>
 
+          {/* After a reboot */}
+          {boot.data && (s.total > 0 || !swapBootOk(boot.data)) && (
+            <View
+              style={[styles.card, styles.bootCard, { backgroundColor: theme.backgroundElement }]}>
+              <View style={styles.bootHead}>
+                <SymbolView
+                  name={
+                    swapBootOk(boot.data)
+                      ? {
+                          ios: 'checkmark.circle.fill',
+                          android: 'check_circle',
+                          web: 'check_circle',
+                        }
+                      : {
+                          ios: 'exclamationmark.triangle.fill',
+                          android: 'warning',
+                          web: 'warning',
+                        }
+                  }
+                  size={18}
+                  tintColor={swapBootOk(boot.data) ? theme.success : theme.warning}
+                />
+                <ThemedText style={styles.bootTitle}>
+                  {swapBootOk(boot.data)
+                    ? tr('После перезагрузки всё сохранится', 'Everything survives a reboot')
+                    : tr('После перезагрузки сбросится', 'Lost on reboot')}
+                </ThemedText>
+              </View>
+              {!swapBootOk(boot.data) && (
+                <>
+                  {swapBootProblems(boot.data).map((t) => (
+                    <ThemedText key={t} style={[styles.sub, { color: theme.textSecondary }]}>
+                      • {t}
+                    </ThemedText>
+                  ))}
+                  <Button
+                    title={tr('Сохранить как есть сейчас', 'Keep it as it is now')}
+                    loading={fixing}
+                    disabled={fixing || !!busy}
+                    onPress={() => void fixBoot(false)}
+                  />
+                </>
+              )}
+            </View>
+          )}
+
           {/* Devices */}
           {s.devices.length > 0 && (
             <ListSection
@@ -224,7 +318,10 @@ export default function SwapScreen() {
                             'The file will be turned off and deleted, along with its fstab entry.',
                           ),
                     ],
-                    onDone: q.refresh,
+                    onDone: () => {
+                      q.refresh();
+                      boot.refresh();
+                    },
                   })
                 }
               />
@@ -302,7 +399,10 @@ export default function SwapScreen() {
                           `This will use ${size} GB of disk. Creating it may take up to a minute.`,
                         ),
                       ],
-                      onDone: q.refresh,
+                      onDone: () => {
+                        q.refresh();
+                        void fixBoot(true);
+                      },
                     })
                   }
                 />
@@ -442,6 +542,9 @@ function Meter({
 }
 
 const styles = StyleSheet.create({
+  bootCard: { gap: 8 },
+  bootHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bootTitle: { fontSize: 15, fontWeight: '600' },
   flex: { flex: 1 },
   loader: { marginTop: 24 },
   card: { borderRadius: 16, padding: 16, gap: 14 },

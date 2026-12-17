@@ -47,3 +47,58 @@ export const SERVICE_STATE: Record<ServiceKind, string> = {
 };
 
 export const shortService = (name: string) => name.replace(/\.service$/, '');
+
+// ---------- start at boot ----------
+
+/** Whether the service starts at boot: 'on', 'off', or 'fixed' (static, masked, part of another). */
+export type Autostart = 'on' | 'off' | 'fixed';
+
+/**
+ * Every installed service and whether it starts at boot — also the stopped,
+ * switched-off ones the running list leaves out. "A name state" lines.
+ */
+export const AUTOSTART_COMMAND = String.raw`export LC_ALL=C
+if [ -d /run/systemd/system ]; then
+  systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null | awk '$1 !~ /@\.service$/ { print "A", $1, $2 }'
+elif command -v rc-update >/dev/null 2>&1; then
+  rc-update show -v 2>/dev/null | awk '$2 == "|" { print "A", $1, ($3 != "" ? "enabled" : "disabled") }'
+elif [ "$(uname -s)" = FreeBSD ]; then
+  e=" $(service -e 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ') "
+  for n in $(service -l 2>/dev/null); do case "$e" in *" $n "*) echo "A $n enabled";; *) echo "A $n disabled";; esac; done
+fi
+echo __AUTO_OK__`;
+
+export function parseAutostart(stdout: string): Map<string, Autostart> | null {
+  if (!stdout.includes('__AUTO_OK__')) return null;
+  const m = new Map<string, Autostart>();
+  for (const line of stdout.split('\n')) {
+    const [a, name, state] = line.trim().split(/\s+/);
+    if (a !== 'A' || !name) continue;
+    m.set(
+      name,
+      /^enabled/.test(state ?? '') ? 'on' : /^disabled$/.test(state ?? '') ? 'off' : 'fixed',
+    );
+  }
+  return m;
+}
+
+const SVC_NAME = /^[\w@.:-]+$/;
+
+/** Turns start-at-boot on or off; `now` also starts it (on) right away. */
+export function autostartCommand(name: string, on: boolean, now = false) {
+  if (!SVC_NAME.test(name)) throw new Error(tr('Некорректное имя сервиса', 'Invalid service name'));
+  const base = name.replace(/\.service$/, '');
+  return [
+    'set -e',
+    'if [ -d /run/systemd/system ]; then',
+    `  systemctl ${on ? 'enable' : 'disable'}${on && now ? ' --now' : ''} ${name} 2>&1`,
+    'elif command -v rc-update >/dev/null 2>&1; then',
+    on
+      ? `  rc-update add ${base} default 2>&1${now ? ` && rc-service ${base} start 2>&1` : ''}`
+      : `  for rl in $(rc-update show -v 2>/dev/null | awk -v s=${base} '$1 == s { for (i = 3; i <= NF; i++) print $i }'); do rc-update del ${base} "$rl" 2>&1; done`,
+    'elif [ "$(uname -s)" = FreeBSD ]; then',
+    `  service ${base} ${on ? 'enable' : 'disable'} 2>&1${on && now ? ` && service ${base} start 2>&1` : ''}`,
+    'else echo "unsupported init"; exit 1; fi',
+    'echo __OK__',
+  ].join('\n');
+}
