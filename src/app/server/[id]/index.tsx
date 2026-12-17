@@ -8,6 +8,7 @@ import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { KeyLoginSection } from '@/components/key-login-row';
 import { useRebooting } from '@/lib/reboot-state';
+import { ActivityLine, useServerActivity } from '@/components/activity-line';
 import { RebootSection } from '@/components/server-reboot';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
@@ -129,6 +130,10 @@ export default function ServerDashboard() {
   const [updatingAgent, setUpdatingAgent] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const rebooting = useRebooting(id);
+  const activity = useServerActivity(
+    id,
+    state.status === 'online' ? state.metrics?.job : undefined,
+  );
 
   if (!server) {
     return (
@@ -241,6 +246,12 @@ export default function ServerDashboard() {
           <ThemedText type="small" themeColor="textSecondary">
             {m.platform} · без перезагрузки {formatUptime(m.uptime)}
           </ThemedText>
+        )}
+        {!rebooting && activity && (
+          <ActivityLine
+            text={activity}
+            onPress={m?.job ? () => router.push(`/server/${server.id}/updates`) : undefined}
+          />
         )}
         {rebooting ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>

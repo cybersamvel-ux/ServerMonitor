@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
+import { setBusy } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { exec } from './ssh/connection-manager';
@@ -185,7 +186,10 @@ export async function installAgent(server: Server, uninstall = false) {
         `if [ -f ${bin}.prev ]; then mv -f ${bin}.prev ${bin}; (systemctl restart smagent 2>/dev/null || true); echo "Новая версия агента не заработала — возвращена прежняя" >&2; fi`,
         'exit 1',
       ].join('\n');
-  const res = await exec(server, await withSudo(server, script));
+  setBusy(server.id, uninstall ? 'Удаляю агент…' : 'Обновляю агент…');
+  const res = await exec(server, await withSudo(server, script)).finally(() =>
+    setBusy(server.id, null),
+  );
   const output = `${res.stdout}\n${res.stderr}`.trim();
   if (res.exitCode !== 0) {
     throw (

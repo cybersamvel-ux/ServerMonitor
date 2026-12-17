@@ -10,6 +10,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useRebooting } from '@/lib/reboot-state';
+import { ActivityLine, useServerActivity } from '@/components/activity-line';
 import { agentOutdated, useLatestAgentVersion } from '@/lib/agent-update';
 import { formatCores, formatNumber } from '@/lib/format';
 import { formatUptime, percent } from '@/lib/metrics';
@@ -47,6 +48,7 @@ export function ServerCard({
     cpuHistory,
   } = useServerMonitor(server.id, refreshSeconds * 1000);
   const rebooting = useRebooting(server.id);
+  const activity = useServerActivity(server.id, status === 'online' ? m?.job : undefined);
 
   const cpu = m && status === 'online' ? m.cpu.usage : null;
   const ram = m && status === 'online' ? percent(m.memory.used, m.memory.total) : null;
@@ -169,6 +171,13 @@ export function ServerCard({
           </View>
           <StatusPill status={status} latency={latency} rebooting={!!rebooting} />
         </View>
+
+        {!rebooting && activity && (
+          <ActivityLine
+            text={activity}
+            onPress={m?.job ? () => router.push(`/server/${server.id}/updates`) : undefined}
+          />
+        )}
 
         {rebooting ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>

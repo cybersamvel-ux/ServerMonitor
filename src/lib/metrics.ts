@@ -16,12 +16,17 @@ export type Metrics = {
   agentVersion?: string;
   /** Debian/Ubuntu flag: an update needs a reboot to take effect. */
   rebootRequired?: boolean;
+  /** A package job runs on the server: refresh, upgrade-…, rollback. */
+  job?: string;
 };
 
 export type CpuSample = { idle: number; total: number };
 
 const SEP = '__SM__';
 const REBOOT_MARK = '__SM_REBOOT__';
+const JOB_PREFIX = '__SM_JOB__';
+/** A package job started by the app is running (see lib/updates startJob). */
+const JOB_CHECK = `j=$(cat /run/servermonitor-job 2>/dev/null) && [ -n "$j" ] && [ -d "/proc/\${j##* }" ] && echo "${JOB_PREFIX}\${j%% *}" || true`;
 
 /**
  * One shell command collects everything, so each poll costs a single SSH
@@ -31,7 +36,7 @@ const REBOOT_MARK = '__SM_REBOOT__';
  */
 export function metricsCommand(withWarmup: boolean) {
   // Prefer the agent when it's installed; fall back to reading /proc directly.
-  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi; [ -f /var/run/reboot-required ] && echo ${REBOOT_MARK} || true`;
+  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi; [ -f /var/run/reboot-required ] && echo ${REBOOT_MARK} || true; ${JOB_CHECK}`;
 }
 
 function procCommand(withWarmup: boolean) {
@@ -71,9 +76,11 @@ export function parseMetrics(
   prevCpu: CpuSample | null,
 ): { metrics: Metrics; cpuSample: CpuSample | null } {
   const rebootRequired = raw.includes(REBOOT_MARK);
-  const stdout = raw.replace(REBOOT_MARK, '');
+  const job = raw.match(new RegExp(`^${JOB_PREFIX}(\\S+)`, 'm'))?.[1];
+  const stdout = raw.replace(REBOOT_MARK, '').replace(new RegExp(`^${JOB_PREFIX}.*$`, 'gm'), '');
   const r = parseMetricsBody(stdout, prevCpu);
   if (rebootRequired) r.metrics.rebootRequired = true;
+  if (job) r.metrics.job = job;
   return r;
 }
 
