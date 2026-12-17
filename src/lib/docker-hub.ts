@@ -16,8 +16,10 @@ export type HubRepo = {
   name: string;
   description: string;
   stars: number;
-  pulls: number;
+  /** As Docker Hub shows it: "1B+", "500K+". */
+  pulls: string;
   official: boolean;
+  verified: boolean;
 };
 
 export type HubTag = {
@@ -52,35 +54,64 @@ async function getJson<T>(url: string): Promise<T> {
   }
 }
 
-/** Most pulled first; official images get their short name. */
+export type HubFilter = 'all' | 'official' | 'verified';
+
+export const HUB_PAGE = 30;
+/** Docker Hub serves the first 1000 results of a search. */
+export const HUB_MAX = 1000;
+
+/**
+ * Docker Hub search as on the website: popular images when the query is
+ * empty, page by page (offset `from`).
+ */
 export async function searchHub(
   query: string,
-  page = 1,
-): Promise<{ repos: HubRepo[]; more: boolean }> {
-  const q = query.trim();
-  if (!q) return { repos: [], more: false };
-  const data = await getJson<{
-    next: string | null;
-    results: {
-      repo_name: string;
-      short_description: string;
-      star_count: number;
-      pull_count: number;
-      is_official: boolean;
-    }[];
-  }>(
-    `${HUB}/search/repositories/?query=${encodeURIComponent(q)}&page_size=25&page=${page}&ordering=-pull_count`,
-  );
-  return {
-    more: !!data.next,
-    repos: data.results.map((r) => ({
-      name: r.is_official ? r.repo_name.replace(/^library\//, '') : r.repo_name,
-      description: r.short_description ?? '',
-      stars: r.star_count ?? 0,
-      pulls: r.pull_count ?? 0,
-      official: r.is_official,
-    })),
-  };
+  from = 0,
+  filter: HubFilter = 'all',
+): Promise<{ repos: HubRepo[]; total: number; more: boolean; next: number }> {
+  const badge =
+    filter === 'official'
+      ? '&badges=official'
+      : filter === 'verified'
+        ? '&badges=verified_publisher'
+        : '';
+  const repos: HubRepo[] = [];
+  let total = 0;
+  let next = from;
+  let more = next < HUB_MAX;
+  // Docker Hub mixes in non-image entries (hardened images, extensions): keep
+  // fetching until there is a screenful of images.
+  for (let i = 0; i < 4 && more && repos.length < 20; i++) {
+    const size = Math.min(HUB_PAGE, HUB_MAX - next);
+    const data = await getJson<{
+      total: number;
+      results: {
+        id: string;
+        type: string;
+        badge?: string;
+        short_description?: string;
+        star_count?: number;
+        pull_count?: string;
+      }[];
+    }>(
+      `https://hub.docker.com/api/search/v4?query=${encodeURIComponent(query.trim())}&from=${next}&size=${size}&sort=pull_count&order=desc${badge}`,
+    );
+    const results = data.results ?? [];
+    total = data.total ?? 0;
+    next += size;
+    more = results.length === size && next < Math.min(total, HUB_MAX);
+    for (const r of results)
+      if (r.type === 'image')
+        repos.push({
+          name: r.id.replace(/^library\//, ''),
+          description: r.short_description ?? '',
+          stars: r.star_count ?? 0,
+          pulls: r.pull_count ?? '',
+          official: r.badge === 'official',
+          verified: r.badge === 'verified_publisher',
+        });
+  }
+  return { repos, total, more, next };
 }
 
 const repoPath = (name: string) => (name.includes('/') ? name : `library/${name}`);

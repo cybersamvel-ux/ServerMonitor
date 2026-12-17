@@ -9,13 +9,15 @@ type Props = {
   children: ReactNode;
   refreshing?: boolean;
   onRefresh?: () => void;
+  /** Called when the user scrolls close to the bottom (infinite lists). */
+  onEndReached?: () => void;
 };
 
 /**
  * Standard scrollable screen body. Uses keyboard-controller so focused inputs
  * glide above the keyboard smoothly (frame-synced with the keyboard animation).
  */
-export function Screen({ children, refreshing, onRefresh }: Props) {
+export function Screen({ children, refreshing, onRefresh, onEndReached }: Props) {
   const theme = useTheme();
   return (
     <KeyboardAwareScrollView
@@ -23,11 +25,18 @@ export function Screen({ children, refreshing, onRefresh }: Props) {
       style={{ backgroundColor: theme.background }}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
+      scrollEventThrottle={onEndReached ? 200 : undefined}
+      onScroll={
+        onEndReached
+          ? ({ nativeEvent: e }) => {
+              if (e.layoutMeasurement.height + e.contentOffset.y >= e.contentSize.height - 800)
+                onEndReached();
+            }
+          : undefined
+      }
       contentInsetAdjustmentBehavior="automatic"
       refreshControl={
-        onRefresh ? (
-          <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} />
-        ) : undefined
+        onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} /> : undefined
       }>
       <View style={styles.inner}>{children}</View>
     </KeyboardAwareScrollView>

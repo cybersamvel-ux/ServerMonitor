@@ -13,7 +13,9 @@ import {
   formatCount,
   hubPage,
   hubTags,
+  HUB_MAX,
   searchHub,
+  type HubFilter,
   type HubRepo,
   type HubTag,
 } from '@/lib/docker-hub';
@@ -28,53 +30,72 @@ export default function DockerHubScreen() {
   const theme = useTheme();
   const platform = useServerPlatform(id);
   const [query, setQuery] = useState(initial ?? '');
+  const [filter, setFilter] = useState<HubFilter>('all');
+  const [nonce, setNonce] = useState(0);
   const [repos, setRepos] = useState<HubRepo[]>([]);
+  const [total, setTotal] = useState(0);
+  const [next, setNext] = useState(0);
   const [more, setMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [repo, setRepo] = useState<HubRepo | null>(null);
   const [tags, setTags] = useState<HubTag[] | null>(null);
   const [tagFilter, setTagFilter] = useState('');
   const [tagsLoading, setTagsLoading] = useState(false);
   const seq = useRef(0);
-  const short = query.trim().length < 2;
-  const list = short ? [] : repos;
+  const busy = useRef(false);
+  const first = useRef(true);
 
-  // Search as you type (debounced).
+  // First page: popular images for an empty query, else search (debounced).
   useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) return;
     const n = ++seq.current;
+    const delay = first.current ? 0 : 400;
+    first.current = false;
     const t = setTimeout(async () => {
+      busy.current = true;
       setLoading(true);
       setError(null);
       try {
-        const r = await searchHub(q, 1);
+        const r = await searchHub(query, 0, filter);
         if (n !== seq.current) return;
         setRepos(r.repos);
+        setTotal(r.total);
+        setNext(r.next);
         setMore(r.more);
-        setPage(1);
       } catch (e) {
         if (n === seq.current) setError(e);
       } finally {
-        if (n === seq.current) setLoading(false);
+        if (n === seq.current) {
+          setLoading(false);
+          busy.current = false;
+        }
       }
-    }, 450);
+    }, delay);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, filter, nonce]);
 
+  // Next page when the list is scrolled near the end.
   const loadMore = async () => {
+    if (busy.current || !more || error) return;
+    const n = seq.current;
+    busy.current = true;
     setLoading(true);
     try {
-      const r = await searchHub(query, page + 1);
-      setRepos((x) => [...x, ...r.repos]);
+      const r = await searchHub(query, next, filter);
+      if (n !== seq.current) return;
+      setRepos((x) => {
+        const seen = new Set(x.map((i) => i.name));
+        return [...x, ...r.repos.filter((i) => !seen.has(i.name))];
+      });
+      setNext(r.next);
       setMore(r.more);
-      setPage(page + 1);
     } catch (e) {
-      setError(e);
+      if (n === seq.current) setError(e);
     } finally {
-      setLoading(false);
+      if (n === seq.current) {
+        setLoading(false);
+        busy.current = false;
+      }
     }
   };
 
@@ -117,7 +138,7 @@ export default function DockerHubScreen() {
             }
             iconColor={repo.official ? '#34C759' : '#0A84FF'}
             title={repo.name}
-            subtitle={`${repo.description || tr('без описания', 'no description')}\n★ ${formatCount(repo.stars)} · ${formatCount(repo.pulls)} ${tr('скачиваний', 'pulls')}`}
+            subtitle={`${repo.description || tr('без описания', 'no description')}\n${repo.pulls} ${tr('скачиваний', 'pulls')} · ★ ${formatCount(repo.stars)}`}
           />
         </ListSection>
         <View style={styles.row}>
@@ -187,8 +208,10 @@ export default function DockerHubScreen() {
       </Screen>
     );
 
+  const badge = (r: HubRepo) => (r.official ? ' ✓' : r.verified ? ' ◆' : '');
+
   return (
-    <Screen>
+    <Screen onEndReached={loadMore}>
       <Stack.Screen options={{ title: 'Docker Hub' }} />
       <Input
         value={query}
@@ -197,23 +220,30 @@ export default function DockerHubScreen() {
           'Поиск образов: postgres, uptime kuma…',
           'Search images: postgres, uptime kuma…',
         )}
-        autoFocus={!initial}
         returnKeyType="search"
+        autoCapitalize="none"
+        autoCorrect={false}
+        clearButtonMode="while-editing"
       />
-      <ErrorText error={error} />
-      {loading && !list.length && <ActivityIndicator />}
-      {query.trim().length >= 2 && !loading && !list.length && !error && (
-        <ThemedText type="small" themeColor="textSecondary">
-          {tr('Ничего не нашлось', 'Nothing found')}
-        </ThemedText>
-      )}
-      {list.length > 0 && (
+      <View style={styles.row}>
+        {(
+          [
+            ['all', tr('Все', 'All')],
+            ['official', tr('Официальные ✓', 'Official ✓')],
+            ['verified', tr('Проверенные издатели ◆', 'Verified publishers ◆')],
+          ] as [HubFilter, string][]
+        ).map(([f, label]) => (
+          <Chip key={f} label={label} active={filter === f} onPress={() => setFilter(f)} />
+        ))}
+      </View>
+      {repos.length > 0 && (
         <ListSection
-          footer={tr(
-            'Сначала самые скачиваемые. Значок ✓ — официальный образ.',
-            'Most pulled first. ✓ — official image.',
-          )}>
-          {list.map((r) => (
+          header={
+            query.trim()
+              ? tr(`Найдено: ${total.toLocaleString()}`, `Found: ${total.toLocaleString()}`)
+              : tr('Популярные образы', 'Popular images')
+          }>
+          {repos.map((r) => (
             <ListRow
               key={r.name}
               icon={
@@ -221,17 +251,39 @@ export default function DockerHubScreen() {
                   ? { ios: 'checkmark.seal.fill', android: 'verified', web: 'verified' }
                   : { ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }
               }
-              iconColor={r.official ? '#34C759' : '#0A84FF'}
-              title={r.name}
-              subtitle={`${r.description ? `${r.description}\n` : ''}★ ${formatCount(r.stars)} · ${formatCount(r.pulls)} ${tr('скачиваний', 'pulls')}`}
+              iconColor={r.official ? '#34C759' : r.verified ? '#AF52DE' : '#0A84FF'}
+              title={`${r.name}${badge(r)}`}
+              subtitle={`${r.description ? `${r.description}\n` : ''}${r.pulls ? `${r.pulls} ${tr('скачиваний', 'pulls')}` : ''}${r.stars ? ` · ★ ${formatCount(r.stars)}` : ''}`}
               onPress={() => setRepo(r)}
               chevron
             />
           ))}
         </ListSection>
       )}
-      {more && (
-        <Chip label={loading ? '…' : tr('Ещё', 'More')} disabled={loading} onPress={loadMore} />
+      <ErrorText error={error} />
+      {error ? (
+        <Chip
+          label={tr('Повторить', 'Retry')}
+          onPress={() => {
+            setError(null);
+            if (repos.length) loadMore();
+            else setNonce((x) => x + 1);
+          }}
+        />
+      ) : null}
+      {loading && <ActivityIndicator style={styles.spinner} />}
+      {!loading && !error && repos.length === 0 && (
+        <ThemedText type="small" themeColor="textSecondary">
+          {tr('Ничего не нашлось', 'Nothing found')}
+        </ThemedText>
+      )}
+      {!more && !loading && repos.length > 0 && next >= HUB_MAX && (
+        <ThemedText type="small" themeColor="textSecondary">
+          {tr(
+            'Docker Hub показывает первые 1000 результатов — уточните поиск.',
+            'Docker Hub shows the first 1000 results — refine the search.',
+          )}
+        </ThemedText>
       )}
     </Screen>
   );
@@ -239,4 +291,5 @@ export default function DockerHubScreen() {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  spinner: { paddingVertical: Spacing.three },
 });
