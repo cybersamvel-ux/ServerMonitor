@@ -231,6 +231,7 @@ export default function ServerDashboard() {
         values={memHistory}
         color={levelColor(ram ?? 0)}
         caption={m ? `${formatBytes(m.memory.used)} из ${formatBytes(m.memory.total)}` : undefined}
+        fullScale
         minutes={historyMinutes}
       />
 
@@ -313,6 +314,7 @@ function ChartCard({
   color,
   caption,
   minutes,
+  fullScale,
 }: {
   title: string;
   value: number | null;
@@ -320,6 +322,7 @@ function ChartCard({
   color: string;
   caption?: string;
   minutes: number;
+  fullScale?: boolean;
 }) {
   const theme = useTheme();
   return (
@@ -337,7 +340,7 @@ function ChartCard({
           {value == null ? '—' : `${Math.round(value)}%`}
         </ThemedText>
       </View>
-      <LineChart values={values} slots={HISTORY} height={72} color={color} />
+      <LineChart values={values} slots={HISTORY} height={72} color={color} fullScale={fullScale} />
       {caption ? (
         <ThemedText
           type="small"

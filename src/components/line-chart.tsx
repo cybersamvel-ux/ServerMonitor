@@ -6,6 +6,8 @@ type Props = {
   slots?: number; // how many points fill the full width
   height?: number;
   color: string;
+  /** Fixed 0–100 % scale instead of adapting to the values. */
+  fullScale?: boolean;
 };
 
 // Drawn in a fixed coordinate space and stretched to the view's width, so the
@@ -16,9 +18,9 @@ const W = 300;
  * Smooth area chart. The vertical scale adapts (min 10%) so a mostly idle
  * server still shows its shape instead of a flat line at the bottom.
  */
-export function LineChart({ values, slots = 30, height = 40, color }: Props) {
+export function LineChart({ values, slots = 30, height = 40, color, fullScale }: Props) {
   const pts = values.slice(-slots);
-  const top = Math.max(10, ...pts) * 1.15;
+  const top = fullScale ? 100 : Math.max(10, ...pts) * 1.15;
   const step = W / Math.max(1, slots - 1);
   const x0 = W - (pts.length - 1) * step;
   const xy = pts.map((v, i) => [x0 + i * step, height - 2 - (v / top) * (height - 4)] as const);
