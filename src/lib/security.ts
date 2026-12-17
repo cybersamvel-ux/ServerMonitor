@@ -40,6 +40,22 @@ export const AUDIT_COMMAND = [
   '[ -f /var/run/reboot-required ] && echo reboot=1',
   'if command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1; [ $? -eq 1 ] && echo reboot=1; fi',
   'if command -v timedatectl >/dev/null 2>&1; then echo "ntp_sync=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; echo "ntp=$(timedatectl show -p NTP --value 2>/dev/null)"; fi',
+  // Listening sockets: proto, address, port, process.
+  'if command -v ss >/dev/null 2>&1; then ss -Hltunp 2>/dev/null | awk \'{ n = split($5, a, ":"); port = a[n]; addr = substr($5, 1, length($5) - length(port) - 1); p = "-"; if (match($0, /users:\\(\\("[^"]+"/)) p = substr($0, RSTART + 9, RLENGTH - 10); print "listen=" $1 " " addr " " port " " p }\'; fi',
+  // What the firewall lets in.
+  'if [ "$(ufw status 2>/dev/null | head -1 | awk \'{print $2}\')" = active ]; then',
+  '  ufw status verbose 2>/dev/null | awk \'/^Default:/ { print "ufw_default=" $2 }\'',
+  '  ufw status 2>/dev/null | grep -E "[[:space:]]ALLOW( IN)?[[:space:]]" | sed "s/^/ufw_rule=/"',
+  '  ufw status 2>/dev/null | sed -n "s/^\\(.*[^ ]\\) \\{2,\\}ALLOW.*/\\1/p" | sed "s/ (v6)$//" | sort -u | grep -v "^[0-9]" | while read -r app; do printf "ufw_app=%s|%s\\n" "$app" "$(ufw app info "$app" 2>/dev/null | sed -n "/^Ports:/,\\$p" | tail -n +2 | tr -d " " | tr "\\n" ",")"; done',
+  'fi',
+  'if [ "$(systemctl is-active firewalld 2>/dev/null)" = active ] && command -v firewall-cmd >/dev/null 2>&1; then',
+  '  echo "fwd_ports=$(firewall-cmd --list-ports 2>/dev/null)"',
+  '  for s in $(firewall-cmd --list-services 2>/dev/null); do echo "fwd_ports=$(firewall-cmd --info-service="$s" 2>/dev/null | awk \'/^ +ports:/{ $1 = ""; print }\')"; done',
+  'fi',
+  // Who has sudo.
+  'echo "sudo_me=${SUDO_USER:-$(id -un)}"',
+  'for g in sudo wheel admin; do getent group "$g" 2>/dev/null | awk -F: -v g="$g" \'{ print "sudo_group=" g " " $4 }\'; done',
+  'for f in /etc/sudoers /etc/sudoers.d/*; do [ -f "$f" ] && grep -vE \'^[[:space:]]*(#|Defaults|@|[A-Z][A-Za-z_]*_Alias|$)\' "$f" 2>/dev/null | grep -E \'[[:space:]]ALL\' | sed "s|^|sudoers=$f |"; done',
   'echo __AUDIT_OK__',
 ].join('\n');
 
@@ -61,7 +77,35 @@ export type CheckStatus = 'ok' | 'bad' | 'unknown';
 export type Severity = 'critical' | 'warning' | 'info';
 
 export type FixKind =
-  'root-login' | 'password-login' | 'auto-updates' | 'lock-empty' | 'ntp' | 'open-network';
+  | 'root-login'
+  | 'password-login'
+  | 'auto-updates'
+  | 'lock-empty'
+  | 'ntp'
+  | 'open-network'
+  | 'sudo-review';
+
+/** A user with sudo rights and where they come from. */
+export type SudoUser = {
+  user: string;
+  /** Groups giving sudo (removable with gpasswd -d). */
+  groups: string[];
+  /** sudoers files naming the user directly (edited by hand). */
+  files: string[];
+  nopasswd: boolean;
+  me: boolean;
+};
+
+/** A port reachable from outside. */
+export type OpenPort = {
+  proto: 'tcp' | 'udp';
+  port: number;
+  process: string;
+  risk?: string;
+  known: boolean;
+  /** Published by Docker: ufw doesn't filter it. */
+  docker: boolean;
+};
 
 export type Check = {
   id: string;
@@ -75,6 +119,8 @@ export type Check = {
   fix?: FixKind;
   /** Extra data for the fix (user names). */
   users?: string[];
+  sudo?: SudoUser[];
+  ports?: OpenPort[];
 };
 
 export type Audit = {
@@ -312,6 +358,12 @@ export function parseAudit(stdout: string): Audit {
     });
   }
 
+  // Sudo
+  if (raw.sudo_me) checks.push(sudoCheck(raw));
+
+  // Open ports
+  if (raw.listen) checks.push(portsCheck(raw, fw));
+
   // Reboot
   checks.push(
     raw.reboot
@@ -367,6 +419,258 @@ export function parseAudit(stdout: string): Audit {
       kbdKey === 'kbdinteractiveauthentication'
         ? 'KbdInteractiveAuthentication'
         : 'ChallengeResponseAuthentication',
+  };
+}
+
+// ---------- sudo ----------
+
+const USER_RE = /^[a-z_][a-z0-9_.-]*\$?$/i;
+
+export function parseSudo(raw: Raw): SudoUser[] {
+  const me = one(raw, 'sudo_me');
+  const map = new Map<string, SudoUser>();
+  const get = (u: string) => {
+    let x = map.get(u);
+    if (!x) map.set(u, (x = { user: u, groups: [], files: [], nopasswd: false, me: u === me }));
+    return x;
+  };
+  const groupMembers = new Map<string, string[]>();
+  for (const line of raw.sudo_group ?? []) {
+    const [g, list = ''] = line.split(' ');
+    groupMembers.set(g, list.split(',').filter(Boolean));
+  }
+  // Groups only count when sudoers actually grants them.
+  const granted = new Set<string>();
+  const nopassGroups = new Set<string>();
+  for (const line of raw.sudoers ?? []) {
+    const m = line.match(/^(\S+)\s+(\S+)\s+(.*)$/);
+    if (!m) continue;
+    const [, file, who, rest] = m;
+    const nopass = /NOPASSWD/.test(rest);
+    if (who.startsWith('%')) {
+      granted.add(who.slice(1));
+      if (nopass) nopassGroups.add(who.slice(1));
+      continue;
+    }
+    if (who === 'root' || !USER_RE.test(who)) continue;
+    const u = get(who);
+    if (!u.files.includes(file)) u.files.push(file);
+    if (nopass) u.nopasswd = true;
+  }
+  // No sudoers readable: assume the usual %sudo / %wheel / %admin rules.
+  const groups = granted.size ? [...granted] : ['sudo', 'wheel', 'admin'];
+  for (const g of groups) {
+    for (const name of groupMembers.get(g) ?? []) {
+      if (name === 'root' || !USER_RE.test(name)) continue;
+      const u = get(name);
+      if (!u.groups.includes(g)) u.groups.push(g);
+      if (nopassGroups.has(g)) u.nopasswd = true;
+    }
+  }
+  return [...map.values()].sort(
+    (a, b) => Number(b.me) - Number(a.me) || a.user.localeCompare(b.user),
+  );
+}
+
+function sudoCheck(raw: Raw): Check {
+  const users = parseSudo(raw);
+  const others = users.filter((u) => !u.me);
+  const nopass = others.filter((u) => u.nopasswd);
+  const list = users
+    .map((u) => `${u.user}${u.me ? ' (вы)' : ''}${u.nopasswd ? ' — без пароля' : ''}`)
+    .join(', ');
+  if (!others.length)
+    return {
+      id: 'sudo',
+      title: 'Права sudo',
+      status: 'ok',
+      severity: 'info',
+      detail: users.length ? `только ${users[0].user} (вы)` : 'только root',
+      sudo: users,
+    };
+  return {
+    id: 'sudo',
+    title: `Права sudo ещё у ${others.length} ${others.length === 1 ? 'пользователя' : 'пользователей'}`,
+    status: 'bad',
+    severity: nopass.length ? 'warning' : 'info',
+    detail: list,
+    advice: `${nopass.length ? 'Без пароля sudo — значит, кто войдёт под этим пользователем, сразу получит root. ' : ''}Убедитесь, что все они нужны. Лишних можно убрать из sudo — сами пользователи, их файлы и ключи останутся.`,
+    fix: 'sudo-review',
+    sudo: users,
+  };
+}
+
+export async function removeFromSudo(server: Server, u: SudoUser) {
+  if (u.me) throw new Error('Нельзя убрать из sudo пользователя, под которым входит приложение');
+  if (!USER_RE.test(u.user) || !u.groups.length)
+    throw new Error('Этого пользователя нужно убрать вручную');
+  const groups = u.groups.filter((g) => /^[a-z_][a-z0-9_-]*$/.test(g));
+  await runFix(
+    server,
+    `set -e\nfor g in ${groups.map(shq).join(' ')}; do gpasswd -d ${shq(u.user)} "$g" >/dev/null 2>&1 || deluser ${shq(u.user)} "$g" >/dev/null; done\necho __OK__`,
+  );
+}
+
+// ---------- open ports ----------
+
+/** Things that must never face the internet. */
+const RISKY: { ports?: number[]; procs?: RegExp; label: string }[] = [
+  { ports: [2375, 2376], procs: /^dockerd$/, label: 'Docker API — полный root-доступ к серверу' },
+  { ports: [3306, 33060], procs: /^(mysqld|mariadbd)$/, label: 'MySQL / MariaDB' },
+  { ports: [5432], procs: /^postgres/, label: 'PostgreSQL' },
+  { ports: [6379, 6380], procs: /^redis/, label: 'Redis' },
+  { ports: [27017, 27018], procs: /^mongo/, label: 'MongoDB' },
+  { ports: [11211], procs: /^memcached$/, label: 'Memcached' },
+  { ports: [9200, 9300], label: 'Elasticsearch' },
+  { ports: [5984], label: 'CouchDB' },
+  { ports: [8086], procs: /^influxd$/, label: 'InfluxDB' },
+  { ports: [2379, 2380], procs: /^etcd$/, label: 'etcd' },
+  { ports: [10250], procs: /^kubelet$/, label: 'kubelet' },
+  { ports: [5672, 15672], procs: /^beam/, label: 'RabbitMQ' },
+  { ports: [111], procs: /^rpcbind$/, label: 'rpcbind' },
+  { ports: [139, 445], procs: /^smbd$/, label: 'Samba' },
+  { ports: [5900, 5901], procs: /vnc/i, label: 'VNC' },
+  { ports: [3389], procs: /^xrdp$/, label: 'RDP' },
+  { ports: [631], procs: /^cupsd$/, label: 'CUPS' },
+];
+
+/** Usual internet-facing daemons. */
+const KNOWN =
+  /^(sshd|sshd-session|nginx|apache2|httpd|caddy|traefik|haproxy|lighttpd|envoy|openvpn|named|unbound|dnsmasq|pdns_server|master|dovecot|exim4?|smtpd|postfix|chronyd|ntpd|systemd-resolve|systemd-network|dhclient|avahi-daemon|turnserver|xray|v2ray|sing-box|hysteria|x-ui|3x-ui|ocserv|wg-quick|smagent|nebula|tailscaled|zerotier-one|cloudflared)$/;
+const WEB_PORTS = new Set([22, 80, 443, 8443]);
+
+function isLocalAddr(a: string) {
+  const x = a.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  return (
+    /^127\./.test(x) ||
+    x === '::1' ||
+    /^10\./.test(x) ||
+    /^192\.168\./.test(x) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(x) ||
+    /^(fd|fe80)/i.test(x) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(x) // CGNAT / Tailscale
+  );
+}
+
+/** "22/tcp", "80,443/tcp", "8000:8100/tcp", "53" → matcher. */
+function portSpecs(spec: string): ((port: number, proto: string) => boolean)[] {
+  const out: ((port: number, proto: string) => boolean)[] = [];
+  for (const part of spec.split(/[\s|]+/).filter(Boolean)) {
+    const [ports, proto] = part.split('/');
+    for (const p of ports.split(',')) {
+      const [a, b] = p.split(/[:-]/).map(Number);
+      if (!a) continue;
+      const hi = b || a;
+      out.push((port, pr) => port >= a && port <= hi && (!proto || proto === pr));
+    }
+  }
+  return out;
+}
+
+export function parseOpenPorts(raw: Raw, fw: string | null) {
+  const seen = new Map<string, OpenPort>();
+  for (const line of raw.listen ?? []) {
+    const [proto, addr, portS, proc = '-'] = line.split(' ');
+    const port = Number(portS);
+    if (!port || (proto !== 'tcp' && proto !== 'udp') || isLocalAddr(addr)) continue;
+    const key = `${proto}/${port}`;
+    if (seen.has(key)) continue;
+    const process = proc === '-' ? '' : proc;
+    // By process name; by port only when the process is unknown or a Docker proxy.
+    const risk = RISKY.find(
+      (r) =>
+        !!r.procs?.test(process) ||
+        ((!r.procs || !process || process === 'docker-proxy') && !!r.ports?.includes(port)),
+    );
+    seen.set(key, {
+      proto,
+      port,
+      process,
+      risk: risk?.label,
+      known:
+        !risk &&
+        (KNOWN.test(process) ||
+          (process === 'docker-proxy' && WEB_PORTS.has(port)) ||
+          (!process && proto === 'udp')),
+      docker: process === 'docker-proxy',
+    });
+  }
+  let allowed: ((port: number, proto: string) => boolean) | null = null;
+  if (fw === 'ufw') {
+    if (one(raw, 'ufw_default') === 'allow') allowed = () => true;
+    else {
+      const apps = new Map<string, string>();
+      for (const l of raw.ufw_app ?? []) {
+        const [name, ports] = l.split('|');
+        apps.set(name, ports ?? '');
+      }
+      const specs: ((port: number, proto: string) => boolean)[] = [];
+      for (const l of raw.ufw_rule ?? []) {
+        const m = l.match(/^(.+?)\s{2,}ALLOW(?: IN)?\s{2,}(.+?)\s*$/);
+        if (!m) continue;
+        const target = m[1].replace(/ \(v6\)$/, '');
+        const from = m[2];
+        if (!/^Anywhere/.test(from)) continue; // limited to some addresses
+        if (/^Anywhere/.test(target)) {
+          specs.push(() => true);
+          continue;
+        }
+        specs.push(...portSpecs(apps.get(target) ?? target.split(' ')[0]));
+      }
+      allowed = (port, proto) => specs.some((f) => f(port, proto));
+    }
+  } else if (fw === 'firewalld') {
+    const specs = portSpecs((raw.fwd_ports ?? []).join(' '));
+    allowed = (port, proto) => specs.some((f) => f(port, proto));
+  }
+  const all = [...seen.values()].sort((a, b) => a.port - b.port);
+  // Docker publishes around ufw/firewalld; nftables/iptables rules we can't read reliably.
+  const open = all.filter((p) => p.docker || !allowed || allowed(p.port, p.proto));
+  return { open, filtered: !!allowed };
+}
+
+const portName = (p: OpenPort) =>
+  `${p.port}${p.proto === 'udp' ? '/udp' : ''}${p.process ? ` (${p.docker ? 'Docker' : p.process})` : ''}`;
+
+function portsCheck(raw: Raw, fw: string | null): Check {
+  const { open, filtered } = parseOpenPorts(raw, fw);
+  const risky = open.filter((p) => p.risk);
+  const unknown = open.filter((p) => !p.risk && !p.known);
+  const maybe = fw && !filtered ? ' (если файрвол их не закрывает)' : '';
+  const dockerNote = open.some((p) => p.docker && (p.risk || !p.known))
+    ? ' Порты Docker ufw не закрывает: уберите публикацию (ports:) или укажите 127.0.0.1:порт:порт.'
+    : '';
+  if (risky.length)
+    return {
+      id: 'ports',
+      title: `Открыто в интернет: ${[...new Set(risky.map((p) => p.risk!.split(' — ')[0]))].join(', ')}`,
+      status: 'bad',
+      severity: 'critical',
+      detail: `Порты ${risky.map(portName).join(', ')}${maybe}${unknown.length ? `. Ещё открыты: ${unknown.map(portName).join(', ')}` : ''}`,
+      advice: `${risky.map((p) => p.risk).find((r) => r?.includes(' — ')) ?? 'Такие сервисы часто доступны без пароля или с паролем по умолчанию — их взламывают в первую очередь.'} Закройте порт в файрволе или настройте программу слушать только 127.0.0.1.${dockerNote}`,
+      fix: 'open-network',
+      ports: open,
+    };
+  if (unknown.length)
+    return {
+      id: 'ports',
+      title: 'Открыты незнакомые порты',
+      status: 'bad',
+      severity: 'info',
+      detail: `${unknown.map(portName).join(', ')}${maybe}`,
+      advice: `Убедитесь, что так и задумано. Если программа нужна только самому серверу, закройте порт в файрволе.${dockerNote}`,
+      fix: 'open-network',
+      ports: open,
+    };
+  return {
+    id: 'ports',
+    title: 'Открытые порты',
+    status: 'ok',
+    severity: 'warning',
+    detail: open.length
+      ? `только известные: ${open.map(portName).join(', ')}`
+      : 'наружу ничего не слушает',
+    ports: open,
   };
 }
 

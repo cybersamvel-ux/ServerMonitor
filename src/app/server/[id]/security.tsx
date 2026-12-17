@@ -2,7 +2,15 @@ import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
+import {
+  ActionSheetIOS,
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -14,7 +22,9 @@ import {
   auditScore,
   fixBlocker,
   parseAudit,
+  removeFromSudo,
   resetSshdSettings,
+  type SudoUser,
   type Audit,
   type Check,
 } from '@/lib/security';
@@ -95,6 +105,10 @@ export default function SecurityScreen() {
       router.push(`/server/${id}/network`);
       return;
     }
+    if (check.fix === 'sudo-review') {
+      reviewSudo(check);
+      return;
+    }
     const blocker = fixBlocker(s, check, audit);
     if (blocker) {
       Alert.alert('Пока нельзя', blocker);
@@ -121,6 +135,67 @@ export default function SecurityScreen() {
         },
       ],
     );
+  };
+
+  const reviewSudo = (check: Check) => {
+    const others = (check.sudo ?? []).filter((u) => !u.me);
+    const removable = others.filter((u) => u.groups.length);
+    const manual = others.filter((u) => !u.groups.length);
+    const message = [
+      'Выберите, у кого забрать права администратора. Пользователь, его файлы и ключи останутся — он просто перестанет быть администратором.',
+      manual.length
+        ? `Вручную (права заданы в файле): ${manual.map((u) => `${u.user} — ${u.files.join(', ')}`).join('; ')}.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    if (!removable.length) {
+      Alert.alert('Права sudo', message);
+      return;
+    }
+    const pick = (u: SudoUser) =>
+      Alert.alert(
+        `Убрать ${u.user} из sudo?`,
+        `${u.user} будет удалён из ${u.groups.length > 1 ? 'групп' : 'группы'} ${u.groups.join(', ')}. Если сейчас под ним кто-то работает, уже открытые сессии сохранят права до выхода.${u.files.length ? `\n\nЕщё права заданы в ${u.files.join(', ')} — этот файл нужно поправить вручную.` : ''}`,
+        [
+          { text: 'Отмена', style: 'cancel' },
+          {
+            text: 'Убрать',
+            style: 'destructive',
+            onPress: async () => {
+              const s = getServer(id);
+              if (!s) return;
+              setBusy(check.id);
+              try {
+                await removeFromSudo(s, u);
+                done();
+              } catch (e) {
+                Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+              } finally {
+                setBusy(null);
+                q.refresh();
+              }
+            },
+          },
+        ],
+      );
+    const labels = removable.map((u) => `${u.user}${u.nopasswd ? ' (без пароля)' : ''}`);
+    if (Platform.OS === 'ios') {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          title: 'Права sudo',
+          message,
+          options: [...labels, 'Отмена'],
+          cancelButtonIndex: labels.length,
+        },
+        (i) => removable[i] && pick(removable[i]),
+      );
+    } else {
+      Alert.alert('Права sudo', message, [
+        ...removable.map((u, i) => ({ text: labels[i], onPress: () => pick(u) })),
+        { text: 'Отмена', style: 'cancel' as const },
+      ]);
+    }
   };
 
   const reset = () =>
@@ -319,7 +394,11 @@ function CheckRow({
               <ActivityIndicator color="#fff" size="small" />
             ) : (
               <ThemedText style={styles.fixText}>
-                {check.fix === 'open-network' ? 'Открыть «Порты и файрвол»' : 'Исправить'}
+                {check.fix === 'open-network'
+                  ? 'Открыть «Порты и файрвол»'
+                  : check.fix === 'sudo-review'
+                    ? 'Проверить список'
+                    : 'Исправить'}
               </ThemedText>
             )}
           </Pressable>
