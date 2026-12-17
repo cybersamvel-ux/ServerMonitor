@@ -54,6 +54,20 @@ const BASIC_TOOLS: {
     color: '#5AC8FA',
     icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
   },
+  {
+    path: 'updates',
+    title: 'Обновления',
+    hint: 'Пакеты, обновления безопасности',
+    color: '#007AFF',
+    icon: { ios: 'arrow.down.app.fill', android: 'system_update_alt', web: 'system_update_alt' },
+  },
+  {
+    path: 'security',
+    title: 'Безопасность',
+    hint: 'Аудит SSH, обновлений, учётных записей',
+    color: '#34C759',
+    icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
+  },
 ];
 
 const TOOLS: {
@@ -76,13 +90,6 @@ const TOOLS: {
     hint: 'Открытые порты, правила ufw',
     color: '#FF9500',
     icon: { ios: 'network.badge.shield.half.filled', android: 'shield', web: 'shield' },
-  },
-  {
-    path: 'security',
-    title: 'Безопасность',
-    hint: 'Аудит SSH, обновлений, учётных записей',
-    color: '#34C759',
-    icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
   },
   {
     path: 'services',
@@ -312,7 +319,7 @@ export default function ServerDashboard() {
             icon={t.icon}
             iconColor={t.color}
             title={t.title}
-            subtitle={t.hint}
+            subtitle={t.path === 'updates' && m?.rebootRequired ? 'Нужна перезагрузка' : t.hint}
             chevron
             onPress={() => router.push(`/server/${server.id}/${t.path}` as Href)}
           />

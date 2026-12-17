@@ -136,6 +136,17 @@ export function ServerCard({
                   tintColor={theme.accent}
                 />
               )}
+              {m?.rebootRequired && (
+                <SymbolView
+                  name={{
+                    ios: 'arrow.clockwise.circle.fill',
+                    android: 'restart_alt',
+                    web: 'restart_alt',
+                  }}
+                  size={14}
+                  tintColor={theme.warning}
+                />
+              )}
               {server.alertsMuted && (
                 <SymbolView
                   name={{

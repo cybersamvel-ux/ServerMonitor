@@ -14,11 +14,14 @@ export type Metrics = {
   viaAgent?: boolean;
   /** smagent version, when the numbers came from it */
   agentVersion?: string;
+  /** Debian/Ubuntu flag: an update needs a reboot to take effect. */
+  rebootRequired?: boolean;
 };
 
 export type CpuSample = { idle: number; total: number };
 
 const SEP = '__SM__';
+const REBOOT_MARK = '__SM_REBOOT__';
 
 /**
  * One shell command collects everything, so each poll costs a single SSH
@@ -28,7 +31,7 @@ const SEP = '__SM__';
  */
 export function metricsCommand(withWarmup: boolean) {
   // Prefer the agent when it's installed; fall back to reading /proc directly.
-  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi`;
+  return `if [ -x /usr/local/bin/smagent ]; then /usr/local/bin/smagent metrics; echo; /usr/local/bin/smagent version 2>/dev/null; else ${procCommand(withWarmup)}; fi; [ -f /var/run/reboot-required ] && echo ${REBOOT_MARK} || true`;
 }
 
 function procCommand(withWarmup: boolean) {
@@ -64,6 +67,17 @@ function cpuUsage(a: CpuSample, b: CpuSample) {
 }
 
 export function parseMetrics(
+  raw: string,
+  prevCpu: CpuSample | null,
+): { metrics: Metrics; cpuSample: CpuSample | null } {
+  const rebootRequired = raw.includes(REBOOT_MARK);
+  const stdout = raw.replace(REBOOT_MARK, '');
+  const r = parseMetricsBody(stdout, prevCpu);
+  if (rebootRequired) r.metrics.rebootRequired = true;
+  return r;
+}
+
+function parseMetricsBody(
   stdout: string,
   prevCpu: CpuSample | null,
 ): { metrics: Metrics; cpuSample: CpuSample | null } {
