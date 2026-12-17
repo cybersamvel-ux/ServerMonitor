@@ -1,0 +1,371 @@
+import * as Haptics from 'expo-haptics';
+import { router, useLocalSearchParams } from 'expo-router';
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { useState } from 'react';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
+
+import { Screen } from '@/components/screen';
+import { ThemedText } from '@/components/themed-text';
+import { ErrorText } from '@/components/ui';
+import { useTheme } from '@/hooks/use-theme';
+import {
+  AUDIT_COMMAND,
+  applyFix,
+  auditScore,
+  fixBlocker,
+  parseAudit,
+  resetSshdSettings,
+  type Audit,
+  type Check,
+} from '@/lib/security';
+import { getServer, useServer } from '@/lib/servers';
+import { useShellQuery } from '@/lib/shell-query';
+
+const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 } as const;
+
+const parse = (r: { stdout: string }) => parseAudit(r.stdout);
+
+const CONFIRM: Record<string, { title: string; ok: string }> = {
+  'root-login': { title: 'Запретить root вход по паролю?', ok: 'Запретить' },
+  'password-login': { title: 'Выключить вход по паролю?', ok: 'Выключить' },
+  'auto-updates': { title: 'Включить автообновления безопасности?', ok: 'Включить' },
+  'lock-empty': { title: 'Заблокировать пароли?', ok: 'Заблокировать' },
+  ntp: { title: 'Включить синхронизацию времени?', ok: 'Включить' },
+};
+
+const SSHD_NOTE =
+  'Настройка запишется в /etc/ssh/sshd_config.d/00-servermonitor.conf и будет проверена (sshd -t). Затем приложение войдёт на сервер заново; если не получится — всё вернётся как было. Текущее подключение не прервётся.';
+
+export default function SecurityScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const server = useServer(id);
+  const theme = useTheme();
+  const q = useShellQuery(id, AUDIT_COMMAND, parse, { root: true });
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const audit = q.data;
+  const score = audit ? auditScore(audit.checks) : null;
+  const bad = (audit?.checks ?? [])
+    .filter((c) => c.status === 'bad')
+    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const ok = (audit?.checks ?? []).filter((c) => c.status === 'ok');
+  const unknown = (audit?.checks ?? []).filter((c) => c.status === 'unknown');
+
+  const scoreColor =
+    score == null
+      ? theme.textSecondary
+      : score >= 85
+        ? theme.success
+        : score >= 60
+          ? theme.warning
+          : theme.danger;
+  const scoreText =
+    score == null
+      ? 'Проверяю…'
+      : bad.some((c) => c.severity === 'critical')
+        ? 'Есть серьёзные проблемы'
+        : bad.length
+          ? 'Есть что улучшить'
+          : 'Всё в порядке';
+
+  const done = () => {
+    if (Platform.OS !== 'web')
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  };
+
+  const run = async (check: Check, a: Audit) => {
+    const s = getServer(id);
+    if (!s) return;
+    setBusy(check.id);
+    try {
+      await applyFix(s, check, a);
+      done();
+    } catch (e) {
+      Alert.alert('Не исправлено', e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+      q.refresh();
+    }
+  };
+
+  const fix = (check: Check) => {
+    const s = getServer(id);
+    if (!s || !audit || !check.fix) return;
+    if (check.fix === 'open-network') {
+      router.push(`/server/${id}/network`);
+      return;
+    }
+    const blocker = fixBlocker(s, check, audit);
+    if (blocker) {
+      Alert.alert('Пока нельзя', blocker);
+      return;
+    }
+    const c = CONFIRM[check.fix];
+    const sshd = check.fix === 'root-login' || check.fix === 'password-login';
+    const extra =
+      check.fix === 'password-login'
+        ? 'Все, кто сейчас входит по паролю (например, вы с компьютера), больше не смогут. Сначала добавьте их ключи на экране «SSH-ключи».'
+        : '';
+    Alert.alert(
+      c.title,
+      [check.advice, extra, sshd ? SSHD_NOTE : ''].filter(Boolean).join('\n\n'),
+      [
+        { text: 'Отмена', style: 'cancel' },
+        ...(check.fix === 'password-login'
+          ? [{ text: 'SSH-ключи', onPress: () => router.push(`/server/${id}/ssh-keys`) }]
+          : []),
+        {
+          text: c.ok,
+          style: sshd ? ('destructive' as const) : ('default' as const),
+          onPress: () => run(check, audit),
+        },
+      ],
+    );
+  };
+
+  const reset = () =>
+    Alert.alert(
+      'Сбросить настройки SSH от приложения?',
+      'Файл /etc/ssh/sshd_config.d/00-servermonitor.conf будет удалён — sshd снова будет работать по своему основному конфигу (например, вход по паролю может опять включиться).',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Сбросить',
+          style: 'destructive',
+          onPress: async () => {
+            const s = getServer(id);
+            if (!s) return;
+            setBusy('reset');
+            try {
+              await resetSshdSettings(s);
+              done();
+            } catch (e) {
+              Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusy(null);
+              q.refresh();
+            }
+          },
+        },
+      ],
+    );
+
+  return (
+    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+        <View style={styles.head}>
+          <View style={[styles.scoreBox, { borderColor: scoreColor }]}>
+            {score == null ? (
+              <ActivityIndicator />
+            ) : (
+              <ThemedText style={[styles.score, { color: scoreColor }]}>{score}</ThemedText>
+            )}
+          </View>
+          <View style={styles.flex}>
+            <ThemedText style={styles.title}>{scoreText}</ThemedText>
+            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+              {audit
+                ? bad.length
+                  ? `${bad.length} из ${bad.length + ok.length} проверок требуют внимания`
+                  : `Все ${ok.length} проверок пройдены`
+                : `Проверяю ${server?.name ?? 'сервер'}: SSH, файрвол, обновления, учётные записи`}
+            </ThemedText>
+          </View>
+        </View>
+        {score != null && (
+          <View style={[styles.track, { backgroundColor: theme.backgroundSelected }]}>
+            <View style={[styles.fill, { width: `${score}%`, backgroundColor: scoreColor }]} />
+          </View>
+        )}
+      </View>
+
+      <ErrorText error={q.error} />
+
+      {bad.length > 0 && (
+        <Group title="Требует внимания">
+          {bad.map((c, i) => (
+            <CheckRow
+              key={c.id}
+              check={c}
+              first={i === 0}
+              busy={busy === c.id}
+              disabled={!!busy}
+              onFix={() => fix(c)}
+            />
+          ))}
+        </Group>
+      )}
+
+      {ok.length > 0 && (
+        <Group title="В порядке">
+          {ok.map((c, i) => (
+            <CheckRow key={c.id} check={c} first={i === 0} />
+          ))}
+        </Group>
+      )}
+
+      {unknown.length > 0 && (
+        <Group title="Не удалось проверить">
+          {unknown.map((c, i) => (
+            <CheckRow key={c.id} check={c} first={i === 0} />
+          ))}
+        </Group>
+      )}
+
+      {audit?.ownSshdConf && (
+        <Pressable
+          disabled={!!busy}
+          onPress={reset}
+          style={({ pressed }) => [
+            styles.card,
+            styles.resetRow,
+            { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.7 : 1 },
+          ]}>
+          <View style={styles.flex}>
+            <ThemedText style={[styles.rowTitle, { color: theme.danger }]}>
+              Сбросить настройки SSH от приложения
+            </ThemedText>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              удалить 00-servermonitor.conf и вернуть основной конфиг sshd
+            </ThemedText>
+          </View>
+          {busy === 'reset' && <ActivityIndicator />}
+        </Pressable>
+      )}
+
+      {audit && (
+        <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
+          Проверка только читает настройки. Сервер меняется лишь по кнопке «Исправить» и после
+          подтверждения.
+        </ThemedText>
+      )}
+    </Screen>
+  );
+}
+
+function Group({ title, children }: { title: string; children: React.ReactNode }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.group}>
+      <ThemedText style={[styles.groupTitle, { color: theme.textSecondary }]}>
+        {title.toUpperCase()}
+      </ThemedText>
+      <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>{children}</View>
+    </View>
+  );
+}
+
+function CheckRow({
+  check,
+  first,
+  busy,
+  disabled,
+  onFix,
+}: {
+  check: Check;
+  first: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  onFix?: () => void;
+}) {
+  const theme = useTheme();
+  const color =
+    check.status === 'ok'
+      ? theme.success
+      : check.status === 'unknown'
+        ? theme.textSecondary
+        : check.severity === 'critical'
+          ? theme.danger
+          : check.severity === 'warning'
+            ? theme.warning
+            : theme.textSecondary;
+  const icon: SymbolViewProps['name'] =
+    check.status === 'ok'
+      ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
+      : check.status === 'unknown'
+        ? { ios: 'questionmark.circle', android: 'help', web: 'help' }
+        : check.severity === 'critical'
+          ? { ios: 'xmark.octagon.fill', android: 'dangerous', web: 'dangerous' }
+          : check.severity === 'warning'
+            ? { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+            : { ios: 'info.circle.fill', android: 'info', web: 'info' };
+  const bad = check.status === 'bad';
+
+  return (
+    <View style={[styles.row, !first && styles.rowLine, { borderTopColor: theme.border }]}>
+      <SymbolView name={icon} size={22} tintColor={color} style={styles.rowIcon} />
+      <View style={styles.flex}>
+        <ThemedText style={styles.rowTitle}>{check.title}</ThemedText>
+        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+          {check.detail}
+        </ThemedText>
+        {bad && check.advice && (
+          <ThemedText style={[styles.small, styles.advice, { color: theme.textSecondary }]}>
+            {check.advice}
+          </ThemedText>
+        )}
+        {bad && check.fix && onFix && (
+          <Pressable
+            disabled={disabled}
+            onPress={onFix}
+            style={({ pressed }) => [
+              styles.fixButton,
+              {
+                backgroundColor: theme.accent,
+                opacity: disabled && !busy ? 0.4 : pressed ? 0.8 : 1,
+              },
+            ]}>
+            {busy ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <ThemedText style={styles.fixText}>
+                {check.fix === 'open-network' ? 'Открыть «Порты и файрвол»' : 'Исправить'}
+              </ThemedText>
+            )}
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  card: { borderRadius: 16, padding: 16, gap: 12 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  scoreBox: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  score: { fontSize: 22, lineHeight: 26, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
+  sub: { fontSize: 13, lineHeight: 18 },
+  small: { fontSize: 13, lineHeight: 18 },
+  track: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  fill: { height: 6, borderRadius: 3 },
+  group: { gap: 6 },
+  groupTitle: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
+  list: { borderRadius: 16, overflow: 'hidden' },
+  row: { flexDirection: 'row', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
+  rowLine: { borderTopWidth: StyleSheet.hairlineWidth },
+  rowIcon: { width: 22, height: 22, marginTop: 1 },
+  rowTitle: { fontSize: 16, lineHeight: 21, fontWeight: '500' },
+  advice: { marginTop: 4 },
+  fixButton: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    minWidth: 110,
+    height: 34,
+    paddingHorizontal: 14,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fixText: { color: '#fff', fontSize: 14, lineHeight: 18, fontWeight: '600' },
+  resetRow: { flexDirection: 'row', alignItems: 'center' },
+  footer: { textAlign: 'center', paddingHorizontal: 16 },
+});

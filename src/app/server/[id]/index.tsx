@@ -78,6 +78,13 @@ const TOOLS: {
     icon: { ios: 'network.badge.shield.half.filled', android: 'shield', web: 'shield' },
   },
   {
+    path: 'security',
+    title: 'Безопасность',
+    hint: 'Аудит SSH, обновлений, учётных записей',
+    color: '#34C759',
+    icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
+  },
+  {
     path: 'services',
     title: 'Сервисы',
     hint: 'systemd',
