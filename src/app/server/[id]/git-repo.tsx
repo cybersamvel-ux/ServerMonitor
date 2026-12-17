@@ -1,5 +1,5 @@
-import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
@@ -22,6 +22,13 @@ import {
   rerunCi,
   type RepoAction,
 } from '@/lib/git-forge';
+import {
+  deployKeyStateCommand,
+  deployStateCommand,
+  parseDeployState,
+  parseKeyState,
+  setupDeployKey,
+} from '@/lib/git-deploy';
 import { when } from '@/lib/history';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
@@ -146,6 +153,65 @@ export default function GitRepoScreen() {
     await run({ kind: 'compose-up' });
   };
 
+  const deploy = useShellQuery(
+    id,
+    path ? deployStateCommand(path) : null,
+    (r) => parseDeployState(r.stdout),
+    {
+      root: true,
+    },
+  );
+  const key = useShellQuery(
+    id,
+    path ? deployKeyStateCommand(path) : null,
+    (r) => parseKeyState(r.stdout),
+    {
+      root: true,
+    },
+  );
+  const [keyBusy, setKeyBusy] = useState(false);
+  // Back from the autodeploy screen: show its new state.
+  const seen = useRef(false);
+  const refreshDeploy = deploy.refresh;
+  useFocusEffect(
+    useCallback(() => {
+      if (seen.current) refreshDeploy();
+      seen.current = true;
+    }, [refreshDeploy]),
+  );
+
+  const addKey = () => {
+    const s = id ? getServer(id) : undefined;
+    if (!s || !path || !remote) return;
+    const go = async (write: boolean) => {
+      setKeyBusy(true);
+      setJob(null);
+      try {
+        await setupDeployKey(s, path, remote, write, setJob);
+        key.refresh();
+        q.refresh();
+      } catch (e) {
+        notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      } finally {
+        setKeyBusy(false);
+      }
+    };
+    showSheet(
+      tr('Ключ развёртывания', 'Deploy key'),
+      tr(
+        `На сервере создастся SSH-ключ только для этого репозитория и добавится в ${FORGE_NAME[remote.forge]}. Дальше git тянет репозиторий по ключу, а не по вашему токену. Нужны права администратора репозитория.`,
+        `An SSH key just for this repository is created on the server and added to ${FORGE_NAME[remote.forge]}. Git then pulls with the key instead of your token. Repository admin rights are needed.`,
+      ),
+      [
+        {
+          text: tr('Только чтение (рекомендуется)', 'Read-only (recommended)'),
+          run: () => go(false),
+        },
+        { text: tr('Чтение и запись', 'Read and write'), run: () => go(true) },
+      ],
+    );
+  };
+
   const rerun = async (runId: string) => {
     const s = id ? getServer(id) : undefined;
     if (!s || !remote) return;
@@ -166,6 +232,8 @@ export default function GitRepoScreen() {
       onRefresh={() => {
         q.refresh();
         info.refresh();
+        deploy.refresh();
+        key.refresh();
       }}>
       <Stack.Screen options={{ title: path?.split('/').pop() ?? 'git' }} />
       <ErrorText error={q.error} />
@@ -251,7 +319,7 @@ export default function GitRepoScreen() {
             />
           </View>
 
-          {(busy || job) && (
+          {(busy || job) && !keyBusy && (
             <JobLog
               title={busy ? tr('Выполняю…', 'Running…') : tr('Готово', 'Done')}
               job={job}
@@ -284,6 +352,88 @@ export default function GitRepoScreen() {
               ))}
             </ListSection>
           )}
+
+          <ListSection
+            header={tr('Развёртывание', 'Deployment')}
+            footer={
+              remote && !loggedIn
+                ? tr(
+                    `Ключ развёртывания и релизы доступны после входа в ${FORGE_NAME[remote.forge]}.`,
+                    `Deploy key and releases are available after logging in to ${FORGE_NAME[remote.forge]}.`,
+                  )
+                : undefined
+            }>
+            <ListRow
+              icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
+              iconColor={deploy.data?.enabled ? '#34C759' : '#8E8E93'}
+              title={tr('Автодеплой', 'Autodeploy')}
+              subtitle={
+                deploy.data?.enabled
+                  ? [
+                      tr(`каждые ${deploy.data.every} мин`, `every ${deploy.data.every} min`),
+                      deploy.data.last
+                        ? `${deploy.data.last.ok ? '✓' : '✗'} ${when(deploy.data.last.time)}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : tr('pull и команда при новых коммитах', 'pull and a command on new commits')
+              }
+              onPress={() =>
+                router.push({
+                  pathname: '/server/[id]/git-deploy',
+                  params: { id, path: r.path, compose: r.compose ? '1' : '0' },
+                })
+              }
+              chevron
+            />
+            {remote && loggedIn && (
+              <ListRow
+                icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
+                iconColor={key.data?.inUse ? '#34C759' : '#FF9500'}
+                title={tr('Ключ развёртывания', 'Deploy key')}
+                subtitle={
+                  key.data?.inUse
+                    ? tr(
+                        'репозиторий тянется по своему SSH-ключу',
+                        'the repository pulls with its own SSH key',
+                      )
+                    : tr(
+                        'SSH-ключ только для этого репозитория',
+                        'an SSH key just for this repository',
+                      )
+                }
+                right={keyBusy ? <ActivityIndicator /> : undefined}
+                onPress={keyBusy || busy ? undefined : addKey}
+                chevron={!key.data?.inUse}
+              />
+            )}
+            {remote && loggedIn && (
+              <ListRow
+                icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
+                iconColor="#AF52DE"
+                title={tr('Релизы', 'Releases')}
+                subtitle={tr(
+                  'Список и скачивание файлов на сервер',
+                  'List and download files to the server',
+                )}
+                onPress={() =>
+                  router.push({
+                    pathname: '/server/[id]/git-releases',
+                    params: {
+                      id,
+                      forge: remote.forge,
+                      host: remote.host,
+                      slug: remote.slug,
+                      path: r.path,
+                    },
+                  })
+                }
+                chevron
+              />
+            )}
+          </ListSection>
+          {keyBusy && <JobLog title={tr('Ключ развёртывания…', 'Deploy key…')} job={job} running />}
 
           {remote && !loggedIn && st.data && (
             <ListSection
