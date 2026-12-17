@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Platform,
   Pressable,
   ScrollView,
@@ -20,6 +21,8 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { plural } from '@/lib/format';
+import { refreshServer } from '@/lib/monitor';
+import { closeServer } from '@/lib/ssh/connection-manager';
 import { getServer, useServer } from '@/lib/servers';
 import { updateSettings, useSettings } from '@/lib/settings';
 import { useShellQuery } from '@/lib/shell-query';
@@ -49,10 +52,34 @@ function ago(ms: number) {
   return `${d} ${plural(d, 'день', 'дня', 'дней')} назад`;
 }
 
-/** Polls the server's background job while it runs. */
+/** A status call that hangs (socket died while the app slept) counts as failed. */
+function statusWithTimeout(serverId: string, ms: number) {
+  const s = getServer(serverId);
+  if (!s) return Promise.resolve(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    jobStatus(s),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // Drop the stuck connection so the queue moves and the next call reconnects.
+        closeServer(serverId);
+        reject(new Error('timeout'));
+      }, ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Polls the server's background job while it runs. Restarts when the app
+ * comes back to the foreground, and survives a stuck or dropped connection.
+ */
 function useJob(serverId: string, onFinished: (st: JobStatus) => void) {
   const [job, setJob] = useState<(JobStatus & { seenAt: number }) | null>(null);
+  // Bumped to (re)start polling: on mount, after starting a job, on return to the app.
+  const [run, setRun] = useState(1);
   const [polling, setPolling] = useState(true);
+  // The job was seen running: report its end once, even if the app slept through it.
+  const sawRunning = useRef(false);
 
   useEffect(() => {
     if (!polling) return;
@@ -61,18 +88,27 @@ function useJob(serverId: string, onFinished: (st: JobStatus) => void) {
     const tick = async () => {
       const s = getServer(serverId);
       if (!s || s.host === 'demo') return;
+      if (AppState.currentState !== 'active') {
+        timer = setTimeout(tick, 1000);
+        return;
+      }
       try {
-        const st = await jobStatus(s);
+        const st = await statusWithTimeout(serverId, 20_000);
         if (cancelled) return;
         const seenAt = Date.now();
         setJob(st ? { ...st, seenAt } : null);
-        if (st?.running) timer = setTimeout(tick, 2000);
-        else {
+        if (st?.running) {
+          sawRunning.current = true;
+          timer = setTimeout(tick, 2000);
+        } else {
           setPolling(false);
-          if (st) onFinished(st);
+          if (st && sawRunning.current) {
+            sawRunning.current = false;
+            onFinished(st);
+          }
         }
       } catch {
-        if (!cancelled) timer = setTimeout(tick, 4000);
+        if (!cancelled) timer = setTimeout(tick, 3000);
       }
     };
     tick();
@@ -80,9 +116,24 @@ function useJob(serverId: string, onFinished: (st: JobStatus) => void) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [serverId, polling, onFinished]);
+  }, [serverId, polling, run, onFinished]);
 
-  return { job, watch: useCallback(() => setPolling(true), []) };
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') {
+        setPolling(true);
+        setRun((n) => n + 1);
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  const watch = useCallback(() => {
+    sawRunning.current = true;
+    setPolling(true);
+    setRun((n) => n + 1);
+  }, []);
+  return { job, watch };
 }
 
 export default function UpdatesScreen() {
@@ -103,6 +154,8 @@ export default function UpdatesScreen() {
   const onFinished = useCallback(
     (st: JobStatus) => {
       refresh();
+      // Cards and the dashboard: reboot flag, «Пакеты обновлены».
+      refreshServer(id);
       if (!checkAfter.current || st.kind === 'refresh' || st.preflight) return;
       checkAfter.current = false;
       const s = getServer(id);
