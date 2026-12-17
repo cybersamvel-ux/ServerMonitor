@@ -125,7 +125,7 @@ export function HomeHeader({
           </Pressable>
           <View style={styles.centerTitle} pointerEvents="none">
             <ThemedText style={styles.smallTitle}>
-              {selection.count ? `Выбрано: ${selection.count}` : 'Выберите серверы'}
+              {`Выбрано: ${selection.count}`}
             </ThemedText>
           </View>
           <Pressable onPress={selection.onDone} hitSlop={8} style={styles.textBtn}>
