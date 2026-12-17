@@ -224,6 +224,10 @@ func validateRules(rules []Rule) error {
 			if len(r.Exclude) > maxSites {
 				return badArgs(tooManyExcl, where)
 			}
+		case r.Metric == "wp_updates":
+			if !validWpPath(r.Target) {
+				return badArgs(T("%s: target — папка сайта WordPress", "%s: target is the WordPress site folder"), where)
+			}
 		case k8sMetrics[r.Metric]:
 			if r.Target != AnyContainer {
 				return badArgs(T("%s: для Kubernetes target — только *", "%s: for Kubernetes the target must be *"), where)
@@ -363,6 +367,7 @@ type Snapshot struct {
 	Sites                          map[string]siteResult     // by site name; nil = no sites
 	Hosts                          map[string]hostResult     // host_down targets
 	Kube                           *kubeSnap                 // nil = no kubectl / not needed
+	WordPress                      map[string]wpState        // wp_updates by site folder
 }
 
 func (s Snapshot) findContainer(target string) (container, bool) {
@@ -531,6 +536,8 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 			res.DetailEn = strings.Join(s.Health.ProblemsEn, "; ")
 		}
 		return res
+	case "wp_updates":
+		return wpResult(r, s)
 	case "backup_age":
 		st, ok := s.Backups[r.ID]
 		if !ok {
@@ -795,6 +802,9 @@ func eventMessage(r Rule, state string, res evalResult, lg lang) string {
 	if k8sMetrics[r.Metric] {
 		return kubeMessage(r, state, res, lg)
 	}
+	if r.Metric == "wp_updates" {
+		return wpMessage(r, state, res, lg)
+	}
 	switch r.Metric {
 	case "disk_days":
 		if state == "firing" {
@@ -1026,6 +1036,9 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 		if u, err := containerStats(); err == nil {
 			s.Usage = u
 		}
+	}
+	if need["wp_updates"] {
+		s.WordPress = wpSnapshot(rules)
 	}
 	if need["k8s_pod"] || need["k8s_node"] || need["k8s_workload"] {
 		s.Kube = kubeSnapshot(need)

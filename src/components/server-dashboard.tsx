@@ -165,6 +165,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'arrow.triangle.branch', android: 'fork_right', web: 'fork_right' },
   },
   {
+    path: 'wp',
+    title: 'WordPress',
+    hint: tr('Обновления, плагины, безопасность, бэкапы', 'Updates, plugins, security, backups'),
+    color: '#21759B',
+    icon: { ios: 'w.circle.fill', android: 'language', web: 'language' },
+  },
+  {
     path: 'k8s',
     title: 'Kubernetes',
     hint: tr('Поды, деплойменты, Helm, k3s', 'Pods, deployments, Helm, k3s'),

@@ -26,7 +26,8 @@ export type AlertMetric =
   | 'container_memory'
   | 'k8s_pod'
   | 'k8s_node'
-  | 'k8s_workload';
+  | 'k8s_workload'
+  | 'wp_updates';
 
 export type AlertRule = {
   id: string;
@@ -86,6 +87,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   k8s_pod: tr('Под в аварии', 'Pod failing'),
   k8s_node: tr('Нода не готова', 'Node not ready'),
   k8s_workload: tr('Не хватает реплик', 'Replicas missing'),
+  wp_updates: tr('Обновления безопасности WordPress', 'WordPress security updates'),
 };
 
 export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
@@ -98,13 +100,18 @@ export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
   },
   { title: tr('Сервисы', 'Services'), metrics: ['service_down'] },
   { title: 'Kubernetes', metrics: ['k8s_pod', 'k8s_node', 'k8s_workload'] },
+  { title: 'WordPress', metrics: ['wp_updates'] },
 ];
 
 export const isKubeMetric = (m: AlertMetric) => m.startsWith('k8s_');
 
 export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
 export const needsTarget = (m: AlertMetric) =>
-  isContainerMetric(m) || m === 'service_down' || m === 'site_down' || m === 'host_down';
+  isContainerMetric(m) ||
+  m === 'service_down' ||
+  m === 'site_down' ||
+  m === 'host_down' ||
+  m === 'wp_updates';
 export const hasThreshold = (m: AlertMetric) =>
   (!needsTarget(m) && m !== 'login_new' && !m.startsWith('k8s_')) ||
   m === 'container_cpu' ||
@@ -188,6 +195,11 @@ export function describeRule(r: AlertRule) {
       );
     case 'disk_health':
       return tr('Проблема с дисками (SMART, RAID, ZFS)', 'Disk problem (SMART, RAID, ZFS)');
+    case 'wp_updates':
+      return tr(
+        `WordPress «${r.name || r.target}»: вышло обновление безопасности`,
+        `WordPress "${r.name || r.target}": security update available`,
+      );
     case 'backup_age':
       return tr(
         `Бэкап «${r.name || r.target}» старше ${r.threshold} ч`,
@@ -493,4 +505,26 @@ export function setKubeRule(
     if (r.name === describeRule(r)) next.name = describeRule(next);
     return next;
   });
+}
+
+// ---------- WordPress (agent 0.3.4+) ----------
+
+export const WP_MIN_AGENT = '0.3.4';
+
+export const wpRule = (rules: AlertRule[], path: string) =>
+  rules.find((r) => r.metric === 'wp_updates' && r.target === path);
+
+/** Turns the security-update alert for one site on or off. */
+export function setWpRule(
+  rules: AlertRule[],
+  path: string,
+  name: string,
+  enabled: boolean,
+): AlertRule[] {
+  const current = wpRule(rules, path);
+  if (!current)
+    return enabled
+      ? [...rules, { ...blank('wp_updates', { target: path }), name: name.slice(0, 100) || path }]
+      : rules;
+  return rules.map((r) => (r === current ? { ...r, enabled } : r));
 }
