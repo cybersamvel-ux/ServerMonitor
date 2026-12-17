@@ -311,6 +311,12 @@ export default function SecurityScreen() {
       <Group title="Инструменты">
         <ToolRow
           first
+          icon={{ ios: 'number', android: 'tag', web: 'tag' }}
+          title="Порт SSH"
+          subtitle={`сейчас ${server?.port ?? 22} — перевести на другой без потери доступа`}
+          onPress={() => router.push(`/server/${id}/ssh-port`)}
+        />
+        <ToolRow
           icon={{ ios: 'list.bullet.rectangle', android: 'list_alt', web: 'list_alt' }}
           title="Журнал действий"
           subtitle="что делалось на этом сервере с телефона"

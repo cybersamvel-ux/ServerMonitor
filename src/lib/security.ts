@@ -689,7 +689,7 @@ export function auditScore(checks: Check[]) {
 // ---------- fixes ----------
 
 const CONF = '/etc/ssh/sshd_config.d/00-servermonitor.conf';
-const RELOAD_SSHD =
+export const RELOAD_SSHD =
   'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || { [ -f /run/sshd.pid ] && kill -HUP "$(cat /run/sshd.pid)"; } || true';
 const RESTORE = `restore() { if [ -f "$f.servermonitor-prev" ]; then mv -f "$f.servermonitor-prev" "$f"; else rm -f "$f"; fi; rm -f "$f.servermonitor-new"; }`;
 

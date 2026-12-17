@@ -53,6 +53,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/processes" options={{ title: 'Процессы' }} />
           <Stack.Screen name="server/[id]/sites" options={{ title: 'Сайты' }} />
           <Stack.Screen name="server/[id]/host-key" options={{ title: 'Ключ сервера' }} />
+          <Stack.Screen name="server/[id]/ssh-port" options={{ title: 'Порт SSH' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
         </Stack>
         <AnimatedSplashOverlay />
