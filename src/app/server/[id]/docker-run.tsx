@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/button';
@@ -23,13 +23,14 @@ import {
   runPreview,
   SECRET_ENV,
   specFromContainer,
-  TEMPLATES,
   validateSpec,
   type ListenPort,
   type RestartPolicy,
   type RunResult,
   type RunSpec,
 } from '@/lib/docker-run';
+import { TEMPLATES } from '@/lib/docker-catalog';
+import { imageDefaults } from '@/lib/docker-hub';
 import type { Firewall } from '@/lib/firewall';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
@@ -40,12 +41,14 @@ import { getServer, useServer } from '@/lib/servers';
  * existing one re-created with changed settings (`cid`).
  */
 export default function DockerRunScreen() {
-  const { id, template, paste, cid, image } = useLocalSearchParams<{
+  const { id, template, paste, cid, image, fill } = useLocalSearchParams<{
     id: string;
     template?: string;
     paste?: string;
     cid?: string;
     image?: string;
+    /** Read ports and volumes from the image right away (from Docker Hub). */
+    fill?: string;
   }>();
   const theme = useTheme();
   const server = useServer(id);
@@ -84,6 +87,52 @@ export default function DockerRunScreen() {
   }, [cid, id]);
 
   const set = (patch: Partial<RunSpec>) => setSpec((s) => ({ ...s, ...patch }));
+
+  const [filling, setFilling] = useState(false);
+  const [fillJob, setFillJob] = useState<JobProgress | null>(null);
+  const fromImage = async () => {
+    const s = id ? getServer(id) : undefined;
+    if (!s || !spec.image.trim() || filling) return;
+    setFilling(true);
+    setFillJob(null);
+    try {
+      const name = spec.name || spec.image.split('/').pop()!.split(':')[0];
+      const d = await imageDefaults(s, spec.image, name, setFillJob);
+      setSpec((cur) => ({
+        ...cur,
+        name: cur.name || name.replace(/[^a-zA-Z0-9_.-]/g, '-'),
+        ports: [
+          ...cur.ports,
+          ...d.ports.filter(
+            (p) => !cur.ports.some((q) => q.container === p.container && q.proto === p.proto),
+          ),
+        ],
+        volumes: [
+          ...cur.volumes,
+          ...d.volumes.filter((v) => !cur.volumes.some((q) => q.target === v.target)),
+        ],
+      }));
+      setNotes((n) => [
+        ...n.filter((x) => !x.startsWith('⤓')),
+        `⤓ ${tr(
+          `Из образа: портов ${d.ports.length}, томов ${d.volumes.length}. Проверьте порты на сервере — по умолчанию такие же, как в контейнере.`,
+          `From the image: ${d.ports.length} ports, ${d.volumes.length} volumes. Check the host ports — they default to the container ones.`,
+        )}`,
+      ]);
+    } catch (e) {
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+    } finally {
+      setFilling(false);
+    }
+  };
+  const autoFilled = useRef(false);
+  useEffect(() => {
+    if (fill === '1' && image && !autoFilled.current) {
+      autoFilled.current = true;
+      fromImage();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fill, image]);
   const errors = useMemo(() => validateSpec(spec), [spec]);
   const conflicts = useMemo(() => {
     // Re-creating: the container's own ports are about to be freed.
@@ -152,6 +201,7 @@ export default function DockerRunScreen() {
 
   const openUrl = (() => {
     if (!result?.ok || !tpl?.open || !server) return null;
+    if (!tpl.open.includes('{port')) return tpl.open.replace('{host}', server.host);
     const pub = spec.ports.filter((p) => !isLocalBind(p.ip) && p.host);
     if (!pub.length) return null;
     return tpl.open
@@ -266,6 +316,31 @@ export default function DockerRunScreen() {
             onChangeText={(image) => set({ image })}
             placeholder={tr('Образ, например nginx:alpine', 'Image, e.g. nginx:alpine')}
           />
+          {!current && (
+            <View style={styles.row}>
+              <Chip
+                label={tr('Найти на Docker Hub', 'Find on Docker Hub')}
+                onPress={() =>
+                  router.push({
+                    pathname: '/server/[id]/docker-hub',
+                    params: { id, q: spec.image.split(':')[0] },
+                  })
+                }
+              />
+              <Chip
+                label={
+                  filling
+                    ? tr('Читаю образ…', 'Reading the image…')
+                    : tr('Порты и тома из образа', 'Ports and volumes from the image')
+                }
+                disabled={!spec.image.trim() || filling}
+                onPress={fromImage}
+              />
+            </View>
+          )}
+          {filling && (
+            <JobLog title={tr('Скачиваю образ…', 'Pulling the image…')} job={fillJob} running />
+          )}
           <Input
             value={spec.name}
             onChangeText={(name) => set({ name })}

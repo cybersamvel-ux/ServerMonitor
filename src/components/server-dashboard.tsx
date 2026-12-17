@@ -158,6 +158,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'cylinder.split.1x2.fill', android: 'database', web: 'database' },
   },
   {
+    path: 'git',
+    title: 'GitHub / GitLab',
+    hint: tr('Вход, репозитории, pull, CI', 'Login, repositories, pull, CI'),
+    color: '#24292F',
+    icon: { ios: 'arrow.triangle.branch', android: 'fork_right', web: 'fork_right' },
+  },
+  {
     path: 'tunnel',
     title: tr('Туннель', 'Tunnel'),
     hint: tr('Открыть веб-панель без публичного порта', 'Open a web panel without a public port'),

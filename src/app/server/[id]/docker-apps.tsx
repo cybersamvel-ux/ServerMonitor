@@ -1,10 +1,14 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import type { SymbolViewProps } from 'expo-symbols';
+import { useState } from 'react';
+import { ScrollView, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
+import { Chip, Input } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { TEMPLATES } from '@/lib/docker-run';
+import { CATEGORIES, findTemplates, type Category } from '@/lib/docker-catalog';
 import { tr } from '@/lib/i18n';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 
@@ -14,6 +18,13 @@ export default function DockerAppsScreen() {
   const theme = useTheme();
   const platform = useServerPlatform(id);
   const win = isWindows(platform);
+  const [query, setQuery] = useState('');
+  const [cat, setCat] = useState<Category | null>(null);
+  const found = findTemplates(query).filter((t) => !cat || t.category === cat);
+  const groups = CATEGORIES.map((c) => ({
+    ...c,
+    items: found.filter((t) => t.category === c.id),
+  })).filter((g) => g.items.length);
   const go = (pathname: string, params: Record<string, string> = {}) =>
     router.push({ pathname: pathname as never, params: { id, ...params } });
 
@@ -27,6 +38,17 @@ export default function DockerAppsScreen() {
           title={tr('Новый контейнер', 'New container')}
           subtitle={tr('Образ, порты, переменные, тома', 'Image, ports, variables, volumes')}
           onPress={() => go('/server/[id]/docker-run')}
+          chevron
+        />
+        <ListRow
+          icon={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+          iconColor="#1D63ED"
+          title={tr('Найти на Docker Hub', 'Search Docker Hub')}
+          subtitle={tr(
+            'Любой образ: тег, порты и тома из образа',
+            'Any image: tag, ports and volumes from the image',
+          )}
+          onPress={() => go('/server/[id]/docker-hub')}
           chevron
         />
         <ListRow
@@ -106,24 +128,78 @@ export default function DockerAppsScreen() {
         />
       </ListSection>
 
-      <ListSection
-        header={tr('Шаблоны', 'Templates')}
-        footer={tr(
-          'Порты, тома и пароли уже подобраны — перед запуском всё можно поправить.',
-          'Ports, volumes and passwords are filled in — you can change everything before starting.',
-        )}>
-        {TEMPLATES.map((t) => (
-          <ListRow
-            key={t.id}
-            icon={t.icon as SymbolViewProps['name']}
-            iconColor={t.color}
-            title={t.name}
-            subtitle={t.desc}
-            onPress={() => go('/server/[id]/docker-run', { template: t.id })}
-            chevron
+      <Input
+        value={query}
+        onChangeText={setQuery}
+        placeholder={tr(
+          'Поиск приложения: wordpress, vpn, логи…',
+          'Find an app: wordpress, vpn, logs…',
+        )}
+      />
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.cats}>
+        <Chip label={tr('Все', 'All')} active={!cat} onPress={() => setCat(null)} />
+        {CATEGORIES.map((c) => (
+          <Chip
+            key={c.id}
+            label={c.label}
+            active={cat === c.id}
+            onPress={() => setCat(cat === c.id ? null : c.id)}
           />
         ))}
-      </ListSection>
+      </ScrollView>
+
+      {groups.map((g, i) => (
+        <ListSection
+          key={g.id}
+          header={g.label}
+          footer={
+            i === groups.length - 1
+              ? tr(
+                  'Порты, тома и пароли уже подобраны — перед запуском всё можно поправить.',
+                  'Ports, volumes and passwords are filled in — you can change everything before starting.',
+                )
+              : undefined
+          }>
+          {g.items.map((t) => (
+            <ListRow
+              key={t.id}
+              icon={t.icon as SymbolViewProps['name']}
+              iconColor={t.color}
+              title={t.name}
+              subtitle={t.desc}
+              onPress={() => go('/server/[id]/docker-run', { template: t.id })}
+              chevron
+            />
+          ))}
+        </ListSection>
+      ))}
+
+      {query.trim().length >= 2 && (
+        <ListSection
+          footer={
+            groups.length
+              ? undefined
+              : tr(
+                  'В каталоге нет — поищите на Docker Hub.',
+                  'Not in the catalog — search Docker Hub.',
+                )
+          }>
+          <ListRow
+            icon={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+            iconColor="#1D63ED"
+            title={tr(`«${query.trim()}» на Docker Hub`, `“${query.trim()}” on Docker Hub`)}
+            onPress={() => go('/server/[id]/docker-hub', { q: query.trim() })}
+            chevron
+          />
+        </ListSection>
+      )}
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  cats: { gap: Spacing.two, paddingVertical: Spacing.one },
+});

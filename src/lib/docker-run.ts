@@ -595,14 +595,18 @@ export type Template = {
   note?: string;
   /** Where to open it after start ({port} = first host port). */
   open?: string;
+  /** Catalog group (see docker-catalog.ts). */
+  category?: string;
+  /** Extra words for search. */
+  tags?: string;
   spec: () => RunSpec;
 };
 
-const T = (s: Partial<RunSpec> & { image: string; name: string }): RunSpec => ({
+export const T = (s: Partial<RunSpec> & { image: string; name: string }): RunSpec => ({
   ...emptySpec(),
   ...s,
 });
-const P = (
+export const P = (
   host: string,
   container: string,
   local = false,
@@ -613,14 +617,19 @@ const P = (
   proto,
   ip: local ? '127.0.0.1' : '',
 });
-const V = (source: string, target: string, ro = false): VolumeMap => ({ source, target, ro });
+export const V = (source: string, target: string, ro = false): VolumeMap => ({
+  source,
+  target,
+  ro,
+});
 
-const LOCAL_DB = tr(
+export const LOCAL_DB = tr(
   'Порт открыт только для самого сервера — приложения на нём подключаются к 127.0.0.1. Пароль сгенерирован, сохраните его.',
   'The port is open only to the server itself — apps there connect to 127.0.0.1. The password is generated; keep it.',
 );
 
-export const TEMPLATES: Template[] = [
+/** Core templates; the full catalog with categories is in docker-catalog.ts. */
+export const BASE_TEMPLATES: Template[] = [
   {
     id: 'nginx',
     name: 'Nginx',

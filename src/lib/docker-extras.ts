@@ -14,9 +14,16 @@ import { installCertbot, issueCert, validDomain } from './ssl';
 
 // ---------- website for a container ----------
 
-export type ProxyWeb = 'nginx' | 'caddy' | 'apache';
+export type ProxyWeb = 'nginx' | 'caddy' | 'apache' | 'traefik';
 
-export type SiteOpts = { domain: string; port: number; https: boolean; email?: string };
+export type SiteOpts = {
+  domain: string;
+  port: number;
+  https: boolean;
+  email?: string;
+  /** Caddy: run it as our container (no host package). */
+  docker?: boolean;
+};
 
 /** Which web server will front the container: what runs already, else nginx gets installed. */
 export const WEB_DETECT = String.raw`for w in caddy nginx apache2 httpd; do
@@ -26,9 +33,30 @@ export const WEB_DETECT = String.raw`for w in caddy nginx apache2 httpd; do
   fi
 done
 command -v certbot >/dev/null 2>&1 && echo certbot=1
+if command -v docker >/dev/null 2>&1; then
+  docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | while read -r n i; do
+    case "$i" in *caddy*) echo "dock=caddy $n";; *traefik*) echo "dock=traefik $n";; *nginx-proxy-manager*) echo "dock=npm $n";; esac
+  done
+fi
+P80=$(ss -Hltnp 'sport = :80' 2>/dev/null | grep -o '(("[^"]*"' | head -n 1 | tr -d '("')
+[ -n "$P80" ] || P80=$(netstat -ltnp 2>/dev/null | awk '$4 ~ /:80$/ {print $7; exit}' | cut -d/ -f2)
+echo "port80=$P80"
 echo __WEB_OK__`;
 
-export type WebDetect = { running: ProxyWeb | null; have: ProxyWeb[]; certbot: boolean };
+export type WebDetect = {
+  running: ProxyWeb | null;
+  /** Installed on the host (package). */
+  have: ProxyWeb[];
+  certbot: boolean;
+  /** Proxy containers: ours are sm-caddy / sm-traefik. */
+  docker: { kind: 'caddy' | 'traefik' | 'npm'; name: string }[];
+  /** Process listening on :80 ('' = free). */
+  port80: string;
+};
+
+/** Our own Caddy / Traefik containers (network host, config under /opt). */
+export const SM_CADDY = 'sm-caddy';
+export const SM_TRAEFIK = 'sm-traefik';
 
 const norm = (w: string): ProxyWeb =>
   w === 'apache2' || w === 'httpd' ? 'apache' : (w as ProxyWeb);
@@ -37,15 +65,59 @@ export function parseWebDetect(stdout: string): WebDetect {
   if (!stdout.includes('__WEB_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const running = stdout.match(/^running=(\S+)/m)?.[1];
+  const docker = [...stdout.matchAll(/^dock=(\w+) (\S+)/gm)].map((m) => ({
+    kind: m[1] as 'caddy' | 'traefik' | 'npm',
+    name: m[2],
+  }));
+  const port80 = stdout.match(/^port80=(.*)$/m)?.[1]?.trim() ?? '';
+  let run: ProxyWeb | null = running ? norm(running) : null;
+  if (!run && /^traefik$/.test(port80)) run = 'traefik';
+  if (!run && /^caddy$/.test(port80)) run = 'caddy';
   return {
-    running: running ? norm(running) : null,
+    running: run,
     have: [...new Set([...stdout.matchAll(/^have=(\S+)/gm)].map((m) => norm(m[1])))],
     certbot: /^certbot=1/m.test(stdout),
+    docker,
+    port80,
+  };
+}
+
+/** Caddy runs as our container (not a host package). */
+export const caddyInDocker = (d: WebDetect) => !d.have.includes('caddy');
+
+const HOLDER: Record<ProxyWeb, RegExp> = {
+  nginx: /^nginx/,
+  caddy: /^caddy$/,
+  apache: /^(apache2|httpd)$/,
+  traefik: /^traefik$/,
+};
+
+/** Can this web server take the site? Port 80 must be free or already its own. */
+export function canUse(d: WebDetect, web: ProxyWeb): { ok: boolean; why?: string } {
+  if (web === 'apache' && !d.have.includes('apache')) return { ok: false };
+  const ours = (k: 'caddy' | 'traefik') =>
+    d.docker.some((c) => c.kind === k && c.name === (k === 'caddy' ? SM_CADDY : SM_TRAEFIK));
+  if (web === 'traefik' && d.docker.some((c) => c.kind === 'traefik') && !ours('traefik'))
+    return {
+      ok: false,
+      why: tr(
+        'Traefik уже запущен не приложением — добавьте контейнеру labels в его docker-compose.yml',
+        'Traefik is already running, not set up by the app — add labels to the container in its docker-compose.yml',
+      ),
+    };
+  if (!d.port80 || HOLDER[web].test(d.port80)) return { ok: true };
+  return {
+    ok: false,
+    why: tr(
+      `Порт 80 занят: ${d.port80 === 'docker-proxy' ? 'контейнер Docker' : d.port80}. Выберите его или освободите порт.`,
+      `Port 80 is taken by ${d.port80 === 'docker-proxy' ? 'a Docker container' : d.port80}. Choose it or free the port.`,
+    ),
   };
 }
 
 /** The web server to use: the running one, else an installed one, else nginx (installed). */
-export const pickWeb = (d: WebDetect): ProxyWeb => d.running ?? d.have[0] ?? 'nginx';
+export const pickWeb = (d: WebDetect): ProxyWeb =>
+  d.running ?? d.have.find((w) => canUse(d, w).ok) ?? 'nginx';
 
 const NGINX_PKG = {
   apt: 'nginx',
@@ -100,6 +172,106 @@ function caddyBlock(domain: string, port: number, https: boolean) {
   return `\n# ServerMonitor: ${domain} -> container on 127.0.0.1:${port}\n${https ? domain : `http://${domain}`} {\n    reverse_proxy 127.0.0.1:${port}\n}\n`;
 }
 
+function caddyDockerScript(d: string, o: SiteOpts) {
+  const fail = (ru: string, en: string) => `echo "${tr(ru, en)}"; exit 1`;
+  return [
+    `D=${shq(d)}`,
+    `echo "==> Caddy (Docker)"`,
+    'C=/opt/caddy/Caddyfile; mkdir -p /opt/caddy; [ -f "$C" ] || : > "$C"',
+    `if grep -qE "^(http://)?$D[[:space:]]*\\{" "$C"; then ${fail('Домен уже есть в Caddyfile', 'The domain is already in the Caddyfile')}; fi`,
+    'cp "$C" "$C.sm-bak"',
+    `printf %s ${base64Encode(caddyBlock(d, o.port, o.https))} | base64 -d >> "$C"`,
+    // The file is bind-mounted: restore by rewriting it in place (same inode).
+    `bad() { tail -n 4 /tmp/sm-cv.$$; cat "$C.sm-bak" > "$C"; rm -f /tmp/sm-cv.$$; ${fail('Caddyfile не прошёл проверку — возвращён прежний', 'The Caddyfile failed validation — the old one is back')}; }`,
+    `if docker ps -a --format '{{.Names}}' | grep -qx ${SM_CADDY}; then`,
+    `  docker start ${SM_CADDY} >/dev/null 2>&1`,
+    `  docker exec ${SM_CADDY} caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/sm-cv.$$ 2>&1 || bad`,
+    `  docker exec ${SM_CADDY} caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | tail -n 3`,
+    'else',
+    `  echo "==> ${tr('Запуск Caddy в Docker', 'Starting Caddy in Docker')}"`,
+    '  docker run --rm -v /opt/caddy/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/sm-cv.$$ 2>&1 || bad',
+    `  docker run -d --name ${SM_CADDY} --restart unless-stopped --network host -v /opt/caddy/Caddyfile:/etc/caddy/Caddyfile:ro -v sm-caddy-data:/data -v sm-caddy-config:/config caddy:2 >/dev/null || exit 1`,
+    'fi',
+    'rm -f /tmp/sm-cv.$$',
+    'echo "__FILE__$C"',
+  ].join('\n');
+}
+
+function traefikStatic(email?: string) {
+  return `# ServerMonitor: Traefik with file-based routes in ./dynamic
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+providers:
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+certificatesResolvers:
+  le:
+    acme:
+${email ? `      email: ${email}\n` : ''}      storage: /etc/traefik/acme.json
+      httpChallenge:
+        entryPoint: web
+`;
+}
+
+function traefikRoute(d: string, port: number, https: boolean) {
+  const id = `sm-${d.replace(/[^a-z0-9]+/g, '-')}`;
+  const svc = `    ${id}:\n      loadBalancer:\n        servers:\n          - url: "http://127.0.0.1:${port}"\n`;
+  if (!https)
+    return `# ServerMonitor: ${d} -> 127.0.0.1:${port}
+http:
+  routers:
+    ${id}:
+      rule: "Host(\`${d}\`)"
+      entryPoints: [web]
+      service: ${id}
+  services:
+${svc}`;
+  return `# ServerMonitor: ${d} -> 127.0.0.1:${port}
+http:
+  routers:
+    ${id}:
+      rule: "Host(\`${d}\`)"
+      entryPoints: [websecure]
+      service: ${id}
+      tls:
+        certResolver: le
+    ${id}-http:
+      rule: "Host(\`${d}\`)"
+      entryPoints: [web]
+      middlewares: [${id}-https]
+      service: ${id}
+  middlewares:
+    ${id}-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+${svc}`;
+}
+
+function traefikScript(d: string, o: SiteOpts) {
+  return [
+    `echo "==> Traefik (Docker)"`,
+    'T=/opt/traefik; mkdir -p $T/dynamic',
+    '[ -f $T/acme.json ] || : > $T/acme.json; chmod 600 $T/acme.json',
+    `[ -f $T/traefik.yml ] || printf %s ${base64Encode(traefikStatic(o.email))} | base64 -d > $T/traefik.yml`,
+    `F="$T/dynamic/sm-${d}.yml"`,
+    `[ -f "$F" ] && { echo "${tr('Маршрут для домена уже есть', 'A route for the domain already exists')}: $F"; exit 1; }`,
+    `printf %s ${base64Encode(traefikRoute(d, o.port, o.https))} | base64 -d > "$F"`,
+    `if docker ps -a --format '{{.Names}}' | grep -qx ${SM_TRAEFIK}; then docker start ${SM_TRAEFIK} >/dev/null 2>&1; else`,
+    `  echo "==> ${tr('Запуск Traefik в Docker', 'Starting Traefik in Docker')}"`,
+    `  docker run -d --name ${SM_TRAEFIK} --restart unless-stopped --network host -v /opt/traefik:/etc/traefik traefik:v3 >/dev/null || { rm -f "$F"; exit 1; }`,
+    'fi',
+    'sleep 3',
+    `docker logs --since 20s ${SM_TRAEFIK} 2>&1 | grep -iE 'level=error|" ERR |^ERR' | tail -n 3`,
+    'echo "__FILE__$F"',
+  ].join('\n');
+}
+
 const write = (path: string, text: string) =>
   `printf %s ${base64Encode(text)} | base64 -d > ${path}`;
 
@@ -121,6 +293,8 @@ export function siteScript(p: ServerPlatform | undefined, web: ProxyWeb, o: Site
       `(${svc(p, 'enable-now', 'nginx')}) >/dev/null 2>&1; (${svc(p, 'reload', 'nginx')}) 2>&1 || (${svc(p, 'restart', 'nginx')}) 2>&1`,
       'echo "__FILE__$F"',
     ].join('\n');
+  if (web === 'caddy' && o.docker) return caddyDockerScript(d, o);
+  if (web === 'traefik') return traefikScript(d, o);
   if (web === 'caddy')
     return [
       ...head,
@@ -185,7 +359,7 @@ export async function createContainerSite(
         .slice(-6)
         .join('\n') || tr('Не удалось создать сайт', 'Could not create the site'),
     );
-  if (!o.https || web === 'caddy') return { file, https: o.https };
+  if (!o.https || web === 'caddy' || web === 'traefik') return { file, https: o.https };
   try {
     await installCertbot(server, null, web);
     await issueCert(server, { domains: [domain], email: o.email, plugin: web, redirect: true });

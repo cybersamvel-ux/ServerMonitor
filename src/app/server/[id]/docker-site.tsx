@@ -13,7 +13,10 @@ import { useTheme } from '@/hooks/use-theme';
 import {
   createContainerSite,
   parseWebDetect,
+  canUse,
+  caddyInDocker,
   pickWeb,
+  type WebDetect,
   WEB_DETECT,
   type ProxyWeb,
   type SiteResult,
@@ -26,7 +29,54 @@ import { validDomain } from '@/lib/ssl';
 
 const parse = (r: { stdout: string }) => parseWebDetect(r.stdout);
 
-const WEB_LABEL: Record<ProxyWeb, string> = { nginx: 'nginx', caddy: 'Caddy', apache: 'Apache' };
+const WEB_LABEL: Record<ProxyWeb, string> = {
+  nginx: 'nginx',
+  caddy: 'Caddy',
+  traefik: 'Traefik',
+  apache: 'Apache',
+};
+
+/** What happens with each choice, in one line. */
+function webHint(w: ProxyWeb, d: WebDetect) {
+  const running = d.running === w;
+  switch (w) {
+    case 'nginx':
+      return running
+        ? tr(
+            'nginx уже работает — добавлю сайт в его конфиг.',
+            'nginx is running — the site goes into its config.',
+          )
+        : d.have.includes('nginx')
+          ? tr(
+              'nginx установлен — запущу и добавлю сайт.',
+              'nginx is installed — it will be started with the site.',
+            )
+          : tr(
+              'Поставлю nginx из пакетов системы, сертификат — certbot.',
+              'nginx will be installed from system packages; certificate via certbot.',
+            );
+    case 'caddy':
+      return caddyInDocker(d)
+        ? tr(
+            'Caddy в Docker (контейнер sm-caddy, конфиг /opt/caddy/Caddyfile): сам получает и продлевает сертификаты.',
+            'Caddy in Docker (container sm-caddy, config /opt/caddy/Caddyfile): gets and renews certificates itself.',
+          )
+        : tr(
+            'Caddy на сервере: блок в /etc/caddy/Caddyfile, сертификат — автоматически.',
+            'Caddy on the server: a block in /etc/caddy/Caddyfile, certificate automatic.',
+          );
+    case 'traefik':
+      return tr(
+        'Traefik в Docker (контейнер sm-traefik, маршруты в /opt/traefik/dynamic): сертификаты Let’s Encrypt сам.',
+        'Traefik in Docker (container sm-traefik, routes in /opt/traefik/dynamic): Let’s Encrypt certificates itself.',
+      );
+    case 'apache':
+      return tr(
+        'Apache на сервере: виртуальный хост с прокси, сертификат — certbot.',
+        'Apache on the server: a proxy virtual host; certificate via certbot.',
+      );
+  }
+}
 
 /** Domain → reverse proxy (nginx / Caddy / Apache) → container port, with a Let's Encrypt certificate. */
 export default function DockerSiteScreen() {
@@ -53,7 +103,13 @@ export default function DockerSiteScreen() {
 
   const chosen = web ?? (q.data ? pickWeb(q.data) : null);
   const d = domain.trim().toLowerCase();
-  const ok = validDomain(d) && Number(port) >= 1 && Number(port) <= 65535 && !!chosen;
+  const ok =
+    validDomain(d) &&
+    Number(port) >= 1 &&
+    Number(port) <= 65535 &&
+    !!chosen &&
+    !!q.data &&
+    canUse(q.data, chosen).ok;
 
   const create = async () => {
     const s = id ? getServer(id) : undefined;
@@ -67,7 +123,13 @@ export default function DockerSiteScreen() {
         await createContainerSite(
           s,
           chosen,
-          { domain: d, port: Number(port), https, email: email.trim() || undefined },
+          {
+            domain: d,
+            port: Number(port),
+            https,
+            email: email.trim() || undefined,
+            docker: chosen === 'caddy' && !!q.data && caddyInDocker(q.data),
+          },
           setJob,
         ),
       );
@@ -116,29 +178,14 @@ export default function DockerSiteScreen() {
       {q.data && (
         <ListSection
           header={tr('Веб-сервер', 'Web server')}
-          footer={
-            q.data.running
-              ? tr(
-                  `Уже работает ${WEB_LABEL[q.data.running]} — сайт добавится к нему.`,
-                  `${WEB_LABEL[q.data.running]} is already running — the site is added to it.`,
-                )
-              : q.data.have.length
-                ? tr(
-                    'Веб-сервер установлен, но не запущен — запущу.',
-                    'A web server is installed but not running — it will be started.',
-                  )
-                : tr(
-                    'Веб-сервера нет — поставлю nginx.',
-                    'No web server — nginx will be installed.',
-                  )
-          }>
+          footer={chosen ? (canUse(q.data, chosen).why ?? webHint(chosen, q.data)) : undefined}>
           <View style={[styles.pad, styles.row]}>
-            {(['nginx', 'caddy', 'apache'] as ProxyWeb[])
-              .filter((w) => w === 'nginx' || q.data!.have.includes(w))
+            {(['nginx', 'caddy', 'traefik', 'apache'] as ProxyWeb[])
+              .filter((w) => w !== 'apache' || q.data!.have.includes('apache'))
               .map((w) => (
                 <Chip
                   key={w}
-                  label={WEB_LABEL[w]}
+                  label={`${WEB_LABEL[w]}${q.data!.running === w ? ' ✓' : ''}`}
                   active={chosen === w}
                   onPress={() => setWeb(w)}
                 />
@@ -150,10 +197,10 @@ export default function DockerSiteScreen() {
       <ListSection
         header="HTTPS"
         footer={
-          chosen === 'caddy'
+          chosen === 'caddy' || chosen === 'traefik'
             ? tr(
-                'Caddy сам получает и продлевает сертификат.',
-                'Caddy gets and renews the certificate itself.',
+                `${chosen === 'caddy' ? 'Caddy' : 'Traefik'} сам получает и продлевает сертификат Let’s Encrypt.`,
+                `${chosen === 'caddy' ? 'Caddy' : 'Traefik'} gets and renews the Let’s Encrypt certificate itself.`,
               )
             : tr(
                 'Сертификат Let’s Encrypt через certbot (поставлю, если нет), с редиректом на https и автопродлением.',

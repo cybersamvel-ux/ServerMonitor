@@ -42,7 +42,8 @@ export type Feature =
   | 'host-key'
   | 'fail2ban'
   | 'disk-health'
-  | 'backups';
+  | 'backups'
+  | 'git';
 
 type Rule = (p: ServerPlatform) => boolean;
 
@@ -90,6 +91,7 @@ const RULES: Record<Feature, Rule> = {
   fail2ban: linuxPm,
   'disk-health': unix,
   backups: unix,
+  git: unix,
 };
 
 /** True when the feature works on this server (unknown platform → as Linux). */
