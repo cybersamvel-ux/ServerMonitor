@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 
+import { PathBar } from '@/components/path-bar';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
@@ -42,7 +43,10 @@ export default function DiskUsageScreen() {
     },
   );
   const d = q.data;
-  const title = path === '/' ? '/' : (path.replace(/\/+$/, '').split('/').pop() ?? path);
+  const title =
+    path === '/'
+      ? tr('Весь диск', 'Whole disk')
+      : (path.replace(/\/+$/, '').split('/').pop() ?? path);
 
   const [deleting, setDeleting] = useState<string | null>(null);
 
@@ -156,11 +160,11 @@ export default function DiskUsageScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title }} />
-      <Pressable onLongPress={() => copy(path)}>
-        <ThemedText type="code" style={[styles.path, { color: theme.textSecondary }]}>
-          {path}
-        </ThemedText>
-      </Pressable>
+      <PathBar
+        dir={path}
+        onGo={(p) => router.push({ pathname: '/server/[id]/disk-usage', params: { id, path: p } })}
+        onLongPress={() => copy(path)}
+      />
 
       {!d && q.loading && (
         <View style={styles.loading}>
@@ -179,7 +183,14 @@ export default function DiskUsageScreen() {
 
       {d && (
         <>
-          <ThemedText style={styles.total}>{formatBytes(d.total)}</ThemedText>
+          <View style={styles.totalBox}>
+            <ThemedText style={styles.total}>{formatBytes(d.total)}</ThemedText>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              {path === '/'
+                ? tr('занято на системном разделе', 'used on the system partition')
+                : tr('занимает эта папка', 'taken by this folder')}
+            </ThemedText>
+          </View>
           {d.partial && (
             <ThemedText style={[styles.small, { color: theme.warning }]}>
               {tr(
@@ -282,11 +293,11 @@ export default function DiskUsageScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1, gap: 6 },
-  path: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
+  totalBox: { paddingHorizontal: 4, gap: 2 },
   loading: { alignItems: 'center', gap: 10, paddingVertical: 24 },
   center: { textAlign: 'center', paddingHorizontal: 16 },
   small: { fontSize: 13, lineHeight: 18 },
-  total: { fontSize: 28, lineHeight: 34, fontWeight: '700', paddingHorizontal: 4 },
+  total: { fontSize: 28, lineHeight: 34, fontWeight: '700' },
   list: { borderRadius: 16, overflow: 'hidden' },
   row: {
     flexDirection: 'row',
