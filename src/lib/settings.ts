@@ -13,6 +13,8 @@ export type AppSettings = {
   pinEnabled: boolean;
   /** Face ID / Touch ID as a quick way to unlock (the passcode always works). */
   biometrics: boolean;
+  /** Mask IPs and hostnames on screen (screenshots, screen sharing). */
+  hideAddresses: boolean;
 };
 
 export const REFRESH_OPTIONS = [5, 10, 30, 60] as const;
@@ -23,6 +25,7 @@ const DEFAULTS: AppSettings = {
   refreshSeconds: 10,
   pinEnabled: false,
   biometrics: false,
+  hideAddresses: false,
 };
 
 let current: AppSettings = DEFAULTS;

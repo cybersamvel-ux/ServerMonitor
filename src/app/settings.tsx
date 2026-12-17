@@ -184,6 +184,22 @@ export default function SettingsScreen() {
       )}
       <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
 
+      <ListSection
+        header="Конфиденциальность"
+        footer="IP-адреса и имена хостов показываются как •••.•••.•••.87 или w•••.com: удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.">
+        <ListRow
+          icon={{ ios: 'eye.slash.fill', android: 'visibility_off', web: 'visibility_off' }}
+          iconColor="#5856D6"
+          title="Скрывать IP и хосты"
+          right={
+            <Switch
+              value={settings.hideAddresses}
+              onValueChange={(hideAddresses) => updateSettings({ hideAddresses })}
+            />
+          }
+        />
+      </ListSection>
+
       <ListSection header="Подключения">
         <ListRow
           icon={{ ios: 'network', android: 'lan', web: 'lan' }}

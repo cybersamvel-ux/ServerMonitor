@@ -11,13 +11,15 @@ import { useTheme } from '@/hooks/use-theme';
 import { formatUptime, percent } from '@/lib/metrics';
 import { useServerMonitor, type ConnectionStatus } from '@/lib/monitor';
 import { deleteSecret } from '@/lib/secrets';
-import { removeServer, serverAddress, type Server } from '@/lib/servers';
+import { removeServer, type Server } from '@/lib/servers';
 import { useSettings } from '@/lib/settings';
+import { usePrivacy } from '@/lib/privacy';
 
 export function ServerCard({ server }: { server: Server }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
   const { refreshSeconds } = useSettings();
+  const privacy = usePrivacy();
   const { status, metrics: m, error, latency, cpuHistory } = useServerMonitor(
     server.id,
     refreshSeconds * 1000,
@@ -39,7 +41,7 @@ export function ServerCard({ server }: { server: Server }) {
   const menu = () => {
     if (Platform.OS === 'web') return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert(server.name, serverAddress(server), [
+    Alert.alert(server.name, privacy.address(server), [
       { text: 'Открыть', onPress: open },
       {
         text: 'Изменить',
@@ -71,7 +73,7 @@ export function ServerCard({ server }: { server: Server }) {
               {server.name}
             </ThemedText>
             <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
-              {serverAddress(server)}
+              {privacy.address(server)}
               {m && status === 'online' ? `  ·  ${formatUptime(m.uptime)}` : ''}
             </ThemedText>
           </View>
@@ -81,7 +83,7 @@ export function ServerCard({ server }: { server: Server }) {
         {status === 'offline' ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
             <ThemedText type="small" style={{ color: theme.danger }} numberOfLines={2}>
-              {error ?? 'Нет связи'}
+              {error ? privacy.text(error) : 'Нет связи'}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
               Повторное подключение идёт автоматически

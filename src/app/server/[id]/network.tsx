@@ -9,6 +9,7 @@ import { Badge, Card, Chip, ErrorText, Field, Input, Row, SectionTitle } from '@
 import { Spacing } from '@/constants/theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
+import { usePrivacy } from '@/lib/privacy';
 
 type Port = { proto: string; address: string; port: number; process: string; pid: number };
 type FwRule = { num: number; to: string; action: string; from: string; v6: boolean };
@@ -21,6 +22,7 @@ type Firewall = {
 };
 
 export default function NetworkScreen() {
+  const privacy = usePrivacy();
   const { id } = useLocalSearchParams<{ id: string }>();
   const ports = useAgentQuery<Port[]>(id, ['ports'], { root: true });
   const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
@@ -88,10 +90,10 @@ export default function NetworkScreen() {
               <Row style={styles.between}>
                 <View style={styles.flex}>
                   <ThemedText type="smallBold">
-                    {r.to} {r.v6 ? '(v6)' : ''}
+                    {privacy.host(r.to)} {r.v6 ? '(v6)' : ''}
                   </ThemedText>
                   <ThemedText type="small" themeColor="textSecondary">
-                    от {r.from}
+                    от {privacy.host(r.from)}
                   </ThemedText>
                 </View>
                 <Badge label={r.action} tone={r.action.startsWith('ALLOW') ? 'success' : 'danger'} />
@@ -146,7 +148,7 @@ export default function NetworkScreen() {
                 {p.port}/{p.proto}
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary" style={styles.flex} numberOfLines={1}>
-                {p.address} · {p.process || '—'}
+                {privacy.host(p.address)} · {p.process || '—'}
               </ThemedText>
               {(p.address === '0.0.0.0' || p.address === '::' || p.address === '*') && (
                 <Badge label="публичный" tone="warning" />

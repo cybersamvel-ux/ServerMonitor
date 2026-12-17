@@ -17,7 +17,8 @@ import type { AgentStatus } from '@/lib/agent';
 import { formatBytes, formatUptime, percent } from '@/lib/metrics';
 import { useServerMonitor } from '@/lib/monitor';
 import { deleteSecret } from '@/lib/secrets';
-import { removeServer, serverAddress, useServer } from '@/lib/servers';
+import { removeServer, useServer } from '@/lib/servers';
+import { usePrivacy } from '@/lib/privacy';
 
 const TOOLS = [
   { path: 'docker', title: 'Docker', hint: 'Контейнеры, логи' },
@@ -34,6 +35,7 @@ export default function ServerDashboard() {
   const theme = useTheme();
   const levelColor = useLevelColor();
   const [agent, setAgent] = useState<AgentStatus | null>(null);
+  const privacy = usePrivacy();
 
   if (!server) {
     return (
@@ -67,11 +69,11 @@ export default function ServerDashboard() {
           )}
         </View>
         <ThemedText type="code" themeColor="textSecondary">
-          {serverAddress(server)}
+          {privacy.address(server)}
         </ThemedText>
         {status === 'offline' && (
           <ThemedText type="small" style={{ color: theme.danger }}>
-            {error}
+            {error && privacy.text(error)}
             {m ? ' — показаны последние полученные данные' : ''}
           </ThemedText>
         )}
@@ -80,7 +82,7 @@ export default function ServerDashboard() {
       {m && (
         <>
           <View style={styles.grid}>
-            <Stat label="Хост" value={m.hostname} />
+            <Stat label="Хост" value={privacy.host(m.hostname)} />
             <Stat label="Аптайм" value={formatUptime(m.uptime)} />
             <Stat label="Ядер" value={String(m.cpu.cores)} />
             <Stat label="Load avg" value={m.load.map((l) => l.toFixed(2)).join(' ')} />

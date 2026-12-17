@@ -7,6 +7,7 @@ import { Badge, Card, ErrorText, Row, confirmAction } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { AGENT_REPO, agentStatus, installAgent, type AgentStatus } from '@/lib/agent';
 import type { Server } from '@/lib/servers';
+import { usePrivacy } from '@/lib/privacy';
 
 /** Shows whether smagent is on the server and installs/updates it from GitHub. */
 export function AgentCard({ server, onChange }: { server: Server; onChange?: (s: AgentStatus) => void }) {
@@ -14,6 +15,7 @@ export function AgentCard({ server, onChange }: { server: Server; onChange?: (s:
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<string | null>(null);
+  const privacy = usePrivacy();
   const [nonce, setNonce] = useState(0);
 
   useEffect(() => {
@@ -71,7 +73,7 @@ export function AgentCard({ server, onChange }: { server: Server; onChange?: (s:
       <ErrorText error={error} />
       {log && (
         <ThemedText type="code" themeColor="textSecondary" numberOfLines={8} selectable>
-          {log}
+          {privacy.text(log)}
         </ThemedText>
       )}
       <Row style={styles.actions}>

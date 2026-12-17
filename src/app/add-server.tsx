@@ -21,8 +21,10 @@ import {
 } from '@/lib/servers';
 import { suspendServer } from '@/lib/monitor';
 import { connectTo } from '@/lib/ssh/connection-manager';
+import { usePrivacy } from '@/lib/privacy';
 
 export default function AddServerScreen() {
+  const privacy = usePrivacy();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const existing = useServer(id);
   const theme = useTheme();
@@ -91,7 +93,10 @@ export default function AddServerScreen() {
         const res = await conn.exec(metricsCommand(true));
         const { metrics } = parseMetrics(res.stdout, null);
         if (seenFingerprint) setFingerprint(seenFingerprint);
-        setTestResult({ ok: true, text: `Подключено: ${metrics.hostname} · ${metrics.platform}` });
+        setTestResult({
+          ok: true,
+          text: `Подключено: ${privacy.host(metrics.hostname)} · ${metrics.platform}`,
+        });
       } finally {
         await conn.disconnect().catch(() => {});
       }

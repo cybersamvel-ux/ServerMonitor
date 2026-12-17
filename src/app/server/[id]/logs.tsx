@@ -6,8 +6,10 @@ import { ThemedText } from '@/components/themed-text';
 import { Card, Chip, ErrorText, Row } from '@/components/ui';
 import { useAgentQuery } from '@/lib/agent';
 import { useState } from 'react';
+import { usePrivacy } from '@/lib/privacy';
 
 export default function LogsScreen() {
+  const privacy = usePrivacy();
   const { id, container, name } = useLocalSearchParams<{ id: string; container: string; name?: string }>();
   const [tail, setTail] = useState(200);
   const q = useAgentQuery<{ logs: string }>(id, ['docker', 'logs', container, '--tail', String(tail)]);
@@ -26,7 +28,7 @@ export default function LogsScreen() {
       {q.data && (
         <Card>
           <ThemedText type="code" selectable>
-            {q.data.logs || '(пусто)'}
+            {q.data.logs ? privacy.text(q.data.logs) : '(пусто)'}
           </ThemedText>
         </Card>
       )}
