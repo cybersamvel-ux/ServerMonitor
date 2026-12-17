@@ -1,10 +1,12 @@
+import * as Clipboard from 'expo-clipboard';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
+import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
 import { showSheet } from '@/lib/action-sheet';
 import {
@@ -28,10 +30,17 @@ import { runShell } from '@/lib/agent';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
-import { parseWeb, WEB_COMMAND } from '@/lib/webserver';
+import { DISCOVER_SITES_COMMAND, parseFoundSites } from '@/lib/site-discovery';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 
-const web = (r: { stdout: string }) => parseWeb(r.stdout);
+const found = (r: { stdout: string }) => parseFoundSites(r.stdout);
+
+const SOURCE_TEXT: Record<string, string> = {
+  nginx: 'nginx',
+  apache: 'Apache',
+  caddy: 'Caddy',
+  traefik: 'Traefik',
+};
 const text = (r: { stdout: string }) => r.stdout;
 
 const dateText = (ms: number) =>
@@ -45,7 +54,8 @@ export default function DomainsScreen() {
   const platform = useServerPlatform(id);
   // Windows: no nginx/Apache/Caddy configs to read and no whois — domains are the ones added by hand.
   const win = isWindows(platform);
-  const w = useShellQuery(id, win ? null : WEB_COMMAND, web, { root: true });
+  // Sites of nginx, Apache, Caddy and Traefik (host or Docker).
+  const w = useShellQuery(id, win ? null : DISCOVER_SITES_COMMAND, found, { root: true });
   const ips = useShellQuery(id, ipsCommand(platform), text);
   const [extra, setExtra] = useState<string[] | null>(null);
   const [input, setInput] = useState('');
@@ -63,11 +73,11 @@ export default function DomainsScreen() {
     };
   }, [id]);
 
-  const fromWeb = (w.data?.sites ?? [])
-    .filter((s) => s.enabled)
-    .flatMap((s) => s.names)
-    .map((n) => n.toLowerCase())
-    .filter(validDomain);
+  const sources = new Map<string, { source: string; https: boolean }>();
+  for (const f of w.data ?? [])
+    if (validDomain(f.host) && !sources.has(f.host))
+      sources.set(f.host, { source: f.source, https: f.url.startsWith('https:') });
+  const fromWeb = [...sources.keys()];
   const hosts = [...new Set([...fromWeb, ...(extra ?? [])])].sort();
   const zones = [...new Set(hosts.map(registrable))].sort();
   const hostKey = hosts.join(',');
@@ -193,16 +203,226 @@ export default function DomainsScreen() {
       </Screen>
     );
 
+  // Public IPv4 for "add an A record to …": the SSH host if it's an IP, else a non-private address.
+  const host = getServer(id)?.host ?? '';
+  const myIp = /^\d+\.\d+\.\d+\.\d+$/.test(host)
+    ? host
+    : ipText
+        ?.split(/\s+/)
+        .find(
+          (x) =>
+            /^\d+\.\d+\.\d+\.\d+$/.test(x) &&
+            !/^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(
+              x,
+            ),
+        );
+
+  // What needs a look: registration running out, DNS pointing nowhere or elsewhere.
+  const problems: { key: string; title: string; text: string; color: string }[] = [];
+  for (const z of zones) {
+    const r = reg[z];
+    if (r && typeof r === 'object' && r.expires) {
+      const d = daysTo(r.expires, now);
+      if (d < 30)
+        problems.push({
+          key: `reg-${z}`,
+          title: z,
+          color: d < 7 ? '#FF3B30' : '#FF9500',
+          text:
+            d < 0
+              ? tr(
+                  'регистрация истекла — продлите у регистратора, иначе домен заберут',
+                  'registration expired — renew it with the registrar before someone takes it',
+                )
+              : tr(
+                  `регистрация кончается через ${d} дн. — продлите у регистратора`,
+                  `registration ends in ${d} d — renew it with the registrar`,
+                ),
+        });
+    }
+  }
+  for (const h of hosts) {
+    const v = dnsMap[h];
+    if (!v || v.failed) continue;
+    if (!v.a.length && !v.aaaa.length)
+      problems.push({
+        key: `dns-${h}`,
+        title: h,
+        color: '#FF3B30',
+        text: tr(
+          `нет A-записи — сайт не откроется. Добавьте у DNS-провайдера A-запись на ${myIp ?? 'IP сервера'}`,
+          `no A record — the site won’t open. Add an A record pointing to ${myIp ?? 'the server IP'} at your DNS provider`,
+        ),
+      });
+    else if (v.here === false && sources.has(h))
+      problems.push({
+        key: `dns-${h}`,
+        title: h,
+        color: '#FF9500',
+        text: tr(
+          `смотрит на ${[...v.a, ...v.aaaa][0]}, а не на этот сервер. Если домен за Cloudflare-прокси — это нормально`,
+          `points to ${[...v.a, ...v.aaaa][0]}, not this server. Behind a Cloudflare proxy that’s normal`,
+        ),
+      });
+  }
+  const checking = hosts.some((h) => !dnsMap[h]) || zones.some((z) => reg[z] === 'loading');
+
+  const hostMenu = (h: string, mine: boolean) => {
+    const src = sources.get(h);
+    showSheet(h, undefined, [
+      {
+        text: tr('Открыть сайт', 'Open site'),
+        run: () => Linking.openURL(`${src?.https ? 'https' : 'http'}://${h}`),
+      },
+      ...(src?.https
+        ? []
+        : [
+            {
+              text: tr('Подключить HTTPS', 'Turn on HTTPS'),
+              run: () =>
+                router.push({ pathname: '/server/[id]/ssl-issue', params: { id, domains: h } }),
+            },
+          ]),
+      { text: tr('Скопировать', 'Copy'), run: () => Clipboard.setStringAsync(h) },
+      ...(mine
+        ? [
+            {
+              text: tr('Убрать из списка', 'Remove from list'),
+              destructive: true,
+              run: () => remove(h),
+            },
+          ]
+        : []),
+    ]);
+  };
+
   return (
     <Screen refreshing={w.loading} onRefresh={refresh}>
-      <ListSection
-        header={tr('Регистрация', 'Registration')}
-        footer={tr(
-          'Срок — по данным регистратуры (RDAP через rdap.org, с телефона). Для зон без RDAP, например .ru и .рф, — через whois с сервера. Продлевать — у вашего регистратора.',
-          'Expiry comes from the registry (RDAP via rdap.org, from the phone). For zones without RDAP, such as .ru, whois runs on the server. Renew with your registrar.',
-        )}>
-        {zones.length ? (
-          zones.map((z) => {
+      <ListSection>
+        <ListRow
+          icon={
+            checking
+              ? { ios: 'hourglass', android: 'hourglass_empty', web: 'hourglass_empty' }
+              : problems.length
+                ? {
+                    ios: 'exclamationmark.triangle.fill',
+                    android: 'warning',
+                    web: 'warning',
+                  }
+                : { ios: 'checkmark.seal.fill', android: 'verified', web: 'verified' }
+          }
+          iconColor={checking ? '#8E8E93' : problems.length ? '#FF9500' : '#34C759'}
+          title={
+            !hosts.length
+              ? tr('Доменов пока нет', 'No domains yet')
+              : checking
+                ? tr('Проверяю домены…', 'Checking domains…')
+                : problems.length
+                  ? tr(
+                      `Требует внимания: ${problems.length}`,
+                      `Needs attention: ${problems.length}`,
+                    )
+                  : tr('С доменами всё в порядке', 'All domains are fine')
+          }
+          subtitle={
+            hosts.length
+              ? tr(
+                  `адресов: ${hosts.length} · доменов: ${zones.length}`,
+                  `hostnames: ${hosts.length} · domains: ${zones.length}`,
+                )
+              : tr(
+                  'Сайтов с доменом на сервере не нашлось — добавьте домен вручную внизу',
+                  'No sites with a domain on the server — add one by hand below',
+                )
+          }
+          right={checking && hosts.length ? <ActivityIndicator /> : undefined}
+        />
+      </ListSection>
+
+      {problems.length > 0 && (
+        <ListSection header={tr('Требует внимания', 'Needs attention')}>
+          {problems.map((p) => (
+            <ListRow
+              key={p.key}
+              icon={{
+                ios: 'exclamationmark.circle.fill',
+                android: 'error',
+                web: 'error',
+              }}
+              iconColor={p.color}
+              title={p.title}
+              subtitle={p.text}
+            />
+          ))}
+        </ListSection>
+      )}
+
+      {hosts.length > 0 && (
+        <ListSection
+          header={tr('Куда смотрят адреса', 'Where hostnames point')}
+          footer={tr(
+            'Зелёный — DNS ведёт на этот сервер, оранжевый — на другой адрес, красный — записи нет. Проверяется с телефона. Нажмите на адрес, чтобы открыть сайт или подключить HTTPS.',
+            'Green — DNS leads to this server, orange — to another address, red — no record. Checked from the phone. Tap a hostname to open the site or turn on HTTPS.',
+          )}>
+          {hosts.map((h) => {
+            const v = dnsMap[h];
+            const addrs = v ? [...v.a, ...v.aaaa] : [];
+            const src = sources.get(h);
+            const mine = (extra ?? []).includes(h) && !src;
+            return (
+              <ListRow
+                key={h}
+                icon={
+                  src?.https
+                    ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
+                    : { ios: 'globe', android: 'public', web: 'public' }
+                }
+                iconColor={
+                  !v || v.failed
+                    ? '#8E8E93'
+                    : !addrs.length
+                      ? '#FF3B30'
+                      : v.here
+                        ? '#34C759'
+                        : v.here === false
+                          ? '#FF9500'
+                          : '#8E8E93'
+                }
+                title={h}
+                subtitle={
+                  !v
+                    ? tr('проверяю…', 'checking…')
+                    : v.failed
+                      ? tr('DNS не ответил', 'DNS didn’t respond')
+                      : !addrs.length
+                        ? tr('нет A-записи', 'no A record')
+                        : `${v.here ? tr('этот сервер', 'this server') : v.here === false ? tr('другой сервер', 'another server') : ''}${v.here != null ? ' · ' : ''}${addrs.slice(0, 2).join(', ')}${v.cname.length ? ` · CNAME ${v.cname[0]}` : ''}`
+                }
+                extra={
+                  <ThemedText style={styles.src}>
+                    {src
+                      ? tr(
+                          `сайт в ${SOURCE_TEXT[src.source] ?? src.source} · ${src.https ? 'HTTPS' : 'только http'}`,
+                          `site in ${SOURCE_TEXT[src.source] ?? src.source} · ${src.https ? 'HTTPS' : 'http only'}`,
+                        )
+                      : tr('добавлен вручную', 'added by hand')}
+                  </ThemedText>
+                }
+                onPress={() => hostMenu(h, mine)}
+              />
+            );
+          })}
+        </ListSection>
+      )}
+
+      {zones.length > 0 && (
+        <ListSection
+          header={tr('Срок регистрации', 'Registration')}
+          footer={tr(
+            'Сколько оплачен домен у регистратора. Если не продлить — сайт пропадёт, а домен может занять кто-то другой. Данные из RDAP (с телефона), для .ru и .рф — whois с сервера.',
+            'How long the domain is paid for at the registrar. If it lapses, the site disappears and someone else may take the domain. Data from RDAP (from the phone); for .ru, whois runs on the server.',
+          )}>
+          {zones.map((z) => {
             const r = reg[z];
             const days = r && typeof r === 'object' && r.expires ? daysTo(r.expires, now) : null;
             return (
@@ -225,116 +445,44 @@ export default function DomainsScreen() {
                     : r === 'unknown'
                       ? noWhois
                         ? tr(
-                            'нет RDAP — нужен whois на сервере',
-                            'no RDAP — whois needed on the server',
+                            'срок не узнать: для этой зоны нужен whois на сервере',
+                            'unknown: this zone needs whois on the server',
                           )
                         : tr('срок не узнать', 'expiry unknown')
                       : r.expires
-                        ? `${days != null && days < 0 ? tr('истекла', 'expired') : tr(`до ${dateText(r.expires)} · ${days} дн.`, `until ${dateText(r.expires)} · ${days} d`)}${r.registrar ? ` · ${r.registrar}` : ''}`
+                        ? `${days != null && days < 0 ? tr('истекла', 'expired') : tr(`оплачен до ${dateText(r.expires)} · ${days} дн.`, `paid until ${dateText(r.expires)} · ${days} d`)}${r.registrar ? ` · ${r.registrar}` : ''}`
                         : tr('срок не указан', 'no expiry date')
                 }
                 right={r === 'loading' ? <ActivityIndicator /> : undefined}
               />
             );
-          })
-        ) : (
-          <ListRow
-            icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
-            iconColor="#8E8E93"
-            title={tr('Доменов не найдено', 'No domains found')}
-            subtitle={tr('Добавьте свой ниже', 'Add yours below')}
-          />
-        )}
-        {noWhois && (
-          <View style={styles.pad}>
-            <Button
-              title={tr('Установить whois', 'Install whois')}
-              variant="secondary"
-              loading={installing}
-              disabled={installing}
-              onPress={install}
-            />
-          </View>
-        )}
-      </ListSection>
-
-      {hosts.length > 0 && (
-        <ListSection
-          header="DNS"
-          footer={tr(
-            'Проверяю с телефона через DNS-over-HTTPS (Cloudflare). «Этот сервер» — адрес совпадает с адресом сервера; за Cloudflare-прокси или балансировщиком будет «другой адрес», это нормально.',
-            'Checked from the phone via DNS-over-HTTPS (Cloudflare). “This server” means the address matches the server’s; behind a Cloudflare proxy or load balancer you’ll see “other address”, which is normal.',
-          )}>
-          {hosts.map((h) => {
-            const v = dnsMap[h];
-            const addrs = v ? [...v.a, ...v.aaaa] : [];
-            const mine = (extra ?? []).includes(h) && !fromWeb.includes(h);
-            return (
-              <ListRow
-                key={h}
-                icon={{ ios: 'network', android: 'language', web: 'language' }}
-                iconColor={
-                  !v || v.failed
-                    ? '#8E8E93'
-                    : !addrs.length
-                      ? '#FF3B30'
-                      : v.here
-                        ? '#34C759'
-                        : v.here === false
-                          ? '#FF9500'
-                          : '#8E8E93'
-                }
-                title={h}
-                subtitle={
-                  !v
-                    ? tr('проверяю…', 'checking…')
-                    : v.failed
-                      ? tr('DNS не ответил', 'DNS didn’t respond')
-                      : !addrs.length
-                        ? tr(
-                            'нет записи — домен никуда не смотрит',
-                            'no record — the domain points nowhere',
-                          )
-                        : `${v.here ? tr('этот сервер', 'this server') : v.here === false ? tr('другой адрес', 'other address') : ''}${v.here != null ? ' · ' : ''}${addrs.slice(0, 2).join(', ')}${v.cname.length ? ` · CNAME ${v.cname[0]}` : ''}`
-                }
-                onPress={() =>
-                  showSheet(h, undefined, [
-                    {
-                      text: tr('Выпустить сертификат', 'Issue certificate'),
-                      run: () =>
-                        router.push({
-                          pathname: '/server/[id]/ssl-issue',
-                          params: { id, domains: h },
-                        }),
-                    },
-                    ...(mine
-                      ? [
-                          {
-                            text: tr('Убрать из списка', 'Remove from list'),
-                            destructive: true,
-                            run: () => remove(h),
-                          },
-                        ]
-                      : []),
-                  ])
-                }
-              />
-            );
           })}
+          {noWhois && (
+            <View style={styles.pad}>
+              <Button
+                title={tr('Установить whois', 'Install whois')}
+                variant="secondary"
+                loading={installing}
+                disabled={installing}
+                onPress={install}
+              />
+            </View>
+          )}
         </ListSection>
       )}
 
       <ListSection
+        header={tr('Добавить домен', 'Add a domain')}
         footer={tr(
-          'Домены из конфигов nginx, Apache и Caddy подхватываются сами. Добавленные вручную хранятся на телефоне.',
-          'Domains from nginx, Apache and Caddy configs are picked up automatically. Ones you add are stored on the phone.',
+          'Домены сайтов nginx, Apache, Caddy и Traefik (и в Docker) находятся сами. Сюда — те, что живут в другом месте; список хранится на телефоне.',
+          'Site domains of nginx, Apache, Caddy and Traefik (Docker too) are found automatically. Add others here; the list is kept on the phone.',
         )}>
         <View style={[styles.pad, styles.addRow]}>
           <View style={styles.flex}>
             <Input
               value={input}
               onChangeText={setInput}
-              placeholder={tr('Добавить домен', 'Add domain')}
+              placeholder="example.com"
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
@@ -359,4 +507,5 @@ const styles = StyleSheet.create({
   pad: { padding: 12 },
   flex: { flex: 1 },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  src: { fontSize: 12, lineHeight: 16, opacity: 0.6, marginTop: 2 },
 });
