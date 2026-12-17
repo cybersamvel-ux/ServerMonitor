@@ -1033,6 +1033,15 @@ for s in $(systemctl list-unit-files 'php*-fpm.service' --no-legend 2>/dev/null 
 sleep 1
 SOCK=$(ls /run/php/php*-fpm.sock /run/php-fpm/www.sock 2>/dev/null | sort -V | tail -n 1)
 [ -S "$SOCK" ] || { echo "${tr('Не нашёл сокет PHP-FPM', 'PHP-FPM socket not found')}"; exit 1; }
+# ZipArchive: WP-CLI unpacks the localized build with it, WordPress installs plugins with it.
+if command -v php >/dev/null 2>&1 && ! php -m 2>/dev/null | grep -qi '^zip$'; then
+  echo "==> ${tr('PHP-модуль zip', 'PHP zip module')}"
+  V=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null)
+  if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "php$V-zip" >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-zip >/dev/null 2>&1
+  else PM=$(command -v dnf || command -v yum); $PM install -y -q php-pecl-zip >/dev/null 2>&1 || $PM install -y -q php-zip >/dev/null 2>&1; fi
+  php -m 2>/dev/null | grep -qi '^zip$' && for s in $(systemctl list-units 'php*-fpm.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl restart "$s" >/dev/null 2>&1; done
+  php -m 2>/dev/null | grep -qi '^zip$' || echo "${tr('Модуль zip не поставился — распакую архив через tar', 'The zip module did not install — will unpack with tar')}"
+fi
 ${wpCliInstallLines(p)}
 echo "==> ${tr('База данных', 'Database')}"
 if ! command -v mysql >/dev/null 2>&1 && ! command -v mariadb >/dev/null 2>&1; then ${installScript(p, MARIADB, { what: 'MariaDB', epel: true })} || exit 1; fi

@@ -192,8 +192,8 @@ export default function KubeHelmScreen() {
       !(await confirmAction(
         tr(`Обновить ${open.name}?`, `Upgrade ${open.name}?`),
         tr(
-          `helm upgrade ${open.name} ${c}${version ? ` --version ${version}` : ''} --reuse-values. Текущие values сохранятся; при ошибке можно откатиться.`,
-          `helm upgrade ${open.name} ${c}${version ? ` --version ${version}` : ''} --reuse-values. Current values are kept; you can roll back on failure.`,
+          `helm upgrade ${open.name} ${c}${version ? ` --version ${version}` : ''}. Ваши values сохранятся, новые параметры чарта получат значения по умолчанию; при ошибке можно откатиться.`,
+          `helm upgrade ${open.name} ${c}${version ? ` --version ${version}` : ''}. Your values are kept, new chart parameters get their defaults; you can roll back on failure.`,
         ),
         tr('Обновить', 'Upgrade'),
         false,
@@ -263,6 +263,7 @@ export default function KubeHelmScreen() {
                 ns ? '' : r.ns,
                 r.chart,
                 r.appVersion ? `app ${r.appVersion}` : '',
+                r.managed ? tr('управляет k3s', 'managed by k3s') : '',
                 r.status,
                 `#${r.revision}`,
               ]
@@ -310,50 +311,65 @@ export default function KubeHelmScreen() {
           </ListSection>
           <ErrorText error={hist.error} />
 
-          <ListSection
-            header={tr('Обновить', 'Upgrade')}
-            footer={tr(
-              `Сейчас: ${open.chart}. Укажите чарт как репозиторий/имя (например bitnami/redis) или oci://… Если репозитория на сервере нет, добавьте его адрес.`,
-              `Now: ${open.chart}. Give the chart as repo/name (e.g. bitnami/redis) or oci://… If the server lacks the repo, add its URL.`,
-            )}>
-            <View style={styles.form}>
-              <Input
-                value={chart}
-                onChangeText={setChart}
-                placeholder={tr('репозиторий/чарт или oci://…', 'repo/chart or oci://…')}
-              />
-              <Input
-                value={version}
-                onChangeText={setVersion}
-                placeholder={tr(
-                  'Версия чарта (пусто — последняя)',
-                  'Chart version (empty: latest)',
-                )}
-              />
-              <Input
-                value={repoUrl}
-                onChangeText={setRepoUrl}
-                placeholder={tr('Адрес репозитория (необязательно)', 'Repository URL (optional)')}
-                keyboardType="url"
-              />
-              <Button
-                title={tr('Обновить', 'Upgrade')}
-                loading={busy === 'upgrade'}
-                disabled={!chart.trim() || !!busy}
-                onPress={upgrade}
-              />
-            </View>
-          </ListSection>
-          <ListSection>
-            <ListRow
-              icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
-              iconColor="#FF3B30"
-              title={tr(`Удалить релиз ${open.name}`, `Uninstall release ${open.name}`)}
-              titleColor="#FF3B30"
-              onPress={busy ? undefined : removeRelease}
-              right={busy === 'rm-release' ? <ActivityIndicator /> : undefined}
-            />
-          </ListSection>
+          {open.managed && (
+            <ThemedText type="small" themeColor="textSecondary" style={styles.note}>
+              {tr(
+                `Этот релиз поставил сам k3s (ресурс HelmChart ${open.name}). Обновлять или удалять его через helm бесполезно — k3s вернёт как было. Настройки меняют через HelmChartConfig (кнопка «Применить манифест»), отключают — флагом --disable при установке k3s.`,
+                `k3s itself installed this release (HelmChart ${open.name}). Upgrading or uninstalling it with helm is pointless — k3s puts it back. Change settings with a HelmChartConfig (Apply a manifest), turn it off with --disable when installing k3s.`,
+              )}
+            </ThemedText>
+          )}
+          {!open.managed && (
+            <>
+              <ListSection
+                header={tr('Обновить', 'Upgrade')}
+                footer={tr(
+                  `Сейчас: ${open.chart}. Укажите чарт как репозиторий/имя (например bitnami/redis) или oci://… Если репозитория на сервере нет, добавьте его адрес.`,
+                  `Now: ${open.chart}. Give the chart as repo/name (e.g. bitnami/redis) or oci://… If the server lacks the repo, add its URL.`,
+                )}>
+                <View style={styles.form}>
+                  <Input
+                    value={chart}
+                    onChangeText={setChart}
+                    placeholder={tr('репозиторий/чарт или oci://…', 'repo/chart or oci://…')}
+                  />
+                  <Input
+                    value={version}
+                    onChangeText={setVersion}
+                    placeholder={tr(
+                      'Версия чарта (пусто — последняя)',
+                      'Chart version (empty: latest)',
+                    )}
+                  />
+                  <Input
+                    value={repoUrl}
+                    onChangeText={setRepoUrl}
+                    placeholder={tr(
+                      'Адрес репозитория (необязательно)',
+                      'Repository URL (optional)',
+                    )}
+                    keyboardType="url"
+                  />
+                  <Button
+                    title={tr('Обновить', 'Upgrade')}
+                    loading={busy === 'upgrade'}
+                    disabled={!chart.trim() || !!busy}
+                    onPress={upgrade}
+                  />
+                </View>
+              </ListSection>
+              <ListSection>
+                <ListRow
+                  icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+                  iconColor="#FF3B30"
+                  title={tr(`Удалить релиз ${open.name}`, `Uninstall release ${open.name}`)}
+                  titleColor="#FF3B30"
+                  onPress={busy ? undefined : removeRelease}
+                  right={busy === 'rm-release' ? <ActivityIndicator /> : undefined}
+                />
+              </ListSection>
+            </>
+          )}
         </>
       )}
 
@@ -380,4 +396,5 @@ export default function KubeHelmScreen() {
 const styles = StyleSheet.create({
   center: { textAlign: 'center', marginTop: Spacing.four },
   form: { padding: Spacing.three, gap: Spacing.two },
+  note: { marginHorizontal: Spacing.three, marginBottom: Spacing.three },
 });

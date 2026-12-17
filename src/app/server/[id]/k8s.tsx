@@ -20,12 +20,14 @@ import {
   uninstallK3s,
   k3sJoinInfo,
   kubeSelection,
+  NoClusterError,
   NoKubeError,
   overviewCommand,
   parseOverview,
   setKubeSelection,
   STATUS_COLOR,
 } from '@/lib/k8s';
+import { runShell } from '@/lib/agent';
 import { getServer, updateServer, useServers } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -53,7 +55,7 @@ export default function KubeScreen() {
     }, [id, refresh]),
   );
 
-  const noKube = q.error instanceof NoKubeError;
+  const noCluster = q.error instanceof NoClusterError;
   const ov = q.data;
   const nsTitle = sel.ns ?? tr('все пространства', 'all namespaces');
 
@@ -73,10 +75,20 @@ export default function KubeScreen() {
 
   const k3s = useShellQuery(
     id,
-    'if [ -x /usr/local/bin/k3s-uninstall.sh ]; then echo server; elif [ -x /usr/local/bin/k3s-agent-uninstall.sh ]; then echo agent; fi',
-    (r) => (r.stdout.trim() === 'server' ? 'server' : r.stdout.trim() === 'agent' ? 'agent' : null),
+    'if [ -x /usr/local/bin/k3s-uninstall.sh ]; then echo server; U=k3s; elif [ -x /usr/local/bin/k3s-agent-uninstall.sh ]; then echo agent; U=k3s-agent; fi; [ -n "$U" ] && { systemctl is-active "$U" 2>/dev/null || rc-service "$U" status >/dev/null 2>&1 && echo active; }',
+    (r) => {
+      const [kind, state] = r.stdout.trim().split('\n');
+      return kind === 'server' || kind === 'agent'
+        ? { kind: kind as 'server' | 'agent', active: /^active/m.test(state ?? '') }
+        : null;
+    },
     { root: true },
   );
+  const k3sKind = k3s.data?.kind;
+  /** A k3s agent: no kubeconfig here, the cluster is managed on its server. */
+  const agentOnly = k3sKind === 'agent' && !!q.error;
+  const noKube = q.error instanceof NoKubeError && !agentOnly;
+  const k3sDown = !!k3s.data && !k3s.data.active && !!q.error && !agentOnly;
 
   const run = async (
     key: string,
@@ -98,8 +110,8 @@ export default function KubeScreen() {
 
   const removeK3s = async () => {
     const s = getServer(id);
-    if (!s || !k3s.data) return;
-    const server = k3s.data === 'server';
+    if (!s || !k3sKind) return;
+    const server = k3sKind === 'server';
     if (
       !(await confirmAction(
         server
@@ -127,19 +139,73 @@ export default function KubeScreen() {
   const install = async () => {
     const s = getServer(id);
     if (!s) return;
+    // Built-in Traefik takes 80/443 through a LoadBalancer: with a web server already there
+    // it never starts. Offer k3s without it.
+    let busyBy = '';
+    try {
+      const r = await runShell(
+        s,
+        `(ss -ltnpH 2>/dev/null || netstat -ltnp 2>/dev/null) | awk '$4 ~ /[:.](80|443)$/' | grep -o 'users:(("[^"]*' | cut -d'"' -f2 | sort -u | tr '\\n' ' '; (ss -ltnH 2>/dev/null || netstat -ltn 2>/dev/null) | awk '$4 ~ /[:.](80|443)$/' | head -n 1 | grep -q . && echo __BUSY__`,
+        { root: true },
+      );
+      if (r.stdout.includes('__BUSY__'))
+        busyBy =
+          r.stdout.replace('__BUSY__', '').trim() || tr('другая программа', 'another program');
+    } catch {
+      /* the installer will tell */
+    }
+    const go = (noTraefik: boolean) =>
+      run('install', tr('Установка k3s', 'Install k3s'), (p) => installK3s(s, { noTraefik }, p));
+    if (busyBy) {
+      showSheet(
+        tr('Порты 80/443 заняты', 'Ports 80/443 are taken'),
+        tr(
+          `Их держит ${busyBy}. Встроенный в k3s Traefik на них не запустится. Можно поставить k3s без него — сайты продолжат работать, а сервисы кластера откроете через NodePort или свой веб-сервер.`,
+          `${busyBy} holds them. k3s’s built-in Traefik can’t start there. Install k3s without it: your sites keep working, and cluster services are reachable via NodePort or your web server.`,
+        ),
+        [
+          {
+            text: tr('Установить без Traefik', 'Install without Traefik'),
+            run: () => void go(true),
+          },
+          {
+            text: tr('Всё равно с Traefik', 'With Traefik anyway'),
+            destructive: true,
+            run: () => void go(false),
+          },
+        ],
+      );
+      return;
+    }
     if (
       !(await confirmAction(
         tr('Установить k3s?', 'Install k3s?'),
         tr(
-          'k3s — лёгкий Kubernetes в одном сервисе. Скрипт с get.k3s.io поставит его, займёт порты 6443, 10250, а также 80 и 443 (встроенный Traefik). Если на сервере уже работает веб-сервер на 80/443, будут конфликты.',
-          'k3s is a lightweight Kubernetes in one service. The get.k3s.io script installs it and takes ports 6443, 10250, plus 80 and 443 (built-in Traefik). If a web server already uses 80/443 here, they will conflict.',
+          'k3s — лёгкий Kubernetes в одном сервисе. Скрипт с get.k3s.io поставит его, займёт порты 6443, 10250, а также 80 и 443 (встроенный Traefik для Ingress).',
+          'k3s is a lightweight Kubernetes in one service. The get.k3s.io script installs it and takes ports 6443, 10250, plus 80 and 443 (built-in Traefik for Ingress).',
         ),
         tr('Установить', 'Install'),
         false,
       ))
     )
       return;
-    await run('install', tr('Установка k3s', 'Install k3s'), (p) => installK3s(s, {}, p));
+    await go(false);
+  };
+
+  const startK3s = () => {
+    const s = getServer(id);
+    if (!s || !k3sKind) return;
+    const unit = k3sKind === 'server' ? 'k3s' : 'k3s-agent';
+    void run('start', tr('Запуск k3s', 'Start k3s'), async () => {
+      const r = await runShell(
+        s,
+        `(systemctl restart ${unit} || rc-service ${unit} restart) 2>&1 | tail -n 3; for i in $(seq 1 20); do (systemctl is-active ${unit} 2>/dev/null || rc-service ${unit} status 2>/dev/null) | grep -qE '^active|started' && break; sleep 2; done; (systemctl is-active ${unit} 2>/dev/null || rc-service ${unit} status 2>/dev/null) | grep -qE '^active|started' && echo __UP__ || journalctl -u ${unit} -n 6 --no-pager 2>/dev/null`,
+        { root: true },
+      );
+      if (!r.stdout.includes('__UP__'))
+        throw new Error(r.stdout.trim().split('\n').slice(-6).join('\n') || unit);
+      k3s.refresh();
+    });
   };
 
   /** Join this server to a k3s cluster that runs on another app server. */
@@ -268,11 +334,22 @@ export default function KubeScreen() {
       {noKube && (
         <>
           <ListSection
-            header={tr('Kubernetes не найден', 'Kubernetes not found')}
-            footer={tr(
-              'Не нашли kubectl, k3s, microk8s или rke2. Можно поставить k3s — это полноценный Kubernetes для одного сервера или небольшого кластера.',
-              'No kubectl, k3s, microk8s or rke2 here. You can install k3s: full Kubernetes for one server or a small cluster.',
-            )}>
+            header={
+              noCluster
+                ? tr('Кластера нет', 'No cluster')
+                : tr('Kubernetes не найден', 'Kubernetes not found')
+            }
+            footer={
+              noCluster
+                ? tr(
+                    'kubectl на сервере есть, но настроенного кластера нет (нет kubeconfig в ~/.kube/config). Можно поставить k3s здесь или присоединить сервер к кластеру.',
+                    'kubectl is here, but no cluster is set up (no kubeconfig in ~/.kube/config). Install k3s here or join this server to a cluster.',
+                  )
+                : tr(
+                    'Не нашли kubectl, k3s, microk8s или rke2. Можно поставить k3s — это полноценный Kubernetes для одного сервера или небольшого кластера.',
+                    'No kubectl, k3s, microk8s or rke2 here. You can install k3s: full Kubernetes for one server or a small cluster.',
+                  )
+            }>
             <ListRow
               icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
               iconColor="#326CE5"
@@ -295,7 +372,35 @@ export default function KubeScreen() {
           </ListSection>
         </>
       )}
-      {q.error && !noKube && <ErrorText error={q.error} />}
+      {agentOnly && (
+        <ListSection
+          header={tr('Рабочая нода k3s', 'k3s worker node')}
+          footer={tr(
+            'Этот сервер — агент в чужом кластере: kubeconfig есть только на k3s-сервере. Поды, сервисы и Helm смотрите на сервере кластера.',
+            'This server is an agent in a cluster: only the k3s server has the kubeconfig. See pods, services and Helm on the cluster’s server.',
+          )}>
+          <InfoRow
+            label="k3s-agent"
+            value={k3s.data?.active ? tr('работает', 'running') : tr('остановлен', 'stopped')}
+          />
+        </ListSection>
+      )}
+      {(k3sDown || (agentOnly && !k3s.data?.active)) && (
+        <ListSection
+          footer={tr(
+            'Служба k3s не запущена, поэтому кластер не отвечает.',
+            'The k3s service is not running, so the cluster does not answer.',
+          )}>
+          <ListRow
+            icon={{ ios: 'play.circle.fill', android: 'play_circle', web: 'play_circle' }}
+            iconColor={STATUS_COLOR.ok}
+            title={tr('Запустить k3s', 'Start k3s')}
+            onPress={busy ? undefined : startK3s}
+            right={busy === 'start' ? <ActivityIndicator /> : undefined}
+          />
+        </ListSection>
+      )}
+      {q.error && !noKube && !agentOnly && <ErrorText error={q.error} />}
 
       {ov && (
         <>
@@ -462,10 +567,10 @@ export default function KubeScreen() {
         </>
       )}
 
-      {k3s.data && (
+      {k3sKind && (
         <ListSection
           footer={
-            k3s.data === 'server'
+            k3sKind === 'server'
               ? tr(
                   'Удаляет k3s и весь кластер на этом сервере.',
                   'Removes k3s and the whole cluster on this server.',
@@ -476,7 +581,7 @@ export default function KubeScreen() {
             icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
             iconColor="#FF3B30"
             title={
-              k3s.data === 'server'
+              k3sKind === 'server'
                 ? tr('Удалить k3s', 'Remove k3s')
                 : tr('Удалить k3s-agent', 'Remove k3s-agent')
             }

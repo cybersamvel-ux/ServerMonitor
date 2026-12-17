@@ -45,6 +45,8 @@ const lines = (out: string, from: string, to: string) =>
     .filter((l) => l.trim());
 
 export class NoKubeError extends Error {}
+/** kubectl is there, but no kubeconfig / cluster to talk to. */
+export class NoClusterError extends NoKubeError {}
 
 // ---------- selection (per server, while the app runs) ----------
 
@@ -129,8 +131,12 @@ export function parseOverview(out: string, selected?: string): KubeOverview {
   const sec = (n: string, next: string) => lines(out, `@@${n}`, `@@${next}`);
   const ver = sec('VER', 'NODES');
   const nodeLines = sec('NODES', 'TOP');
-  if (nodeLines.length && !nodeLines[0].includes('\t'))
-    throw new Error(nodeLines.slice(0, 3).join('\n'));
+  if (nodeLines.length && !nodeLines[0].includes('\t')) {
+    const err = nodeLines.slice(0, 3).join('\n');
+    if (/localhost:8080|k3s\.yaml: no such file|no configuration has been provided/i.test(err))
+      throw new NoClusterError(err);
+    throw new Error(err);
+  }
   const top = new Map(
     sec('TOP', 'NS').map((l) => {
       const [name, cpu, cpuPct, mem, memPct] = l.trim().split(/\s+/);
@@ -307,7 +313,8 @@ export function parseEvents(out: string): KubeEvent[] {
     .map((l) => {
       const [time, type, reason, count, ...msg] = l.split('\t');
       return {
-        time: Date.parse(time) || 0,
+        // lastTimestamp or eventTime: the empty one comes out as "null".
+        time: Date.parse((time ?? '').replace(/null/g, '')) || 0,
         type,
         reason,
         count: Number(count) || 1,
@@ -730,20 +737,32 @@ export type HelmRelease = {
   status: string;
   chart: string;
   appVersion: string;
+  /** Installed by k3s/rke2 from a HelmChart resource: its controller reverts manual changes. */
+  managed?: boolean;
 };
 
 export function helmListCommand(context?: string) {
   return `${kubePrelude(context)}
 command -v helm >/dev/null 2>&1 || { echo __NOHELM__; exit 0; }
+echo "@@MANAGED"; K get helmcharts.helm.cattle.io -A -o jsonpath='{range .items[*]}{.spec.targetNamespace}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.name}{"\\n"}{end}' 2>/dev/null
+echo "@@LIST"
 H list -A -o json 2>&1`;
 }
 
 export function parseHelmList(out: string): HelmRelease[] | null {
   if (noKube(out)) throw new NoKubeError('no kubectl');
   if (out.includes('__NOHELM__')) return null;
-  const i = out.indexOf('[');
-  if (i < 0) throw new Error(out.trim().split('\n').slice(-3).join('\n'));
-  return (JSON.parse(out.slice(i)) as Record<string, string>[]).map((r) => ({
+  const managed = new Set(
+    lines(out, '@@MANAGED', '@@LIST').map((l) => {
+      const [target, ns, name] = l.split('\t');
+      return `${target || ns}/${name}`;
+    }),
+  );
+  const list = out.split('@@LIST\n')[1] ?? out;
+  const i = list.indexOf('[');
+  if (i < 0) throw new Error(list.trim().split('\n').slice(-3).join('\n'));
+  return (JSON.parse(list.slice(i)) as Record<string, string>[]).map((r) => ({
+    managed: managed.has(`${r.namespace}/${r.name}`),
     name: r.name,
     ns: r.namespace,
     revision: Number(r.revision) || 0,
@@ -821,7 +840,10 @@ ${o.repoUrl && repo ? `echo "==> helm repo add ${repo}"\nH repo add ${shq(repo)}
 echo "==> helm repo update"
 H repo update 2>&1 | tail -n 3
 echo "==> helm upgrade ${o.name}"
-H upgrade ${o.name} ${shq(o.chart)} -n ${o.ns} --reuse-values${o.version ? ` --version ${shq(o.version)}` : ''} --wait --timeout 10m > /tmp/sm-helm.$$ 2>&1
+# --reuse-values alone breaks when the new chart version adds values (nil pointer in templates);
+# Helm 3.14+ merges the new defaults with the release's own values.
+RV=--reuse-values; H upgrade --help 2>/dev/null | grep -q -- --reset-then-reuse-values && RV=--reset-then-reuse-values
+H upgrade ${o.name} ${shq(o.chart)} -n ${o.ns} $RV${o.version ? ` --version ${shq(o.version)}` : ''} --wait --timeout 10m > /tmp/sm-helm.$$ 2>&1
 rc=$?
 tail -n 30 /tmp/sm-helm.$$; rm -f /tmp/sm-helm.$$
 exit $rc`;
@@ -862,19 +884,23 @@ export function helmUninstall(
 
 export async function installK3s(
   server: Server,
-  o: { join?: { url: string; token: string } },
+  o: { join?: { url: string; token: string }; noTraefik?: boolean },
   onProgress?: (j: JobProgress) => void,
 ) {
   if (o.join) {
     if (!/^https:\/\/[A-Za-z0-9.\-:[\]]+:\d+$/.test(o.join.url)) throw new Error('bad url');
     if (!/^[A-Za-z0-9:._]+$/.test(o.join.token)) throw new Error('bad token');
   }
-  const env = o.join ? `K3S_URL=${shq(o.join.url)} K3S_TOKEN=${shq(o.join.token)} ` : '';
+  const env = o.join
+    ? `K3S_URL=${shq(o.join.url)} K3S_TOKEN=${shq(o.join.token)} `
+    : o.noTraefik
+      ? `INSTALL_K3S_EXEC='--disable=traefik' `
+      : '';
   const script = `set -e
-command -v curl >/dev/null 2>&1 || { echo "${tr('Нужен curl', 'curl is required')}"; exit 1; }
+command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo "${tr('Нужен curl или wget', 'curl or wget is required')}"; exit 1; }
 if command -v k3s >/dev/null 2>&1 && [ -z "${o.join ? '1' : ''}" ]; then echo "${tr('k3s уже установлен', 'k3s is already installed')}"; k3s --version | head -n 1; exit 0; fi
 echo "==> ${o.join ? tr('Присоединение к кластеру', 'Joining the cluster') : tr('Установка k3s', 'Installing k3s')}"
-curl -sfL https://get.k3s.io -o /tmp/sm-k3s-install.sh
+if command -v curl >/dev/null 2>&1; then curl -sfL https://get.k3s.io -o /tmp/sm-k3s-install.sh; else wget -qO /tmp/sm-k3s-install.sh https://get.k3s.io; fi || { echo "${tr('Не скачался установщик с get.k3s.io', 'Could not download the installer from get.k3s.io')}"; exit 1; }
 ${env}sh /tmp/sm-k3s-install.sh > /tmp/sm-k3s.log 2>&1 || { tail -n 30 /tmp/sm-k3s.log; exit 1; }
 grep -vE 'Skipping|Finding' /tmp/sm-k3s.log | tail -n 20
 rm -f /tmp/sm-k3s-install.sh /tmp/sm-k3s.log
@@ -922,8 +948,12 @@ export async function k3sJoinInfo(server: Server): Promise<{ url: string; token:
 export async function installHelm(server: Server, onProgress?: (j: JobProgress) => void) {
   const script = `set -e
 echo "==> ${tr('Установка Helm', 'Installing Helm')}"
-curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 -o /tmp/sm-get-helm.sh
-HELM_INSTALL_DIR=/usr/local/bin bash /tmp/sm-get-helm.sh 2>&1 | tail -n 5
+U=https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+if command -v curl >/dev/null 2>&1; then curl -fsSL "$U" -o /tmp/sm-get-helm.sh; else wget -qO /tmp/sm-get-helm.sh "$U"; fi
+command -v bash >/dev/null 2>&1 || { echo "${tr('Установщику Helm нужен bash', 'The Helm installer needs bash')}"; exit 1; }
+command -v openssl >/dev/null 2>&1 || { echo "${tr('Установщику Helm нужен openssl (проверка контрольной суммы)', 'The Helm installer needs openssl (checksum)')}"; exit 1; }
+HELM_INSTALL_DIR=/usr/local/bin bash /tmp/sm-get-helm.sh > /tmp/sm-get-helm.log 2>&1 || { tail -n 8 /tmp/sm-get-helm.log; exit 1; }
+tail -n 3 /tmp/sm-get-helm.log; rm -f /tmp/sm-get-helm.log
 rm -f /tmp/sm-get-helm.sh
 helm version --short`;
   const job = await runJob(server, tr('Установка Helm', 'Install Helm'), script, onProgress, {
