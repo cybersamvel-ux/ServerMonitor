@@ -48,13 +48,15 @@ HZ=$(getconf CLK_TCK 2>/dev/null || echo 100)
 A=/tmp/sm-ps.$$
 cat /proc/[0-9]*/stat > $A.1 2>/dev/null; sleep 1; cat /proc/[0-9]*/stat > $A.2 2>/dev/null
 echo "cores=$(nproc 2>/dev/null || echo 1) mem=$(awk '/^MemTotal:/{print $2}' /proc/meminfo) hz=$HZ"
-# pid ppid state ticks starttime
-awk 'FNR == 1 { f++ } { i = index($0, ") "); split(substr($0, i + 2), a, " "); p = $1 + 0;
+# pid ppid state ticks starttime <tab> name. The name sits in parentheses and may hold
+# spaces or ")" ("Web Content", "tmux: server"): it ends at the last ")".
+awk 'FNR == 1 { f++ } { c = substr($0, index($0, "(") + 1); match(c, /\)[^)]*$/); nm = substr(c, 1, RSTART - 1);
+  split(substr(c, RSTART + 2), a, " "); p = $1 + 0;
   if (f == 1) { t[p] = a[12] + a[13]; next }
   d = (p in t) ? a[12] + a[13] - t[p] : 0; if (d < 0) d = 0;
-  print p, a[2], a[1], d, a[20] }' $A.1 $A.2 > $A.cpu
+  gsub(/\t/, " ", nm); print p, a[2], a[1], d, a[20] "\t" nm }' $A.1 $A.2 > $A.cpu
 UP=$(cut -d" " -f1 /proc/uptime)
-ps -eo pid=,user:32=,rss=,comm=,args= 2>/dev/null | awk '{ $1 = $1; print }' > $A.ps
+ps -eo pid=,user:32=,rss=,args= 2>/dev/null | awk '{ $1 = $1; print }' > $A.ps
 if [ ! -s $A.ps ]; then
   # No procps (busybox): the same columns straight from /proc.
   for f in /proc/[0-9]*/cmdline; do p=${'$'}{f#/proc/}; printf '%s ' "${'$'}{p%/cmdline}"; tr '\0' ' ' < "$f" 2>/dev/null; echo; done > $A.cmd
@@ -62,18 +64,18 @@ if [ ! -s $A.ps ]; then
     FILENAME == CMD { p = $1; $1 = ""; sub(/^ +/, ""); cmd[p] = $0; next }
     FNR == 1 { out(); split(FILENAME, x, "/"); pid = x[3]; nm = ""; uid = ""; rss = 0 }
     $1 == "Name:" { nm = $2 } $1 == "Uid:" { uid = $2 } $1 == "VmRSS:" { rss = $2 }
-    function out() { if (pid != "") print pid, (uid in un) ? un[uid] : uid, rss, nm, cmd[pid] }
+    function out() { if (pid != "") print pid, (uid in un) ? un[uid] : uid, rss, cmd[pid] }
     END { out() }' CMD=$A.cmd /etc/passwd $A.cmd /proc/[0-9]*/status > $A.ps 2>/dev/null
 fi
-awk -v hz="$HZ" -v up="$UP" 'NR == FNR { cpu[$1] = $4 * 100 / hz; pp[$1] = $2; st[$1] = $3; age[$1] = int(up - $5 / hz); next }
-  ($1 in cpu) { pid = $1; user = $2; rss = $3; comm = $4; $1 = ""; $2 = ""; $3 = ""; $4 = ""; sub(/^ +/, ""); args = substr($0, 1, 300);
-    printf "P\t%d\t%d\t%s\t%.1f\t%d\t%d\t%s\t%s\t%s\n", pid, pp[pid], user, cpu[pid], rss * 1024, age[pid], st[pid], comm, args }' $A.cpu $A.ps > $A.out
+awk -v hz="$HZ" -v up="$UP" 'NR == FNR { split($0, z, "\t"); split(z[1], a, " "); p = a[1]; cpu[p] = a[4] * 100 / hz; pp[p] = a[2]; st[p] = a[3]; age[p] = int(up - a[5] / hz); cm[p] = z[2]; next }
+  ($1 in cpu) { pid = $1; user = $2; rss = $3; $1 = ""; $2 = ""; $3 = ""; sub(/^ +/, ""); args = substr($0, 1, 300); gsub(/\t/, " ", args);
+    printf "P\t%d\t%d\t%s\t%.1f\t%d\t%d\t%s\t%s\t%s\n", pid, pp[pid], user, cpu[pid], rss * 1024, age[pid], st[pid], cm[pid], args }' $A.cpu $A.ps > $A.out
 # The service / container of the busiest 80 (by CPU and by memory).
 { sort -t"$(printf '\t')" -k5 -rn $A.out | head -60; sort -t"$(printf '\t')" -k6 -rn $A.out | head -40; } | cut -f2 | sort -un | while read -r p; do
   cg=$(cat /proc/$p/cgroup 2>/dev/null | tr '\n' ' ')
   u=$(echo "$cg" | grep -oE '[A-Za-z0-9@._-]+\.service' | tail -1)
   [ -z "$u" ] && u=$(echo "$cg" | grep -oE 'openrc\.[A-Za-z0-9@._-]+' | tail -1 | cut -d. -f2-)
-  c=$(echo "$cg" | grep -oE '(docker[-/]|containerd[-/]|libpod-)[0-9a-f]{12,64}' | grep -oE '[0-9a-f]{12,64}' | tail -1 | cut -c1-12)
+  c=$(echo "$cg" | grep -oE '(docker[-/]|containerd[-/]|libpod-|crio-)[0-9a-f]{12,64}' | grep -oE '[0-9a-f]{12,64}' | tail -1 | cut -c1-12)
   [ -n "$u$c" ] && printf 'U\t%s\t%s\t%s\n' "$p" "$u" "$c"
 done
 if [ -n "$(command -v docker)" ]; then docker ps --format '{{.ID}} {{.Names}}' 2>/dev/null | sed 's/^/C /'; fi
