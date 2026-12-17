@@ -2,13 +2,24 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import {
+  ActionSheetIOS,
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
-import { duCommand, parseDu } from '@/lib/disk';
+import { duCommand, parseDu, type DuEntry } from '@/lib/disk';
+import { remove } from '@/lib/files';
+import { getServer } from '@/lib/servers';
 import { formatBytes } from '@/lib/metrics';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -20,6 +31,90 @@ export default function DiskUsageScreen() {
   const q = useShellQuery(id, duCommand(path), (r) => parseDu(path, r.stdout), { root: true });
   const d = q.data;
   const title = path === '/' ? '/' : (path.replace(/\/+$/, '').split('/').pop() ?? path);
+
+  const [deleting, setDeleting] = useState<string | null>(null);
+
+  /** Parts of the system where deleting by size is a bad idea. */
+  const risky = (p: string) =>
+    /^\/(usr|etc|boot|lib|lib64|bin|sbin|opt|snap)(\/|$)/.test(p) ||
+    /^\/var\/lib\/(docker|containerd|mysql|postgresql|mongodb|redis|dpkg|rpm|apt)(\/|$)/.test(p);
+
+  const del = (e: DuEntry) => {
+    const s = getServer(id);
+    if (!s) return;
+    const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
+    Alert.alert(
+      `Удалить ${e.name}?`,
+      `${e.path}\n${formatBytes(e.size)}${e.dir ? ' — папка со всем содержимым' : ''}. Без корзины, отменить нельзя.${
+        risky(e.path)
+          ? '\n\n⚠️ Это системная папка или данные программы (база, Docker). Удаление может сломать сервер или потерять данные. Для Docker и пакетов лучше «Очистка» на экране «Диск».'
+          : ''
+      }`,
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Удалить',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(e.path);
+            try {
+              await remove(s, true, dir, {
+                name: e.name,
+                type: e.dir ? 'dir' : 'file',
+                size: e.size,
+                mtime: 0,
+                mode: '',
+                owner: '',
+              });
+              if (Platform.OS !== 'web')
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            } catch (err) {
+              Alert.alert('Не удалено', err instanceof Error ? err.message : String(err));
+            } finally {
+              setDeleting(null);
+              q.refresh();
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const menu = (e: DuEntry) => {
+    const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
+    const options = [
+      { text: 'Удалить', run: () => del(e) },
+      {
+        text: 'Показать в «Файлах»',
+        run: () =>
+          router.push({
+            pathname: '/server/[id]/files',
+            params: { id, path: e.dir ? e.path : dir, root: '1' },
+          }),
+      },
+      { text: 'Скопировать путь', run: () => copy(e.path) },
+    ];
+    if (Platform.OS === 'ios')
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          title: e.name,
+          message: `${e.path} · ${formatBytes(e.size)}`,
+          options: [...options.map((o) => o.text), 'Отмена'],
+          destructiveButtonIndex: 0,
+          cancelButtonIndex: options.length,
+        },
+        (i) => options[i]?.run(),
+      );
+    else
+      Alert.alert(e.name, `${e.path} · ${formatBytes(e.size)}`, [
+        ...options.map((o, i) => ({
+          text: o.text,
+          style: i === 0 ? ('destructive' as const) : undefined,
+          onPress: o.run,
+        })),
+        { text: 'Отмена', style: 'cancel' as const },
+      ]);
+  };
 
   const copy = (p: string) => {
     Clipboard.setStringAsync(p).then(() => {
@@ -77,7 +172,8 @@ export default function DiskUsageScreen() {
                             })
                         : undefined
                     }
-                    onLongPress={() => copy(e.path)}
+                    onLongPress={() => menu(e)}
+                    disabled={deleting === e.path}
                     style={({ pressed }) => [
                       styles.row,
                       n > 0 && {
@@ -116,7 +212,9 @@ export default function DiskUsageScreen() {
                         />
                       </View>
                     </View>
-                    {e.dir ? (
+                    {deleting === e.path ? (
+                      <ActivityIndicator />
+                    ) : e.dir ? (
                       <SymbolView
                         name={{
                           ios: 'chevron.right',
@@ -136,7 +234,7 @@ export default function DiskUsageScreen() {
           )}
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
             Показаны 60 самых больших. Другие разделы диска (например, отдельный /home) считаются
-            отдельно. Долгое нажатие — скопировать путь.
+            отдельно. Долгое нажатие — удалить, открыть в «Файлах» или скопировать путь.
           </ThemedText>
         </>
       )}

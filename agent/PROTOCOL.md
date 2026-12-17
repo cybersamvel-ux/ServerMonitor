@@ -168,6 +168,13 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 - Правило по умолчанию `default-security-updates`: 7 дней, включено.
 - `smagent secupdates status` → `{ "checked": unix, "firing": bool, "packages": [{ "name", "firstSeen" }] }`.
 
+### Диск и бэкапы (с 0.2.9)
+
+- `smagent disk history` → `{"points":[{"ts":unix,"used":байт,"total":байт}],"daysLeft":N}` — использование `/`, демон пишет раз в час (30 дней, `disk-history.json`). `daysLeft` — линейный прогноз по последним 7 дням, `-1`, если данных меньше суток или диск не растёт (меньше 50 МБ в день).
+- `smagent disk health` → `{"problems":[...],"checked":[...]}` — RAID (`/proc/mdstat`, `[U_]`), `zpool status -x`, `smartctl -H` по `smartctl --scan`. Кэш 30 минут.
+- `smagent backups status` (root) → `{"now":unix,"backups":[{"id","name","target","enabled","hours","last":unix|0,"detail"}]}` по правилам `backup_age`.
+- Метрики алертов: `inodes` (% занятых inode на `/`, правило `default-inodes` > 90), `disk_days` (дней до заполнения, `default-disk-days` < 7), `disk_health` (без порога, `default-disk-health`), `backup_age` (часы с последнего бэкапа, порог 1–8760; `target` = `file:/путь` — самое новое mtime файла или записи в папке, или `unit:имя.service` — последний успешный запуск; результат по сервису запоминается в `backups.json`, переживает перезагрузку).
+
 ### Демон
 `smagent daemon` (systemd unit `smagent.service`, `Restart=always`):
 каждые 15 с — сэмпл CPU (пишет `cpu.json`), оценка правил с учётом `forSeconds`, на переходах

@@ -24,3 +24,12 @@ func diskAvailable(path string) (uint64, error) {
 	}
 	return st.Bavail * uint64(st.Bsize), nil
 }
+
+// inodeUsage returns total and used inodes of the filesystem at path (like df -i).
+func inodeUsage(path string) (total, used uint64, err error) {
+	var st syscall.Statfs_t
+	if err = syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	return st.Files, st.Files - st.Ffree, nil
+}

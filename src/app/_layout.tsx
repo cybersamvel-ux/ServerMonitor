@@ -61,6 +61,8 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/files" options={{ title: 'Файлы' }} />
           <Stack.Screen name="server/[id]/edit-file" options={{ title: 'Файл' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
+          <Stack.Screen name="server/[id]/disk-health" options={{ title: 'Состояние дисков' }} />
+          <Stack.Screen name="server/[id]/backups" options={{ title: 'Бэкапы' }} />
         </Stack>
         <AnimatedSplashOverlay />
         <AppLock />

@@ -1,0 +1,425 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Disk and maintenance watchers (0.2.9):
+//   - disk history for "/" every hour (30 days) and a forecast of when it fills;
+//   - disk health: mdadm RAID, ZFS pools and SMART verdicts, every 30 min;
+//   - backups: age of a backup by a file/folder's newest mtime or a systemd
+//     unit's last successful run.
+
+// ---------- disk history and forecast ----------
+
+const (
+	diskHistEvery = time.Hour
+	diskHistKeep  = 30 * 24
+)
+
+type diskPoint struct {
+	TS    int64  `json:"ts"` // unix sec
+	Used  uint64 `json:"used"`
+	Total uint64 `json:"total"`
+}
+
+func diskHistoryPath() string { return filepath.Join(stateDir, "disk-history.json") }
+
+var diskHist struct {
+	sync.Mutex
+	last time.Time
+}
+
+func loadDiskHistory() []diskPoint {
+	var pts []diskPoint
+	if b, err := os.ReadFile(diskHistoryPath()); err == nil {
+		_ = json.Unmarshal(b, &pts)
+	}
+	return pts
+}
+
+// diskHistoryTick records "/" once an hour (also with no rules: the app reads it).
+func diskHistoryTick(now time.Time) {
+	diskHist.Lock()
+	defer diskHist.Unlock()
+	if !diskHist.last.IsZero() && now.Sub(diskHist.last) < diskHistEvery {
+		return
+	}
+	pts := loadDiskHistory()
+	if n := len(pts); n > 0 && now.Unix()-pts[n-1].TS < int64(diskHistEvery.Seconds())-60 {
+		diskHist.last = time.Unix(pts[n-1].TS, 0)
+		return
+	}
+	total, used, err := diskUsage("/")
+	if err != nil {
+		return
+	}
+	diskHist.last = now
+	pts = append(pts, diskPoint{TS: now.Unix(), Used: used, Total: total})
+	if len(pts) > diskHistKeep {
+		pts = pts[len(pts)-diskHistKeep:]
+	}
+	if err := ensureStateDir(); err == nil {
+		if err := writeJSONAtomic(diskHistoryPath(), pts, 0o644); err != nil {
+			logf("запись %s: %v", diskHistoryPath(), err)
+		}
+	}
+}
+
+// diskDaysLeft fits a line to the last 7 days; -1 when it can't tell
+// (under a day of data, or the disk isn't growing).
+func diskDaysLeft(pts []diskPoint) float64 {
+	if len(pts) < 2 {
+		return -1
+	}
+	last := pts[len(pts)-1]
+	from := last.TS - 7*86400
+	var xs, ys []float64
+	for _, p := range pts {
+		if p.TS >= from && p.Total == last.Total {
+			xs = append(xs, float64(p.TS-last.TS)/86400)
+			ys = append(ys, float64(p.Used))
+		}
+	}
+	if len(xs) < 2 || -xs[0] < 1 {
+		return -1
+	}
+	var sx, sy, sxx, sxy float64
+	n := float64(len(xs))
+	for i := range xs {
+		sx += xs[i]
+		sy += ys[i]
+		sxx += xs[i] * xs[i]
+		sxy += xs[i] * ys[i]
+	}
+	den := n*sxx - sx*sx
+	if den == 0 {
+		return -1
+	}
+	slope := (n*sxy - sx*sy) / den // bytes per day
+	// Under 50 MB a day is noise (logs rotating and so on).
+	if slope < 50*1024*1024 {
+		return -1
+	}
+	free := float64(last.Total) - float64(last.Used)
+	return math.Max(0, free/slope)
+}
+
+// ---------- inodes ----------
+
+func inodePercent(path string) (float64, bool) {
+	total, used, err := inodeUsage(path)
+	if err != nil || total == 0 {
+		return 0, false // some filesystems (btrfs) report no inode limit
+	}
+	return pct(used, total), true
+}
+
+// ---------- disk health ----------
+
+type healthSnap struct {
+	Problems []string `json:"problems"`
+	Checked  []string `json:"checked"`
+}
+
+var diskHealth struct {
+	sync.Mutex
+	at   time.Time
+	snap *healthSnap
+}
+
+const diskHealthEvery = 30 * time.Minute
+
+var reMdDev = regexp.MustCompile(`^(md\d+)\s*:`)
+var reMdState = regexp.MustCompile(`\[([U_]+)\]`)
+
+// parseMdstat: arrays with a missing member ("[U_]") are degraded.
+func parseMdstat(s string) (arrays []string, degraded []string) {
+	cur := ""
+	for _, line := range strings.Split(s, "\n") {
+		if m := reMdDev.FindStringSubmatch(line); m != nil {
+			cur = m[1]
+			arrays = append(arrays, cur)
+			continue
+		}
+		if cur == "" {
+			continue
+		}
+		if m := reMdState.FindStringSubmatch(line); m != nil {
+			if strings.Contains(m[1], "_") {
+				degraded = append(degraded, cur)
+			}
+			cur = ""
+		}
+	}
+	return
+}
+
+var runOut = func(timeout time.Duration, name string, args ...string) string {
+	out, _, _ := runCmdTimeout(timeout, name, args...)
+	return out
+}
+
+func checkDiskHealth() *healthSnap {
+	h := &healthSnap{Problems: []string{}, Checked: []string{}}
+	if c, err := readFileString(procPath("mdstat")); err == nil {
+		arrays, degraded := parseMdstat(c)
+		if len(arrays) > 0 {
+			h.Checked = append(h.Checked, "RAID: "+strings.Join(arrays, ", "))
+		}
+		for _, d := range degraded {
+			h.Problems = append(h.Problems, "RAID "+d+" деградировал — один из дисков выпал")
+		}
+	}
+	if _, err := exec.LookPath("zpool"); err == nil {
+		out := strings.TrimSpace(runOut(30*time.Second, "zpool", "status", "-x"))
+		h.Checked = append(h.Checked, "ZFS")
+		if out != "" && !strings.Contains(out, "all pools are healthy") && !strings.Contains(out, "no pools available") {
+			first := strings.SplitN(out, "\n", 3)
+			h.Problems = append(h.Problems, "ZFS: "+strings.TrimSpace(strings.Join(first[:min(2, len(first))], " ")))
+		}
+	}
+	if _, err := exec.LookPath("smartctl"); err == nil {
+		for _, dev := range smartDevices(runOut(30*time.Second, "smartctl", "--scan")) {
+			out := runOut(60*time.Second, "smartctl", "-H", dev)
+			v := smartVerdict(out)
+			if v == "" {
+				continue
+			}
+			h.Checked = append(h.Checked, "SMART "+dev)
+			if v == "bad" {
+				h.Problems = append(h.Problems, "SMART: диск "+dev+" не прошёл самопроверку — скоро может отказать")
+			}
+		}
+	}
+	return h
+}
+
+// "/dev/sda -d scsi # /dev/sda, SCSI device" → /dev/sda
+func smartDevices(scan string) []string {
+	var out []string
+	for _, line := range strings.Split(scan, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 0 && strings.HasPrefix(f[0], "/dev/") {
+			out = append(out, f[0])
+		}
+	}
+	return out
+}
+
+// smartVerdict: "ok", "bad" or "" when the drive gives none (virtual disks).
+func smartVerdict(out string) string {
+	switch {
+	case strings.Contains(out, "PASSED"), strings.Contains(out, "SMART Health Status: OK"):
+		return "ok"
+	case strings.Contains(out, "FAILED"), strings.Contains(out, "FAILING_NOW"):
+		return "bad"
+	}
+	return ""
+}
+
+func freshDiskHealth(now time.Time) *healthSnap {
+	diskHealth.Lock()
+	defer diskHealth.Unlock()
+	if diskHealth.snap == nil || now.Sub(diskHealth.at) >= diskHealthEvery {
+		diskHealth.snap = checkDiskHealth()
+		diskHealth.at = now
+	}
+	return diskHealth.snap
+}
+
+// ---------- backups ----------
+
+type backupState struct {
+	// Last good backup, unix sec; 0 = none found.
+	Last   int64  `json:"last"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func backupStatePath() string { return filepath.Join(stateDir, "backups.json") }
+
+var backupMu sync.Mutex
+
+func validBackupTarget(t string) bool {
+	if p, ok := strings.CutPrefix(t, "file:"); ok {
+		return strings.HasPrefix(p, "/") && len(p) < 400 && !strings.ContainsAny(p, "\n\r")
+	}
+	if u, ok := strings.CutPrefix(t, "unit:"); ok {
+		return validService(u)
+	}
+	return false
+}
+
+// newestMtime: the file's mtime, or the newest entry one level inside a folder.
+func newestMtime(p string) (int64, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return 0, err
+	}
+	best := st.ModTime().Unix()
+	if !st.IsDir() {
+		return best, nil
+	}
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return best, nil
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.ModTime().Unix() > best {
+			best = info.ModTime().Unix()
+		}
+	}
+	return best, nil
+}
+
+// bootTime from /proc/stat ("btime N"), for systemd monotonic timestamps.
+func bootTime() int64 {
+	c, err := readFileString(procPath("stat"))
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(c, "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			return n
+		}
+	}
+	return 0
+}
+
+// unitLastSuccess: when the unit last exited successfully (this boot), from systemctl.
+var unitLastSuccess = func(unit string) (int64, string) {
+	out := runOut(10*time.Second, "systemctl", "show", unit, "-p", "Result", "-p", "ExecMainExitTimestampMonotonic", "-p", "ExecMainStatus", "-p", "LoadState")
+	props := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			props[k] = v
+		}
+	}
+	if props["LoadState"] == "not-found" {
+		return 0, "сервис не найден"
+	}
+	mono, _ := strconv.ParseInt(props["ExecMainExitTimestampMonotonic"], 10, 64)
+	if mono == 0 {
+		return 0, ""
+	}
+	if props["Result"] != "success" {
+		return 0, "последний запуск с ошибкой (код " + props["ExecMainStatus"] + ")"
+	}
+	bt := bootTime()
+	if bt == 0 {
+		return 0, ""
+	}
+	return bt + mono/1_000_000, ""
+}
+
+// backupsSnapshot checks every backup_age rule; unit results are remembered
+// across reboots (systemd forgets them).
+func backupsSnapshot(rules []Rule) map[string]backupState {
+	backupMu.Lock()
+	defer backupMu.Unlock()
+	saved := map[string]backupState{}
+	if b, err := os.ReadFile(backupStatePath()); err == nil {
+		_ = json.Unmarshal(b, &saved)
+	}
+	out := map[string]backupState{}
+	changed := false
+	for _, r := range rules {
+		if r.Metric != "backup_age" {
+			continue
+		}
+		prev := saved[r.ID]
+		st := backupState{Last: prev.Last}
+		if p, ok := strings.CutPrefix(r.Target, "file:"); ok {
+			t, err := newestMtime(p)
+			if err != nil {
+				st.Detail = "не найдено: " + p
+			} else {
+				st.Last = t
+			}
+		} else if u, ok := strings.CutPrefix(r.Target, "unit:"); ok {
+			t, detail := unitLastSuccess(u)
+			if t > st.Last {
+				st.Last = t
+			}
+			st.Detail = detail
+		}
+		out[r.ID] = st
+		if st != prev {
+			changed = true
+		}
+	}
+	if changed {
+		if err := ensureStateDir(); err == nil {
+			_ = writeJSONAtomic(backupStatePath(), out, 0o644)
+		}
+	}
+	return out
+}
+
+func ageText(sec int64) string {
+	h := sec / 3600
+	if h < 72 {
+		return fmt.Sprintf("%d ч", h)
+	}
+	return fmt.Sprintf("%d дн.", h/24)
+}
+
+// ---------- commands ----------
+
+// cmdDisk: `smagent disk history` | `smagent disk health`.
+func cmdDisk(sub string) (any, error) {
+	switch sub {
+	case "history":
+		pts := loadDiskHistory()
+		if pts == nil {
+			pts = []diskPoint{}
+		}
+		return map[string]any{"points": pts, "daysLeft": diskDaysLeft(pts)}, nil
+	case "health":
+		return freshDiskHealth(time.Now()), nil
+	}
+	return nil, badArgs("использование: smagent disk <history|health>")
+}
+
+// cmdBackups: `smagent backups status` - every backup rule with its last backup.
+func cmdBackups(sub string) (any, error) {
+	if sub != "status" {
+		return nil, badArgs("использование: smagent backups status")
+	}
+	rules, err := loadRules()
+	if err != nil {
+		return nil, err
+	}
+	snap := backupsSnapshot(rules)
+	type item struct {
+		ID      string  `json:"id"`
+		Name    string  `json:"name"`
+		Target  string  `json:"target"`
+		Enabled bool    `json:"enabled"`
+		Hours   float64 `json:"hours"`
+		Last    int64   `json:"last"`
+		Detail  string  `json:"detail,omitempty"`
+	}
+	list := []item{}
+	for _, r := range rules {
+		if r.Metric != "backup_age" {
+			continue
+		}
+		st := snap[r.ID]
+		list = append(list, item{r.ID, r.Name, r.Target, r.Enabled, r.Threshold, st.Last, st.Detail})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return map[string]any{"now": time.Now().Unix(), "backups": list}, nil
+}

@@ -12,6 +12,10 @@ export type AlertMetric =
   | 'site_down'
   | 'login_new'
   | 'security_updates'
+  | 'inodes'
+  | 'disk_days'
+  | 'disk_health'
+  | 'backup_age'
   | 'service_down'
   | 'container_down'
   | 'container_unhealthy'
@@ -61,6 +65,10 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   site_down: 'Сайт не отвечает',
   login_new: 'Вход с нового адреса',
   security_updates: 'Обновления безопасности',
+  inodes: 'Inode',
+  disk_days: 'Прогноз заполнения диска',
+  disk_health: 'Состояние дисков',
+  backup_age: 'Бэкап',
   service_down: 'Сервис не активен',
   container_down: 'Контейнер упал',
   container_unhealthy: 'Контейнер нездоров',
@@ -86,16 +94,20 @@ export const hasThreshold = (m: AlertMetric) =>
   (!needsTarget(m) && m !== 'login_new') || m === 'container_cpu' || m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
 const isPercent = (m: AlertMetric) =>
-  m !== 'load1' && m !== 'ssl_days' && m !== 'security_updates' && !isMbit(m);
+  !['load1', 'ssl_days', 'security_updates', 'disk_days', 'backup_age', 'disk_health'].includes(
+    m,
+  ) && !isMbit(m);
 /** Unit shown after a threshold. */
 export const metricUnit = (m: AlertMetric) =>
-  m === 'ssl_days' || m === 'security_updates'
+  m === 'ssl_days' || m === 'security_updates' || m === 'disk_days'
     ? ' дн.'
-    : isMbit(m)
-      ? ' Мбит/с'
-      : isPercent(m)
-        ? '%'
-        : '';
+    : m === 'backup_age'
+      ? ' ч'
+      : isMbit(m)
+        ? ' Мбит/с'
+        : isPercent(m)
+          ? '%'
+          : '';
 
 function minutes(sec: number) {
   if (!sec) return '';
@@ -119,6 +131,12 @@ export function describeRule(r: AlertRule) {
       return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
     case 'ssl_days':
       return `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`;
+    case 'disk_days':
+      return `Диск заполнится быстрее чем за ${r.threshold} дн.`;
+    case 'disk_health':
+      return 'Проблема с дисками (SMART, RAID, ZFS)';
+    case 'backup_age':
+      return `Бэкап «${r.name || r.target}» старше ${r.threshold} ч`;
     case 'security_updates':
       return `Обновления безопасности не установлены дольше ${r.threshold} дн.`;
     case 'login_new':
@@ -333,3 +351,31 @@ export function setSecUpdatesRule(
   }
   return rules.map((r) => (r === current ? { ...r, ...patch } : r));
 }
+
+// ---------- disk and maintenance (agent 0.2.9+) ----------
+
+const SINGLE_DEFAULTS: Partial<Record<AlertMetric, Partial<AlertRule>>> = {
+  inodes: { op: '>', threshold: 90, name: 'Заканчиваются inode' },
+  disk_days: { op: '<', threshold: 7, name: 'Диск скоро заполнится' },
+  disk_health: { name: 'Проблема с дисками' },
+};
+
+/** The one rule of a metric that has a single server-wide rule. */
+export const singleRule = (rules: AlertRule[], metric: AlertMetric) =>
+  rules.find((r) => r.metric === metric);
+
+export function setSingleRule(
+  rules: AlertRule[],
+  metric: 'inodes' | 'disk_days' | 'disk_health',
+  patch: Partial<Pick<AlertRule, 'enabled' | 'threshold'>>,
+): AlertRule[] {
+  const current = singleRule(rules, metric);
+  if (!current) {
+    const r = blank(metric, { enabled: true, ...SINGLE_DEFAULTS[metric], ...patch });
+    r.name = SINGLE_DEFAULTS[metric]?.name ?? r.name;
+    return [...rules, r];
+  }
+  return rules.map((r) => (r === current ? { ...r, ...patch } : r));
+}
+
+export const backupRules = (rules: AlertRule[]) => rules.filter((r) => r.metric === 'backup_age');

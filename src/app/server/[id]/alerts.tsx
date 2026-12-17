@@ -40,6 +40,9 @@ import {
   loginRule,
   setLoginRule,
   secUpdatesRule,
+  singleRule,
+  setSingleRule,
+  backupRules,
   setSecUpdatesRule,
   SERVER_METRICS,
   SHORT_LABELS,
@@ -359,6 +362,11 @@ export default function AlertsScreen() {
     ];
     setDraft(setLoginRule(rules, { enabled: on, ...(exclude.length ? { exclude } : {}) }));
   };
+  const ir = singleRule(rules, 'inodes');
+  const dr = singleRule(rules, 'disk_days');
+  const hr = singleRule(rules, 'disk_health');
+  const backups = backupRules(rules);
+  if (loginsOk) [ir, dr, hr, ...backups].forEach((r) => r && shown.add(r));
   const other = rules.filter((r) => !shown.has(r));
 
   // ---------- status ----------
@@ -645,6 +653,84 @@ export default function AlertsScreen() {
                   новее.
                 </Notice>
               )
+            )}
+
+            {/* Disk */}
+            {loginsOk && (
+              <Group
+                header="Диск и бэкапы"
+                footer="Прогноз — по истории, которую агент записывает раз в час. Диски — SMART, RAID (mdadm) и ZFS раз в 30 минут.">
+                <ToggleRow
+                  icon={{
+                    ios: 'chart.line.uptrend.xyaxis',
+                    android: 'trending_up',
+                    web: 'trending_up',
+                  }}
+                  iconColor="#FF9500"
+                  title="Диск скоро заполнится"
+                  subtitle={dr?.enabled ? `быстрее чем за ${dr.threshold} дн.` : 'не следим'}
+                  on={!!dr?.enabled}
+                  onToggle={(on) => setDraft(setSingleRule(rules, 'disk_days', { enabled: on }))}
+                  expanded={open === 'diskdays' && !!dr?.enabled}
+                  onPress={dr?.enabled ? () => toggleOpen('diskdays') : undefined}>
+                  {dr && (
+                    <View style={styles.loginEditor}>
+                      <SegmentedControl<number>
+                        value={dr.threshold}
+                        options={[3, 7, 14, 30].map((d) => ({ value: d, label: `${d} дн.` }))}
+                        onChange={(v) =>
+                          setDraft(setSingleRule(rules, 'disk_days', { threshold: v }))
+                        }
+                      />
+                    </View>
+                  )}
+                </ToggleRow>
+                <ToggleRow
+                  icon={{ ios: 'doc.on.doc', android: 'file_copy', web: 'file_copy' }}
+                  iconColor="#8E8E93"
+                  title="Заканчиваются inode"
+                  subtitle={ir?.enabled ? `больше ${ir.threshold}%` : 'не следим'}
+                  on={!!ir?.enabled}
+                  onToggle={(on) => setDraft(setSingleRule(rules, 'inodes', { enabled: on }))}
+                  expanded={open === 'inodes' && !!ir?.enabled}
+                  onPress={ir?.enabled ? () => toggleOpen('inodes') : undefined}>
+                  {ir && (
+                    <View style={styles.loginEditor}>
+                      <SegmentedControl<number>
+                        value={ir.threshold}
+                        options={[80, 90, 95].map((d) => ({ value: d, label: `${d}%` }))}
+                        onChange={(v) => setDraft(setSingleRule(rules, 'inodes', { threshold: v }))}
+                      />
+                      <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                        Когда inode кончаются, новые файлы не создаются даже при свободном месте.
+                      </ThemedText>
+                    </View>
+                  )}
+                </ToggleRow>
+                <ToggleRow
+                  icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
+                  iconColor="#FF3B30"
+                  title="Проблема с дисками"
+                  subtitle={hr?.enabled ? 'SMART, RAID, ZFS' : 'не следим'}
+                  on={!!hr?.enabled}
+                  onToggle={(on) => setDraft(setSingleRule(rules, 'disk_health', { enabled: on }))}
+                />
+                <ToggleRow
+                  icon={{
+                    ios: 'externaldrive.badge.timemachine',
+                    android: 'backup',
+                    web: 'backup',
+                  }}
+                  iconColor="#5856D6"
+                  title="Бэкапы"
+                  subtitle={
+                    backups.length
+                      ? `${backups.filter((b) => b.enabled).length} из ${backups.length} под присмотром`
+                      : 'настроить на экране «Бэкапы»'
+                  }
+                  onPress={() => router.push(`/server/${id}/backups`)}
+                />
+              </Group>
             )}
 
             {/* Logins */}

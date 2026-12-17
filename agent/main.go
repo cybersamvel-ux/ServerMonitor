@@ -157,6 +157,10 @@ func dispatch(args []string) (any, error) {
 			return nil, badArgs("Использование: smagent logins <status|forget>")
 		}
 		return cmdLogins(sub, rest[1:])
+	case "disk":
+		return cmdDisk(sub)
+	case "backups":
+		return cmdBackups(sub)
 	case "secupdates":
 		return cmdSecUpdates(sub)
 	case "sites":

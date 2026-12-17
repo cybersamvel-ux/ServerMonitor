@@ -16,7 +16,8 @@ import {
   runCleanup,
   type CleanupItem,
 } from '@/lib/disk';
-import { forecast, useDiskHistory } from '@/lib/disk-history';
+import { forecast, useDiskHistory, type DiskSample } from '@/lib/disk-history';
+import { useAgentQuery } from '@/lib/agent';
 import { plural } from '@/lib/format';
 import { formatBytes } from '@/lib/metrics';
 import { refreshServer } from '@/lib/monitor';
@@ -39,7 +40,18 @@ export default function DiskScreen() {
   const theme = useTheme();
   const fs = useShellQuery(id, FS_COMMAND, parseFs);
   const clean = useShellQuery(id, CLEANUP_SCAN, parseClean, { root: true });
-  const history = useDiskHistory(id);
+  const phoneHistory = useDiskHistory(id);
+  // The agent (0.2.9+) records the disk every hour even with the app closed: use it when there.
+  const agentHist = useAgentQuery<{ points: { ts: number; used: number; total: number }[] }>(id, [
+    'disk',
+    'history',
+  ]);
+  const agentPoints: DiskSample[] | null =
+    agentHist.data?.points && agentHist.data.points.length > 1
+      ? agentHist.data.points.map((p) => [p.ts * 1000, p.used, p.total] as DiskSample)
+      : null;
+  const history = agentPoints ?? phoneHistory;
+  const fromAgent = !!agentPoints;
   // Unticked by the user (default: everything safe is ticked)…
   const [off, setOff] = useState<Set<string>>(new Set());
   // …and risky items the user ticked.
@@ -173,7 +185,9 @@ export default function DiskScreen() {
                 />
                 <ThemedText style={[styles.flex, styles.small]}>
                   {fc.kind === 'collecting'
-                    ? 'Прогноз появится, когда приложение понаблюдает за диском хотя бы сутки'
+                    ? fromAgent
+                      ? 'Прогноз появится, когда агент понаблюдает за диском хотя бы сутки'
+                      : 'Прогноз появится, когда приложение понаблюдает за диском хотя бы сутки'
                     : fc.kind === 'stable'
                       ? 'Место почти не убывает — заполнение не грозит'
                       : `Закончится примерно через ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} в день`}
@@ -213,6 +227,47 @@ export default function DiskScreen() {
           tintColor={theme.textSecondary}
         />
       </Pressable>
+
+      {(
+        [
+          {
+            route: 'disk-health',
+            color: '#34C759',
+            icon: { ios: 'internaldrive', android: 'storage', web: 'storage' },
+            title: 'Состояние дисков',
+            sub: 'SMART, RAID и ZFS: износ, сбойные сектора, выпавшие диски',
+          },
+          {
+            route: 'backups',
+            color: '#5856D6',
+            icon: { ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' },
+            title: 'Бэкапы',
+            sub: 'Когда был последний и уведомление, если давно не было',
+          },
+        ] as const
+      ).map((n) => (
+        <Pressable
+          key={n.route}
+          onPress={() => router.push(`/server/${id}/${n.route}`)}
+          style={({ pressed }) => [
+            styles.card,
+            styles.row,
+            { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
+          ]}>
+          <View style={[styles.icon, { backgroundColor: n.color }]}>
+            <SymbolView name={n.icon} size={17} tintColor="#fff" />
+          </View>
+          <View style={styles.flex}>
+            <ThemedText style={styles.rowTitle}>{n.title}</ThemedText>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{n.sub}</ThemedText>
+          </View>
+          <SymbolView
+            name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+            size={14}
+            tintColor={theme.textSecondary}
+          />
+        </Pressable>
+      ))}
 
       {/* Cleanup */}
       <ThemedText style={[styles.header, { color: theme.textSecondary }]}>ОЧИСТКА</ThemedText>
