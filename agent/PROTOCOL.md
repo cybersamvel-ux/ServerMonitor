@@ -202,3 +202,11 @@ curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh
 - Демон раз в 5 минут пишет точку в `/var/lib/smagent/history/ГГГГ-ММ-ДД.jsonl` (UTC), хранит 31 день.
 - `smagent history <часы 1..744> [--summary]` → `{ "now", "step": 300, "summary": {…}, "points": [[ts, cpu, cpuMax, mem, disk, load, rx, tx], …] }` — точки усреднены до ≤300 (cpuMax и load — максимум), `rx`/`tx` — байт/с.
   `summary`: `from`, `to`, `covered` (с), `uptimePct`, `downtimes: [{from, to}]` (разрывы дольше 12 мин, включая молчание до текущего момента), `cpuAvg`, `cpuPeak: {v, ts}`, `memAvg`, `memPeak`, `loadPeak`, `diskFrom`, `diskTo`, `rxBytes`, `txBytes`, `boots`. С `--summary` точек нет.
+
+### Язык (с 0.3.2)
+
+- Тексты ошибок (`error`) и человекочитаемые поля ответов CLI — на языке из переменной окружения `SMAGENT_LANG`: значение, начинающееся с `en`, — английский, иначе русский. Приложение с английским интерфейсом вызывает `SMAGENT_LANG=en smagent …` (через sudo — `sudo env SMAGENT_LANG=en smagent …`: `sudo SMAGENT_LANG=en …` без SETENV в sudoers отклоняется). Коды (`code`) не меняются.
+  С `SMAGENT_LANG=en` поле `error` результатов `sites list` / `sites check`, `problems` в `disk health` и `detail` в `backups status` тоже английские.
+- Событие (`alerts events`, `alerts check`) содержит `message` (русский) и `messageEn` (английский). У событий, записанных агентом до 0.3.2, `messageEn` нет — показывайте `message`.
+  Аналогично в состоянии: `siteResult.errorEn`, `disk health` → `problemsEn`. `ruleName` — имя правила как его сохранил пользователь (стандартные правила — по-русски, приложение показывает для них свой текст).
+- `smagent push lang <token> <ru|en>` → `{}` (root) — язык пушей этого телефона (`push.json` → `lang`). Заголовки («решено» / «resolved», «всё ещё» / «still»), текст события (`messageEn` для `en`), сводка и `push test` — на языке телефона; у нетронутых стандартных правил в заголовке английское имя. Без настройки — русский. `push status <token>` отдаёт `lang`. `push digest <token> now` — на языке телефона, если он задан, иначе по `SMAGENT_LANG`.

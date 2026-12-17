@@ -1,15 +1,16 @@
 /** System logs: systemd journal (JSON) or, without it, /var/log/syslog. */
 import { shq } from './agent';
+import { tr } from './i18n';
 import { parseLogs, stripAnsi, type LogEntry, type LogLevel } from './log-parse';
 
 export type JournalSource = 'all' | 'auth' | 'kernel' | 'docker' | 'agent' | 'unit';
 
 export const SOURCES: { key: JournalSource; label: string }[] = [
-  { key: 'all', label: 'Всё' },
-  { key: 'auth', label: 'Входы и sudo' },
-  { key: 'kernel', label: 'Ядро' },
+  { key: 'all', label: tr('Всё', 'All') },
+  { key: 'auth', label: tr('Входы и sudo', 'Logins & sudo') },
+  { key: 'kernel', label: tr('Ядро', 'Kernel') },
   { key: 'docker', label: 'Docker' },
-  { key: 'agent', label: 'Агент' },
+  { key: 'agent', label: tr('Агент', 'Agent') },
 ];
 
 export type JournalEntry = LogEntry & { source?: string };

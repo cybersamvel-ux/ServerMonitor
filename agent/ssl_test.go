@@ -73,7 +73,7 @@ func TestScanCerts(t *testing.T) {
 	if !res.Known || !res.Cond {
 		t.Fatalf("rule should fire: %+v", res)
 	}
-	if msg := eventMessage(r, "firing", res); msg != "SSL-сертификат b.com истекает через 9 дн." {
+	if msg := eventMessage(r, "firing", res, langRU); msg != "SSL-сертификат b.com истекает через 9 дн." {
 		t.Fatalf("message: %q", msg)
 	}
 	if res := evaluateRule(r, Snapshot{}); res.Known {

@@ -7,6 +7,7 @@ import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
 import { loadItem, saveItem } from './storage';
+import { tr } from './i18n';
 
 // Public suffixes with a second level people register under.
 const TWO_LEVEL = new Set([
@@ -223,11 +224,12 @@ export function installWhois(server: Server, pm: 'apt' | 'dnf' | 'yum' | null) {
     pm === 'apt'
       ? 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q whois >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q whois >/dev/null 2>&1; }'
       : `${pm ?? 'dnf'} install -y -q whois >/dev/null 2>&1`;
-  return logged(server, 'Установлен whois', async () => {
+  return logged(server, tr('Установлен whois', 'Installed whois'), async () => {
     const r = await runShell(server, `${cmd}; command -v whois >/dev/null && echo __OK__`, {
       root: true,
     });
-    if (!r.stdout.includes('__OK__')) throw new Error('Не удалось установить whois');
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(tr('Не удалось установить whois', 'Couldn’t install whois'));
   });
 }
 

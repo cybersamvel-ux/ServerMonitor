@@ -11,6 +11,7 @@ import {
   type LocalForward,
   type SshAuth,
 } from './types';
+import { tr } from '../i18n';
 
 /**
  * Connection pool: at most ONE SSH connection per server.
@@ -75,14 +76,19 @@ function closeEntry(serverId: string) {
 
 function toAuth(server: Server, secret: SshSecret | null): SshAuth {
   if (server.authType === 'key') {
-    if (!secret?.privateKey) throw new SshClientError('NO_CREDENTIALS', 'Не задан приватный ключ');
+    if (!secret?.privateKey)
+      throw new SshClientError(
+        'NO_CREDENTIALS',
+        tr('Не задан приватный ключ', 'No private key set'),
+      );
     return {
       type: 'privateKey',
       privateKey: secret.privateKey,
       passphrase: secret.passphrase || undefined,
     };
   }
-  if (!secret?.password) throw new SshClientError('NO_CREDENTIALS', 'Не задан пароль');
+  if (!secret?.password)
+    throw new SshClientError('NO_CREDENTIALS', tr('Не задан пароль', 'No password set'));
   return { type: 'password', password: secret.password };
 }
 
@@ -102,7 +108,11 @@ export async function connectTo(
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { loadDeviceKey } = require('../device-key') as typeof import('../device-key');
     const key = await loadDeviceKey();
-    if (!key) throw new SshClientError('NO_CREDENTIALS', 'Ключ этого телефона не найден');
+    if (!key)
+      throw new SshClientError(
+        'NO_CREDENTIALS',
+        tr('Ключ этого телефона не найден', 'This phone’s key wasn’t found'),
+      );
     secret = { ...secret, privateKey: key.privateKey, passphrase: undefined };
   }
   // Jump host: forward a local port through the bastion's own pooled connection
@@ -113,12 +123,18 @@ export async function connectTo(
     if (!jump)
       throw new SshClientError(
         'NO_CREDENTIALS',
-        'Сервер-посредник (jump-хост) удалён из приложения',
+        tr(
+          'Сервер-посредник (jump-хост) удалён из приложения',
+          'The jump host was removed from the app',
+        ),
       );
     if (jump.jumpId)
       throw new SshClientError(
         'UNKNOWN',
-        'Цепочки jump-хостов не поддерживаются — только один посредник',
+        tr(
+          'Цепочки jump-хостов не поддерживаются — только один посредник',
+          'Jump host chains aren’t supported — only one jump host',
+        ),
       );
     try {
       fwd = await openTunnel(jump, server.port, server.host);
@@ -126,7 +142,7 @@ export async function connectTo(
       const msg = e instanceof Error ? e.message : String(e);
       throw new SshClientError(
         e instanceof SshClientError ? e.code : 'UNKNOWN',
-        `Через «${jump.name}»: ${msg}`,
+        tr(`Через «${jump.name}»: ${msg}`, `Via “${jump.name}”: ${msg}`),
       );
     }
   }
@@ -220,7 +236,7 @@ async function getConnection(server: Server): Promise<Connection> {
     if (entries.get(server.id) !== entry) {
       // Server was edited/removed while connecting.
       conn.disconnect().catch(() => {});
-      throw new SshClientError('UNKNOWN', 'Подключение отменено');
+      throw new SshClientError('UNKNOWN', tr('Подключение отменено', 'Connection cancelled'));
     }
     entry.conn = conn;
     emit();
@@ -284,7 +300,10 @@ function watched<T>(conn: Connection, work: Promise<T>, onDead: () => void): Pro
         reject(
           new SshClientError(
             'TIMEOUT',
-            'Сервер перестал отвечать — соединение оборвалось. Повторите.',
+            tr(
+              'Сервер перестал отвечать — соединение оборвалось. Повторите.',
+              'The server stopped responding and the connection dropped. Try again.',
+            ),
           ),
         );
         return;
@@ -406,14 +425,21 @@ export async function openTunnel(
   remoteHost = '127.0.0.1',
   onClosed?: (reason: string | undefined) => void,
 ): Promise<LocalForward> {
-  if (server.host === 'demo') throw new SshClientError('UNAVAILABLE', 'В демо-режиме туннелей нет');
+  if (server.host === 'demo')
+    throw new SshClientError(
+      'UNAVAILABLE',
+      tr('В демо-режиме туннелей нет', 'No tunnels in demo mode'),
+    );
   const release = acquire(server);
   try {
     const conn = await getConnection(server);
     if (typeof conn.forwardLocal !== 'function')
       throw new SshClientError(
         'UNAVAILABLE',
-        'Туннели заработают после обновления приложения (нужна новая сборка)',
+        tr(
+          'Туннели заработают после обновления приложения (нужна новая сборка)',
+          'Tunnels will work after an app update (a new build is required)',
+        ),
       );
     const fwd = await conn.forwardLocal(
       { remoteHost, remotePort },

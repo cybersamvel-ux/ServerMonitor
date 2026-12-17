@@ -39,15 +39,21 @@ import {
 } from '@/lib/server-users';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { locale, pl, tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parseUsers(r.stdout);
 
 function ago(ms: number, now: number) {
   const d = Math.max(0, now - ms) / 1000;
-  if (d < 3600) return `${Math.max(1, Math.round(d / 60))} мин назад`;
-  if (d < 86400) return `${Math.round(d / 3600)} ч назад`;
-  if (d < 86400 * 60) return `${Math.round(d / 86400)} д назад`;
-  return new Date(ms).toLocaleDateString('ru-RU');
+  if (d < 3600)
+    return tr(
+      `${Math.max(1, Math.round(d / 60))} мин назад`,
+      `${Math.max(1, Math.round(d / 60))} min ago`,
+    );
+  if (d < 86400) return tr(`${Math.round(d / 3600)} ч назад`, `${Math.round(d / 3600)} h ago`);
+  if (d < 86400 * 60)
+    return tr(`${Math.round(d / 86400)} д назад`, `${Math.round(d / 86400)} d ago`);
+  return new Date(ms).toLocaleDateString(locale);
 }
 
 type Prompt = {
@@ -74,7 +80,10 @@ export default function UsersScreen() {
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'That didn’t work'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
       q.refresh();
@@ -88,38 +97,41 @@ export default function UsersScreen() {
     const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [];
     if (!u.sudo || !protectedUser)
       buttons.push({
-        text: u.sudo ? 'Убрать sudo' : 'Дать sudo',
+        text: u.sudo ? tr('Убрать sudo', 'Remove sudo') : tr('Дать sudo', 'Grant sudo'),
         onPress: () =>
           u.sudo
             ? act(u.name, () => setSudo(s, info, u, false))
             : Alert.alert(
-                `Дать ${u.name} права sudo?`,
-                'Пользователь сможет выполнять любые команды от имени root: менять настройки, ставить программы, видеть все файлы.',
+                tr(`Дать ${u.name} права sudo?`, `Give ${u.name} sudo rights?`),
+                tr(
+                  'Пользователь сможет выполнять любые команды от имени root: менять настройки, ставить программы, видеть все файлы.',
+                  'The user will be able to run any command as root: change settings, install programs, see all files.',
+                ),
                 [
-                  { text: 'Отмена', style: 'cancel' },
+                  { text: tr('Отмена', 'Cancel'), style: 'cancel' },
                   {
-                    text: 'Дать sudo',
+                    text: tr('Дать sudo', 'Grant sudo'),
                     onPress: () => act(u.name, () => setSudo(s, info, u, true)),
                   },
                 ],
               ),
       });
     buttons.push({
-      text: 'Добавить SSH-ключ',
+      text: tr('Добавить SSH-ключ', 'Add SSH key'),
       onPress: () =>
         setPrompt({
-          title: `SSH-ключ для ${u.name}`,
+          title: tr(`SSH-ключ для ${u.name}`, `SSH key for ${u.name}`),
           placeholder: 'ssh-ed25519 AAAA… user@laptop',
           run: (v) => addUserKey(s, u, v),
         }),
     });
     if (u.uid !== 0)
       buttons.push({
-        text: 'Задать пароль',
+        text: tr('Задать пароль', 'Set password'),
         onPress: () =>
           setPrompt({
-            title: `Новый пароль для ${u.name}`,
-            placeholder: 'пароль',
+            title: tr(`Новый пароль для ${u.name}`, `New password for ${u.name}`),
+            placeholder: tr('пароль', 'password'),
             secure: true,
             run: (v) => setPassword(s, u, v),
           }),
@@ -128,20 +140,23 @@ export default function UsersScreen() {
       buttons.push(
         u.expired
           ? {
-              text: 'Разблокировать',
+              text: tr('Разблокировать', 'Unblock'),
               onPress: () => act(u.name, () => setBlocked(s, info, u, false)),
             }
           : {
-              text: 'Заблокировать',
+              text: tr('Заблокировать', 'Block'),
               style: 'destructive',
               onPress: () =>
                 Alert.alert(
-                  `Заблокировать ${u.name}?`,
-                  'Войти не получится ни по паролю, ни по ключу. Текущие сессии завершатся, процессы пользователя будут остановлены. Файлы останутся.',
+                  tr(`Заблокировать ${u.name}?`, `Block ${u.name}?`),
+                  tr(
+                    'Войти не получится ни по паролю, ни по ключу. Текущие сессии завершатся, процессы пользователя будут остановлены. Файлы останутся.',
+                    'Logging in won’t work with either a password or a key. Current sessions will end and the user’s processes will be stopped. Files stay.',
+                  ),
                   [
-                    { text: 'Отмена', style: 'cancel' },
+                    { text: tr('Отмена', 'Cancel'), style: 'cancel' },
                     {
-                      text: 'Заблокировать',
+                      text: tr('Заблокировать', 'Block'),
                       style: 'destructive',
                       onPress: () => act(u.name, () => setBlocked(s, info, u, true)),
                     },
@@ -150,20 +165,23 @@ export default function UsersScreen() {
             },
       );
       buttons.push({
-        text: 'Удалить',
+        text: tr('Удалить', 'Delete'),
         style: 'destructive',
         onPress: () =>
           Alert.alert(
-            `Удалить ${u.name}?`,
-            `Процессы пользователя будут остановлены. Папку ${u.home} можно оставить или удалить вместе с файлами — это не отменить.`,
+            tr(`Удалить ${u.name}?`, `Delete ${u.name}?`),
+            tr(
+              `Процессы пользователя будут остановлены. Папку ${u.home} можно оставить или удалить вместе с файлами — это не отменить.`,
+              `The user’s processes will be stopped. You can keep the ${u.home} folder or delete it with all files — this can’t be undone.`,
+            ),
             [
-              { text: 'Отмена', style: 'cancel' },
+              { text: tr('Отмена', 'Cancel'), style: 'cancel' },
               {
-                text: 'Удалить, папку оставить',
+                text: tr('Удалить, папку оставить', 'Delete, keep folder'),
                 onPress: () => act(u.name, () => deleteUser(s, info, u, false)),
               },
               {
-                text: 'Удалить вместе с папкой',
+                text: tr('Удалить вместе с папкой', 'Delete with folder'),
                 style: 'destructive',
                 onPress: () => act(u.name, () => deleteUser(s, info, u, true)),
               },
@@ -171,14 +189,19 @@ export default function UsersScreen() {
           ),
       });
     }
-    buttons.push({ text: 'Отмена', style: 'cancel' });
+    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
     Alert.alert(
       u.name,
       [
         u.fullName,
         `UID ${u.uid} · ${u.home}`,
-        `Оболочка: ${u.shell}`,
-        u.isMe ? 'Под ним входит приложение — блокировать и удалять нельзя.' : '',
+        `${tr('Оболочка', 'Shell')}: ${u.shell}`,
+        u.isMe
+          ? tr(
+              'Под ним входит приложение — блокировать и удалять нельзя.',
+              'The app logs in as this user — it can’t be blocked or deleted.',
+            )
+          : '',
       ]
         .filter(Boolean)
         .join('\n'),
@@ -188,19 +211,19 @@ export default function UsersScreen() {
 
   const subtitle = (u: ServerUser) => {
     const parts: string[] = [];
-    if (u.expired) parts.push('заблокирован');
-    else if (!u.canLogin) parts.push('без входа');
+    if (u.expired) parts.push(tr('заблокирован', 'blocked'));
+    else if (!u.canLogin) parts.push(tr('без входа', 'no login'));
     else {
       const auth = [
-        u.keys ? `${u.keys} ${u.keys === 1 ? 'ключ' : u.keys < 5 ? 'ключа' : 'ключей'}` : '',
-        u.passwordState === 'P' ? 'пароль' : '',
-        u.passwordState === 'NP' ? 'пустой пароль!' : '',
+        u.keys ? `${u.keys} ${pl(u.keys, 'ключ', 'ключа', 'ключей', 'key', 'keys')}` : '',
+        u.passwordState === 'P' ? tr('пароль', 'password') : '',
+        u.passwordState === 'NP' ? tr('пустой пароль!', 'empty password!') : '',
       ].filter(Boolean);
-      parts.push(auth.length ? auth.join(' + ') : 'нет ключей и пароля');
+      parts.push(auth.length ? auth.join(' + ') : tr('нет ключей и пароля', 'no keys or password'));
     }
     const last = lastLoginDate(u.lastLogin);
-    if (last) parts.push(`входил ${ago(last, now)}`);
-    else if (u.canLogin && u.uid !== 0) parts.push('ещё не входил');
+    if (last) parts.push(tr(`входил ${ago(last, now)}`, `logged in ${ago(last, now)}`));
+    else if (u.canLogin && u.uid !== 0) parts.push(tr('ещё не входил', 'never logged in'));
     return parts.join(' · ');
   };
 
@@ -211,8 +234,11 @@ export default function UsersScreen() {
       {info && (
         <>
           <ListSection
-            header="Пользователи"
-            footer="Люди и root; служебные учётные записи (www-data, mysql…) не показаны. Нажмите, чтобы дать sudo, добавить ключ, сменить пароль, заблокировать или удалить.">
+            header={tr('Пользователи', 'Users')}
+            footer={tr(
+              'Люди и root; служебные учётные записи (www-data, mysql…) не показаны. Нажмите, чтобы дать sudo, добавить ключ, сменить пароль, заблокировать или удалить.',
+              'People and root; service accounts (www-data, mysql…) aren’t shown. Tap to grant sudo, add a key, change the password, block or delete.',
+            )}>
             {info.users.map((u) => (
               <ListRow
                 key={u.name}
@@ -224,7 +250,7 @@ export default function UsersScreen() {
                 iconColor={
                   u.expired ? '#C7C7CC' : u.uid === 0 ? '#FF9500' : u.sudo ? '#5856D6' : '#8E8E93'
                 }
-                title={`${u.name}${u.isMe ? ' · вы' : ''}${u.sudo && u.uid !== 0 ? ' · sudo' : ''}`}
+                title={`${u.name}${u.isMe ? tr(' · вы', ' · you') : ''}${u.sudo && u.uid !== 0 ? ' · sudo' : ''}`}
                 titleColor={u.expired ? theme.textSecondary : undefined}
                 subtitle={subtitle(u)}
                 onPress={busy ? undefined : () => open(u)}
@@ -234,7 +260,7 @@ export default function UsersScreen() {
             <ListRow
               icon={{ ios: 'person.badge.plus', android: 'person_add', web: 'person_add' }}
               iconColor="#34C759"
-              title="Добавить пользователя"
+              title={tr('Добавить пользователя', 'Add user')}
               titleColor={theme.accent}
               onPress={busy ? undefined : () => setAdding(true)}
             />
@@ -291,7 +317,9 @@ function PromptModal({
         <View style={styles.sheetHead}>
           <ThemedText style={[styles.title, styles.flex]}>{prompt?.title}</ThemedText>
           <Pressable onPress={onClose} hitSlop={10}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>Отмена</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.accent }]}>
+              {tr('Отмена', 'Cancel')}
+            </ThemedText>
           </Pressable>
         </View>
         <TextInput
@@ -312,7 +340,7 @@ function PromptModal({
           ]}
         />
         <Button
-          title="Сохранить"
+          title={tr('Сохранить', 'Save')}
           disabled={!value.trim() || saving}
           loading={saving}
           onPress={async () => {
@@ -322,7 +350,10 @@ function PromptModal({
               await prompt.run(prompt.secure ? value : value.trim());
               onDone();
             } catch (e) {
-              Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не получилось', 'That didn’t work'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setSaving(false);
             }
@@ -382,13 +413,17 @@ function AddUserModal({
         contentContainerStyle={styles.sheet}
         keyboardShouldPersistTaps="handled">
         <View style={styles.sheetHead}>
-          <ThemedText style={[styles.title, styles.flex]}>Новый пользователь</ThemedText>
+          <ThemedText style={[styles.title, styles.flex]}>
+            {tr('Новый пользователь', 'New user')}
+          </ThemedText>
           <Pressable onPress={onClose} hitSlop={10}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>Отмена</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.accent }]}>
+              {tr('Отмена', 'Cancel')}
+            </ThemedText>
           </Pressable>
         </View>
 
-        <ThemedText style={styles.label}>Имя</ThemedText>
+        <ThemedText style={styles.label}>{tr('Имя', 'Name')}</ThemedText>
         <TextInput
           value={name}
           onChangeText={(t) => setName(t.toLowerCase().replace(/\s/g, ''))}
@@ -404,23 +439,31 @@ function AddUserModal({
 
         <View style={styles.switchRow}>
           <View style={styles.flex}>
-            <ThemedText style={styles.body}>Права sudo</ThemedText>
+            <ThemedText style={styles.body}>{tr('Права sudo', 'sudo rights')}</ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {info.sudoGroup
-                ? `группа ${info.sudoGroup}; без пароля — sudo тоже без пароля`
-                : 'на сервере нет группы sudo/wheel'}
+                ? tr(
+                    `группа ${info.sudoGroup}; без пароля — sudo тоже без пароля`,
+                    `${info.sudoGroup} group; with no password, sudo needs no password either`,
+                  )
+                : tr('на сервере нет группы sudo/wheel', 'the server has no sudo/wheel group')}
             </ThemedText>
           </View>
           <Switch value={sudo} onValueChange={setSudoOn} disabled={!info.sudoGroup} />
         </View>
 
-        <ThemedText style={styles.label}>Вход по SSH-ключу</ThemedText>
+        <ThemedText style={styles.label}>{tr('Вход по SSH-ключу', 'SSH key login')}</ThemedText>
         {phoneKey && (
           <View style={styles.switchRow}>
             <View style={styles.flex}>
-              <ThemedText style={styles.body}>Ключ этого телефона</ThemedText>
+              <ThemedText style={styles.body}>
+                {tr('Ключ этого телефона', 'This phone’s key')}
+              </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                чтобы приложение тоже могло входить под ним
+                {tr(
+                  'чтобы приложение тоже могло входить под ним',
+                  'so the app can log in as this user too',
+                )}
               </ThemedText>
             </View>
             <Switch value={usePhoneKey} onValueChange={setUsePhoneKey} />
@@ -429,7 +472,10 @@ function AddUserModal({
         <TextInput
           value={key}
           onChangeText={setKey}
-          placeholder="Публичный ключ: ssh-ed25519 AAAA… (необязательно)"
+          placeholder={tr(
+            'Публичный ключ: ssh-ed25519 AAAA… (необязательно)',
+            'Public key: ssh-ed25519 AAAA… (optional)',
+          )}
           placeholderTextColor={theme.textSecondary}
           autoCapitalize="none"
           autoCorrect={false}
@@ -437,11 +483,18 @@ function AddUserModal({
           style={[...input, styles.multi]}
         />
 
-        <ThemedText style={styles.label}>Пароль</ThemedText>
+        <ThemedText style={styles.label}>{tr('Пароль', 'Password')}</ThemedText>
         <TextInput
           value={password}
           onChangeText={setPw}
-          placeholder={keys.length ? 'необязательно — без пароля только по ключу' : 'пароль'}
+          placeholder={
+            keys.length
+              ? tr(
+                  'необязательно — без пароля только по ключу',
+                  'optional — without one, key login only',
+                )
+              : tr('пароль', 'password')
+          }
           placeholderTextColor={theme.textSecondary}
           secureTextEntry
           textContentType="newPassword"
@@ -450,7 +503,7 @@ function AddUserModal({
         />
 
         <Button
-          title="Создать"
+          title={tr('Создать', 'Create')}
           disabled={!ok || saving}
           loading={saving}
           onPress={async () => {
@@ -462,7 +515,10 @@ function AddUserModal({
               reset();
               onDone();
             } catch (e) {
-              Alert.alert('Не создан', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не создан', 'Not created'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setSaving(false);
             }
@@ -475,8 +531,10 @@ function AddUserModal({
             tintColor={theme.textSecondary}
           />
           <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
-            Создаётся домашняя папка /home/{name || '…'} с оболочкой bash. Пароль передаётся по SSH
-            и нигде в приложении не сохраняется.
+            {tr(
+              `Создаётся домашняя папка /home/${name || '…'} с оболочкой bash. Пароль передаётся по SSH и нигде в приложении не сохраняется.`,
+              `A home folder /home/${name || '…'} is created with the bash shell. The password is sent over SSH and isn’t stored anywhere in the app.`,
+            )}
           </ThemedText>
         </View>
       </ScrollView>

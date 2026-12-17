@@ -7,6 +7,7 @@
  */
 import { logged } from './action-log';
 import { base64Encode, runShell, shq } from './agent';
+import { tr } from './i18n';
 import { RELOAD_SSHD, verifyLogin } from './security';
 import { getServer, type Server } from './servers';
 
@@ -25,7 +26,7 @@ export type Checker = {
 };
 
 const has = (bin: string, cmd: string) =>
-  `if command -v ${bin} >/dev/null 2>&1; then ${cmd}; else echo "(${bin} не найден — проверка пропущена)"; fi`;
+  `if command -v ${bin} >/dev/null 2>&1; then ${cmd}; else echo "(${bin} ${tr('не найден — проверка пропущена', 'not found — check skipped')})"; fi`;
 
 export function checkerFor(path: string): Checker | null {
   const name = path.split('/').pop() ?? '';
@@ -33,45 +34,47 @@ export function checkerFor(path: string): Checker | null {
     return {
       label: 'nginx -t',
       check: has('nginx', 'nginx -t'),
-      reloadLabel: 'Перезагрузить nginx',
+      reloadLabel: tr('Перезагрузить nginx', 'Reload nginx'),
       reload: 'systemctl reload nginx || nginx -s reload',
     };
   if (/^\/etc\/ssh\/sshd_config(\.d\/.*)?$/.test(path))
     return {
       label: 'sshd -t',
       check: '"$(command -v sshd || echo /usr/sbin/sshd)" -t',
-      reloadLabel: 'Применить настройки SSH',
+      reloadLabel: tr('Применить настройки SSH', 'Apply SSH settings'),
       reload: RELOAD_SSHD,
       sshd: true,
-      warning:
+      warning: tr(
         'Ошибка в настройках SSH может закрыть доступ к серверу. После применения приложение войдёт заново и вернёт старый файл, если не получится.',
+        'A mistake in SSH settings can lock you out of the server. After applying, the app signs in again and restores the old file if that fails.',
+      ),
     };
   if (/^\/etc\/apache2\//.test(path))
     return {
       label: 'apache2ctl configtest',
       check: has('apache2ctl', 'apache2ctl configtest'),
-      reloadLabel: 'Перезагрузить Apache',
+      reloadLabel: tr('Перезагрузить Apache', 'Reload Apache'),
       reload: 'systemctl reload apache2',
     };
   if (/^\/etc\/httpd\//.test(path))
     return {
       label: 'apachectl configtest',
       check: has('apachectl', 'apachectl configtest'),
-      reloadLabel: 'Перезагрузить Apache',
+      reloadLabel: tr('Перезагрузить Apache', 'Reload Apache'),
       reload: 'systemctl reload httpd',
     };
   if (/^\/etc\/caddy\//.test(path))
     return {
       label: 'caddy validate',
       check: has('caddy', 'caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'),
-      reloadLabel: 'Перезагрузить Caddy',
+      reloadLabel: tr('Перезагрузить Caddy', 'Reload Caddy'),
       reload: 'systemctl reload caddy',
     };
   if (/^\/etc\/haproxy\//.test(path))
     return {
       label: 'haproxy -c',
       check: has('haproxy', 'haproxy -c -f /etc/haproxy/haproxy.cfg'),
-      reloadLabel: 'Перезагрузить HAProxy',
+      reloadLabel: tr('Перезагрузить HAProxy', 'Reload HAProxy'),
       reload: 'systemctl reload haproxy',
     };
   if (/^\/etc\/sudoers(\.d\/.*)?$/.test(path))
@@ -79,46 +82,51 @@ export function checkerFor(path: string): Checker | null {
       label: 'visudo -c',
       precheck: 'visudo -cf "$N"',
       check: 'visudo -c',
-      warning: 'Ошибка в sudoers может отнять sudo у всех. Файл проверяется до замены.',
+      warning: tr(
+        'Ошибка в sudoers может отнять sudo у всех. Файл проверяется до замены.',
+        'A mistake in sudoers can take sudo away from everyone. The file is checked before it is replaced.',
+      ),
     };
   if (/^\/etc\/fail2ban\//.test(path))
     return {
       label: 'fail2ban-client -t',
       check: has('fail2ban-client', 'fail2ban-client -t'),
-      reloadLabel: 'Перезагрузить fail2ban',
+      reloadLabel: tr('Перезагрузить fail2ban', 'Reload fail2ban'),
       reload: 'fail2ban-client reload',
     };
   if (/^\/etc\/postfix\//.test(path))
     return {
       label: 'postfix check',
       check: has('postfix', 'postfix check'),
-      reloadLabel: 'Перезагрузить Postfix',
+      reloadLabel: tr('Перезагрузить Postfix', 'Reload Postfix'),
       reload: 'postfix reload',
     };
   if (path === '/etc/fstab')
     return {
       label: 'findmnt --verify',
       check: has('findmnt', 'findmnt --verify --tab-file "$F"'),
-      warning:
+      warning: tr(
         'Ошибка в fstab может помешать серверу загрузиться. Файл проверяется после сохранения.',
+        'A mistake in fstab can keep the server from booting. The file is checked after saving.',
+      ),
     };
   if (/^(docker-)?compose\.ya?ml$/.test(name))
     return {
       label: 'docker compose config',
       check: has('docker', 'docker compose -f "$F" config -q'),
-      reloadLabel: 'Пересоздать изменённые контейнеры',
+      reloadLabel: tr('Пересоздать изменённые контейнеры', 'Recreate changed containers'),
       reload: 'cd "$(dirname "$F")" && docker compose -f "$F" up -d 2>&1 | tail -n 20',
     };
   if (/\.json$/.test(name))
     return {
-      label: 'проверка JSON',
+      label: tr('проверка JSON', 'JSON check'),
       check:
         'if command -v python3 >/dev/null 2>&1; then python3 -m json.tool "$F" >/dev/null; elif command -v jq >/dev/null 2>&1; then jq empty "$F"; fi',
     };
   if (/^\/etc\/systemd\/system\/.+\.(service|timer|socket|mount|path)$/.test(path))
     return {
       label: 'systemd',
-      reloadLabel: 'Перечитать юниты (daemon-reload)',
+      reloadLabel: tr('Перечитать юниты (daemon-reload)', 'Reload units (daemon-reload)'),
       reload: 'systemctl daemon-reload',
     };
   return null;
@@ -174,7 +182,8 @@ async function saveRaw(
         `printf %s ${shq(b64.slice(i, i + B64_ARG))} >> ${shq(`${path}.sm-b64`)} && echo __OK__`,
         { root },
       );
-      if (!r.stdout.includes('__OK__')) throw new Error(r.stderr.trim() || 'Ошибка записи');
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(r.stderr.trim() || tr('Ошибка записи', 'Write error'));
     }
     source = 'base64 -d "$F.sm-b64" > "$N"; rm -f "$F.sm-b64"';
   }
@@ -207,18 +216,36 @@ async function saveRaw(
   const out = r.stdout;
   const after = (tag: string) => out.slice(out.indexOf(tag) + tag.length).trim();
   if (out.includes('__CHANGED__'))
-    throw new Error('Файл изменился на сервере, пока вы его редактировали. Откройте его заново.');
+    throw new Error(
+      tr(
+        'Файл изменился на сервере, пока вы его редактировали. Откройте его заново.',
+        'The file changed on the server while you were editing it. Open it again.',
+      ),
+    );
   if (out.includes('__NOWRITE__'))
-    throw new Error(r.stderr.trim().split('\n').pop() || 'Нет прав на запись');
+    throw new Error(
+      r.stderr.trim().split('\n').pop() || tr('Нет прав на запись', 'No write permission'),
+    );
   if (out.includes('__PRECHECK__'))
-    throw new CheckError(`${c?.label} нашёл ошибку — файл не заменён:\n\n${after('__PRECHECK__')}`);
+    throw new CheckError(
+      tr(
+        `${c?.label} нашёл ошибку — файл не заменён:\n\n${after('__PRECHECK__')}`,
+        `${c?.label} found an error — the file was not replaced:\n\n${after('__PRECHECK__')}`,
+      ),
+    );
   if (out.includes('__CHECKFAIL__'))
     throw new CheckError(
-      `${c?.label} нашёл ошибку — старый файл возвращён:\n\n${after('__CHECKFAIL__')}`,
+      tr(
+        `${c?.label} нашёл ошибку — старый файл возвращён:\n\n${after('__CHECKFAIL__')}`,
+        `${c?.label} found an error — the old file was restored:\n\n${after('__CHECKFAIL__')}`,
+      ),
     );
   const m = out.match(/__SAVED__ ?(.*)\n?([\s\S]*)$/);
   if (!m)
-    throw new Error((r.stderr || out).trim().split('\n').slice(-2).join('\n') || 'Не сохранилось');
+    throw new Error(
+      (r.stderr || out).trim().split('\n').slice(-2).join('\n') ||
+        tr('Не сохранилось', 'Not saved'),
+    );
   return { backup: m[1].trim() || null, checkOutput: m[2].trim() };
 }
 
@@ -232,14 +259,14 @@ export function saveFile(
   stamp: string,
   checker: Checker | null,
 ) {
-  return logged(server, `Изменён файл ${path}`, () =>
+  return logged(server, tr(`Изменён файл ${path}`, `Edited file ${path}`), () =>
     saveRaw(server, root, path, text, stamp, checker),
   );
 }
 
 /** Runs the reload; for sshd proves a new login works, else restores the backup. */
 export function applyFile(server: Server, path: string, c: Checker, backup: string | null) {
-  return logged(server, `${c.reloadLabel ?? 'Применено'}: ${path}`, async () => {
+  return logged(server, `${c.reloadLabel ?? tr('Применено', 'Applied')}: ${path}`, async () => {
     const r = await runShell(
       server,
       `F=${shq(path)}\n{ ${c.reload}; } 2>&1 | tail -n 20; echo "__RC__ $?"`,
@@ -261,7 +288,10 @@ export function applyFile(server: Server, path: string, c: Checker, backup: stri
           },
         ).catch(() => {});
       throw new Error(
-        `После применения приложение не смогло войти заново (${e instanceof Error ? e.message : String(e)}), поэтому старый файл возвращён.`,
+        tr(
+          `После применения приложение не смогло войти заново (${e instanceof Error ? e.message : String(e)}), поэтому старый файл возвращён.`,
+          `After applying, the app couldn’t sign in again (${e instanceof Error ? e.message : String(e)}), so the old file was restored.`,
+        ),
       );
     }
   });

@@ -6,6 +6,7 @@
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
 import { logged } from './action-log';
+import { tr } from './i18n';
 
 /** docker: a file in a container's volume; served: what a TLS port answers with. */
 export type CertSource = 'certbot' | 'nginx' | 'apache' | 'caddy' | 'docker' | 'served';
@@ -150,21 +151,27 @@ function dnField(dn: string, key: string) {
 }
 
 function issuerLabel(issuer: string, selfSigned: boolean) {
-  if (selfSigned) return 'самоподписанный';
+  if (selfSigned) return tr('самоподписанный', 'self-signed');
   const o = dnField(issuer, 'O');
   if (/let'?s encrypt/i.test(o)) return "Let's Encrypt";
   if (/zerossl/i.test(issuer)) return 'ZeroSSL';
   if (/google trust/i.test(o)) return 'Google';
   if (/cloudflare/i.test(issuer)) return 'Cloudflare';
-  return o || dnField(issuer, 'CN') || 'неизвестный издатель';
+  return o || dnField(issuer, 'CN') || tr('неизвестный издатель', 'unknown issuer');
 }
 
 export function parseScan(stdout: string): SslInfo {
   if (stdout.includes('__NO_OPENSSL__'))
     throw new Error(
-      'На сервере нет openssl — установите пакет openssl, чтобы проверять сертификаты',
+      tr(
+        'На сервере нет openssl — установите пакет openssl, чтобы проверять сертификаты',
+        'openssl isn’t installed on the server — install the openssl package to check certificates',
+      ),
     );
-  if (!stdout.includes('__SSL_OK__')) throw new Error('Сервер не вернул список сертификатов');
+  if (!stdout.includes('__SSL_OK__'))
+    throw new Error(
+      tr('Сервер не вернул список сертификатов', 'The server didn’t return the certificate list'),
+    );
   const info: SslInfo = {
     certs: [],
     certbot: false,
@@ -333,7 +340,12 @@ async function reloadWebServerRaw(server: Server, web: SslInfo['webServer']) {
   if (!cmd) return;
   const r = await runShell(server, `${cmd} && echo __OK__`, { root: true });
   if (!r.stdout.includes('__OK__'))
-    throw new Error(`Конфиг веб-сервера с ошибкой, перезагрузка отменена:\n${tail(r)}`);
+    throw new Error(
+      tr(
+        `Конфиг веб-сервера с ошибкой, перезагрузка отменена:\n${tail(r)}`,
+        `The web server config has errors, reload cancelled:\n${tail(r)}`,
+      ),
+    );
 }
 
 /** certbot renew for one certificate; reloads the web server when it worked. */
@@ -342,7 +354,8 @@ async function renewCertRaw(
   name: string,
   opts: { force: boolean; web: SslInfo['webServer'] },
 ) {
-  if (!/^[\w.@-]+$/.test(name)) throw new Error('Некорректное имя сертификата');
+  if (!/^[\w.@-]+$/.test(name))
+    throw new Error(tr('Некорректное имя сертификата', 'Invalid certificate name'));
   const r = await runShell(
     server,
     `certbot renew --non-interactive --cert-name ${shq(name)}${opts.force ? ' --force-renewal' : ''} 2>&1; echo "__RC__$?"`,
@@ -353,7 +366,7 @@ async function renewCertRaw(
     throw new Error(
       tail(r, 6)
         .replace(/__RC__\d+/, '')
-        .trim() || 'certbot завершился с ошибкой',
+        .trim() || tr('certbot завершился с ошибкой', 'certbot failed'),
     );
   await reloadWebServer(server, opts.web).catch(() => {});
   return /not yet due|Cert not yet due/i.test(r.stdout) ? 'not-due' : 'renewed';
@@ -361,7 +374,8 @@ async function renewCertRaw(
 
 /** certbot's test run against the staging server: proves renewal will work. */
 export async function dryRun(server: Server, name: string) {
-  if (!/^[\w.@-]+$/.test(name)) throw new Error('Некорректное имя сертификата');
+  if (!/^[\w.@-]+$/.test(name))
+    throw new Error(tr('Некорректное имя сертификата', 'Invalid certificate name'));
   const r = await runShell(
     server,
     `certbot renew --dry-run --non-interactive --cert-name ${shq(name)} 2>&1; echo "__RC__$?"`,
@@ -372,16 +386,17 @@ export async function dryRun(server: Server, name: string) {
     throw new Error(
       tail(r, 8)
         .replace(/__RC__\d+/, '')
-        .trim() || 'Проверка не прошла',
+        .trim() || tr('Проверка не прошла', 'Check failed'),
     );
 }
 
 async function enableAutoRenewRaw(server: Server, unit: string) {
-  if (!/^[\w.@-]+\.timer$/.test(unit)) throw new Error('Некорректный таймер');
+  if (!/^[\w.@-]+\.timer$/.test(unit)) throw new Error(tr('Некорректный таймер', 'Invalid timer'));
   const r = await runShell(server, `systemctl enable --now ${unit} 2>&1 && echo __OK__`, {
     root: true,
   });
-  if (!r.stdout.includes('__OK__')) throw new Error(tail(r) || 'Не удалось включить таймер');
+  if (!r.stdout.includes('__OK__'))
+    throw new Error(tail(r) || tr('Не удалось включить таймер', 'Couldn’t enable the timer'));
 }
 
 // ---------- journalled entry points ----------
@@ -391,17 +406,23 @@ export function renewCert(
   name: string,
   opts: { force: boolean; web: SslInfo['webServer'] },
 ) {
-  return logged(server, `Продление сертификата ${name}`, () => renewCertRaw(server, name, opts));
+  return logged(server, tr(`Продление сертификата ${name}`, `Certificate renewal ${name}`), () =>
+    renewCertRaw(server, name, opts),
+  );
 }
 
 export function enableAutoRenew(server: Server, unit: string) {
-  return logged(server, 'Включено автопродление сертификатов', () =>
-    enableAutoRenewRaw(server, unit),
+  return logged(
+    server,
+    tr('Включено автопродление сертификатов', 'Enabled certificate auto-renewal'),
+    () => enableAutoRenewRaw(server, unit),
   );
 }
 
 export function reloadWebServer(server: Server, web: SslInfo['webServer']) {
-  return logged(server, 'Перезагрузка веб-сервера', () => reloadWebServerRaw(server, web));
+  return logged(server, tr('Перезагрузка веб-сервера', 'Web server reload'), () =>
+    reloadWebServerRaw(server, web),
+  );
 }
 
 // ---------- issuing a new certificate ----------
@@ -425,7 +446,8 @@ export type IssuePrecheck = {
 };
 
 export function parsePrecheck(stdout: string): IssuePrecheck {
-  if (!stdout.includes('__PRE_OK__')) throw new Error('Сервер не ответил');
+  if (!stdout.includes('__PRE_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server didn’t respond'));
   return {
     certbot: /^certbot=1/m.test(stdout),
     plugins: [...stdout.matchAll(/^plugin=(\w+)/gm)].map((m) => m[1] as IssuePlugin),
@@ -447,26 +469,42 @@ export function installCertbot(server: Server, pm: IssuePrecheck['pm'], plugin: 
     pm === 'apt'
       ? `DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${pkgs} >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${pkgs} 2>&1 | tail -n 3; }`
       : `${pm} install -y -q ${pkgs} 2>&1 | tail -n 3 || { ${pm} install -y -q epel-release >/dev/null 2>&1 && ${pm} install -y -q ${pkgs} 2>&1 | tail -n 3; }`;
-  return logged(server, 'Установлен certbot', async () => {
+  return logged(server, tr('Установлен certbot', 'Installed certbot'), async () => {
     const r = await runShell(server, `${cmd}; command -v certbot >/dev/null && echo __OK__`, {
       root: true,
     });
-    if (!r.stdout.includes('__OK__')) throw new Error(tail(r) || 'Не удалось установить certbot');
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(tail(r) || tr('Не удалось установить certbot', 'Couldn’t install certbot'));
   });
 }
 
 /** Explains certbot's most common failures in plain words. */
 function issueHint(out: string) {
   if (/NXDOMAIN|DNS problem|no valid A records/i.test(out))
-    return 'Домен не смотрит на этот сервер: проверьте A-запись в DNS (экран «Домены»).';
+    return tr(
+      'Домен не смотрит на этот сервер: проверьте A-запись в DNS (экран «Домены»).',
+      'The domain doesn’t point to this server: check its A record in DNS (Domains screen).',
+    );
   if (/Timeout during connect|Connection refused|firewall/i.test(out))
-    return 'Let’s Encrypt не достучался до сервера по порту 80 — откройте его в файрволе.';
+    return tr(
+      'Let’s Encrypt не достучался до сервера по порту 80 — откройте его в файрволе.',
+      'Let’s Encrypt couldn’t reach the server on port 80 — open it in the firewall.',
+    );
   if (/too many certificates|rateLimited/i.test(out))
-    return 'Лимит Let’s Encrypt: слишком много сертификатов на этот домен за неделю. Подождите.';
+    return tr(
+      'Лимит Let’s Encrypt: слишком много сертификатов на этот домен за неделю. Подождите.',
+      'Let’s Encrypt rate limit: too many certificates for this domain this week. Please wait.',
+    );
   if (/Could not automatically find a matching server block/i.test(out))
-    return 'В конфиге nginx нет server_name с этим доменом — добавьте сайт и повторите.';
+    return tr(
+      'В конфиге nginx нет server_name с этим доменом — добавьте сайт и повторите.',
+      'No nginx server_name matches this domain — add the site and try again.',
+    );
   if (/Problem binding to port 80/i.test(out))
-    return 'Порт 80 занят — выберите nginx или Apache вместо отдельного режима.';
+    return tr(
+      'Порт 80 занят — выберите nginx или Apache вместо отдельного режима.',
+      'Port 80 is in use — choose nginx or Apache instead of standalone mode.',
+    );
   return '';
 }
 
@@ -475,10 +513,11 @@ export function issueCert(
   opts: { domains: string[]; email?: string; plugin: IssuePlugin; redirect: boolean },
 ) {
   const domains = opts.domains.map((d) => d.trim().toLowerCase()).filter(Boolean);
-  if (!domains.length || !domains.every(validDomain)) throw new Error('Проверьте домены');
+  if (!domains.length || !domains.every(validDomain))
+    throw new Error(tr('Проверьте домены', 'Check the domains'));
   const email = opts.email?.trim();
   if (email && !/^[^\s@'"]+@[^\s@'"]+\.[^\s@'"]+$/.test(email))
-    throw new Error('Некорректный email');
+    throw new Error(tr('Некорректный email', 'Invalid email'));
   const args = [
     'certbot',
     opts.plugin === 'standalone' ? 'certonly --standalone' : `--${opts.plugin}`,
@@ -491,7 +530,7 @@ export function issueCert(
     .join(' ');
   return logged(
     server,
-    `Выпуск сертификата ${domains[0]}`,
+    tr(`Выпуск сертификата ${domains[0]}`, `Issue certificate ${domains[0]}`),
     async () => {
       const r = await runShell(server, `${args} 2>&1; echo "__RC__$?"`, { root: true });
       const rc = Number(r.stdout.match(/__RC__(\d+)/)?.[1] ?? 1);

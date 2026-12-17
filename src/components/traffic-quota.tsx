@@ -7,6 +7,7 @@ import { ThemedText } from '@/components/themed-text';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
+import { isEn, locale, tr } from '@/lib/i18n';
 import { useLevelColor } from '@/lib/levels';
 
 type DayTotal = { date: string; rx: number; tx: number };
@@ -34,29 +35,30 @@ export type TrafficStatus = {
 };
 
 const QUOTAS: [number, string][] = [
-  [0, 'Без лимита'],
-  [1000, '1 ТБ'],
-  [2000, '2 ТБ'],
-  [5000, '5 ТБ'],
-  [10000, '10 ТБ'],
+  [0, tr('Без лимита', 'No limit')],
+  [1000, tr('1 ТБ', '1 TB')],
+  [2000, tr('2 ТБ', '2 TB')],
+  [5000, tr('5 ТБ', '5 TB')],
+  [10000, tr('10 ТБ', '10 TB')],
 ];
 const SPEEDS: [number, string][] = [
-  [0, 'Не знаю'],
-  [100, '100 Мбит'],
-  [1000, '1 Гбит'],
-  [10000, '10 Гбит'],
+  [0, tr('Не знаю', 'Not sure')],
+  [100, tr('100 Мбит', '100 Mbit')],
+  [1000, tr('1 Гбит', '1 Gbit')],
+  [10000, tr('10 Гбит', '10 Gbit')],
 ];
 
 /** Decimal units, as hosters count: 1 ГБ = 10^9 байт. */
 export function formatTraffic(bytes: number) {
-  if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(2).replace('.', ',')} ТБ`;
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(bytes >= 1e11 ? 0 : 1).replace('.', ',')} ГБ`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} МБ`;
-  return `${Math.round(bytes / 1e3)} КБ`;
+  const dec = (s: string) => (isEn ? s : s.replace('.', ','));
+  if (bytes >= 1e12) return `${dec((bytes / 1e12).toFixed(2))} ${tr('ТБ', 'TB')}`;
+  if (bytes >= 1e9) return `${dec((bytes / 1e9).toFixed(bytes >= 1e11 ? 0 : 1))} ${tr('ГБ', 'GB')}`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} ${tr('МБ', 'MB')}`;
+  return `${Math.round(bytes / 1e3)} ${tr('КБ', 'KB')}`;
 }
 
 const dateLabel = (iso: string) =>
-  new Date(`${iso}T00:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  new Date(`${iso}T00:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'long' });
 
 const daysBetween = (a: string, b: string) =>
   Math.round((new Date(`${b}T00:00:00`).getTime() - new Date(`${a}T00:00:00`).getTime()) / 864e5);
@@ -100,10 +102,12 @@ export function TrafficQuota({
   if (version.data && !supported) {
     return (
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-        <ThemedText style={styles.title}>Лимит трафика</ThemedText>
+        <ThemedText style={styles.title}>{tr('Лимит трафика', 'Traffic quota')}</ThemedText>
         <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-          Учёт трафика по месяцам, лимит тарифа и алерты, когда канал забит, работают с агентом
-          0.2.4 или новее. Обновить агент можно на дашборде сервера.
+          {tr(
+            'Учёт трафика по месяцам, лимит тарифа и алерты, когда канал забит, работают с агентом 0.2.4 или новее. Обновить агент можно на дашборде сервера.',
+            'Monthly traffic accounting, the plan quota and link saturation alerts need agent 0.2.4 or newer. You can update the agent from the server dashboard.',
+          )}
         </ThemedText>
       </View>
     );
@@ -137,13 +141,16 @@ export function TrafficQuota({
       <View style={styles.head}>
         <View style={styles.flex}>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            {`С ${dateLabel(s.periodStart)} по ${dateLabel(s.periodEnd)} · ${s.iface}`}
+            {tr(
+              `С ${dateLabel(s.periodStart)} по ${dateLabel(s.periodEnd)} · ${s.iface}`,
+              `${dateLabel(s.periodStart)} – ${dateLabel(s.periodEnd)} · ${s.iface}`,
+            )}
           </ThemedText>
           <ThemedText style={styles.big}>
             {formatTraffic(s.used)}
             {s.quotaBytes > 0 && (
               <ThemedText style={[styles.of, { color: theme.textSecondary }]}>
-                {` из ${formatTraffic(s.quotaBytes)}`}
+                {` ${tr('из', 'of')} ${formatTraffic(s.quotaBytes)}`}
               </ThemedText>
             )}
           </ThemedText>
@@ -174,27 +181,41 @@ export function TrafficQuota({
 
       <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
         {pct != null
-          ? `${Math.round(pct)}% лимита · прогноз к концу периода ~${formatTraffic(forecast)}${forecast > s.quotaBytes ? ' — превысит лимит' : ''}`
-          : `Лимит не задан · прогноз к концу периода ~${formatTraffic(forecast)}`}
+          ? tr(
+              `${Math.round(pct)}% лимита · прогноз к концу периода ~${formatTraffic(forecast)}${forecast > s.quotaBytes ? ' — превысит лимит' : ''}`,
+              `${Math.round(pct)}% of quota · forecast for the period ~${formatTraffic(forecast)}${forecast > s.quotaBytes ? ' — over the quota' : ''}`,
+            )
+          : tr(
+              `Лимит не задан · прогноз к концу периода ~${formatTraffic(forecast)}`,
+              `No quota set · forecast for the period ~${formatTraffic(forecast)}`,
+            )}
         {cfg.count !== 'both'
-          ? ` · считается только ${cfg.count === 'out' ? 'исходящий' : 'входящий'}`
+          ? cfg.count === 'out'
+            ? tr(' · считается только исходящий', ' · outgoing only')
+            : tr(' · считается только входящий', ' · incoming only')
           : ''}
       </ThemedText>
       {pct == null && !editing && (
         <Pressable onPress={() => setEditing(true)} hitSlop={6}>
           <ThemedText style={[styles.sub, { color: theme.accent }]}>
-            Указать лимит тарифа и скорость порта
+            {tr('Указать лимит тарифа и скорость порта', 'Set plan quota and port speed')}
           </ThemedText>
         </Pressable>
       )}
       {startedLate && (
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          {`Учёт идёт с ${new Date(s.since).toLocaleDateString('ru-RU')}: что было раньше, агент не видел.`}
+          {tr(
+            `Учёт идёт с ${new Date(s.since).toLocaleDateString(locale)}: что было раньше, агент не видел.`,
+            `Counting since ${new Date(s.since).toLocaleDateString(locale)}: the agent did not see earlier traffic.`,
+          )}
         </ThemedText>
       )}
       {!s.counting && (
         <ThemedText style={[styles.small, { color: theme.warning }]}>
-          Демон агента не запущен — трафик сейчас не считается.
+          {tr(
+            'Демон агента не запущен — трафик сейчас не считается.',
+            'The agent daemon is not running — traffic is not being counted.',
+          )}
         </ThemedText>
       )}
 
@@ -222,8 +243,16 @@ export function TrafficQuota({
       )}
       {recent.length > 1 && (
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          {`По дням, ${recent.length} дн. · сегодня ${formatTraffic(countBytes(cfg.count, recent[recent.length - 1]))}`}
-          {s.prevStart ? ` · прошлый период ${formatTraffic(s.prevUsed)}` : ''}
+          {tr(
+            `По дням, ${recent.length} дн. · сегодня ${formatTraffic(countBytes(cfg.count, recent[recent.length - 1]))}`,
+            `Daily, ${recent.length} days · today ${formatTraffic(countBytes(cfg.count, recent[recent.length - 1]))}`,
+          )}
+          {s.prevStart
+            ? tr(
+                ` · прошлый период ${formatTraffic(s.prevUsed)}`,
+                ` · last period ${formatTraffic(s.prevUsed)}`,
+              )
+            : ''}
         </ThemedText>
       )}
 
@@ -235,8 +264,11 @@ export function TrafficQuota({
           onReset={() =>
             run(['traffic', 'reset'], {
               confirm: [
-                'Обнулить счётчик?',
-                'Трафик текущего периода начнёт считаться с нуля. Удобно, чтобы сверить счётчик с панелью хостера.',
+                tr('Обнулить счётчик?', 'Reset the counter?'),
+                tr(
+                  'Трафик текущего периода начнёт считаться с нуля. Удобно, чтобы сверить счётчик с панелью хостера.',
+                  'Traffic for the current period will count from zero. Handy for matching your hosting panel.',
+                ),
               ],
               onDone: q.refresh,
             })
@@ -272,7 +304,9 @@ function Settings({
 
   return (
     <View style={[styles.settings, { borderTopColor: theme.border }]}>
-      <ThemedText style={styles.label}>Лимит тарифа в месяц</ThemedText>
+      <ThemedText style={styles.label}>
+        {tr('Лимит тарифа в месяц', 'Monthly plan quota')}
+      </ThemedText>
       <View style={styles.chips}>
         {QUOTAS.map(([v, label]) => (
           <Chip
@@ -291,7 +325,7 @@ function Settings({
         <TextInput
           value={quota}
           onChangeText={setQuota}
-          placeholder="Свой лимит, ГБ"
+          placeholder={tr('Свой лимит, ГБ', 'Custom quota, GB')}
           placeholderTextColor={theme.textSecondary}
           keyboardType="decimal-pad"
           style={[styles.input, { backgroundColor: theme.backgroundSelected, color: theme.text }]}
@@ -302,18 +336,22 @@ function Settings({
         />
       </View>
 
-      <ThemedText style={styles.label}>Что считает хостер</ThemedText>
+      <ThemedText style={styles.label}>
+        {tr('Что считает хостер', 'What your host counts')}
+      </ThemedText>
       <SegmentedControl
         value={cfg.count}
         onChange={(v) => onSave([`count=${v}`])}
         options={[
-          { value: 'both', label: 'Всё' },
-          { value: 'out', label: 'Исходящий' },
-          { value: 'in', label: 'Входящий' },
+          { value: 'both', label: tr('Всё', 'All') },
+          { value: 'out', label: tr('Исходящий', 'Outgoing') },
+          { value: 'in', label: tr('Входящий', 'Incoming') },
         ]}
       />
 
-      <ThemedText style={styles.label}>День сброса счётчика</ThemedText>
+      <ThemedText style={styles.label}>
+        {tr('День сброса счётчика', 'Counter reset day')}
+      </ThemedText>
       <View style={styles.inputRow}>
         <TextInput
           value={day}
@@ -329,10 +367,13 @@ function Settings({
         />
       </View>
       <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-        Обычно это день оплаты тарифа. Сейчас период с {dateLabel(status.periodStart)}.
+        {tr(
+          `Обычно это день оплаты тарифа. Сейчас период с ${dateLabel(status.periodStart)}.`,
+          `Usually your billing day. The current period started ${dateLabel(status.periodStart)}.`,
+        )}
       </ThemedText>
 
-      <ThemedText style={styles.label}>Скорость порта</ThemedText>
+      <ThemedText style={styles.label}>{tr('Скорость порта', 'Port speed')}</ThemedText>
       <View style={styles.chips}>
         {SPEEDS.map(([v, label]) => (
           <Chip
@@ -351,7 +392,7 @@ function Settings({
         <TextInput
           value={speed}
           onChangeText={setSpeed}
-          placeholder="Своя, Мбит/с"
+          placeholder={tr('Своя, Мбит/с', 'Custom, Mbit/s')}
           placeholderTextColor={theme.textSecondary}
           keyboardType="number-pad"
           style={[styles.input, { backgroundColor: theme.backgroundSelected, color: theme.text }]}
@@ -362,15 +403,18 @@ function Settings({
         />
       </View>
       <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-        Нужна для алерта «Канал забит»: он сравнивает скорость с этим значением.
+        {tr(
+          'Нужна для алерта «Канал забит»: он сравнивает скорость с этим значением.',
+          'Used by the link saturation alert: it compares the speed with this value.',
+        )}
       </ThemedText>
 
       {status.ifaces.length > 1 && (
         <>
-          <ThemedText style={styles.label}>Интерфейс</ThemedText>
+          <ThemedText style={styles.label}>{tr('Интерфейс', 'Interface')}</ThemedText>
           <View style={styles.chips}>
             <Chip
-              label="Авто"
+              label={tr('Авто', 'Auto')}
               active={!cfg.iface}
               disabled={busy}
               onPress={() => onSave(['iface=auto'])}
@@ -390,7 +434,7 @@ function Settings({
 
       <Pressable disabled={busy} onPress={onReset} style={styles.reset}>
         <ThemedText style={[styles.sub, { color: theme.danger }]}>
-          Обнулить счётчик периода
+          {tr('Обнулить счётчик периода', 'Reset period counter')}
         </ThemedText>
       </Pressable>
     </View>
@@ -428,7 +472,7 @@ function SaveButton({ disabled, onPress }: { disabled: boolean; onPress: () => v
       disabled={disabled}
       onPress={onPress}
       style={[styles.save, { backgroundColor: theme.accent, opacity: disabled ? 0.4 : 1 }]}>
-      <ThemedText style={styles.saveText}>Сохранить</ThemedText>
+      <ThemedText style={styles.saveText}>{tr('Сохранить', 'Save')}</ThemedText>
     </Pressable>
   );
 }

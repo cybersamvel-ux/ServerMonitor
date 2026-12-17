@@ -2,13 +2,14 @@ import * as BackgroundTask from 'expo-background-task';
 import * as TaskManager from 'expo-task-manager';
 
 import { AgentError, runAgent } from './agent';
-import type { AlertEvent } from './alerts';
+import { eventMessage, type AlertEvent } from './alerts';
 import { showLocalNotification } from './notifications';
 import { allServers, isMuted, serversReady, type Server } from './servers';
 import { phoneOnline } from './network-watch';
 import { closeAll } from './ssh/connection-manager';
 import { SshClientError } from './ssh/types';
 import { loadItem, saveItem } from './storage';
+import { tr } from './i18n';
 
 export const ALERTS_TASK = 'server-alerts-check';
 const LAST_SEEN_KEY = 'alerts.lastSeen.v1';
@@ -72,7 +73,7 @@ async function doCheck(): Promise<number> {
               const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
               await showLocalNotification(
                 `${prefix} ${server.name}`,
-                ev.message,
+                eventMessage(ev),
                 { serverId: server.id },
                 ev.state === 'resolved' ? undefined : 'alert',
               );
@@ -80,9 +81,13 @@ async function doCheck(): Promise<number> {
             }
             lastSeen[server.id] = Math.max(since, ...events.map((e) => e.ts));
             if ((down[server.id] ?? 0) < 0) {
-              await showLocalNotification(`✅ ${server.name}`, 'Сервер снова на связи', {
-                serverId: server.id,
-              });
+              await showLocalNotification(
+                `✅ ${server.name}`,
+                tr('Сервер снова на связи', 'Server is back online'),
+                {
+                  serverId: server.id,
+                },
+              );
               shown++;
             }
             delete down[server.id];
@@ -110,7 +115,10 @@ async function doCheck(): Promise<number> {
         }
         await showLocalNotification(
           `🔴 ${server.name}`,
-          `Сервер недоступен с телефона: ${error instanceof Error ? error.message : 'нет ответа'}`,
+          tr(
+            `Сервер недоступен с телефона: ${error instanceof Error ? error.message : 'нет ответа'}`,
+            `Server unreachable from the phone: ${error instanceof Error ? error.message : 'no response'}`,
+          ),
           { serverId: server.id },
           'alert',
         );

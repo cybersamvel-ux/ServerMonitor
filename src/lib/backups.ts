@@ -7,6 +7,7 @@
 import { base64Encode, runAgent } from './agent';
 import { logged } from './action-log';
 import { newRuleId, type AlertRule } from './alerts';
+import { tr } from './i18n';
 import type { Server } from './servers';
 
 export type BackupStatus = {
@@ -56,16 +57,24 @@ export function parseCandidates(
     if (tag === 'U') {
       // A timer starts a service of the same name: watch the service's result.
       const svc = v.replace(/\.timer$/, '.service');
-      add({ target: `unit:${svc}`, name: svc.replace(/\.service$/, ''), why: 'сервис systemd' });
+      add({
+        target: `unit:${svc}`,
+        name: svc.replace(/\.service$/, ''),
+        why: tr('сервис systemd', 'systemd service'),
+      });
     } else if (tag === 'R') {
       const [kind, ...p] = rest;
       const path = p.join(' ');
       add({
         target: `file:${path}`,
         name: `${kind} ${path.replace(/\/snapshots$/, '')}`,
-        why: kind === 'restic' ? 'репозиторий restic' : 'репозиторий Borg',
+        why:
+          kind === 'restic'
+            ? tr('репозиторий restic', 'restic repository')
+            : tr('репозиторий Borg', 'Borg repository'),
       });
-    } else if (tag === 'F') add({ target: `file:${v}`, name: v, why: 'папка бэкапов' });
+    } else if (tag === 'F')
+      add({ target: `file:${v}`, name: v, why: tr('папка бэкапов', 'backup folder') });
     else if (tag === 'C') cron.push(v);
   }
   return { found, cron };
@@ -87,8 +96,10 @@ async function updateRules(server: Server, change: (rules: AlertRule[]) => Alert
 
 export function addBackup(server: Server, name: string, target: string, hours: number) {
   if (!/^(file:\/.+|unit:[\w@.:-]+)$/.test(target))
-    throw new Error('Укажите путь (начинается с /) или сервис');
-  return logged(server, `Бэкап под присмотром: ${name}`, () =>
+    throw new Error(
+      tr('Укажите путь (начинается с /) или сервис', 'Enter a path (starting with /) or a service'),
+    );
+  return logged(server, tr(`Бэкап под присмотром: ${name}`, `Backup watched: ${name}`), () =>
     updateRules(server, (rules) => [
       ...rules,
       {
@@ -110,20 +121,24 @@ export function changeBackup(
   id: string,
   patch: Partial<Pick<AlertRule, 'enabled' | 'threshold' | 'name'>>,
 ) {
-  return logged(server, 'Бэкап: изменены настройки', () =>
+  return logged(server, tr('Бэкап: изменены настройки', 'Backup: settings changed'), () =>
     updateRules(server, (rules) => rules.map((r) => (r.id === id ? { ...r, ...patch } : r))),
   );
 }
 
 export function removeBackup(server: Server, id: string) {
-  return logged(server, 'Бэкап снят с присмотра', () =>
+  return logged(server, tr('Бэкап снят с присмотра', 'Backup no longer watched'), () =>
     updateRules(server, (rules) => rules.filter((r) => r.id !== id)),
   );
 }
 
 export function ageText(sec: number) {
   const h = Math.floor(sec / 3600);
-  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} мин`;
-  if (h < 72) return `${h} ч`;
-  return `${Math.round(h / 24)} дн.`;
+  if (sec < 3600)
+    return tr(
+      `${Math.max(1, Math.round(sec / 60))} мин`,
+      `${Math.max(1, Math.round(sec / 60))} min`,
+    );
+  if (h < 72) return tr(`${h} ч`, `${h} h`);
+  return tr(`${Math.round(h / 24)} дн.`, `${Math.round(h / 24)} d`);
 }

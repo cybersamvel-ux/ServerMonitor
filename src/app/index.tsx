@@ -44,7 +44,6 @@ import {
   updateAgents,
   useLatestAgentVersion,
 } from '@/lib/agent-update';
-import { plural } from '@/lib/format';
 import { refreshMonitors, serverHealth, useFleetStates, useWatchServers } from '@/lib/monitor';
 import {
   describeKeyResults,
@@ -64,6 +63,7 @@ import {
 import { getSettings, settingsReady, useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 import { describeBulk, upgradeMany } from '@/lib/updates';
+import { pl, tr } from '@/lib/i18n';
 
 /** Search and the problems filter appear once the list stops fitting on one screen. */
 const TOOLS_FROM = 4;
@@ -120,7 +120,7 @@ export default function ServersScreen() {
     });
   const chosen = servers.filter((s) => selected?.has(s.id));
   const n = chosen.length;
-  const nServers = `${n} ${plural(n, 'сервер', 'сервера', 'серверов')}`;
+  const nServers = `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
 
   const latestAgent = useLatestAgentVersion();
   const outdated = servers.filter((s, i) =>
@@ -128,13 +128,15 @@ export default function ServersScreen() {
   );
   const updateOutdated = async () => {
     const total = outdated.length;
-    setBulk(`Обновляю агент: 0 из ${total}`);
+    setBulk(tr(`Обновляю агент: 0 из ${total}`, `Updating agent: 0 of ${total}`));
     const results = await updateAgents(outdated, {
-      onProgress: (done, all) => setBulk(`Обновляю агент: ${done} из ${all}`),
+      onProgress: (done, all) =>
+        setBulk(tr(`Обновляю агент: ${done} из ${all}`, `Updating agent: ${done} of ${all}`)),
     });
     setBulk(null);
     const failed = results.filter((r) => r.outcome.kind === 'error');
-    if (failed.length) Alert.alert('Агент', describeResults(results) || 'Готово');
+    if (failed.length)
+      Alert.alert(tr('Агент', 'Agent'), describeResults(results) || tr('Готово', 'Done'));
     else if (Platform.OS !== 'web')
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
@@ -142,22 +144,31 @@ export default function ServersScreen() {
   const bulkUpdate = async () => {
     const latest = await latestAgentVersion(true);
     const go = async (install: boolean) => {
-      setBulk(`Обновление агента: 0 из ${n}`);
+      setBulk(tr(`Обновление агента: 0 из ${n}`, `Updating agent: 0 of ${n}`));
       const results = await updateAgents(chosen, {
         install,
-        onProgress: (done, total) => setBulk(`Обновление агента: ${done} из ${total}`),
+        onProgress: (done, total) =>
+          setBulk(
+            tr(`Обновление агента: ${done} из ${total}`, `Updating agent: ${done} of ${total}`),
+          ),
       });
       setBulk(null);
       setSelected(null);
-      Alert.alert('Агент', describeResults(results) || 'Готово');
+      Alert.alert(tr('Агент', 'Agent'), describeResults(results) || tr('Готово', 'Done'));
     };
     Alert.alert(
-      `Обновить агент на ${nServers}?`,
-      `${latest ? `Будет установлена версия ${latest} с GitHub. ` : ''}Где агент уже последней версии, ничего не изменится.`,
+      tr(`Обновить агент на ${nServers}?`, `Update the agent on ${nServers}?`),
+      tr(
+        `${latest ? `Будет установлена версия ${latest} с GitHub. ` : ''}Где агент уже последней версии, ничего не изменится.`,
+        `${latest ? `Version ${latest} will be installed from GitHub. ` : ''}Servers already on the latest version won't change.`,
+      ),
       [
-        { text: 'Обновить', onPress: () => go(false) },
-        { text: 'Обновить и установить, где нет', onPress: () => go(true) },
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Обновить', 'Update'), onPress: () => go(false) },
+        {
+          text: tr('Обновить и установить, где нет', 'Update and install where missing'),
+          onPress: () => go(true),
+        },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       ],
     );
   };
@@ -165,52 +176,58 @@ export default function ServersScreen() {
   const bulkKey = async () => {
     const targets = chosen.filter((s) => s.host !== 'demo');
     if (!targets.length) return;
-    const t = `${targets.length} ${plural(targets.length, 'сервер', 'сервера', 'серверов')}`;
+    const t = `${targets.length} ${pl(targets.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
     const hasKey = !!(await loadDeviceKey());
     const ok = await new Promise<boolean>((resolve) =>
       Alert.alert(
-        `Добавить SSH-ключ на ${t}?`,
-        `${hasKey ? '' : 'Сначала будет создан ключ этого телефона (Ed25519). '}Публичная часть допишется в ~/.ssh/authorized_keys, существующие ключи не меняются. На каждом сервере вход с ключом будет проверен. Как приложение входит сейчас — не изменится.`,
+        tr(`Добавить SSH-ключ на ${t}?`, `Add an SSH key to ${t}?`),
+        tr(
+          `${hasKey ? '' : 'Сначала будет создан ключ этого телефона (Ed25519). '}Публичная часть допишется в ~/.ssh/authorized_keys, существующие ключи не меняются. На каждом сервере вход с ключом будет проверен. Как приложение входит сейчас — не изменится.`,
+          `${hasKey ? '' : "This phone's key (Ed25519) will be created first. "}The public part is appended to ~/.ssh/authorized_keys; existing keys stay as they are. Key login is verified on each server. The way the app signs in now won't change.`,
+        ),
         [
-          { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
-          { text: 'Добавить', onPress: () => resolve(true) },
+          { text: tr('Отмена', 'Cancel'), style: 'cancel', onPress: () => resolve(false) },
+          { text: tr('Добавить', 'Add'), onPress: () => resolve(true) },
         ],
       ),
     );
     if (!ok) return;
-    setBulk(`SSH-ключ: 0 из ${targets.length}`);
+    setBulk(tr(`SSH-ключ: 0 из ${targets.length}`, `SSH key: 0 of ${targets.length}`));
     try {
       const results = await installDeviceKeyMany(targets, (done, all) =>
-        setBulk(`SSH-ключ: ${done} из ${all}`),
+        setBulk(tr(`SSH-ключ: ${done} из ${all}`, `SSH key: ${done} of ${all}`)),
       );
       setBulk(null);
       setSelected(null);
       const onPassword = results.filter((r) => r.ok && r.server.authType === 'password');
       const summary = describeKeyResults(results);
       if (!onPassword.length) {
-        Alert.alert('SSH-ключ', summary);
+        Alert.alert(tr('SSH-ключ', 'SSH key'), summary);
         return;
       }
-      const m = `${onPassword.length} ${plural(onPassword.length, 'сервер', 'сервера', 'серверов')}`;
+      const m = `${onPassword.length} ${pl(onPassword.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
       Alert.alert(
-        'SSH-ключ',
-        `${summary}\n\nПерейти на вход по ключу на ${m}, где сейчас пароль? Пароль останется сохранённым для sudo.`,
+        tr('SSH-ключ', 'SSH key'),
+        tr(
+          `${summary}\n\nПерейти на вход по ключу на ${m}, где сейчас пароль? Пароль останется сохранённым для sudo.`,
+          `${summary}\n\nSwitch to key login on ${m} that use a password now? The password stays saved for sudo.`,
+        ),
         [
-          { text: 'Позже', style: 'cancel' },
+          { text: tr('Позже', 'Later'), style: 'cancel' },
           {
-            text: 'Перейти',
+            text: tr('Перейти', 'Switch'),
             onPress: async () => {
-              setBulk('Переключаю вход…');
+              setBulk(tr('Переключаю вход…', 'Switching login…'));
               const sw = await switchManyToDeviceKey(onPassword.map((r) => r.server));
               setBulk(null);
-              Alert.alert('Вход по ключу', describeKeyResults(sw));
+              Alert.alert(tr('Вход по ключу', 'Key login'), describeKeyResults(sw));
             },
           },
         ],
       );
     } catch (e) {
       setBulk(null);
-      Alert.alert('SSH-ключ', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('SSH-ключ', 'SSH key'), e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -218,28 +235,41 @@ export default function ServersScreen() {
     const safe = getSettings().safeUpdates;
     Alert.alert(
       kind === 'upgrade-all'
-        ? `Обновить все пакеты на ${nServers}?`
-        : `Обновления безопасности на ${nServers}?`,
+        ? tr(`Обновить все пакеты на ${nServers}?`, `Update all packages on ${nServers}?`)
+        : tr(`Обновления безопасности на ${nServers}?`, `Install security updates on ${nServers}?`),
       [
-        'По 3 сервера одновременно; на каждом обновление идёт в фоне и не прервётся, если закрыть приложение.',
+        tr(
+          'По 3 сервера одновременно; на каждом обновление идёт в фоне и не прервётся, если закрыть приложение.',
+          '3 servers at a time; on each, the update runs in the background and keeps going if you close the app.',
+        ),
         safe
-          ? 'Безопасный режим: проверка перед обновлением, копия /etc и версий пакетов, после — проверка входа по SSH (сломанный конфиг SSH вернётся из копии). Откатить можно на экране «Обновления» сервера.'
-          : 'Безопасный режим выключен (его включают на экране «Обновления»).',
-        'Серверы не перезагружаются.',
+          ? tr(
+              'Безопасный режим: проверка перед обновлением, копия /etc и версий пакетов, после — проверка входа по SSH (сломанный конфиг SSH вернётся из копии). Откатить можно на экране «Обновления» сервера.',
+              "Safe mode: pre-update check, backup of /etc and package versions, then an SSH login check (a broken SSH config is restored from the backup). You can roll back on the server's Updates screen.",
+            )
+          : tr(
+              'Безопасный режим выключен (его включают на экране «Обновления»).',
+              'Safe mode is off (turn it on in the Updates screen).',
+            ),
+        tr('Серверы не перезагружаются.', "Servers won't be rebooted."),
       ].join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Обновить',
+          text: tr('Обновить', 'Update'),
           onPress: async () => {
-            setBulk(`Пакеты: 0 из ${n}`);
+            setBulk(tr(`Пакеты: 0 из ${n}`, `Packages: 0 of ${n}`));
             const results = await upgradeMany(chosen, kind, {
               safe,
-              onProgress: (done, total) => setBulk(`Пакеты: ${done} из ${total}`),
+              onProgress: (done, total) =>
+                setBulk(tr(`Пакеты: ${done} из ${total}`, `Packages: ${done} of ${total}`)),
             });
             setBulk(null);
             setSelected(null);
-            Alert.alert('Обновление пакетов', describeBulk(results) || 'Готово');
+            Alert.alert(
+              tr('Обновление пакетов', 'Package update'),
+              describeBulk(results) || tr('Готово', 'Done'),
+            );
           },
         },
       ],
@@ -258,18 +288,23 @@ export default function ServersScreen() {
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
-          title: `Обновить ${nServers}`,
-          options: ['Агент smagent', 'Пакеты: только безопасность', 'Пакеты: все', 'Отмена'],
+          title: tr(`Обновить ${nServers}`, `Update ${nServers}`),
+          options: [
+            tr('Агент smagent', 'smagent agent'),
+            tr('Пакеты: только безопасность', 'Packages: security only'),
+            tr('Пакеты: все', 'Packages: all'),
+            tr('Отмена', 'Cancel'),
+          ],
           cancelButtonIndex: 3,
         },
         pick,
       );
     } else {
-      Alert.alert(`Обновить ${nServers}`, undefined, [
-        { text: 'Агент smagent', onPress: () => pick(0) },
-        { text: 'Пакеты: безопасность', onPress: () => pick(1) },
-        { text: 'Пакеты: все', onPress: () => pick(2) },
-        { text: 'Отмена', style: 'cancel' },
+      Alert.alert(tr(`Обновить ${nServers}`, `Update ${nServers}`), undefined, [
+        { text: tr('Агент smagent', 'smagent agent'), onPress: () => pick(0) },
+        { text: tr('Пакеты: безопасность', 'Packages: security'), onPress: () => pick(1) },
+        { text: tr('Пакеты: все', 'Packages: all'), onPress: () => pick(2) },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       ]);
     }
   };
@@ -278,12 +313,15 @@ export default function ServersScreen() {
 
   const bulkDelete = () =>
     Alert.alert(
-      `Удалить ${nServers}?`,
-      'Серверы и их пароли или ключи будут удалены из приложения. На самих серверах ничего не изменится — агент останется.',
+      tr(`Удалить ${nServers}?`, `Delete ${nServers}?`),
+      tr(
+        'Серверы и их пароли или ключи будут удалены из приложения. На самих серверах ничего не изменится — агент останется.',
+        'The servers and their passwords or keys will be removed from the app. Nothing changes on the servers themselves — the agent stays.',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Удалить',
+          text: tr('Удалить', 'Delete'),
           style: 'destructive',
           onPress: () => {
             for (const s of chosen) {
@@ -329,7 +367,7 @@ export default function ServersScreen() {
 
   const header = (
     <View style={styles.headerBlock}>
-      <LargeTitle title="Серверы" />
+      <LargeTitle title={tr('Серверы', 'Servers')} />
 
       {servers.length > 0 && (
         <FleetSummary servers={servers} states={states} connections={openConnections} />
@@ -340,15 +378,15 @@ export default function ServersScreen() {
           onPress={() => router.push('/compare')}
           style={({ pressed }) => [styles.compareLink, pressed && { opacity: 0.6 }]}>
           <ThemedText type="small" style={{ color: theme.accent }}>
-            Сравнить серверы за неделю ›
+            {tr('Сравнить серверы за неделю ›', 'Compare servers over the week ›')}
           </ThemedText>
         </Pressable>
       )}
 
       {outdated.length > 0 && !selecting && (
         <AgentUpdateBanner
-          title={`Доступен агент ${latestAgent}`}
-          subtitle={`Старая версия на ${outdated.length} ${plural(outdated.length, 'сервере', 'серверах', 'серверах')}: ${outdated
+          title={tr(`Доступен агент ${latestAgent}`, `Agent ${latestAgent} available`)}
+          subtitle={`${tr('Старая версия на', 'Outdated on')} ${outdated.length} ${pl(outdated.length, 'сервере', 'серверах', 'серверах', 'server', 'servers')}: ${outdated
             .slice(0, 3)
             .map((s) => s.name)
             .join(', ')}${outdated.length > 3 ? '…' : ''}`}
@@ -363,10 +401,10 @@ export default function ServersScreen() {
             value={filter}
             onChange={setFilter}
             options={[
-              { value: 'all', label: `Все · ${servers.length}` },
+              { value: 'all', label: `${tr('Все', 'All')} · ${servers.length}` },
               {
                 value: 'problems',
-                label: `Проблемы · ${problemIds.size}`,
+                label: `${tr('Проблемы', 'Issues')} · ${problemIds.size}`,
                 color: problemIds.size > 0 ? theme.danger : undefined,
               },
             ]}
@@ -379,7 +417,11 @@ export default function ServersScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tags}>
-          <Chip label="Все группы" active={!activeTag} onPress={() => setTag(null)} />
+          <Chip
+            label={tr('Все группы', 'All groups')}
+            active={!activeTag}
+            onPress={() => setTag(null)}
+          />
           {tagList.map((t) => (
             <Chip
               key={t}
@@ -393,7 +435,7 @@ export default function ServersScreen() {
 
       {servers.length > 0 && !showTools && (
         <ThemedText type="small" themeColor="textSecondary" style={styles.sectionHeader}>
-          МОИ СЕРВЕРЫ
+          {tr('МОИ СЕРВЕРЫ', 'MY SERVERS')}
         </ThemedText>
       )}
     </View>
@@ -404,7 +446,7 @@ export default function ServersScreen() {
       <Stack.Screen options={{ headerShown: false }} />
       <HomeHeader
         scrollY={scrollY}
-        title="Серверы"
+        title={tr('Серверы', 'Servers')}
         onSettings={() => router.push('/settings')}
         onAdd={() => router.push('/add-server')}
         onSelect={servers.length > 1 ? () => startSelect() : undefined}
@@ -474,8 +516,11 @@ export default function ServersScreen() {
               <View style={styles.nothing}>
                 <ThemedText themeColor="textSecondary" style={styles.center}>
                   {filter === 'problems' && !q
-                    ? 'Проблем нет: все проверенные серверы в порядке'
-                    : 'Ничего не найдено'}
+                    ? tr(
+                        'Проблем нет: все проверенные серверы в порядке',
+                        'No issues: all checked servers are fine',
+                      )
+                    : tr('Ничего не найдено', 'Nothing found')}
                 </ThemedText>
               </View>
             )
@@ -485,7 +530,10 @@ export default function ServersScreen() {
               <View style={styles.barSpace} />
             ) : visible.length > 0 && Platform.OS !== 'web' ? (
               <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
-                Удерживайте карточку, чтобы изменить или удалить сервер
+                {tr(
+                  'Удерживайте карточку, чтобы изменить или удалить сервер',
+                  'Press and hold a card to edit or delete a server',
+                )}
               </ThemedText>
             ) : undefined
           }
@@ -520,21 +568,21 @@ export default function ServersScreen() {
             <>
               <BarAction
                 icon={{ ios: 'arrow.down.circle', android: 'system_update', web: 'system_update' }}
-                label="Обновить"
+                label={tr('Обновить', 'Update')}
                 disabled={!n}
                 onPress={bulkUpdateMenu}
               />
               {Platform.OS !== 'web' && (
                 <BarAction
                   icon={{ ios: 'key', android: 'key', web: 'key' }}
-                  label="SSH-ключ"
+                  label={tr('SSH-ключ', 'SSH key')}
                   disabled={!n}
                   onPress={bulkKey}
                 />
               )}
               <BarAction
                 icon={{ ios: 'terminal', android: 'terminal', web: 'terminal' }}
-                label="Команда"
+                label={tr('Команда', 'Command')}
                 disabled={!n}
                 onPress={() =>
                   router.push({
@@ -545,13 +593,13 @@ export default function ServersScreen() {
               />
               <BarAction
                 icon={{ ios: 'moon', android: 'bedtime', web: 'bedtime' }}
-                label="Тишина"
+                label={tr('Тишина', 'Mute')}
                 disabled={!n}
                 onPress={bulkMute}
               />
               <BarAction
                 icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
-                label="Удалить"
+                label={tr('Удалить', 'Delete')}
                 color={theme.danger}
                 disabled={!n}
                 onPress={bulkDelete}

@@ -5,6 +5,7 @@
  */
 import { shq } from './agent';
 import type { ShellResult } from './shell-query';
+import { tr } from './i18n';
 
 const JAIL = '/etc/fail2ban/jail.local';
 const MARK = '# Managed by ServerMonitor';
@@ -132,7 +133,7 @@ export function installCommand(whitelist: string[], sshPort: number) {
     'if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq </dev/null; apt-get install -y -qq fail2ban </dev/null; apt-get install -y -qq python3-systemd </dev/null || true;',
     'elif command -v dnf >/dev/null 2>&1; then dnf install -y epel-release </dev/null || true; dnf install -y fail2ban </dev/null;',
     'elif command -v yum >/dev/null 2>&1; then yum install -y epel-release </dev/null || true; yum install -y fail2ban </dev/null;',
-    'else echo "Не найден пакетный менеджер (apt, dnf, yum)" >&2; exit 1; fi',
+    `else echo "${tr('Не найден пакетный менеджер (apt, dnf, yum)', 'No package manager found (apt, dnf, yum)')}" >&2; exit 1; fi`,
     'systemctl enable fail2ban >/dev/null 2>&1 || true',
     'systemctl restart fail2ban',
     'sleep 1',
@@ -175,26 +176,26 @@ export function unbanCommand(ip: string) {
 }
 
 export const BANTIMES: [string, string][] = [
-  ['10m', '10 мин'],
-  ['1h', '1 час'],
-  ['1d', '1 день'],
-  ['1w', 'неделя'],
+  ['10m', tr('10 мин', '10 min')],
+  ['1h', tr('1 час', '1 hour')],
+  ['1d', tr('1 день', '1 day')],
+  ['1w', tr('неделя', '1 week')],
 ];
 export const MAXRETRIES = ['3', '5', '10'];
 
 /** "3600" / "1h" / "-1" → Russian. */
 export function bantimeLabel(v?: string) {
-  if (!v) return '10 мин (по умолчанию)';
-  if (v === '-1') return 'навсегда';
+  if (!v) return tr('10 мин (по умолчанию)', '10 min (default)');
+  if (v === '-1') return tr('навсегда', 'forever');
   const found = BANTIMES.find(([k]) => k === v);
   if (found) return found[1];
   if (/^\d+$/.test(v)) {
     const s = Number(v);
     return s >= 86400
-      ? `${Math.round(s / 86400)} д`
+      ? `${Math.round(s / 86400)} ${tr('д', 'd')}`
       : s >= 3600
-        ? `${Math.round(s / 3600)} ч`
-        : `${Math.round(s / 60)} мин`;
+        ? `${Math.round(s / 3600)} ${tr('ч', 'h')}`
+        : `${Math.round(s / 60)} ${tr('мин', 'min')}`;
   }
   return v;
 }

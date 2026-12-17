@@ -18,19 +18,20 @@ import { formatCores } from '@/lib/format';
 import { formatBytes, percent } from '@/lib/metrics';
 import { serverHealth, type MonitorState } from '@/lib/monitor';
 import type { Server } from '@/lib/servers';
+import { tr } from '@/lib/i18n';
 
 type Issue = { server: Server; text: string; severity: 'offline' | 'critical' | 'warn' };
 type Counts = Record<Severity, number>;
 
 /** What exactly is wrong with a server, worst first. */
 function issueText(s: MonitorState): string | null {
-  if (s.status === 'offline') return s.error ?? 'Нет связи';
+  if (s.status === 'offline') return s.error ?? tr('Нет связи', 'Offline');
   const m = s.metrics;
   if (!m || s.status !== 'online') return null;
   const parts: [string, number][] = [
     ['CPU', m.cpu.usage],
     ['RAM', percent(m.memory.used, m.memory.total)],
-    ['Диск', m.disk ? percent(m.disk.used, m.disk.total) : 0],
+    [tr('Диск', 'Disk'), m.disk ? percent(m.disk.used, m.disk.total) : 0],
   ];
   const hot = parts.filter(([, v]) => v >= WARN_PERCENT).sort((a, b) => b[1] - a[1]);
   return hot.length ? hot.map(([k, v]) => `${k} ${Math.round(v)}%`).join(' · ') : null;
@@ -83,14 +84,17 @@ export function FleetSummary({
 
   const headline =
     counts.offline > 0
-      ? { text: 'Есть недоступные серверы', color: severityColor('offline') }
+      ? {
+          text: tr('Есть недоступные серверы', 'Some servers are unreachable'),
+          color: severityColor('offline'),
+        }
       : counts.critical > 0
-        ? { text: 'Критическая нагрузка', color: severityColor('critical') }
+        ? { text: tr('Критическая нагрузка', 'Critical load'), color: severityColor('critical') }
         : counts.warn > 0
-          ? { text: 'Повышенная нагрузка', color: severityColor('warn') }
+          ? { text: tr('Повышенная нагрузка', 'High load'), color: severityColor('warn') }
           : online === 0
-            ? { text: 'Подключение…', color: severityColor('unknown') }
-            : { text: 'Всё в порядке', color: severityColor('ok') };
+            ? { text: tr('Подключение…', 'Connecting…'), color: severityColor('unknown') }
+            : { text: tr('Всё в порядке', 'All good'), color: severityColor('ok') };
 
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -107,7 +111,7 @@ export function FleetSummary({
           />
           <ThemedText type="small" themeColor="textSecondary" style={styles.meta}>
             {cores ? `${formatCores(cores)} · ` : ''}
-            SSH-соединений: {connections}
+            {tr('SSH-соединений', 'SSH connections')}: {connections}
           </ThemedText>
         </View>
       </View>
@@ -124,13 +128,17 @@ export function FleetSummary({
         <ResourceBar
           label="RAM"
           value={memTotal ? percent(memUsed, memTotal) : null}
-          detail={memTotal ? `${formatBytes(memUsed)} из ${formatBytes(memTotal)}` : '—'}
+          detail={
+            memTotal ? `${formatBytes(memUsed)} ${tr('из', 'of')} ${formatBytes(memTotal)}` : '—'
+          }
           color={levelColor(memTotal ? percent(memUsed, memTotal) : 0)}
         />
         <ResourceBar
-          label="Диск"
+          label={tr('Диск', 'Disk')}
           value={diskTotal ? percent(diskUsed, diskTotal) : null}
-          detail={diskTotal ? `${formatBytes(diskUsed)} из ${formatBytes(diskTotal)}` : '—'}
+          detail={
+            diskTotal ? `${formatBytes(diskUsed)} ${tr('из', 'of')} ${formatBytes(diskTotal)}` : '—'
+          }
           color={levelColor(diskTotal ? percent(diskUsed, diskTotal) : 0)}
         />
       </View>
@@ -189,7 +197,10 @@ export function FleetSummary({
             ))}
             {issues.length > 3 && (
               <ThemedText type="small" themeColor="textSecondary" style={styles.more}>
-                и ещё {issues.length - 3}: фильтр «Проблемы» ниже
+                {tr(
+                  `и ещё ${issues.length - 3}: фильтр «Проблемы» ниже`,
+                  `and ${issues.length - 3} more: see the Issues filter below`,
+                )}
               </ThemedText>
             )}
           </View>
@@ -250,7 +261,7 @@ function StatusRing({ counts, total }: { counts: Counts; total: number }) {
       <View style={[StyleSheet.absoluteFill, styles.ringCenter]}>
         <ThemedText style={styles.ringValue}>{online}</ThemedText>
         <ThemedText type="small" themeColor="textSecondary" style={styles.ringLabel}>
-          из {total}
+          {tr(`из ${total}`, `of ${total}`)}
         </ThemedText>
       </View>
     </View>

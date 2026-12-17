@@ -56,7 +56,7 @@ func parseProcStatCPU(content string) (cpuSample, int, error) {
 			continue
 		}
 		if len(fields) < 5 {
-			return s, 0, errors.New("короткая строка cpu в /proc/stat")
+			return s, 0, errors.New(T("короткая строка cpu в /proc/stat", "short cpu line in /proc/stat"))
 		}
 		// user nice system idle iowait irq softirq steal guest guest_nice
 		var vals []uint64
@@ -82,7 +82,7 @@ func parseProcStatCPU(content string) (cpuSample, int, error) {
 		found = true
 	}
 	if !found {
-		return s, 0, errors.New("нет строки cpu в /proc/stat")
+		return s, 0, errors.New(T("нет строки cpu в /proc/stat", "no cpu line in /proc/stat"))
 	}
 	return s, cores, nil
 }
@@ -156,7 +156,7 @@ func parseLoadavg(content string) ([3]float64, error) {
 	var l [3]float64
 	f := strings.Fields(content)
 	if len(f) < 3 {
-		return l, errors.New("некорректный /proc/loadavg")
+		return l, errors.New(T("некорректный /proc/loadavg", "invalid /proc/loadavg"))
 	}
 	for i := 0; i < 3; i++ {
 		v, err := strconv.ParseFloat(f[i], 64)
@@ -273,7 +273,7 @@ func platformString(release string) string {
 
 func collectMetrics() (*metricsData, error) {
 	if runtime.GOOS != "linux" {
-		return nil, newErr(codeNotSupported, "Агент работает только на Linux")
+		return nil, newErr(codeNotSupported, T("Агент работает только на Linux", "The agent only runs on Linux"))
 	}
 	m := &metricsData{}
 	m.Hostname, _ = os.Hostname()
@@ -292,7 +292,7 @@ func collectMetrics() (*metricsData, error) {
 	} else {
 		usage, cores, err := measureCPU()
 		if err != nil {
-			return nil, failed("Не удалось прочитать /proc/stat: %v", err)
+			return nil, failed(T("Не удалось прочитать /proc/stat: %v", "Failed to read /proc/stat: %v"), err)
 		}
 		m.CPU.Usage, m.CPU.Cores = usage, cores
 	}
@@ -304,7 +304,7 @@ func collectMetrics() (*metricsData, error) {
 	}
 	s, err := readFileString(procPath("meminfo"))
 	if err != nil {
-		return nil, failed("Не удалось прочитать /proc/meminfo: %v", err)
+		return nil, failed(T("Не удалось прочитать /proc/meminfo: %v", "Failed to read /proc/meminfo: %v"), err)
 	}
 	m.Memory, m.Swap = memFromMeminfo(parseMeminfo(s))
 	if total, used, err := diskUsage("/"); err == nil {

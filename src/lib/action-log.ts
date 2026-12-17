@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 
 import { loadItem, saveItem } from './storage';
+import { tr } from './i18n';
 
 export type ActionEntry = {
   id: string;
@@ -127,44 +128,53 @@ const AGENT_LABELS: [RegExp, (a: string[]) => string][] = [
     /^docker (start|stop|restart|rm|pause|unpause) /,
     (a) => `Docker: ${DOCKER_VERB[a[1]] ?? a[1]} ${a[2]}`,
   ],
-  [/^docker prune/, () => 'Docker: очистка'],
+  [/^docker prune/, () => tr('Docker: очистка', 'Docker: cleanup')],
   [
     /^service (start|stop|restart|enable|disable|reload) /,
-    (a) => `Сервис ${a[2]}: ${SERVICE_VERB[a[1]] ?? a[1]}`,
+    (a) => tr(`Сервис ${a[2]}: `, `Service ${a[2]}: `) + (SERVICE_VERB[a[1]] ?? a[1]),
   ],
-  [/^firewall /, (a) => `Файрвол: ${a.slice(1, 4).join(' ')}`],
+  [/^firewall /, (a) => `${tr('Файрвол', 'Firewall')}: ${a.slice(1, 4).join(' ')}`],
   [/^swap /, (a) => `Swap: ${a.slice(1, 3).join(' ')}`],
-  [/^alerts set/, () => 'Алерты: правила изменены'],
-  [/^alerts events clear/, () => 'Алерты: история очищена'],
-  [/^push (add|remove)/, (a) => (a[1] === 'add' ? 'Push включён' : 'Push выключен')],
-  [/^push mute/, (a) => (a[2] === '0' ? 'Тишина выключена' : 'Включена тишина')],
-  [/^push quiet/, () => 'Тихие часы'],
+  [/^alerts set/, () => tr('Алерты: правила изменены', 'Alerts: rules changed')],
+  [/^alerts events clear/, () => tr('Алерты: история очищена', 'Alerts: history cleared')],
+  [
+    /^push (add|remove)/,
+    (a) => (a[1] === 'add' ? tr('Push включён', 'Push on') : tr('Push выключен', 'Push off')),
+  ],
+  [
+    /^push mute/,
+    (a) => (a[2] === '0' ? tr('Тишина выключена', 'Mute off') : tr('Включена тишина', 'Mute on')),
+  ],
+  [/^push quiet/, () => tr('Тихие часы', 'Quiet hours')],
   [
     /^traffic (set|reset)/,
-    (a) => (a[1] === 'set' ? 'Лимит трафика изменён' : 'Счётчик трафика сброшен'),
+    (a) =>
+      a[1] === 'set'
+        ? tr('Лимит трафика изменён', 'Traffic quota changed')
+        : tr('Счётчик трафика сброшен', 'Traffic counter reset'),
   ],
-  [/^sites set/, () => 'Список сайтов изменён'],
+  [/^sites set/, () => tr('Список сайтов изменён', 'Site list changed')],
 ];
 const DOCKER_VERB: Record<string, string> = {
-  start: 'запуск',
-  stop: 'остановка',
-  restart: 'перезапуск',
-  rm: 'удаление',
-  pause: 'пауза',
-  unpause: 'продолжить',
+  start: tr('запуск', 'start'),
+  stop: tr('остановка', 'stop'),
+  restart: tr('перезапуск', 'restart'),
+  rm: tr('удаление', 'remove'),
+  pause: tr('пауза', 'pause'),
+  unpause: tr('продолжить', 'resume'),
 };
 const SERVICE_VERB: Record<string, string> = {
-  start: 'запуск',
-  stop: 'остановка',
-  restart: 'перезапуск',
-  enable: 'автозапуск вкл.',
-  disable: 'автозапуск выкл.',
-  reload: 'перечитать конфиг',
+  start: tr('запуск', 'start'),
+  stop: tr('остановка', 'stop'),
+  restart: tr('перезапуск', 'restart'),
+  enable: tr('автозапуск вкл.', 'autostart on'),
+  disable: tr('автозапуск выкл.', 'autostart off'),
+  reload: tr('перечитать конфиг', 'reload config'),
 };
 
 /** Read-only agent calls aren't journalled. */
 const READ_ONLY =
-  /^(version|info|metrics|docker (ps|stats|logs|inspect)|service (list|status|logs)|firewall status|swap status|alerts (get|defaults|events$|events --|check)|push (status|test)|traffic status|sites (list|check))/;
+  /^(version|info|metrics|docker (ps|stats|logs|inspect)|service (list|status|logs)|firewall status|swap status|alerts (get|defaults|events$|events --|check)|push (status|test|lang)|traffic status|sites (list|check))/;
 
 /** Human title for a changing agent call, or null for reads. */
 export function describeAgentArgs(args: string[]): string | null {

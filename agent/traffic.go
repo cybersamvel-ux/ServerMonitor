@@ -252,6 +252,7 @@ type netSnap struct {
 	UsagePct        float64 // of the port speed; -1 unknown
 	QuotaPct        float64 // of the monthly limit; -1 unknown
 	Detail          string
+	DetailEn        string
 }
 
 // freshNet reads the daemon's numbers if they are recent.
@@ -276,16 +277,17 @@ func freshNet(now time.Time) *netSnap {
 	if cfg.QuotaGB > 0 {
 		used := counted(cfg, s.Rx, s.Tx)
 		n.QuotaPct = round1(float64(used) / (cfg.QuotaGB * 1e9) * 100)
-		n.Detail = fmt.Sprintf("%s из %s", formatGB(float64(used)), formatGB(cfg.QuotaGB*1e9))
+		n.Detail = fmt.Sprintf("%s из %s", formatGB(float64(used), langRU), formatGB(cfg.QuotaGB*1e9, langRU))
+		n.DetailEn = fmt.Sprintf("%s of %s", formatGB(float64(used), langEN), formatGB(cfg.QuotaGB*1e9, langEN))
 	}
 	return n
 }
 
-func formatGB(bytes float64) string {
+func formatGB(bytes float64, lg lang) string {
 	if bytes >= 1e12 {
-		return strconv.FormatFloat(math.Round(bytes/1e10)/100, 'f', -1, 64) + " ТБ"
+		return strconv.FormatFloat(math.Round(bytes/1e10)/100, 'f', -1, 64) + TL(lg, " ТБ", " TB")
 	}
-	return strconv.FormatFloat(math.Round(bytes/1e8)/10, 'f', -1, 64) + " ГБ"
+	return strconv.FormatFloat(math.Round(bytes/1e8)/10, 'f', -1, 64) + TL(lg, " ГБ", " GB")
 }
 
 type trafficStatus struct {
@@ -311,7 +313,7 @@ func cmdTraffic(sub string, args []string) (any, error) {
 	switch sub {
 	case "status":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
 		return trafficStatusNow(time.Now())
 	case "set":
@@ -323,14 +325,14 @@ func cmdTraffic(sub string, args []string) (any, error) {
 		s := loadTrafficState()
 		s.Rx, s.Tx, s.Days, s.Since = 0, 0, nil, nowMs()
 		if err := ensureStateDir(); err != nil {
-			return nil, failed("Не удалось создать %s: %v", stateDir, err)
+			return nil, failed(T("Не удалось создать %s: %v", "Failed to create %s: %v"), stateDir, err)
 		}
 		if err := writeJSONAtomic(trafficStatePath(), s, 0o644); err != nil {
-			return nil, failed("Не удалось сохранить: %v", err)
+			return nil, failed(T("Не удалось сохранить: %v", "Failed to save: %v"), err)
 		}
 		return trafficStatusNow(time.Now())
 	}
-	return nil, badArgs("Использование: smagent traffic <status|set|reset> ...")
+	return nil, badArgs("%s", usageText("smagent traffic <status|set|reset> ..."))
 }
 
 func trafficStatusNow(now time.Time) (*trafficStatus, error) {
@@ -380,7 +382,7 @@ var reIfaceName = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,32}$`)
 // trafficSet takes key=value pairs: quota=GB resetDay=N count=both|in|out iface=NAME capacity=Mbit.
 func trafficSet(args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, badArgs("Использование: smagent traffic set quota=<ГБ> resetDay=<1-28> count=<both|in|out> iface=<имя|auto> capacity=<Мбит/с>")
+		return nil, badArgs("%s", usageText(T("smagent traffic set quota=<ГБ> resetDay=<1-28> count=<both|in|out> iface=<имя|auto> capacity=<Мбит/с>", "smagent traffic set quota=<GB> resetDay=<1-28> count=<both|in|out> iface=<name|auto> capacity=<Mbit/s>")))
 	}
 	cfg, err := loadTrafficConfig()
 	if err != nil {
@@ -389,12 +391,12 @@ func trafficSet(args []string) (any, error) {
 	for _, a := range args {
 		k, v, ok := strings.Cut(a, "=")
 		if !ok {
-			return nil, badArgs("Ожидается ключ=значение: %q", a)
+			return nil, badArgs(T("Ожидается ключ=значение: %q", "Expected key=value: %q"), a)
 		}
 		num := func(max float64) (float64, error) {
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil || math.IsNaN(f) || f < 0 || f > max {
-				return 0, badArgs("Некорректное значение %s: %q", k, v)
+				return 0, badArgs(T("Некорректное значение %s: %q", "Invalid value of %s: %q"), k, v)
 			}
 			return f, nil
 		}
@@ -410,34 +412,34 @@ func trafficSet(args []string) (any, error) {
 		case "resetDay":
 			d, err := strconv.Atoi(v)
 			if err != nil || d < 1 || d > 28 {
-				return nil, badArgs("resetDay должен быть от 1 до 28")
+				return nil, badArgs("%s", T("resetDay должен быть от 1 до 28", "resetDay must be 1 to 28"))
 			}
 			cfg.ResetDay = d
 		case "count":
 			if v != "both" && v != "in" && v != "out" {
-				return nil, badArgs("count: both, in или out")
+				return nil, badArgs("%s", T("count: both, in или out", "count: both, in or out"))
 			}
 			cfg.Count = v
 		case "iface":
 			if v == "auto" || v == "" {
 				cfg.Iface = ""
 			} else if !reIfaceName.MatchString(v) {
-				return nil, badArgs("Некорректное имя интерфейса")
+				return nil, badArgs("%s", T("Некорректное имя интерфейса", "Invalid interface name"))
 			} else {
 				cfg.Iface = v
 			}
 		default:
-			return nil, badArgs("Неизвестный параметр %q", k)
+			return nil, badArgs(T("Неизвестный параметр %q", "Unknown parameter %q"), k)
 		}
 	}
 	if err := requireRoot(); err != nil {
 		return nil, err
 	}
 	if err := ensureConfigDir(); err != nil {
-		return nil, failed("Не удалось создать %s: %v", configDir, err)
+		return nil, failed(T("Не удалось создать %s: %v", "Failed to create %s: %v"), configDir, err)
 	}
 	if err := writeJSONAtomic(trafficConfigPath(), cfg, 0o600); err != nil {
-		return nil, failed("Не удалось сохранить: %v", err)
+		return nil, failed(T("Не удалось сохранить: %v", "Failed to save: %v"), err)
 	}
 	return trafficStatusNow(time.Now())
 }

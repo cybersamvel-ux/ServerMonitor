@@ -5,6 +5,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { notify } from '@/components/ui';
 import { NOTIFY_MIN_AGENT, hostTarget, setWatch, watchersOf } from '@/lib/notify-extras';
 import { useServers, type Server } from '@/lib/servers';
+import { tr } from '@/lib/i18n';
 
 type Row = Awaited<ReturnType<typeof watchersOf>>[number];
 
@@ -41,7 +42,7 @@ export function HostWatch({ server }: { server: Server }) {
         (r) => r?.map((x) => (x.server.id === w.id ? { ...x, state: on ? 'on' : 'off' } : x)) ?? r,
       );
     } catch (e) {
-      notify('Не получилось', e instanceof Error ? e.message : String(e));
+      notify(tr('Не получилось', "Couldn't do it"), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -49,13 +50,16 @@ export function HostWatch({ server }: { server: Server }) {
 
   return (
     <ListSection
-      header="Доступность снаружи"
-      footer={`Сам сервер не может сообщить, что он упал. Включите слежение с другого вашего сервера: тот каждые 15 секунд проверяет ${hostTarget(server)} и пришлёт push, если связи нет дольше минуты. Нужен агент ${NOTIFY_MIN_AGENT}+ на проверяющем сервере. Ещё телефон сам предупредит при фоновой проверке.`}>
+      header={tr('Доступность снаружи', 'External availability')}
+      footer={tr(
+        `Сам сервер не может сообщить, что он упал. Включите слежение с другого вашего сервера: тот каждые 15 секунд проверяет ${hostTarget(server)} и пришлёт push, если связи нет дольше минуты. Нужен агент ${NOTIFY_MIN_AGENT}+ на проверяющем сервере. Ещё телефон сам предупредит при фоновой проверке.`,
+        `A server can't report that it's down itself. Turn on watching from another of your servers: it checks ${hostTarget(server)} every 15 seconds and sends a push if it's unreachable for over a minute. The watching server needs agent ${NOTIFY_MIN_AGENT}+. The phone also warns you during background checks.`,
+      )}>
       {rows == null ? (
         <ListRow
           icon={{ ios: 'dot.radiowaves.left.and.right', android: 'sensors', web: 'sensors' }}
           iconColor="#8E8E93"
-          title="Проверяю другие серверы…"
+          title={tr('Проверяю другие серверы…', 'Checking other servers…')}
           right={<ActivityIndicator />}
         />
       ) : (
@@ -64,14 +68,17 @@ export function HostWatch({ server }: { server: Server }) {
             key={r.server.id}
             icon={{ ios: 'dot.radiowaves.left.and.right', android: 'sensors', web: 'sensors' }}
             iconColor={r.state === 'on' ? '#34C759' : '#8E8E93'}
-            title={`Следить с «${r.server.name}»`}
+            title={tr(`Следить с «${r.server.name}»`, `Watch from "${r.server.name}"`)}
             subtitle={
               r.state === 'old'
-                ? `нужен агент ${NOTIFY_MIN_AGENT} на «${r.server.name}»`
+                ? tr(
+                    `нужен агент ${NOTIFY_MIN_AGENT} на «${r.server.name}»`,
+                    `requires agent ${NOTIFY_MIN_AGENT} on "${r.server.name}"`,
+                  )
                 : r.state === 'error'
-                  ? 'сервер не ответил'
+                  ? tr('сервер не ответил', 'server did not respond')
                   : r.state === 'on'
-                    ? 'проверяет каждые 15 с'
+                    ? tr('проверяет каждые 15 с', 'checks every 15 s')
                     : undefined
             }
             right={

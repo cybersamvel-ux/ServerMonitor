@@ -3,7 +3,7 @@ import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
-import { plural } from '@/lib/format';
+import { locale, pl, tr } from '@/lib/i18n';
 import type { LogEntry, LogLevel } from '@/lib/log-parse';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
@@ -87,7 +87,8 @@ export const LogRow = memo(function LogRow({
           )}
           {entry.more && (
             <ThemedText style={[styles.time, { color: theme.textSecondary }]}>
-              +{entry.more.length} {plural(entry.more.length, 'строка', 'строки', 'строк')}
+              +{entry.more.length}{' '}
+              {pl(entry.more.length, 'строка', 'строки', 'строк', 'line', 'lines')}
             </ThemedText>
           )}
         </View>
@@ -119,11 +120,13 @@ export const LogRow = memo(function LogRow({
         {open && (
           <View style={styles.rowActions}>
             <Pressable onPress={onCopy} hitSlop={6}>
-              <ThemedText style={[styles.link, { color: theme.accent }]}>Скопировать</ThemedText>
+              <ThemedText style={[styles.link, { color: theme.accent }]}>
+                {tr('Скопировать', 'Copy')}
+              </ThemedText>
             </Pressable>
             {entry.ts != null && (
               <ThemedText style={[styles.time, { color: theme.textSecondary }]}>
-                {new Date(entry.ts).toLocaleString('ru-RU')}
+                {new Date(entry.ts).toLocaleString(locale)}
               </ThemedText>
             )}
           </View>

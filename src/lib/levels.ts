@@ -1,4 +1,5 @@
 import { useTheme } from '@/hooks/use-theme';
+import { tr } from '@/lib/i18n';
 
 /*
  * One color scale for the whole app:
@@ -21,11 +22,11 @@ export function levelOf(percent: number): Level {
 export const SEVERITY_ORDER: Severity[] = ['offline', 'critical', 'warn', 'ok', 'unknown'];
 
 export const SEVERITY_LABEL: Record<Severity, string> = {
-  ok: 'в норме',
-  warn: 'нагрузка',
-  critical: 'критично',
-  offline: 'нет связи',
-  unknown: 'не проверено',
+  ok: tr('в норме', 'ok'),
+  warn: tr('нагрузка', 'high load'),
+  critical: tr('критично', 'critical'),
+  offline: tr('нет связи', 'offline'),
+  unknown: tr('не проверено', 'not checked'),
 };
 
 export function useSeverityColor() {

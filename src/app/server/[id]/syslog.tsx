@@ -22,7 +22,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
-import { plural } from '@/lib/format';
+import { locale, pl, tr } from '@/lib/i18n';
 import {
   SOURCES,
   journalCommand,
@@ -35,11 +35,11 @@ import { useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
 const RANGES = [
-  { key: '300', label: '300 строк', lines: 300 },
-  { key: '1000', label: '1000 строк', lines: 1000 },
-  { key: '15m', label: '15 мин', lines: 5000, since: '-15min' },
-  { key: '1h', label: '1 час', lines: 5000, since: '-1h' },
-  { key: '24h', label: '24 часа', lines: 5000, since: '-24h' },
+  { key: '300', label: tr('300 строк', '300 lines'), lines: 300 },
+  { key: '1000', label: tr('1000 строк', '1000 lines'), lines: 1000 },
+  { key: '15m', label: tr('15 мин', '15 min'), lines: 5000, since: '-15min' },
+  { key: '1h', label: tr('1 час', '1 hour'), lines: 5000, since: '-1h' },
+  { key: '24h', label: tr('24 часа', '24 hours'), lines: 5000, since: '-24h' },
 ];
 const SIZES = [11, 12.5, 14.5];
 const LIVE_MS = 5000;
@@ -93,7 +93,7 @@ export default function SystemLogsScreen() {
     return () => clearTimeout(t);
   }, [filterKey, q.updatedAt]);
   const clock = (t: number | null) =>
-    t ? new Date(t).toLocaleTimeString('ru-RU', { hour12: false }) : '';
+    t ? new Date(t).toLocaleTimeString(locale, { hour12: false }) : '';
 
   const toggle = (entryId: number) =>
     setExpanded((s) => {
@@ -116,19 +116,22 @@ export default function SystemLogsScreen() {
       if (file.exists) file.delete();
       file.create();
       const head = [
-        `# Сервер: ${server?.name ?? ''}`,
-        `# Источник: ${SOURCES.find((s) => s.key === source)?.label}`,
-        `# Выгружено: ${new Date().toISOString()}`,
+        `# ${tr('Сервер', 'Server')}: ${server?.name ?? ''}`,
+        `# ${tr('Источник', 'Source')}: ${SOURCES.find((s) => s.key === source)?.label}`,
+        `# ${tr('Выгружено', 'Exported')}: ${new Date().toISOString()}`,
         '',
       ];
       await file.write(privacy.text([...head, ...shown.map((e) => e.raw)].join('\n') + '\n'));
       await Sharing.shareAsync(file.uri, {
         mimeType: 'text/plain',
         UTI: 'public.plain-text',
-        dialogTitle: 'Логи сервера',
+        dialogTitle: tr('Логи сервера', 'System logs'),
       });
     } catch (e) {
-      Alert.alert('Не получилось выгрузить', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось выгрузить', 'Could not export'),
+        e instanceof Error ? e.message : String(e),
+      );
     }
   };
 
@@ -142,7 +145,7 @@ export default function SystemLogsScreen() {
           headerRight: () => (
             <Pressable
               hitSlop={8}
-              accessibilityLabel="Выгрузить логи"
+              accessibilityLabel={tr('Выгрузить логи', 'Export logs')}
               disabled={!shown.length}
               onPress={share}
               style={styles.headerButton}>
@@ -168,7 +171,7 @@ export default function SystemLogsScreen() {
             <TextInput
               value={query}
               onChangeText={setQuery}
-              placeholder="Поиск по логам"
+              placeholder={tr('Поиск по логам', 'Search logs')}
               placeholderTextColor={theme.textSecondary}
               autoCapitalize="none"
               autoCorrect={false}
@@ -178,7 +181,7 @@ export default function SystemLogsScreen() {
           </View>
           <Pressable
             onPress={() => setSize((v) => (v + 1) % SIZES.length)}
-            accessibilityLabel="Размер шрифта"
+            accessibilityLabel={tr('Размер шрифта', 'Font size')}
             style={({ pressed }) => [
               styles.sizeBtn,
               { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 },
@@ -223,15 +226,15 @@ export default function SystemLogsScreen() {
             value={level}
             onChange={setLevel}
             options={[
-              { value: 'all', label: `Все · ${entries.length}` },
+              { value: 'all', label: `${tr('Все', 'All')} · ${entries.length}` },
               {
                 value: 'error',
-                label: `Ошибки · ${errors}`,
+                label: `${tr('Ошибки', 'Errors')} · ${errors}`,
                 color: errors ? theme.danger : undefined,
               },
               {
                 value: 'warn',
-                label: `Предупр. · ${warns}`,
+                label: `${tr('Предупр.', 'Warnings')} · ${warns}`,
                 color: warns ? theme.warning : undefined,
               },
             ]}
@@ -278,10 +281,13 @@ export default function SystemLogsScreen() {
             <View style={styles.empty}>
               <ThemedText style={[styles.emptyText, { color: theme.textSecondary }]}>
                 {entries.length
-                  ? 'Ничего не найдено. Измените поиск или фильтр.'
+                  ? tr(
+                      'Ничего не найдено. Измените поиск или фильтр.',
+                      'Nothing found. Change the search or filter.',
+                    )
                   : range.since
-                    ? `За ${range.label} записей нет.`
-                    : 'Записей нет.'}
+                    ? tr(`За ${range.label} записей нет.`, `No entries in the last ${range.label}.`)
+                    : tr('Записей нет.', 'No entries.')}
               </ThemedText>
             </View>
           }
@@ -302,7 +308,9 @@ export default function SystemLogsScreen() {
             weight="bold"
             tintColor={theme.background}
           />
-          <ThemedText style={[styles.jumpText, { color: theme.background }]}>В конец</ThemedText>
+          <ThemedText style={[styles.jumpText, { color: theme.background }]}>
+            {tr('В конец', 'To bottom')}
+          </ThemedText>
         </Pressable>
       )}
 
@@ -335,23 +343,31 @@ export default function SystemLogsScreen() {
               />
             )}
             <ThemedText style={[styles.liveText, live && { color: theme.success }]}>
-              {live ? 'Live' : 'Включить Live'}
+              {live ? 'Live' : tr('Включить Live', 'Turn on Live')}
             </ThemedText>
           </Pressable>
           <View style={styles.flex}>
             <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
-              {live ? `проверено в ${clock(q.updatedAt)}` : `загружено в ${clock(q.updatedAt)}`}
+              {live
+                ? tr(`проверено в ${clock(q.updatedAt)}`, `checked at ${clock(q.updatedAt)}`)
+                : tr(`загружено в ${clock(q.updatedAt)}`, `loaded at ${clock(q.updatedAt)}`)}
             </ThemedText>
             <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
               {shown.length === entries.length
-                ? `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')}`
-                : `показано ${shown.length} из ${entries.length}`}
+                ? `${entries.length} ${pl(entries.length, 'запись', 'записи', 'записей', 'entry', 'entries')}`
+                : tr(
+                    `показано ${shown.length} из ${entries.length}`,
+                    `showing ${shown.length} of ${entries.length}`,
+                  )}
             </ThemedText>
           </View>
           {q.loading ? (
             <ActivityIndicator size="small" />
           ) : (
-            <Pressable onPress={q.refresh} hitSlop={8} accessibilityLabel="Обновить">
+            <Pressable
+              onPress={q.refresh}
+              hitSlop={8}
+              accessibilityLabel={tr('Обновить', 'Refresh')}>
               <SymbolView
                 name={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
                 size={17}

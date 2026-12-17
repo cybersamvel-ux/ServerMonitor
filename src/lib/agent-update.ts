@@ -2,6 +2,7 @@
  * Updating smagent on many servers at once, and the optional automatic update.
  * The newest version comes from the GitHub release; servers already on it are skipped.
  */
+import { tr } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
@@ -119,7 +120,8 @@ export async function updateAgents(
   const queue = [...servers];
 
   const one = async (server: Server): Promise<UpdateOutcome> => {
-    if (server.host === 'demo') return { kind: 'skipped', reason: 'демо-сервер' };
+    if (server.host === 'demo')
+      return { kind: 'skipped', reason: tr('демо-сервер', 'demo server') };
     try {
       const st = await agentStatus(server);
       if (!st.installed) {
@@ -171,10 +173,17 @@ export function describeResults(results: UpdateResult[]) {
   const count = (k: UpdateOutcome['kind']) => results.filter((r) => r.outcome.kind === k).length;
   const lines: string[] = [];
   const updated = count('updated') + count('installed');
-  if (updated) lines.push(`Обновлено: ${updated}`);
-  if (count('current')) lines.push(`Уже последняя версия: ${count('current')}`);
-  if (count('no-agent')) lines.push(`Агент не установлен: ${count('no-agent')}`);
-  if (count('skipped')) lines.push(`Пропущено: ${count('skipped')}`);
+  if (updated) lines.push(tr(`Обновлено: ${updated}`, `Updated: ${updated}`));
+  if (count('current'))
+    lines.push(
+      tr(`Уже последняя версия: ${count('current')}`, `Already up to date: ${count('current')}`),
+    );
+  if (count('no-agent'))
+    lines.push(
+      tr(`Агент не установлен: ${count('no-agent')}`, `Agent not installed: ${count('no-agent')}`),
+    );
+  if (count('skipped'))
+    lines.push(tr(`Пропущено: ${count('skipped')}`, `Skipped: ${count('skipped')}`));
   for (const r of results) {
     if (r.outcome.kind === 'error') {
       lines.push(`${r.server.name}: ${r.outcome.message.split('\n')[0].slice(0, 120)}`);

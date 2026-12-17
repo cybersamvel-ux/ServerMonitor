@@ -1,10 +1,10 @@
+import { tr, pl } from '@/lib/i18n';
 import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Switch, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Input, notify } from '@/components/ui';
-import { plural } from '@/lib/format';
 import { exportServers, importServers, pickExportFile } from '@/lib/transfer';
 import type { Sealed } from '@/lib/transfer-crypto';
 
@@ -25,18 +25,29 @@ export function TransferSection() {
   };
 
   const doExport = async () => {
-    if (pw.length < 8) return notify('Короткий пароль', 'Нужно хотя бы 8 символов.');
-    if (pw !== pw2) return notify('Пароли не совпадают', 'Введите один и тот же пароль дважды.');
+    if (pw.length < 8)
+      return notify(
+        tr('Короткий пароль', 'Password too short'),
+        tr('Нужно хотя бы 8 символов.', 'At least 8 characters are needed.'),
+      );
+    if (pw !== pw2)
+      return notify(
+        tr('Пароли не совпадают', "Passwords don't match"),
+        tr('Введите один и тот же пароль дважды.', 'Enter the same password twice.'),
+      );
     setBusy(true);
     try {
       const n = await exportServers(pw, withKey);
       reset();
       notify(
-        'Файл готов',
-        `${n} ${plural(n, 'сервер', 'сервера', 'серверов')} с паролями и ключами. Без пароля файл не открыть — и восстановить пароль нельзя.`,
+        tr('Файл готов', 'File ready'),
+        tr(
+          `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')} с паролями и ключами. Без пароля файл не открыть — и восстановить пароль нельзя.`,
+          `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')} with passwords and keys. The file can't be opened without the password, and the password can't be recovered.`,
+        ),
       );
     } catch (e) {
-      notify('Не получилось', e instanceof Error ? e.message : String(e));
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -49,7 +60,7 @@ export function TransferSection() {
       setFile(f);
       setMode('import');
     } catch (e) {
-      notify('Не тот файл', e instanceof Error ? e.message : String(e));
+      notify(tr('Не тот файл', 'Wrong file'), e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -60,18 +71,26 @@ export function TransferSection() {
       const r = await importServers(file, pw);
       reset();
       notify(
-        'Импорт',
+        tr('Импорт', 'Import'),
         [
-          `Добавлено: ${r.added} ${plural(r.added, 'сервер', 'сервера', 'серверов')}.`,
-          r.skipped ? `Уже были: ${r.skipped}.` : '',
-          r.snippets ? `Команд: ${r.snippets}.` : '',
-          r.deviceKey ? 'Ключ SSH с прежнего телефона перенесён.' : '',
+          tr(
+            `Добавлено: ${r.added} ${pl(r.added, 'сервер', 'сервера', 'серверов', 'server', 'servers')}.`,
+            `Added: ${r.added} ${pl(r.added, 'сервер', 'сервера', 'серверов', 'server', 'servers')}.`,
+          ),
+          r.skipped ? tr(`Уже были: ${r.skipped}.`, `Already present: ${r.skipped}.`) : '',
+          r.snippets ? tr(`Команд: ${r.snippets}.`, `Commands: ${r.snippets}.`) : '',
+          r.deviceKey
+            ? tr(
+                'Ключ SSH с прежнего телефона перенесён.',
+                "The previous phone's SSH key was moved.",
+              )
+            : '',
         ]
           .filter(Boolean)
           .join(' '),
       );
     } catch (e) {
-      notify('Не открылось', e instanceof Error ? e.message : String(e));
+      notify(tr('Не открылось', "Couldn't open"), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -79,12 +98,15 @@ export function TransferSection() {
 
   return (
     <ListSection
-      header="Перенос на другой телефон"
-      footer="Файл зашифрован вашим паролем (AES-256): серверы, пароли и ключи, заметки, группы и команды. Отправьте его себе и откройте на новом телефоне. При импорте уже добавленные серверы пропускаются.">
+      header={tr('Перенос на другой телефон', 'Move to another phone')}
+      footer={tr(
+        'Файл зашифрован вашим паролем (AES-256): серверы, пароли и ключи, заметки, группы и команды. Отправьте его себе и откройте на новом телефоне. При импорте уже добавленные серверы пропускаются.',
+        'The file is encrypted with your password (AES-256): servers, passwords and keys, notes, groups and commands. Send it to yourself and open it on the new phone. Servers that are already added are skipped on import.',
+      )}>
       <ListRow
         icon={{ ios: 'square.and.arrow.up.fill', android: 'upload', web: 'upload' }}
         iconColor="#0A84FF"
-        title="Экспортировать в файл"
+        title={tr('Экспортировать в файл', 'Export to file')}
         onPress={
           busy
             ? undefined
@@ -101,35 +123,52 @@ export function TransferSection() {
           <Input
             value={pw}
             onChangeText={setPw}
-            placeholder="Пароль для файла (от 8 символов)"
+            placeholder={tr('Пароль для файла (от 8 символов)', 'File password (8+ characters)')}
             secureTextEntry
           />
-          <Input value={pw2} onChangeText={setPw2} placeholder="Ещё раз" secureTextEntry />
+          <Input
+            value={pw2}
+            onChangeText={setPw2}
+            placeholder={tr('Ещё раз', 'Repeat')}
+            secureTextEntry
+          />
           <View style={styles.switchRow}>
             <ListRow
               icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
               iconColor="#FF9500"
-              title="С ключом этого телефона"
-              subtitle="чтобы входить по нему и с нового телефона"
+              title={tr('С ключом этого телефона', "Include this phone's key")}
+              subtitle={tr(
+                'чтобы входить по нему и с нового телефона',
+                'to log in with it from the new phone too',
+              )}
               right={<Switch value={withKey} onValueChange={setWithKey} />}
             />
           </View>
-          <Button title={busy ? 'Шифрую…' : 'Создать файл'} disabled={busy} onPress={doExport} />
+          <Button
+            title={busy ? tr('Шифрую…', 'Encrypting…') : tr('Создать файл', 'Create file')}
+            disabled={busy}
+            onPress={doExport}
+          />
         </View>
       )}
       <ListRow
         icon={{ ios: 'square.and.arrow.down.fill', android: 'download', web: 'download' }}
         iconColor="#34C759"
-        title="Импортировать из файла"
+        title={tr('Импортировать из файла', 'Import from file')}
         onPress={busy ? undefined : choose}
         right={busy && mode === 'import' ? <ActivityIndicator /> : undefined}
         chevron
       />
       {mode === 'import' && file && (
         <View style={styles.pad}>
-          <Input value={pw} onChangeText={setPw} placeholder="Пароль от файла" secureTextEntry />
+          <Input
+            value={pw}
+            onChangeText={setPw}
+            placeholder={tr('Пароль от файла', 'File password')}
+            secureTextEntry
+          />
           <Button
-            title={busy ? 'Расшифровываю…' : 'Импортировать'}
+            title={busy ? tr('Расшифровываю…', 'Decrypting…') : tr('Импортировать', 'Import')}
             disabled={busy || !pw}
             onPress={doImport}
           />

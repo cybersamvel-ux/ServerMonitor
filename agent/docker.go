@@ -243,7 +243,7 @@ func parseDockerPs(out string) ([]container, error) {
 
 func requireDocker() error {
 	if !hasCmd("docker") {
-		return newErr(codeNotSupported, "Docker не установлен на сервере")
+		return newErr(codeNotSupported, T("Docker не установлен на сервере", "Docker is not installed on the server"))
 	}
 	return nil
 }
@@ -252,11 +252,11 @@ func dockerError(what, stderr string, err error) error {
 	low := strings.ToLower(stderr)
 	switch {
 	case strings.Contains(low, "permission denied"):
-		return newErr(codeNotRoot, "Нет доступа к Docker: нужны права root или группа docker")
-	case strings.Contains(low, "cannot connect to the docker daemon"), strings.Contains(low, "is the docker daemon running"):
-		return failed("Docker-демон не запущен")
+		return newErr(codeNotRoot, T("Нет доступа к Docker: нужны права root или группа docker", "No access to Docker: root privileges or the docker group required"))
+	case strings.Contains(low, "cannot connect to the docker daemon"), strings.Contains(low, "is the docker daemon running"), strings.Contains(low, "failed to connect to the docker api"):
+		return failed("%s", T("Docker-демон не запущен", "The Docker daemon is not running"))
 	case strings.Contains(low, "no such container"):
-		return newErr(codeNotFound, "Контейнер не найден")
+		return newErr(codeNotFound, T("Контейнер не найден", "Container not found"))
 	}
 	return cmdFailed(what, stderr, err)
 }
@@ -271,7 +271,7 @@ func listContainers() ([]container, error) {
 	}
 	cs, err := parseDockerPs(out)
 	if err != nil {
-		return nil, failed("Не удалось разобрать вывод docker ps: %v", err)
+		return nil, failed(T("Не удалось разобрать вывод docker ps: %v", "Failed to parse docker ps output: %v"), err)
 	}
 	return cs, nil
 }
@@ -282,14 +282,14 @@ var dockerActions = map[string]bool{"start": true, "stop": true, "restart": true
 
 func cmdDockerAction(args []string) (any, error) {
 	if len(args) != 2 {
-		return nil, badArgs("Использование: smagent docker action <start|stop|restart|pause|unpause|rm> <id>")
+		return nil, badArgs("%s", usageText("smagent docker action <start|stop|restart|pause|unpause|rm> <id>"))
 	}
 	action, id := args[0], args[1]
 	if !dockerActions[action] {
-		return nil, badArgs("Неизвестное действие %q", action)
+		return nil, badArgs(T("Неизвестное действие %q", "Unknown action %q"), action)
 	}
 	if !validContainer(id) {
-		return nil, badArgs("Некорректный id/имя контейнера: %q", id)
+		return nil, badArgs(T("Некорректный id/имя контейнера: %q", "Invalid container id/name: %q"), id)
 	}
 	if err := requireRoot(); err != nil {
 		return nil, err
@@ -329,20 +329,20 @@ func cmdDockerLogs(args []string) (any, error) {
 		return nil, err
 	}
 	if hasSince && !reLogSince.MatchString(since) {
-		return nil, badArgs("--since: длительность вида 15m, 2h, 1d или unix-время в секундах")
+		return nil, badArgs("%s", T("--since: длительность вида 15m, 2h, 1d или unix-время в секундах", "--since: a duration like 15m, 2h, 1d or a unix time in seconds"))
 	}
 	if len(rest) != 1 {
-		return nil, badArgs("Использование: smagent docker logs <id> [--tail N] [--since 1h] [--timestamps]")
+		return nil, badArgs("%s", usageText("smagent docker logs <id> [--tail N] [--since 1h] [--timestamps]"))
 	}
 	id := rest[0]
 	if !validContainer(id) {
-		return nil, badArgs("Некорректный id/имя контейнера: %q", id)
+		return nil, badArgs(T("Некорректный id/имя контейнера: %q", "Invalid container id/name: %q"), id)
 	}
 	tail := 200
 	if found {
 		n, err := strconv.Atoi(tailStr)
 		if err != nil || n < 1 || n > 10000 {
-			return nil, badArgs("--tail должен быть числом от 1 до 10000")
+			return nil, badArgs("%s", T("--tail должен быть числом от 1 до 10000", "--tail must be a number from 1 to 10000"))
 		}
 		tail = n
 	}

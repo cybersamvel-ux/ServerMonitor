@@ -21,7 +21,7 @@ import { useServerReboot } from '@/components/server-reboot';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { osSupport, supportText } from '@/lib/os-eol';
 import { refreshServer } from '@/lib/monitor';
 import { closeServer } from '@/lib/ssh/connection-manager';
@@ -48,12 +48,12 @@ const parse = (r: { stdout: string }) => parseUpdates(r.stdout);
 
 function ago(ms: number) {
   const min = Math.round(ms / 60_000);
-  if (min < 1) return 'только что';
-  if (min < 60) return `${min} мин назад`;
+  if (min < 1) return tr('только что', 'just now');
+  if (min < 60) return tr(`${min} мин назад`, `${min} min ago`);
   const h = Math.round(min / 60);
-  if (h < 48) return `${h} ${plural(h, 'час', 'часа', 'часов')} назад`;
+  if (h < 48) return `${h} ${pl(h, 'час', 'часа', 'часов', 'hour', 'hours')} ${tr('назад', 'ago')}`;
   const d = Math.round(h / 24);
-  return `${d} ${plural(d, 'день', 'дня', 'дней')} назад`;
+  return `${d} ${pl(d, 'день', 'дня', 'дней', 'day', 'days')} ${tr('назад', 'ago')}`;
 }
 
 /** A status call that hangs (socket died while the app slept) counts as failed. */
@@ -164,12 +164,20 @@ export default function UpdatesScreen() {
       checkAfter.current = false;
       const s = getServer(id);
       if (!s) return;
-      setAccess({ state: 'checking', text: 'Проверяю, что вход по SSH работает…' });
+      setAccess({
+        state: 'checking',
+        text: tr('Проверяю, что вход по SSH работает…', 'Checking that SSH login works…'),
+      });
       ensureAccess(s).then(
         (note) => {
           if (Platform.OS !== 'web')
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-          setAccess({ state: 'ok', text: note ?? 'Вход по SSH после обновления проверен' });
+          setAccess({
+            state: 'ok',
+            text:
+              note ??
+              tr('Вход по SSH после обновления проверен', 'SSH login verified after the update'),
+          });
         },
         (e: Error) => setAccess({ state: 'error', text: e.message }),
       );
@@ -193,7 +201,14 @@ export default function UpdatesScreen() {
     if (!s || !info?.pm) return;
     try {
       const ok = await startJob(s, info.pm, kind, { safe });
-      if (!ok) Alert.alert('Уже идёт', 'На сервере уже выполняется операция с пакетами.');
+      if (!ok)
+        Alert.alert(
+          tr('Уже идёт', 'Already running'),
+          tr(
+            'На сервере уже выполняется операция с пакетами.',
+            'A package operation is already running on the server.',
+          ),
+        );
       else {
         checkAfter.current = safe || kind === 'rollback';
         setAccess(null);
@@ -201,27 +216,50 @@ export default function UpdatesScreen() {
       setShowLog(kind !== 'refresh');
       watch();
     } catch (e) {
-      Alert.alert('Не запустилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не запустилось', 'Did not start'),
+        e instanceof Error ? e.message : String(e),
+      );
     }
   };
 
   const confirmUpgrade = (kind: 'upgrade-security' | 'upgrade-all') => {
     const n = kind === 'upgrade-all' ? pkgs.length : security.length;
     Alert.alert(
-      kind === 'upgrade-all' ? 'Обновить все пакеты?' : 'Установить обновления безопасности?',
+      kind === 'upgrade-all'
+        ? tr('Обновить все пакеты?', 'Upgrade all packages?')
+        : tr('Установить обновления безопасности?', 'Install security updates?'),
       [
-        `Будет обновлено ${n} ${plural(n, 'пакет', 'пакета', 'пакетов')}.`,
-        'Обновление идёт на сервере в фоне: его не прервёт ни обрыв связи, ни закрытие приложения.',
+        tr(
+          `Будет обновлено ${n} ${pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')}.`,
+          `${n} ${pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')} will be updated.`,
+        ),
+        tr(
+          'Обновление идёт на сервере в фоне: его не прервёт ни обрыв связи, ни закрытие приложения.',
+          'The update runs in the background on the server: a dropped connection or closing the app will not interrupt it.',
+        ),
         safe
-          ? 'Безопасный режим: сначала проверка места и конфига SSH, копия /etc и версий пакетов; после — проверка входа по SSH (если сломался — конфиг SSH вернётся из копии). Можно будет откатить.'
-          : 'Безопасный режим выключен: без проверок, резервной копии и отката.',
+          ? tr(
+              'Безопасный режим: сначала проверка места и конфига SSH, копия /etc и версий пакетов; после — проверка входа по SSH (если сломался — конфиг SSH вернётся из копии). Можно будет откатить.',
+              'Safe mode: first a disk space and SSH config check, a backup of /etc and package versions; afterwards an SSH login check (if it breaks, the SSH config is restored from the backup). You can roll back.',
+            )
+          : tr(
+              'Безопасный режим выключен: без проверок, резервной копии и отката.',
+              'Safe mode is off: no checks, backup or rollback.',
+            ),
         info?.pm === 'apt'
-          ? 'Изменённые вами конфиги сохраняются, пакеты не удаляются. Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.'
-          : 'Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
+          ? tr(
+              'Изменённые вами конфиги сохраняются, пакеты не удаляются. Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
+              'Configs you changed are kept, no packages are removed. Services are not restarted automatically — a reboot may be needed for full effect.',
+            )
+          : tr(
+              'Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
+              'Services are not restarted automatically — a reboot may be needed for full effect.',
+            ),
       ].join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Обновить', onPress: () => start(kind) },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Обновить', 'Update'), onPress: () => start(kind) },
       ],
     );
   };
@@ -229,26 +267,39 @@ export default function UpdatesScreen() {
   const fsHint = info?.backup?.fs ? fsRollbackHint(info.backup.fs) : null;
   const confirmRollback = () =>
     Alert.alert(
-      'Откатить последнее обновление?',
+      tr('Откатить последнее обновление?', 'Roll back the last update?'),
       (info?.pm === 'dnf'
-        ? 'dnf вернёт пакеты к состоянию до обновления (dnf history rollback).'
-        : 'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.') +
+        ? tr(
+            'dnf вернёт пакеты к состоянию до обновления (dnf history rollback).',
+            'dnf will return packages to their pre-update state (dnf history rollback).',
+          )
+        : tr(
+            'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.',
+            'Updated packages return to the versions in the backup, if the old versions are still in the repository. New packages (such as a new kernel) stay. The /etc backup stays on the server in /var/backups/servermonitor.',
+          )) +
         (fsHint
-          ? `\n\nЕсть и снимок файловой системы — он вернёт всё целиком. ${fsHint.text}\n${fsHint.cmd}`
+          ? tr(
+              `\n\nЕсть и снимок файловой системы — он вернёт всё целиком. ${fsHint.text}\n${fsHint.cmd}`,
+              `\n\nThere is also a filesystem snapshot — it restores everything. ${fsHint.text}\n${fsHint.cmd}`,
+            )
           : ''),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         ...(fsHint
           ? [
               {
-                text: 'Скопировать команду снимка',
+                text: tr('Скопировать команду снимка', 'Copy snapshot command'),
                 onPress: () => {
                   Clipboard.setStringAsync(fsHint.cmd).catch(() => {});
                 },
               },
             ]
           : []),
-        { text: 'Откатить пакеты', style: 'destructive', onPress: () => start('rollback') },
+        {
+          text: tr('Откатить пакеты', 'Roll back packages'),
+          style: 'destructive',
+          onPress: () => start('rollback'),
+        },
       ],
     );
 
@@ -257,17 +308,20 @@ export default function UpdatesScreen() {
     const ref = info?.backup?.fs?.ref;
     if (!s || !ref) return;
     Alert.alert(
-      'Удалить LVM-снимок?',
-      'Пока снимок есть, запись на диск чуть медленнее, а при переполнении он становится бесполезным. Удалите его, когда убедитесь, что после обновления всё работает. Откат пакетов по копии останется.',
+      tr('Удалить LVM-снимок?', 'Delete the LVM snapshot?'),
+      tr(
+        'Пока снимок есть, запись на диск чуть медленнее, а при переполнении он становится бесполезным. Удалите его, когда убедитесь, что после обновления всё работает. Откат пакетов по копии останется.',
+        'While the snapshot exists, disk writes are a bit slower, and once it fills up it becomes useless. Delete it once you are sure everything works after the update. Package rollback from the backup stays available.',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Удалить',
+          text: tr('Удалить', 'Delete'),
           style: 'destructive',
           onPress: () =>
             removeLvmSnapshot(s, ref)
               .then(() => q.refresh())
-              .catch((e: Error) => Alert.alert('Не удалось', e.message)),
+              .catch((e: Error) => Alert.alert(tr('Не удалось', 'Failed'), e.message)),
         },
       ],
     );
@@ -304,17 +358,21 @@ export default function UpdatesScreen() {
           <View style={styles.flex}>
             <ThemedText style={styles.title}>
               {!info
-                ? 'Проверяю…'
+                ? tr('Проверяю…', 'Checking…')
                 : pkgs.length
-                  ? `${pkgs.length} ${plural(pkgs.length, 'обновление', 'обновления', 'обновлений')}`
-                  : 'Всё обновлено'}
+                  ? `${pkgs.length} ${pl(pkgs.length, 'обновление', 'обновления', 'обновлений', 'update', 'updates')}`
+                  : tr('Всё обновлено', 'Up to date')}
             </ThemedText>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={2}>
               {info
                 ? [
-                    security.length ? `${security.length} безопасности` : '',
+                    security.length
+                      ? tr(`${security.length} безопасности`, `${security.length} security`)
+                      : '',
                     info.os,
-                    info.listsAt ? `списки ${ago(now - info.listsAt)}` : '',
+                    info.listsAt
+                      ? tr(`списки ${ago(now - info.listsAt)}`, `lists ${ago(now - info.listsAt)}`)
+                      : '',
                   ]
                     .filter(Boolean)
                     .join(' · ')
@@ -338,7 +396,10 @@ export default function UpdatesScreen() {
 
         {info && !info.pm && (
           <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-            Поддерживаются apt (Debian, Ubuntu) и dnf (RHEL, Rocky, Alma, Fedora).
+            {tr(
+              'Поддерживаются apt (Debian, Ubuntu) и dnf (RHEL, Rocky, Alma, Fedora).',
+              'Supported: apt (Debian, Ubuntu) and dnf (RHEL, Rocky, Alma, Fedora).',
+            )}
           </ThemedText>
         )}
 
@@ -348,14 +409,14 @@ export default function UpdatesScreen() {
               <Button
                 primary
                 disabled={busy}
-                title={`Безопасность (${security.length})`}
+                title={tr(`Безопасность (${security.length})`, `Security (${security.length})`)}
                 onPress={() => confirmUpgrade('upgrade-security')}
               />
             )}
             <Button
               primary={!security.length}
               disabled={busy}
-              title={`Обновить всё (${pkgs.length})`}
+              title={tr(`Обновить всё (${pkgs.length})`, `Update all (${pkgs.length})`)}
               onPress={() => confirmUpgrade('upgrade-all')}
             />
           </View>
@@ -394,9 +455,13 @@ export default function UpdatesScreen() {
                 ]}>
                 {[
                   supportText(support),
-                  support.state === 'soon' ? `осталось ${support.daysLeft} дн.` : '',
+                  support.state === 'soon'
+                    ? tr(`осталось ${support.daysLeft} дн.`, `${support.daysLeft} days left`)
+                    : '',
                   support.note ?? '',
-                  support.state !== 'ok' && support.next ? `переходите на ${support.next}` : '',
+                  support.state !== 'ok' && support.next
+                    ? tr(`переходите на ${support.next}`, `upgrade to ${support.next}`)
+                    : '',
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -417,9 +482,21 @@ export default function UpdatesScreen() {
               tintColor={safe ? theme.success : theme.textSecondary}
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.safeTitle}>Безопасный режим</ThemedText>
+              <ThemedText style={styles.safeTitle}>
+                {tr('Безопасный режим', 'Safe mode')}
+              </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {`проверка до, копия /etc и версий${info.fsSnap ? `, снимок ${info.fsSnap === 'snapper' ? 'snapper' : info.fsSnap.toUpperCase()}` : ''}, контроль SSH после, откат`}
+                {(() => {
+                  const snap = info.fsSnap
+                    ? info.fsSnap === 'snapper'
+                      ? 'snapper'
+                      : info.fsSnap.toUpperCase()
+                    : '';
+                  return tr(
+                    `проверка до, копия /etc и версий${snap ? `, снимок ${snap}` : ''}, контроль SSH после, откат`,
+                    `pre-check, /etc and version backup${snap ? `, ${snap} snapshot` : ''}, SSH check after, rollback`,
+                  );
+                })()}
               </ThemedText>
             </View>
             <Switch value={safe} onValueChange={(v) => updateSettings({ safeUpdates: v })} />
@@ -438,21 +515,21 @@ export default function UpdatesScreen() {
               tintColor={theme.accent}
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.safeTitle}>Резервная копия</ThemedText>
+              <ThemedText style={styles.safeTitle}>{tr('Резервная копия', 'Backup')}</ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {`перед обновлением ${ago(now - info.backup.at)}${info.backup.fs ? ` · снимок ${info.backup.fs.kind === 'snapper' ? `snapper №${info.backup.fs.ref}` : info.backup.fs.kind.toUpperCase()}` : ''}`}
+                {`${tr('перед обновлением', 'before update')} ${ago(now - info.backup.at)}${info.backup.fs ? ` · ${tr('снимок', 'snapshot')} ${info.backup.fs.kind === 'snapper' ? `snapper ${tr('№', '#')}${info.backup.fs.ref}` : info.backup.fs.kind.toUpperCase()}` : ''}`}
               </ThemedText>
               {info.backup.fs?.kind === 'lvm' && (
                 <Pressable onPress={dropLvm} hitSlop={6}>
                   <ThemedText style={[styles.small, { color: theme.accent }]}>
-                    Удалить LVM-снимок
+                    {tr('Удалить LVM-снимок', 'Delete LVM snapshot')}
                   </ThemedText>
                 </Pressable>
               )}
             </View>
             <Pressable disabled={busy} onPress={confirmRollback} hitSlop={8}>
               <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>
-                Откатить
+                {tr('Откатить', 'Roll back')}
               </ThemedText>
             </Pressable>
           </View>
@@ -475,19 +552,29 @@ export default function UpdatesScreen() {
             </View>
             <View style={styles.flex}>
               <ThemedText style={styles.title}>
-                {rebooting ? 'Перезагрузка' : 'Нужна перезагрузка'}
+                {rebooting
+                  ? tr('Перезагрузка', 'Rebooting')
+                  : tr('Нужна перезагрузка', 'Reboot required')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={3}>
                 {rebooting ??
                   (info?.rebootPkgs.length
-                    ? `Ждут перезагрузки: ${info.rebootPkgs.slice(0, 4).join(', ')}${info.rebootPkgs.length > 4 ? ` и ещё ${info.rebootPkgs.length - 4}` : ''}`
-                    : 'Новое ядро или библиотеки начнут работать после перезагрузки')}
+                    ? `${tr('Ждут перезагрузки:', 'Waiting for reboot:')} ${info.rebootPkgs.slice(0, 4).join(', ')}${info.rebootPkgs.length > 4 ? tr(` и ещё ${info.rebootPkgs.length - 4}`, ` and ${info.rebootPkgs.length - 4} more`) : ''}`
+                    : tr(
+                        'Новое ядро или библиотеки начнут работать после перезагрузки',
+                        'The new kernel or libraries take effect after a reboot',
+                      ))}
               </ThemedText>
             </View>
             {rebooting && <ActivityIndicator />}
           </View>
           {!rebooting && (
-            <Button title="Перезагрузить сервер" disabled={busy} onPress={confirmReboot} danger />
+            <Button
+              title={tr('Перезагрузить сервер', 'Reboot server')}
+              disabled={busy}
+              onPress={confirmReboot}
+              danger
+            />
           )}
         </View>
       )}
@@ -513,32 +600,41 @@ export default function UpdatesScreen() {
               <ThemedText style={styles.jobTitle}>{JOB_LABEL[recentJob.kind]}</ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {recentJob.running
-                  ? `идёт ${Math.max(0, Math.round((recentJob.seenAt - recentJob.startedAt) / 1000))} с · можно закрыть приложение`
+                  ? tr(
+                      `идёт ${Math.max(0, Math.round((recentJob.seenAt - recentJob.startedAt) / 1000))} с · можно закрыть приложение`,
+                      `running ${Math.max(0, Math.round((recentJob.seenAt - recentJob.startedAt) / 1000))} s · you can close the app`,
+                    )
                   : recentJob.preflight
-                    ? `не начато: ${recentJob.preflight}`
+                    ? tr(`не начато: ${recentJob.preflight}`, `not started: ${recentJob.preflight}`)
                     : recentJob.exit === 0
-                      ? 'готово'
+                      ? tr('готово', 'done')
                       : recentJob.exit === -1
-                        ? 'процесс пропал (сервер перезагружался?)'
-                        : `ошибка, код ${recentJob.exit}`}
+                        ? tr(
+                            'процесс пропал (сервер перезагружался?)',
+                            'the process vanished (did the server reboot?)',
+                          )
+                        : tr(`ошибка, код ${recentJob.exit}`, `error, code ${recentJob.exit}`)}
               </ThemedText>
             </View>
             {!!recentJob.log.trim() && (
               <Pressable onPress={() => setShowLog((v) => !v)} hitSlop={8}>
                 <ThemedText style={[styles.link, { color: theme.accent }]}>
-                  {showLog ? 'Скрыть' : 'Лог'}
+                  {showLog ? tr('Скрыть', 'Hide') : tr('Лог', 'Log')}
                 </ThemedText>
               </Pressable>
             )}
           </View>
           {!recentJob.running && recentJob.sshRestored && (
             <ThemedText style={[styles.sub, { color: theme.warning }]}>
-              Обновление сломало конфиг SSH — он восстановлен из резервной копии.
+              {tr(
+                'Обновление сломало конфиг SSH — он восстановлен из резервной копии.',
+                'The update broke the SSH config — it was restored from the backup.',
+              )}
             </ThemedText>
           )}
           {!recentJob.running && !!recentJob.partial?.length && (
             <ThemedText style={[styles.sub, { color: theme.warning }]}>
-              {`Старых версий нет в репозитории, эти пакеты остались новыми: ${recentJob.partial.map((p) => p.split(':')[0]).join(', ')}`}
+              {`${tr('Старых версий нет в репозитории, эти пакеты остались новыми:', 'Old versions are not in the repository; these packages stayed new:')} ${recentJob.partial.map((p) => p.split(':')[0]).join(', ')}`}
             </ThemedText>
           )}
           {access && (
@@ -576,7 +672,7 @@ export default function UpdatesScreen() {
       {pkgs.length > 0 && (
         <View style={styles.group}>
           <ThemedText style={[styles.groupTitle, { color: theme.textSecondary }]}>
-            ПАКЕТЫ
+            {tr('ПАКЕТЫ', 'PACKAGES')}
           </ThemedText>
           <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
             {shown.map((p, i) => (
@@ -587,7 +683,9 @@ export default function UpdatesScreen() {
                 onPress={() => setShowAll((v) => !v)}
                 style={[styles.more, { borderTopColor: theme.border }]}>
                 <ThemedText style={[styles.link, { color: theme.accent }]}>
-                  {showAll ? 'Свернуть' : `Показать все ${pkgs.length}`}
+                  {showAll
+                    ? tr('Свернуть', 'Show less')
+                    : tr(`Показать все ${pkgs.length}`, `Show all ${pkgs.length}`)}
                 </ThemedText>
               </Pressable>
             )}
@@ -597,7 +695,10 @@ export default function UpdatesScreen() {
 
       {info && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
-          {`Ядро ${info.kernel}. Список берётся из последней проверки на сервере — кнопка ↻ обновит его.`}
+          {tr(
+            `Ядро ${info.kernel}. Список берётся из последней проверки на сервере — кнопка ↻ обновит его.`,
+            `Kernel ${info.kernel}. The list comes from the last check on the server — tap ↻ to refresh it.`,
+          )}
         </ThemedText>
       )}
     </Screen>
@@ -642,7 +743,9 @@ function PkgRow({ pkg, first }: { pkg: Pkg; first: boolean }) {
           {pkg.security && (
             <View style={[styles.badge, { backgroundColor: `${theme.warning}26` }]}>
               <ThemedText style={[styles.badgeText, { color: theme.warning }]}>
-                {pkg.severity ? `безопасность · ${pkg.severity}` : 'безопасность'}
+                {pkg.severity
+                  ? `${tr('безопасность', 'security')} · ${pkg.severity}`
+                  : tr('безопасность', 'security')}
               </ThemedText>
             </View>
           )}

@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import { AppState, Modal, StyleSheet, View } from 'react-native';
@@ -97,21 +98,33 @@ function LockScreen() {
     setMessage(
       res.wait > 0
         ? null
-        : `Неверный код${res.left > 0 && res.left <= 3 ? `. Осталось попыток: ${res.left}` : ''}`,
+        : tr('Неверный код', 'Wrong passcode') +
+            (res.left > 0 && res.left <= 3
+              ? tr(`. Осталось попыток: ${res.left}`, `. Attempts left: ${res.left}`)
+              : ''),
     );
     return false;
   };
 
   const forgot = async () => {
     const ok = await confirmAction(
-      'Забыли код-пароль?',
-      'Сбросить код можно только вместе с данными: будут удалены все серверы, их пароли и ключи. Агенты на самих серверах не пострадают.',
-      'Удалить всё',
+      tr('Забыли код-пароль?', 'Forgot passcode?'),
+      tr(
+        'Сбросить код можно только вместе с данными: будут удалены все серверы, их пароли и ключи. Агенты на самих серверах не пострадают.',
+        'The passcode can only be reset together with your data: all servers, their passwords and keys will be deleted. Agents on the servers themselves are not affected.',
+      ),
+      tr('Удалить всё', 'Delete everything'),
     );
     if (ok) await eraseAllAndUnlock();
   };
 
-  const waitText = wait >= 60 ? `${Math.floor(wait / 60)} мин ${wait % 60} с` : `${wait} с`;
+  const waitText =
+    wait >= 60
+      ? tr(
+          `${Math.floor(wait / 60)} мин ${wait % 60} с`,
+          `${Math.floor(wait / 60)} min ${wait % 60} s`,
+        )
+      : tr(`${wait} с`, `${wait} s`);
 
   return (
     <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
@@ -129,8 +142,15 @@ function LockScreen() {
         <View style={styles.center}>
           {pinEnabled && (
             <PinPad
-              title="Введите код-пароль"
-              message={wait > 0 ? `Слишком много попыток. Повторите через ${waitText}` : message}
+              title={tr('Введите код-пароль', 'Enter passcode')}
+              message={
+                wait > 0
+                  ? tr(
+                      `Слишком много попыток. Повторите через ${waitText}`,
+                      `Too many attempts. Try again in ${waitText}`,
+                    )
+                  : message
+              }
               error={error || wait > 0}
               disabled={wait > 0}
               onComplete={onComplete}
@@ -146,7 +166,7 @@ function LockScreen() {
                     }
                   : null
               }
-              footer={{ label: 'Забыли код?', onPress: forgot }}
+              footer={{ label: tr('Забыли код?', 'Forgot passcode?'), onPress: forgot }}
             />
           )}
         </View>
@@ -166,7 +186,7 @@ async function tryBiometrics() {
   if (prompting || !isLocked() || !getSettings().biometrics) return;
   prompting = true;
   try {
-    if (await authenticate('Разблокировать ServerMonitor')) unlockApp();
+    if (await authenticate(tr('Разблокировать ServerMonitor', 'Unlock ServerMonitor'))) unlockApp();
   } catch {
     // cancelled or failed: the keypad stays
   } finally {

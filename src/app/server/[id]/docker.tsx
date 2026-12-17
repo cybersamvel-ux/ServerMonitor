@@ -18,7 +18,8 @@ import { useDockerStats, type ContainerStats } from '@/lib/docker-stats';
 import { useLevelColor } from '@/lib/levels';
 import { formatBytes, percent } from '@/lib/metrics';
 import { useServerMonitor } from '@/lib/monitor';
-import { formatNumber, plural } from '@/lib/format';
+import { formatNumber } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 
 type Container = {
@@ -103,7 +104,7 @@ export default function DockerScreen() {
           headerRight: () => (
             <Pressable
               hitSlop={8}
-              accessibilityLabel="Алерты по контейнерам"
+              accessibilityLabel={tr('Алерты по контейнерам', 'Container alerts')}
               onPress={() => router.push({ pathname: '/server/[id]/alerts', params: { id } })}
               style={styles.headerButton}>
               <SymbolView
@@ -118,9 +119,10 @@ export default function DockerScreen() {
       />
       {/* Always mounted: an install keeps its progress while the list below fails and recovers. */}
       <DockerSetup id={id} onReady={q.refresh} onNeedsSetup={setNeedsSetup} />
-      {!needsSetup && !/не установлен|не запущен|демон/i.test(String(q.error ?? '')) && (
-        <ErrorText error={q.error} />
-      )}
+      {!needsSetup &&
+        !/не установлен|не запущен|демон|not installed|not running|daemon/i.test(
+          String(q.error ?? ''),
+        ) && <ErrorText error={q.error} />}
       {q.loading && !q.data && !needsSetup && <ActivityIndicator style={styles.loader} />}
 
       {q.data && (
@@ -134,12 +136,12 @@ export default function DockerScreen() {
               ],
               [
                 'docker-images',
-                'Обновления',
+                tr('Обновления', 'Updates'),
                 { ios: 'arrow.down.circle.fill', android: 'download', web: 'download' },
               ],
               [
                 'docker-network',
-                'Сети и порты',
+                tr('Сети и порты', 'Networks & ports'),
                 { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
               ],
             ] as const
@@ -171,25 +173,35 @@ export default function DockerScreen() {
           </View>
           <View style={styles.flex}>
             <ThemedText style={styles.summaryTitle}>
-              {items.length} {plural(items.length, 'контейнер', 'контейнера', 'контейнеров')}
+              {items.length}{' '}
+              {pl(
+                items.length,
+                'контейнер',
+                'контейнера',
+                'контейнеров',
+                'container',
+                'containers',
+              )}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary" style={styles.summaryText}>
-              {upCount} {plural(upCount, 'работает', 'работают', 'работают')}
+              {upCount} {pl(upCount, 'работает', 'работают', 'работают', 'running', 'running')}
               {downCount > 0
-                ? ` · ${downCount} ${plural(downCount, 'остановлен', 'остановлено', 'остановлено')}`
+                ? ` · ${downCount} ${pl(downCount, 'остановлен', 'остановлено', 'остановлено', 'stopped', 'stopped')}`
                 : ''}
             </ThemedText>
             {running.length > 0 && (
               <ThemedText type="small" themeColor="textSecondary" style={styles.summaryText}>
-                Вместе: CPU {formatNumber(totalCpu, totalCpu < 10 ? 1 : 0)}%, память{' '}
-                {formatBytes(totalMem)}
+                {tr(
+                  `Вместе: CPU ${formatNumber(totalCpu, totalCpu < 10 ? 1 : 0)}%, память ${formatBytes(totalMem)}`,
+                  `Total: CPU ${formatNumber(totalCpu, totalCpu < 10 ? 1 : 0)}%, memory ${formatBytes(totalMem)}`,
+                )}
               </ThemedText>
             )}
           </View>
           {problems > 0 && (
             <View style={[styles.problemPill, { backgroundColor: theme.danger }]}>
               <ThemedText style={styles.problemText}>
-                {problems} {plural(problems, 'проблема', 'проблемы', 'проблем')}
+                {problems} {pl(problems, 'проблема', 'проблемы', 'проблем', 'problem', 'problems')}
               </ThemedText>
             </View>
           )}
@@ -201,9 +213,9 @@ export default function DockerScreen() {
           value={filter}
           onChange={setFilter}
           options={[
-            { value: 'all', label: `Все · ${items.length}` },
-            { value: 'running', label: `Работают · ${upCount}` },
-            { value: 'stopped', label: `Остановлены · ${downCount}` },
+            { value: 'all', label: `${tr('Все', 'All')} · ${items.length}` },
+            { value: 'running', label: `${tr('Работают', 'Running')} · ${upCount}` },
+            { value: 'stopped', label: `${tr('Остановлены', 'Stopped')} · ${downCount}` },
           ]}
         />
       )}
@@ -215,20 +227,27 @@ export default function DockerScreen() {
             size={44}
             tintColor={theme.textSecondary}
           />
-          <ThemedText style={styles.emptyTitle}>Контейнеров нет</ThemedText>
+          <ThemedText style={styles.emptyTitle}>
+            {tr('Контейнеров нет', 'No containers')}
+          </ThemedText>
           <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
-            На сервере нет ни одного контейнера Docker — ни запущенного, ни остановленного.
+            {tr(
+              'На сервере нет ни одного контейнера Docker — ни запущенного, ни остановленного.',
+              'There are no Docker containers on the server, running or stopped.',
+            )}
           </ThemedText>
         </View>
       )}
       {statsError && (
         <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
-          Нагрузка контейнеров недоступна: {statsError}
+          {tr('Нагрузка контейнеров недоступна:', 'Container usage unavailable:')} {statsError}
         </ThemedText>
       )}
       {items.length > 0 && shown.length === 0 && (
         <ThemedText type="small" themeColor="textSecondary" style={[styles.center, styles.loader]}>
-          {filter === 'running' ? 'Нет работающих контейнеров' : 'Нет остановленных контейнеров'}
+          {filter === 'running'
+            ? tr('Нет работающих контейнеров', 'No running containers')
+            : tr('Нет остановленных контейнеров', 'No stopped containers')}
         </ThemedText>
       )}
 
@@ -325,7 +344,11 @@ function ContainerCard({
                 }
                 size={13}
                 tintColor={alertsOn ? theme.accent : theme.textSecondary}
-                accessibilityLabel={alertsOn ? 'Алерты включены' : 'Алерты выключены'}
+                accessibilityLabel={
+                  alertsOn
+                    ? tr('Алерты включены', 'Alerts on')
+                    : tr('Алерты выключены', 'Alerts off')
+                }
               />
             )}
           </View>
@@ -380,7 +403,7 @@ function ContainerCard({
               <ThemedText style={styles.portText}>
                 {p.hostPort
                   ? `${p.host ? `${privacy.host(p.host)}:` : ''}${p.hostPort} → ${p.port}`
-                  : `${p.port} внутри`}
+                  : `${p.port} ${tr('внутри', 'internal')}`}
                 <ThemedText
                   style={[
                     styles.portText,
@@ -399,7 +422,7 @@ function ContainerCard({
         {kind === 'paused' ? (
           <Action
             icon={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
-            label="Продолжить"
+            label={tr('Продолжить', 'Resume')}
             tint={theme.accent}
             disabled={disabled}
             onPress={() => onAction('unpause')}
@@ -408,30 +431,36 @@ function ContainerCard({
           <>
             <Action
               icon={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
-              label="Рестарт"
+              label={tr('Рестарт', 'Restart')}
               disabled={disabled}
               onPress={() =>
                 onAction('restart', [
-                  'Перезапустить контейнер?',
-                  `${c.name} будет недоступен несколько секунд.`,
+                  tr('Перезапустить контейнер?', 'Restart container?'),
+                  tr(
+                    `${c.name} будет недоступен несколько секунд.`,
+                    `${c.name} will be unavailable for a few seconds.`,
+                  ),
                 ])
               }
             />
             <Action
               icon={{ ios: 'stop.fill', android: 'stop', web: 'stop' }}
-              label="Стоп"
+              label={tr('Стоп', 'Stop')}
               disabled={disabled}
               onPress={() =>
                 onAction('stop', [
-                  'Остановить контейнер?',
-                  `${c.name} перестанет работать, пока его не запустят.`,
+                  tr('Остановить контейнер?', 'Stop container?'),
+                  tr(
+                    `${c.name} перестанет работать, пока его не запустят.`,
+                    `${c.name} will stay down until it is started again.`,
+                  ),
                 ])
               }
             />
             {kind !== 'restarting' && (
               <Action
                 icon={{ ios: 'pause.fill', android: 'pause', web: 'pause' }}
-                label="Пауза"
+                label={tr('Пауза', 'Pause')}
                 disabled={disabled}
                 onPress={() => onAction('pause')}
               />
@@ -441,20 +470,23 @@ function ContainerCard({
           <>
             <Action
               icon={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
-              label="Запустить"
+              label={tr('Запустить', 'Start')}
               tint={theme.accent}
               disabled={disabled}
               onPress={() => onAction('start')}
             />
             <Action
               icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
-              label="Удалить"
+              label={tr('Удалить', 'Delete')}
               tint={theme.danger}
               disabled={disabled}
               onPress={() =>
                 onAction('rm', [
-                  'Удалить контейнер?',
-                  `${c.name} будет удалён безвозвратно. Образ и тома останутся.`,
+                  tr('Удалить контейнер?', 'Delete container?'),
+                  tr(
+                    `${c.name} будет удалён безвозвратно. Образ и тома останутся.`,
+                    `${c.name} will be permanently deleted. Its image and volumes stay.`,
+                  ),
                 ])
               }
             />
@@ -462,14 +494,17 @@ function ContainerCard({
         )}
         <Action
           icon={{ ios: 'text.alignleft', android: 'subject', web: 'subject' }}
-          label="Логи"
+          label={tr('Логи', 'Logs')}
           onPress={onLogs}
         />
         <Action
           icon={{ ios: 'ellipsis.circle', android: 'more_horiz', web: 'more_horiz' }}
           label=""
           compact
-          accessibilityLabel="Подробнее: переменные, тома, команда"
+          accessibilityLabel={tr(
+            'Подробнее: переменные, тома, команда',
+            'Details: variables, volumes, command',
+          )}
           onPress={onDetails}
         />
       </View>
@@ -511,7 +546,7 @@ function Usage({
         </View>
         <View style={styles.usageCol}>
           <View style={styles.usageHead}>
-            <ThemedText style={styles.usageLabel}>Память</ThemedText>
+            <ThemedText style={styles.usageLabel}>{tr('Память', 'Memory')}</ThemedText>
             <ThemedText style={[styles.usageValue, { color: levelColor(mem) }]}>
               {formatBytes(stats.memUsed)}
             </ThemedText>
@@ -525,23 +560,26 @@ function Usage({
             />
           </View>
           <ThemedText style={[styles.usageNote, { color: theme.textSecondary }]} numberOfLines={1}>
-            {Math.round(mem)}% {limited ? `лимита ${formatBytes(memBase)}` : 'памяти сервера'}
+            {Math.round(mem)}%{' '}
+            {limited
+              ? tr(`лимита ${formatBytes(memBase)}`, `of ${formatBytes(memBase)} limit`)
+              : tr('памяти сервера', 'of server memory')}
           </ThemedText>
         </View>
       </View>
       <View style={styles.usageRow}>
         <MiniStat
-          label="Сеть с запуска"
+          label={tr('Сеть с запуска', 'Network since start')}
           lines={[`↓ ${formatBytes(stats.netRx)}`, `↑ ${formatBytes(stats.netTx)}`]}
         />
         <MiniStat
-          label="Диск с запуска"
+          label={tr('Диск с запуска', 'Disk since start')}
           lines={[
-            `чтение ${formatBytes(stats.blockRead)}`,
-            `запись ${formatBytes(stats.blockWrite)}`,
+            `${tr('чтение', 'read')} ${formatBytes(stats.blockRead)}`,
+            `${tr('запись', 'write')} ${formatBytes(stats.blockWrite)}`,
           ]}
         />
-        <MiniStat label="Процессы" lines={[String(stats.pids)]} narrow />
+        <MiniStat label={tr('Процессы', 'Processes')} lines={[String(stats.pids)]} narrow />
       </View>
     </View>
   );

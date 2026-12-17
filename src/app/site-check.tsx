@@ -14,6 +14,7 @@ import {
   type WorldNode,
 } from '@/lib/site-check';
 import { durationText } from '@/lib/sites';
+import { tr } from '@/lib/i18n';
 
 /** A site checked from the phone and from several countries. */
 export default function SiteCheckScreen() {
@@ -68,19 +69,21 @@ export default function SiteCheckScreen() {
 
   return (
     <Screen refreshing={false} onRefresh={() => setRound((n) => n + 1)}>
-      <ListSection header="С этого телефона">
+      <ListSection header={tr('С этого телефона', 'From this phone')}>
         <ListRow
           icon={{ ios: 'iphone', android: 'smartphone', web: 'smartphone' }}
           iconColor={!phone ? '#8E8E93' : phone.ok ? '#34C759' : '#FF3B30'}
           title={url ?? ''}
           subtitle={
             !phone
-              ? 'проверяю…'
+              ? tr('проверяю…', 'checking…')
               : phone.error
-                ? `не открылся: ${phone.error}`
-                : `код ${phone.status} · ${durationText(phone.ms)}${
-                    phone.keywordFound === false ? ` · нет текста «${keyword}»` : ''
-                  }`
+                ? tr(`не открылся: ${phone.error}`, `didn’t open: ${phone.error}`)
+                : tr(`код ${phone.status}`, `code ${phone.status}`) +
+                  ` · ${durationText(phone.ms)}` +
+                  (phone.keywordFound === false
+                    ? tr(` · нет текста «${keyword}»`, ` · no text “${keyword}”`)
+                    : '')
           }
           right={!phone ? <ActivityIndicator /> : undefined}
         />
@@ -89,10 +92,16 @@ export default function SiteCheckScreen() {
       <ListSection
         header={
           nodes && done.length === nodes.length
-            ? `Из разных стран: открылся в ${okCount} из ${nodes.length}`
-            : 'Из разных стран'
+            ? tr(
+                `Из разных стран: открылся в ${okCount} из ${nodes.length}`,
+                `From other countries: opened in ${okCount} of ${nodes.length}`,
+              )
+            : tr('Из разных стран', 'From other countries')
         }
-        footer="Проверка через check-host.net: их серверы в разных странах открывают сайт. Помогает понять, сайт лежит для всех или недоступен только у вас (провайдер, блокировка). Текст на странице здесь не проверяется. Потяните вниз — проверить ещё раз.">
+        footer={tr(
+          'Проверка через check-host.net: их серверы в разных странах открывают сайт. Помогает понять, сайт лежит для всех или недоступен только у вас (провайдер, блокировка). Текст на странице здесь не проверяется. Потяните вниз — проверить ещё раз.',
+          'Checked via check-host.net: their servers in different countries open the site. This shows whether the site is down for everyone or only unreachable for you (ISP, blocking). Page text isn’t checked here. Pull down to check again.',
+        )}>
         {!nodes && !error ? (
           <ActivityIndicator style={styles.inner} />
         ) : (
@@ -104,9 +113,9 @@ export default function SiteCheckScreen() {
               title={`${countryRu(n.country)}${n.city ? `, ${n.city}` : ''}`}
               subtitle={
                 !n.result
-                  ? 'проверяю…'
+                  ? tr('проверяю…', 'checking…')
                   : n.result.code
-                    ? `код ${n.result.code} · ${durationText(Math.round(n.result.seconds * 1000))}${n.result.ok ? '' : ` · ${n.result.message}`}`
+                    ? `${tr('код', 'code')} ${n.result.code} · ${durationText(Math.round(n.result.seconds * 1000))}${n.result.ok ? '' : ` · ${n.result.message}`}`
                     : n.result.message
               }
               right={!n.result ? <ActivityIndicator /> : undefined}

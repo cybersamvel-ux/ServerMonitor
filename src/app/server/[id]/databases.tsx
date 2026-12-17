@@ -7,6 +7,7 @@ import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
 import { showSheet } from '@/lib/action-sheet';
 import { DB_COMMAND, DB_NAMES, parseDatabases, restartDb, type Db } from '@/lib/databases';
+import { locale, tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -20,21 +21,25 @@ const ICONS = {
 } as const;
 
 function summary(d: Db) {
-  if (!d.active) return 'остановлена';
+  if (!d.active) return tr('остановлена', 'stopped');
   if (d.error) return d.error;
   const parts: string[] = [];
-  if (d.conns != null) parts.push(`подключений ${d.conns}${d.maxConns ? ` из ${d.maxConns}` : ''}`);
+  const of = tr('из', 'of');
+  if (d.conns != null)
+    parts.push(
+      `${tr('подключений', 'connections')} ${d.conns}${d.maxConns ? ` ${of} ${d.maxConns}` : ''}`,
+    );
   if (d.kind === 'redis') {
     if (d.memory != null)
       parts.push(
-        `память ${formatBytes(d.memory)}${d.maxMemory ? ` из ${formatBytes(d.maxMemory)}` : ''}`,
+        `${tr('память', 'memory')} ${formatBytes(d.memory)}${d.maxMemory ? ` ${of} ${formatBytes(d.maxMemory)}` : ''}`,
       );
-    if (d.keys != null) parts.push(`ключей ${d.keys.toLocaleString('ru-RU')}`);
-    if (d.role && d.role !== 'master') parts.push(`роль ${d.role}`);
+    if (d.keys != null) parts.push(`${tr('ключей', 'keys')} ${d.keys.toLocaleString(locale)}`);
+    if (d.role && d.role !== 'master') parts.push(`${tr('роль', 'role')} ${d.role}`);
   } else if (d.sizes.length) {
-    parts.push(`всего ${formatBytes(d.sizes.reduce((s, x) => s + x.bytes, 0))}`);
+    parts.push(`${tr('всего', 'total')} ${formatBytes(d.sizes.reduce((s, x) => s + x.bytes, 0))}`);
   }
-  return parts.join(' · ') || 'работает';
+  return parts.join(' · ') || tr('работает', 'running');
 }
 
 export default function DatabasesScreen() {
@@ -49,10 +54,10 @@ export default function DatabasesScreen() {
     const key = `${d.where}:${d.name}`;
     showSheet(
       `${DB_NAMES[d.kind]} · ${d.name}`,
-      d.where === 'docker' ? 'в контейнере Docker' : undefined,
+      d.where === 'docker' ? tr('в контейнере Docker', 'in a Docker container') : undefined,
       [
         {
-          text: 'Журнал',
+          text: tr('Журнал', 'Log'),
           run: () =>
             d.where === 'docker'
               ? router.push({
@@ -62,18 +67,21 @@ export default function DatabasesScreen() {
               : router.push({ pathname: '/server/[id]/syslog', params: { id, unit: d.name } }),
         },
         {
-          text: d.active ? 'Перезапустить' : 'Запустить',
+          text: d.active ? tr('Перезапустить', 'Restart') : tr('Запустить', 'Start'),
           destructive: d.active,
           run: () =>
             Alert.alert(
-              `${d.active ? 'Перезапустить' : 'Запустить'} ${DB_NAMES[d.kind]}?`,
+              `${d.active ? tr('Перезапустить', 'Restart') : tr('Запустить', 'Start')} ${DB_NAMES[d.kind]}?`,
               d.active
-                ? 'Текущие подключения оборвутся, приложения переподключатся через несколько секунд.'
+                ? tr(
+                    'Текущие подключения оборвутся, приложения переподключатся через несколько секунд.',
+                    'Current connections will drop; apps will reconnect in a few seconds.',
+                  )
                 : undefined,
               [
-                { text: 'Отмена', style: 'cancel' },
+                { text: tr('Отмена', 'Cancel'), style: 'cancel' },
                 {
-                  text: d.active ? 'Перезапустить' : 'Запустить',
+                  text: d.active ? tr('Перезапустить', 'Restart') : tr('Запустить', 'Start'),
                   style: d.active ? 'destructive' : 'default',
                   onPress: async () => {
                     setBusy(key);
@@ -81,7 +89,10 @@ export default function DatabasesScreen() {
                       await restartDb(s, d);
                       q.refresh();
                     } catch (e) {
-                      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+                      Alert.alert(
+                        tr('Не получилось', 'Something went wrong'),
+                        e instanceof Error ? e.message : String(e),
+                      );
                     } finally {
                       setBusy(null);
                     }
@@ -99,11 +110,15 @@ export default function DatabasesScreen() {
       <ErrorText error={q.error} />
       {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
       {q.data && !dbs.length && (
-        <ListSection footer="Ищу PostgreSQL, MySQL/MariaDB и Redis — установленные на сервере и в контейнерах Docker.">
+        <ListSection
+          footer={tr(
+            'Ищу PostgreSQL, MySQL/MariaDB и Redis — установленные на сервере и в контейнерах Docker.',
+            'Looks for PostgreSQL, MySQL/MariaDB and Redis — installed on the server or in Docker containers.',
+          )}>
           <ListRow
             icon={{ ios: 'cylinder', android: 'database', web: 'database' }}
             iconColor="#8E8E93"
-            title="Баз данных не нашлось"
+            title={tr('Баз данных не нашлось', 'No databases found')}
           />
         </ListSection>
       )}
@@ -114,12 +129,18 @@ export default function DatabasesScreen() {
         return (
           <ListSection
             key={key}
-            header={`${DB_NAMES[d.kind]}${d.where === 'docker' ? ` · контейнер ${d.name}` : ''}`}
+            header={`${DB_NAMES[d.kind]}${d.where === 'docker' ? tr(` · контейнер ${d.name}`, ` · container ${d.name}`) : ''}`}
             footer={
               hot
-                ? 'Подключений почти под лимит — новые клиенты скоро начнут получать отказ.'
+                ? tr(
+                    'Подключений почти под лимит — новые клиенты скоро начнут получать отказ.',
+                    'Connections are near the limit — new clients will soon be refused.',
+                  )
                 : mem
-                  ? 'Память Redis почти кончилась — он начнёт выбрасывать ключи или отказывать в записи.'
+                  ? tr(
+                      'Память Redis почти кончилась — он начнёт выбрасывать ключи или отказывать в записи.',
+                      'Redis is almost out of memory — it will start evicting keys or refusing writes.',
+                    )
                   : undefined
             }>
             <ListRow
@@ -149,14 +170,18 @@ export default function DatabasesScreen() {
               <ListRow
                 icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
                 iconColor="#8E8E93"
-                title={`ещё ${d.sizes.length - 12}`}
+                title={tr(`ещё ${d.sizes.length - 12}`, `${d.sizes.length - 12} more`)}
               />
             )}
           </ListSection>
         );
       })}
       {dbs.length > 0 && (
-        <ListSection footer="Только чтение: версия, подключения, размеры. Вход — как настроили пакеты: postgres через su, MySQL root по сокету или debian.cnf, пароль Redis из redis.conf; в Docker — из переменных контейнера (POSTGRES_USER, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD).">
+        <ListSection
+          footer={tr(
+            'Только чтение: версия, подключения, размеры. Вход — как настроили пакеты: postgres через su, MySQL root по сокету или debian.cnf, пароль Redis из redis.conf; в Docker — из переменных контейнера (POSTGRES_USER, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD).',
+            'Read-only: version, connections, sizes. Login uses what the packages set up: postgres via su, MySQL root via socket or debian.cnf, the Redis password from redis.conf; in Docker, the container variables (POSTGRES_USER, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD).',
+          )}>
           <ListRow
             icon={{
               ios: 'arrow.left.arrow.right.circle.fill',
@@ -164,8 +189,11 @@ export default function DatabasesScreen() {
               web: 'swap_horiz',
             }}
             iconColor="#5856D6"
-            title="Открыть веб-панель базы"
-            subtitle="pgAdmin, Adminer и т. п. через туннель"
+            title={tr('Открыть веб-панель базы', 'Open database web panel')}
+            subtitle={tr(
+              'pgAdmin, Adminer и т. п. через туннель',
+              'pgAdmin, Adminer, etc. via a tunnel',
+            )}
             chevron
             onPress={() => router.push(`/server/${id}/tunnel`)}
           />

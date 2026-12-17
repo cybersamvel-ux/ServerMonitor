@@ -6,6 +6,7 @@
 import { runShell } from './agent';
 import type { Server } from './servers';
 import { logged } from './action-log';
+import { tr } from './i18n';
 
 export type Proc = {
   pid: number;
@@ -71,7 +72,10 @@ rm -f $A.1 $A.2 $A.cpu $A.ps $A.out $A.cmd
 echo __PS_OK__`;
 
 export function parseProcs(stdout: string): ProcList {
-  if (!stdout.includes('__PS_OK__')) throw new Error('Сервер не вернул список процессов');
+  if (!stdout.includes('__PS_OK__'))
+    throw new Error(
+      tr('Сервер не вернул список процессов', 'The server did not return the process list'),
+    );
   const head = stdout.match(/cores=(\d+) mem=(\d+) hz=(\d+)/);
   const cores = Number(head?.[1]) || 1;
   const memTotal = (Number(head?.[2]) || 0) * 1024;
@@ -117,18 +121,32 @@ export function parseProcs(stdout: string): ProcList {
 
 /** Processes the app refuses to end: init, the SSH server itself. */
 export function protectedReason(p: Proc): string | null {
-  if (p.pid === 1) return 'Это init (systemd) — без него сервер остановится';
-  if (p.kernel) return 'Это поток ядра';
+  if (p.pid === 1)
+    return tr(
+      'Это init (systemd) — без него сервер остановится',
+      'This is init (systemd) — the server stops without it',
+    );
+  if (p.kernel) return tr('Это поток ядра', 'This is a kernel thread');
   if (p.name === 'sshd' && p.ppid === 1)
-    return 'Это SSH-сервер: без него не получится подключиться';
+    return tr(
+      'Это SSH-сервер: без него не получится подключиться',
+      'This is the SSH server — you could not connect without it',
+    );
   return null;
 }
 
 /** Ending these takes the server or the connection down for a while. */
 export function riskyReason(p: Proc): string | null {
   if (/^(systemd|dbus|journald|systemd-|udevd|containerd|dockerd)/.test(p.name))
-    return 'Это системный процесс — его завершение может нарушить работу сервера.';
-  if (/^sshd/.test(p.name)) return 'Это SSH-сессия — если она ваша, связь оборвётся.';
+    return tr(
+      'Это системный процесс — его завершение может нарушить работу сервера.',
+      'This is a system process — ending it may break the server.',
+    );
+  if (/^sshd/.test(p.name))
+    return tr(
+      'Это SSH-сессия — если она ваша, связь оборвётся.',
+      'This is an SSH session — if it is yours, the connection will drop.',
+    );
   return null;
 }
 
@@ -137,7 +155,7 @@ export function riskyReason(p: Proc): string | null {
  * Returns 'gone' or 'alive' (still running after TERM).
  */
 async function endProcessRaw(server: Server, pid: number, force: boolean) {
-  if (!Number.isInteger(pid) || pid <= 1) throw new Error('Некорректный PID');
+  if (!Number.isInteger(pid) || pid <= 1) throw new Error(tr('Некорректный PID', 'Invalid PID'));
   const cmd = force
     ? `kill -KILL ${pid} 2>&1 || exit 0; sleep 0.5; kill -0 ${pid} 2>/dev/null && echo __ALIVE__ || echo __GONE__`
     : `kill -TERM ${pid} 2>&1 || exit 0; for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 ${pid} 2>/dev/null || { echo __GONE__; exit 0; }; sleep 0.5; done; echo __ALIVE__`;
@@ -145,22 +163,29 @@ async function endProcessRaw(server: Server, pid: number, force: boolean) {
   if (r.stdout.includes('__GONE__')) return 'gone';
   if (r.stdout.includes('__ALIVE__')) return 'alive';
   if (/No such process/i.test(r.stdout + r.stderr)) return 'gone';
-  throw new Error(`${r.stdout}\n${r.stderr}`.trim() || 'Не удалось завершить процесс');
+  throw new Error(
+    `${r.stdout}\n${r.stderr}`.trim() ||
+      tr('Не удалось завершить процесс', 'Could not end the process'),
+  );
 }
 
 async function restartUnitRaw(server: Server, unit: string) {
-  if (!/^[\w@.-]+\.service$/.test(unit)) throw new Error('Некорректное имя сервиса');
+  if (!/^[\w@.-]+\.service$/.test(unit))
+    throw new Error(tr('Некорректное имя сервиса', 'Invalid service name'));
   const r = await runShell(server, `systemctl restart ${unit} 2>&1 && echo __OK__`, { root: true });
   if (!r.stdout.includes('__OK__'))
-    throw new Error(r.stdout.trim().split('\n').slice(-3).join('\n') || 'Сервис не перезапустился');
+    throw new Error(
+      r.stdout.trim().split('\n').slice(-3).join('\n') ||
+        tr('Сервис не перезапустился', 'The service did not restart'),
+    );
 }
 
 /** «3 д», «5 ч», «12 мин». */
 export function ageText(sec: number) {
-  if (sec >= 86400) return `${Math.floor(sec / 86400)} д`;
-  if (sec >= 3600) return `${Math.floor(sec / 3600)} ч`;
-  if (sec >= 60) return `${Math.floor(sec / 60)} мин`;
-  return `${sec} с`;
+  if (sec >= 86400) return `${Math.floor(sec / 86400)} ${tr('д', 'd')}`;
+  if (sec >= 3600) return `${Math.floor(sec / 3600)} ${tr('ч', 'h')}`;
+  if (sec >= 60) return `${Math.floor(sec / 60)} ${tr('мин', 'min')}`;
+  return `${sec} ${tr('с', 's')}`;
 }
 
 // ---------- journalled entry points ----------
@@ -168,12 +193,16 @@ export function ageText(sec: number) {
 export function endProcess(server: Server, pid: number, force: boolean) {
   return logged(
     server,
-    force ? 'Процесс убит (KILL)' : 'Процесс завершён (TERM)',
+    force
+      ? tr('Процесс убит (KILL)', 'Process killed (KILL)')
+      : tr('Процесс завершён (TERM)', 'Process ended (TERM)'),
     () => endProcessRaw(server, pid, force),
     `PID ${pid}`,
   );
 }
 
 export function restartUnit(server: Server, unit: string) {
-  return logged(server, `Перезапуск ${unit}`, () => restartUnitRaw(server, unit));
+  return logged(server, tr(`Перезапуск ${unit}`, `Restart ${unit}`), () =>
+    restartUnitRaw(server, unit),
+  );
 }

@@ -34,6 +34,7 @@ import { installDeviceKey, loadDeviceKey, useDeviceKey } from '@/lib/device-key'
 import { loadSecret } from '@/lib/secrets';
 import { getServer, updateServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { pl, tr } from '@/lib/i18n';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -92,14 +93,30 @@ export default function SshKeysScreen() {
       const r = await runShell(s, command);
       if (!r.stdout.includes('__KEY_OK__')) {
         const err = new Error((r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n'));
-        logAction(s, label === 'add' ? 'SSH-ключ добавлен' : 'SSH-ключ удалён', { error: err });
+        logAction(
+          s,
+          label === 'add'
+            ? tr('SSH-ключ добавлен', 'SSH key added')
+            : tr('SSH-ключ удалён', 'SSH key removed'),
+          {
+            error: err,
+          },
+        );
         throw err;
       }
-      logAction(s, label === 'add' ? 'SSH-ключ добавлен' : 'SSH-ключ удалён');
+      logAction(
+        s,
+        label === 'add'
+          ? tr('SSH-ключ добавлен', 'SSH key added')
+          : tr('SSH-ключ удалён', 'SSH key removed'),
+      );
       done();
       return true;
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'That didn’t work'),
+        e instanceof Error ? e.message : String(e),
+      );
       return false;
     } finally {
       setBusy(null);
@@ -123,7 +140,10 @@ export default function SshKeysScreen() {
       await installDeviceKey(s);
       done();
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'That didn’t work'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
       q.refresh();
@@ -133,26 +153,40 @@ export default function SshKeysScreen() {
   const revoke = (k: AuthorizedKey) => {
     if (loginBlob && k.blob === loginBlob) {
       Alert.alert(
-        'Этот ключ нельзя отозвать',
-        'По нему приложение сейчас входит на сервер. Сначала переключите вход на пароль или другой ключ: «Изменить» → Вход.',
+        tr('Этот ключ нельзя отозвать', 'This key can’t be revoked'),
+        tr(
+          'По нему приложение сейчас входит на сервер. Сначала переключите вход на пароль или другой ключ: «Изменить» → Вход.',
+          'The app uses it to log in to the server right now. First switch login to a password or another key: Edit → Login.',
+        ),
       );
       return;
     }
     const isPhone = k.blob === phoneBlob;
     const left = keys.length - 1;
     Alert.alert(
-      'Отозвать ключ?',
+      tr('Отозвать ключ?', 'Revoke key?'),
       [
-        `«${k.comment || TYPE_LABEL[k.type] || k.type}» больше не сможет входить на сервер как ${q.data?.user || server?.username}.`,
-        left === 0 ? 'Это последний ключ: входить можно будет только по паролю.' : '',
-        'Копия файла сохранится в ~/.ssh/authorized_keys.servermonitor.bak.',
+        tr(
+          `«${k.comment || TYPE_LABEL[k.type] || k.type}» больше не сможет входить на сервер как ${q.data?.user || server?.username}.`,
+          `“${k.comment || TYPE_LABEL[k.type] || k.type}” will no longer be able to log in to the server as ${q.data?.user || server?.username}.`,
+        ),
+        left === 0
+          ? tr(
+              'Это последний ключ: входить можно будет только по паролю.',
+              'This is the last key: only password login will be left.',
+            )
+          : '',
+        tr(
+          'Копия файла сохранится в ~/.ssh/authorized_keys.servermonitor.bak.',
+          'A copy of the file is saved to ~/.ssh/authorized_keys.servermonitor.bak.',
+        ),
       ]
         .filter(Boolean)
         .join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Отозвать',
+          text: tr('Отозвать', 'Revoke'),
           style: 'destructive',
           onPress: async () => {
             if ((await runOnServer(k.blob, revokeKeyCommand(k.blob))) && isPhone) {
@@ -174,7 +208,11 @@ export default function SshKeysScreen() {
         {
           title: k.comment || TYPE_LABEL[k.type] || k.type,
           message: k.fingerprint,
-          options: ['Скопировать публичный ключ', 'Отозвать', 'Отмена'],
+          options: [
+            tr('Скопировать публичный ключ', 'Copy Public Key'),
+            tr('Отозвать', 'Revoke'),
+            tr('Отмена', 'Cancel'),
+          ],
           destructiveButtonIndex: 1,
           cancelButtonIndex: 2,
         },
@@ -182,9 +220,9 @@ export default function SshKeysScreen() {
       );
     } else {
       Alert.alert(k.comment || k.type, k.fingerprint, [
-        { text: 'Скопировать', onPress: copy },
-        { text: 'Отозвать', style: 'destructive', onPress: () => revoke(k) },
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Скопировать', 'Copy'), onPress: copy },
+        { text: tr('Отозвать', 'Revoke'), style: 'destructive', onPress: () => revoke(k) },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       ]);
     }
   };
@@ -202,16 +240,20 @@ export default function SshKeysScreen() {
           </View>
           <View style={styles.flex}>
             <ThemedText style={styles.title}>
-              {q.data ? `${keys.length} ${plural(keys.length)}` : 'Ключи для входа'}
+              {q.data
+                ? `${keys.length} ${plural(keys.length)}`
+                : tr('Ключи для входа', 'Login keys')}
             </ThemedText>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              {`пользователь ${q.data?.user || server?.username || ''} · ~/.ssh/authorized_keys`}
+              {`${tr('пользователь', 'user')} ${q.data?.user || server?.username || ''} · ~/.ssh/authorized_keys`}
             </ThemedText>
           </View>
         </View>
         <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-          Новые ключи дописываются в конец файла, существующие не меняются. При отзыве удаляется
-          только выбранный ключ.
+          {tr(
+            'Новые ключи дописываются в конец файла, существующие не меняются. При отзыве удаляется только выбранный ключ.',
+            'New keys are appended to the end of the file; existing ones aren’t changed. Revoking removes only the chosen key.',
+          )}
         </ThemedText>
       </View>
 
@@ -224,7 +266,7 @@ export default function SshKeysScreen() {
             {keys.length === 0 && (
               <View style={styles.row}>
                 <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                  Ключей нет — вход только по паролю.
+                  {tr('Ключей нет — вход только по паролю.', 'No keys — password login only.')}
                 </ThemedText>
               </View>
             )}
@@ -245,10 +287,14 @@ export default function SshKeysScreen() {
                   <View style={styles.flex}>
                     <View style={styles.nameRow}>
                       <ThemedText style={[styles.keyName, styles.shrink]} numberOfLines={1}>
-                        {k.comment || 'без подписи'}
+                        {k.comment || tr('без подписи', 'no label')}
                       </ThemedText>
-                      {isPhone && <Badge text="этот телефон" color={theme.accent} />}
-                      {isLogin && <Badge text="вход приложения" color={theme.success} />}
+                      {isPhone && (
+                        <Badge text={tr('этот телефон', 'this phone')} color={theme.accent} />
+                      )}
+                      {isLogin && (
+                        <Badge text={tr('вход приложения', 'app login')} color={theme.success} />
+                      )}
                     </View>
                     <ThemedText
                       style={[styles.small, { color: theme.textSecondary, fontFamily: MONO }]}
@@ -259,7 +305,7 @@ export default function SshKeysScreen() {
                       <ThemedText
                         style={[styles.small, { color: theme.warning }]}
                         numberOfLines={1}>
-                        с ограничениями: {k.options}
+                        {tr('с ограничениями', 'restricted')}: {k.options}
                       </ThemedText>
                     )}
                   </View>
@@ -291,14 +337,16 @@ export default function SshKeysScreen() {
                   <ActivityIndicator color="#fff" />
                 ) : (
                   <ThemedText style={styles.primaryText}>
-                    {phoneKey ? 'Добавить ключ этого телефона' : 'Создать и добавить ключ телефона'}
+                    {phoneKey
+                      ? tr('Добавить ключ этого телефона', 'Add This Phone’s Key')
+                      : tr('Создать и добавить ключ телефона', 'Create and Add Phone Key')}
                   </ThemedText>
                 )}
               </Pressable>
             )}
             {adding ? (
               <>
-                <ThemedText style={styles.label}>Публичный ключ</ThemedText>
+                <ThemedText style={styles.label}>{tr('Публичный ключ', 'Public key')}</ThemedText>
                 <TextInput
                   value={input}
                   onChangeText={setInput}
@@ -320,11 +368,20 @@ export default function SshKeysScreen() {
                       { color: pasted && !duplicate ? theme.success : theme.warning },
                     ]}>
                     {looksPrivate
-                      ? 'Это приватный ключ. Нужен публичный — строка из файла .pub.'
+                      ? tr(
+                          'Это приватный ключ. Нужен публичный — строка из файла .pub.',
+                          'This is a private key. You need the public one — the line from the .pub file.',
+                        )
                       : !pasted
-                        ? 'Не похоже на публичный ключ: ожидается строка вида «ssh-ed25519 AAAA… подпись».'
+                        ? tr(
+                            'Не похоже на публичный ключ: ожидается строка вида «ssh-ed25519 AAAA… подпись».',
+                            'Doesn’t look like a public key: expected a line like “ssh-ed25519 AAAA… label”.',
+                          )
                         : duplicate
-                          ? 'Этот ключ уже есть на сервере.'
+                          ? tr(
+                              'Этот ключ уже есть на сервере.',
+                              'This key is already on the server.',
+                            )
                           : `${TYPE_LABEL[pasted.type] ?? pasted.type} · ${pasted.fingerprint}`}
                   </ThemedText>
                 )}
@@ -335,7 +392,7 @@ export default function SshKeysScreen() {
                       setInput('');
                     }}
                     style={[styles.secondary, { backgroundColor: theme.backgroundSelected }]}>
-                    <ThemedText style={styles.secondaryText}>Отмена</ThemedText>
+                    <ThemedText style={styles.secondaryText}>{tr('Отмена', 'Cancel')}</ThemedText>
                   </Pressable>
                   <Pressable
                     disabled={!pasted || duplicate || !!busy}
@@ -352,7 +409,7 @@ export default function SshKeysScreen() {
                       <ActivityIndicator color="#fff" />
                     ) : (
                       <ThemedText style={[styles.secondaryText, { color: '#fff' }]}>
-                        Добавить на сервер
+                        {tr('Добавить на сервер', 'Add to Server')}
                       </ThemedText>
                     )}
                   </Pressable>
@@ -373,12 +430,15 @@ export default function SshKeysScreen() {
                   tintColor={theme.accent}
                 />
                 <ThemedText style={[styles.addText, { color: theme.accent }]}>
-                  Добавить другой ключ
+                  {tr('Добавить другой ключ', 'Add another key')}
                 </ThemedText>
               </Pressable>
             )}
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Например, ключ ноутбука или коллеги: вставьте строку из файла ~/.ssh/id_ed25519.pub.
+              {tr(
+                'Например, ключ ноутбука или коллеги: вставьте строку из файла ~/.ssh/id_ed25519.pub.',
+                'For example, a laptop’s or a colleague’s key: paste the line from ~/.ssh/id_ed25519.pub.',
+              )}
             </ThemedText>
           </View>
         </>
@@ -388,11 +448,7 @@ export default function SshKeysScreen() {
 }
 
 function plural(n: number) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return 'ключ';
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'ключа';
-  return 'ключей';
+  return pl(n, 'ключ', 'ключа', 'ключей', 'key', 'keys');
 }
 
 function Badge({ text, color }: { text: string; color: string }) {

@@ -2,6 +2,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
+import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 
 /** Live tail of a server-side job. */
@@ -38,7 +39,10 @@ export function JobLog({
       )}
       {running && (
         <ThemedText style={[styles.step, { color: theme.textSecondary }]}>
-          Идёт на сервере в фоне — если связь пропадёт, задача продолжится.
+          {tr(
+            'Идёт на сервере в фоне — если связь пропадёт, задача продолжится.',
+            'Running in the background on the server. If the connection drops, the task keeps going.',
+          )}
         </ThemedText>
       )}
     </View>

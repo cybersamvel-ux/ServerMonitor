@@ -18,7 +18,7 @@ import {
 } from '@/lib/disk';
 import { forecast, useDiskHistory, type DiskSample } from '@/lib/disk-history';
 import { useAgentQuery } from '@/lib/agent';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import { refreshServer } from '@/lib/monitor';
 import { getServer } from '@/lib/servers';
@@ -32,7 +32,7 @@ const MIN_SIZE = 1024 * 1024;
 
 function daysWord(d: number) {
   const n = Math.round(d);
-  return `${n} ${plural(n, 'день', 'дня', 'дней')}`;
+  return `${n} ${pl(n, 'день', 'дня', 'дней', 'day', 'days')}`;
 }
 
 export default function DiskScreen() {
@@ -72,12 +72,15 @@ export default function DiskScreen() {
     if (i.risky) {
       if (on.has(i.id)) return setOn((s) => new Set([...s].filter((x) => x !== i.id)));
       Alert.alert(
-        'Удалить тома Docker?',
-        `Тома не подключены ни к одному контейнеру, но в них могут лежать данные — например, база от удалённого контейнера. Восстановить их будет нельзя.\n\n${(i.names ?? []).slice(0, 15).join('\n')}${(i.names?.length ?? 0) > 15 ? `\nи ещё ${(i.names?.length ?? 0) - 15}` : ''}`,
+        tr('Удалить тома Docker?', 'Delete Docker volumes?'),
+        `${tr(
+          'Тома не подключены ни к одному контейнеру, но в них могут лежать данные — например, база от удалённого контейнера. Восстановить их будет нельзя.',
+          'These volumes aren’t attached to any container, but they may hold data — for example, the database of a removed container. They can’t be restored.',
+        )}\n\n${(i.names ?? []).slice(0, 15).join('\n')}${(i.names?.length ?? 0) > 15 ? `\n${tr('и ещё', 'and')} ${(i.names?.length ?? 0) - 15}${tr('', ' more')}` : ''}`,
         [
-          { text: 'Отмена', style: 'cancel' },
+          { text: tr('Отмена', 'Cancel'), style: 'cancel' },
           {
-            text: 'Отметить',
+            text: tr('Отметить', 'Select'),
             style: 'destructive',
             onPress: () => setOn((s) => new Set([...s, i.id])),
           },
@@ -94,18 +97,18 @@ export default function DiskScreen() {
   };
 
   const showPackages = (i: CleanupItem) =>
-    Alert.alert(i.title, (i.names ?? []).join('\n') || 'Список пуст');
+    Alert.alert(i.title, (i.names ?? []).join('\n') || tr('Список пуст', 'The list is empty'));
 
   const doClean = () => {
     const s = getServer(id);
     if (!s || !chosen.length || !clean.data) return;
     Alert.alert(
-      'Очистить?',
-      `${chosen.map((i) => `• ${i.title} — ${formatBytes(i.size)}`).join('\n')}\n\nОсвободится примерно ${formatBytes(total)}.`,
+      tr('Очистить?', 'Clean up?'),
+      `${chosen.map((i) => `• ${i.title} — ${formatBytes(i.size)}`).join('\n')}\n\n${tr(`Освободится примерно ${formatBytes(total)}.`, `About ${formatBytes(total)} will be freed.`)}`,
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Очистить',
+          text: tr('Очистить', 'Clean up'),
           style: chosen.some((i) => i.risky) ? 'destructive' : 'default',
           onPress: async () => {
             setCleaning(true);
@@ -118,14 +121,19 @@ export default function DiskScreen() {
                     : Haptics.NotificationFeedbackType.Success,
                 ).catch(() => {});
               Alert.alert(
-                r.failed.length ? 'Очищено не всё' : 'Готово',
+                r.failed.length
+                  ? tr('Очищено не всё', 'Not everything was cleaned')
+                  : tr('Готово', 'Done'),
                 [
-                  `Освобождено ${formatBytes(r.freed)}.`,
+                  tr(`Освобождено ${formatBytes(r.freed)}.`, `${formatBytes(r.freed)} freed.`),
                   ...r.failed.map((f) => `\n${f.title}: ${f.error}`),
                 ].join('\n'),
               );
             } catch (e) {
-              Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не получилось', 'Something went wrong'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setCleaning(false);
               setOff(new Set());
@@ -157,14 +165,19 @@ export default function DiskScreen() {
         {root ? (
           <>
             <View style={styles.between}>
-              <ThemedText style={styles.big}>{`Свободно ${formatBytes(root.avail)}`}</ThemedText>
+              <ThemedText style={styles.big}>
+                {tr(`Свободно ${formatBytes(root.avail)}`, `${formatBytes(root.avail)} free`)}
+              </ThemedText>
               <ThemedText style={[styles.pct, { color: pctColor(rootPct) }]}>
                 {`${Math.round(rootPct)}%`}
               </ThemedText>
             </View>
             <Bar pct={rootPct} color={pctColor(rootPct)} track={theme.backgroundSelected} />
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {`занято ${formatBytes(root.used)} из ${formatBytes(root.total)} · ${root.mount}`}
+              {tr(
+                `занято ${formatBytes(root.used)} из ${formatBytes(root.total)} · ${root.mount}`,
+                `${formatBytes(root.used)} of ${formatBytes(root.total)} used · ${root.mount}`,
+              )}
             </ThemedText>
             {fc && (
               <View style={[styles.subRow, { borderTopColor: theme.border }]}>
@@ -186,11 +199,23 @@ export default function DiskScreen() {
                 <ThemedText style={[styles.flex, styles.small]}>
                   {fc.kind === 'collecting'
                     ? fromAgent
-                      ? 'Прогноз появится, когда агент понаблюдает за диском хотя бы сутки'
-                      : 'Прогноз появится, когда приложение понаблюдает за диском хотя бы сутки'
+                      ? tr(
+                          'Прогноз появится, когда агент понаблюдает за диском хотя бы сутки',
+                          'A forecast will appear once the agent has watched the disk for at least a day',
+                        )
+                      : tr(
+                          'Прогноз появится, когда приложение понаблюдает за диском хотя бы сутки',
+                          'A forecast will appear once the app has watched the disk for at least a day',
+                        )
                     : fc.kind === 'stable'
-                      ? 'Место почти не убывает — заполнение не грозит'
-                      : `Закончится примерно через ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} в день`}
+                      ? tr(
+                          'Место почти не убывает — заполнение не грозит',
+                          'Free space is barely shrinking — the disk won’t fill up',
+                        )
+                      : tr(
+                          `Закончится примерно через ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} в день`,
+                          `Full in about ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} per day`,
+                        )}
                 </ThemedText>
               </View>
             )}
@@ -216,9 +241,12 @@ export default function DiskScreen() {
           />
         </View>
         <View style={styles.flex}>
-          <ThemedText style={styles.rowTitle}>Что занимает место</ThemedText>
+          <ThemedText style={styles.rowTitle}>{tr('Что занимает место', 'Disk usage')}</ThemedText>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Самые большие папки и файлы с переходом внутрь
+            {tr(
+              'Самые большие папки и файлы с переходом внутрь',
+              'The largest folders and files, with drill-down',
+            )}
           </ThemedText>
         </View>
         <SymbolView
@@ -234,15 +262,21 @@ export default function DiskScreen() {
             route: 'disk-health',
             color: '#34C759',
             icon: { ios: 'internaldrive', android: 'storage', web: 'storage' },
-            title: 'Состояние дисков',
-            sub: 'SMART, RAID и ZFS: износ, сбойные сектора, выпавшие диски',
+            title: tr('Состояние дисков', 'Disk health'),
+            sub: tr(
+              'SMART, RAID и ZFS: износ, сбойные сектора, выпавшие диски',
+              'SMART, RAID and ZFS: wear, bad sectors, failed drives',
+            ),
           },
           {
             route: 'backups',
             color: '#5856D6',
             icon: { ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' },
-            title: 'Бэкапы',
-            sub: 'Когда был последний и уведомление, если давно не было',
+            title: tr('Бэкапы', 'Backups'),
+            sub: tr(
+              'Когда был последний и уведомление, если давно не было',
+              'When the last one ran, and an alert if it’s been too long',
+            ),
           },
         ] as const
       ).map((n) => (
@@ -270,13 +304,15 @@ export default function DiskScreen() {
       ))}
 
       {/* Cleanup */}
-      <ThemedText style={[styles.header, { color: theme.textSecondary }]}>ОЧИСТКА</ThemedText>
+      <ThemedText style={[styles.header, { color: theme.textSecondary }]}>
+        {tr('ОЧИСТКА', 'CLEANUP')}
+      </ThemedText>
       <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
         {!clean.data && clean.loading ? (
           <View style={styles.loadingRow}>
             <ActivityIndicator />
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Считаю, что можно удалить…
+              {tr('Считаю, что можно удалить…', 'Checking what can be removed…')}
             </ThemedText>
           </View>
         ) : items.length === 0 ? (
@@ -287,7 +323,12 @@ export default function DiskScreen() {
               tintColor={theme.success}
             />
             <ThemedText style={styles.small}>
-              {clean.data ? 'Чистить нечего — мусора меньше мегабайта' : ' '}
+              {clean.data
+                ? tr(
+                    'Чистить нечего — мусора меньше мегабайта',
+                    'Nothing to clean — less than a megabyte of junk',
+                  )
+                : ' '}
             </ThemedText>
           </View>
         ) : (
@@ -328,7 +369,7 @@ export default function DiskScreen() {
                   {!!i.names?.length && i.id === 'autoremove' && (
                     <Pressable onPress={() => showPackages(i)} hitSlop={6}>
                       <ThemedText style={[styles.small, { color: theme.accent }]}>
-                        {`${i.names.length} ${plural(i.names.length, 'пакет', 'пакета', 'пакетов')} — показать`}
+                        {`${i.names.length} ${pl(i.names.length, 'пакет', 'пакета', 'пакетов', 'package', 'packages')} — ${tr('показать', 'show')}`}
                       </ThemedText>
                     </Pressable>
                   )}
@@ -357,11 +398,13 @@ export default function DiskScreen() {
           {cleaning ? (
             <View style={styles.row}>
               <ActivityIndicator color="#fff" />
-              <ThemedText style={styles.buttonText}>Чищу…</ThemedText>
+              <ThemedText style={styles.buttonText}>{tr('Чищу…', 'Cleaning…')}</ThemedText>
             </View>
           ) : (
             <ThemedText style={styles.buttonText}>
-              {chosen.length ? `Освободить ≈ ${formatBytes(total)}` : 'Ничего не выбрано'}
+              {chosen.length
+                ? tr(`Освободить ≈ ${formatBytes(total)}`, `Free up ≈ ${formatBytes(total)}`)
+                : tr('Ничего не выбрано', 'Nothing selected')}
             </ThemedText>
           )}
         </Pressable>
@@ -370,7 +413,9 @@ export default function DiskScreen() {
       {/* Filesystems */}
       {(fs.data?.length ?? 0) > 1 && (
         <>
-          <ThemedText style={[styles.header, { color: theme.textSecondary }]}>РАЗДЕЛЫ</ThemedText>
+          <ThemedText style={[styles.header, { color: theme.textSecondary }]}>
+            {tr('РАЗДЕЛЫ', 'PARTITIONS')}
+          </ThemedText>
           <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
             {fs.data!.map((f, n) => {
               const p = (f.used / f.total) * 100;
@@ -402,7 +447,10 @@ export default function DiskScreen() {
                   </ThemedText>
                   {f.inodesPct != null && f.inodesPct >= 80 && (
                     <ThemedText style={[styles.small, { color: theme.danger }]}>
-                      {`Заканчиваются inode: ${f.inodesPct}% — слишком много мелких файлов, новые не создать даже при свободном месте`}
+                      {tr(
+                        `Заканчиваются inode: ${f.inodesPct}% — слишком много мелких файлов, новые не создать даже при свободном месте`,
+                        `Running out of inodes: ${f.inodesPct}% — too many small files; new ones can’t be created even with free space`,
+                      )}
                     </ThemedText>
                   )}
                 </Pressable>
@@ -413,7 +461,10 @@ export default function DiskScreen() {
       )}
       {fs.data?.length === 1 && root?.inodesPct != null && root.inodesPct >= 80 && (
         <ThemedText style={[styles.small, styles.note, { color: theme.danger }]}>
-          {`Заканчиваются inode: ${root.inodesPct}% — слишком много мелких файлов, новые не создать даже при свободном месте.`}
+          {tr(
+            `Заканчиваются inode: ${root.inodesPct}% — слишком много мелких файлов, новые не создать даже при свободном месте.`,
+            `Running out of inodes: ${root.inodesPct}% — too many small files; new ones can’t be created even with free space.`,
+          )}
         </ThemedText>
       )}
     </Screen>

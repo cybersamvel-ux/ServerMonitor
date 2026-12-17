@@ -39,7 +39,7 @@ import {
   type Port,
   type RuleGroup,
 } from '@/lib/firewall';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
 
@@ -49,7 +49,7 @@ const PRESETS = [
   { key: 'ssh', label: 'SSH', port: '22', proto: 'tcp' as const },
   { key: 'http', label: 'HTTP', port: '80', proto: 'tcp' as const },
   { key: 'https', label: 'HTTPS', port: '443', proto: 'tcp' as const },
-  { key: 'custom', label: 'Другой порт', port: '', proto: 'tcp' as const },
+  { key: 'custom', label: tr('Другой порт', 'Other port'), port: '', proto: 'tcp' as const },
 ];
 
 const RULES_SHOWN = 6;
@@ -94,10 +94,19 @@ export default function FirewallScreen() {
     run(['firewall', on ? 'enable' : 'disable'], {
       confirm: on
         ? [
-            'Включить файрвол?',
-            `Порт SSH будет разрешён автоматически. Остальные входящие подключения — только по правилам${groups.length ? '' : ' (их пока нет)'}.`,
+            tr('Включить файрвол?', 'Turn on firewall?'),
+            tr(
+              `Порт SSH будет разрешён автоматически. Остальные входящие подключения — только по правилам${groups.length ? '' : ' (их пока нет)'}.`,
+              `The SSH port will be allowed automatically. Other incoming connections — only by rules${groups.length ? '' : ' (there are none yet)'}.`,
+            ),
           ]
-        : ['Выключить файрвол?', 'Все слушающие порты станут доступны из интернета.'],
+        : [
+            tr('Выключить файрвол?', 'Turn off firewall?'),
+            tr(
+              'Все слушающие порты станут доступны из интернета.',
+              'All listening ports will be reachable from the internet.',
+            ),
+          ],
       onDone: refreshAll,
     });
 
@@ -120,13 +129,18 @@ export default function FirewallScreen() {
     const lockout = isSsh && g.action !== 'deny' && f?.active;
     const ok = await new Promise<boolean>((resolve) =>
       Alert.alert(
-        lockout ? 'Удалить правило для SSH?' : 'Удалить правило?',
         lockout
-          ? 'Если других правил для SSH нет, вы потеряете доступ к серверу, и приложение не сможет подключиться.'
-          : `${ACTION_LABEL[g.action]} ${port}${service ? ` (${service})` : ''} ${isAny(g.from) ? 'отовсюду' : `с ${privacy.host(g.from)}`}`,
+          ? tr('Удалить правило для SSH?', 'Delete the SSH rule?')
+          : tr('Удалить правило?', 'Delete rule?'),
+        lockout
+          ? tr(
+              'Если других правил для SSH нет, вы потеряете доступ к серверу, и приложение не сможет подключиться.',
+              'If there are no other SSH rules, you’ll lose access to the server and the app won’t be able to connect.',
+            )
+          : `${ACTION_LABEL[g.action]} ${port}${service ? ` (${service})` : ''} ${isAny(g.from) ? tr('отовсюду', 'from anywhere') : `${tr('с', 'from')} ${privacy.host(g.from)}`}`,
         [
-          { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
-          { text: 'Удалить', style: 'destructive', onPress: () => resolve(true) },
+          { text: tr('Отмена', 'Cancel'), style: 'cancel', onPress: () => resolve(false) },
+          { text: tr('Удалить', 'Delete'), style: 'destructive', onPress: () => resolve(true) },
         ],
       ),
     );
@@ -142,19 +156,21 @@ export default function FirewallScreen() {
     const name = `${p.port}/${p.proto}${KNOWN_PORTS[p.port] ? ` (${KNOWN_PORTS[p.port]})` : ''}`;
     if (kind === 'docker') {
       Alert.alert(
-        `Порт ${name}`,
-        'Этот порт публикует Docker, и он обходит правила ufw. Чтобы закрыть порт, в docker-compose укажите "127.0.0.1:' +
-          p.port +
-          ':…" вместо "' +
-          p.port +
-          ':…" и пересоздайте контейнер.',
+        `${tr('Порт', 'Port')} ${name}`,
+        tr(
+          `Этот порт публикует Docker, и он обходит правила ufw. Чтобы закрыть порт, в docker-compose укажите "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
+          `Docker publishes this port, bypassing ufw rules. To close it, use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
+        ),
       );
       return;
     }
     if (!f?.active) {
       Alert.alert(
-        `Порт ${name}`,
-        'Файрвол выключен, поэтому порт открыт всем. Включите файрвол, чтобы закрыть его.',
+        `${tr('Порт', 'Port')} ${name}`,
+        tr(
+          'Файрвол выключен, поэтому порт открыт всем. Включите файрвол, чтобы закрыть его.',
+          'The firewall is off, so the port is open to everyone. Turn on the firewall to close it.',
+        ),
       );
       return;
     }
@@ -162,24 +178,27 @@ export default function FirewallScreen() {
     const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [];
     if (kind !== 'allowed') {
       buttons.push({
-        text: 'Открыть для всех',
+        text: tr('Открыть для всех', 'Open to Everyone'),
         onPress: () => addRule('allow', String(p.port), p.proto as 'tcp'),
       });
     }
     if (kind !== 'blocked' && !isSsh) {
       buttons.push({
-        text: 'Закрыть',
+        text: tr('Закрыть', 'Close'),
         style: 'destructive',
         onPress: () => addRule('deny', String(p.port), p.proto as 'tcp'),
       });
     }
-    buttons.push({ text: 'Отмена', style: 'cancel' });
+    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
     Alert.alert(
-      `Порт ${name}`,
+      `${tr('Порт', 'Port')} ${name}`,
       isSsh && kind !== 'blocked'
-        ? 'Это порт SSH — через него приложение подключается к серверу, закрывать его нельзя.'
+        ? tr(
+            'Это порт SSH — через него приложение подключается к серверу, закрывать его нельзя.',
+            'This is the SSH port — the app connects to the server through it, so it can’t be closed.',
+          )
         : p.process
-          ? `Слушает ${p.process}.`
+          ? tr(`Слушает ${p.process}.`, `${p.process} is listening.`)
           : undefined,
       buttons,
     );
@@ -202,7 +221,13 @@ export default function FirewallScreen() {
   const canAdd = portValid && ipValid && !busy;
   const submit = async (action: 'allow' | 'deny') => {
     if (action === 'deny' && sshPorts.has(Number(port)) && source === 'any') {
-      Alert.alert('Нельзя', 'Запрет порта SSH отрежет доступ к серверу.');
+      Alert.alert(
+        tr('Нельзя', 'Not allowed'),
+        tr(
+          'Запрет порта SSH отрежет доступ к серверу.',
+          'Denying the SSH port would cut off access to the server.',
+        ),
+      );
       return;
     }
     if (await addRule(action, port, proto, source === 'ip' ? fromIp.trim() : undefined)) {
@@ -249,14 +274,21 @@ export default function FirewallScreen() {
             </View>
             <View style={styles.flex}>
               <ThemedText style={styles.statusTitle}>
-                {!ufw ? 'Файрвол не установлен' : f.active ? 'Файрвол включён' : 'Файрвол выключен'}
+                {!ufw
+                  ? tr('Файрвол не установлен', 'Firewall not installed')
+                  : f.active
+                    ? tr('Файрвол включён', 'Firewall is on')
+                    : tr('Файрвол выключен', 'Firewall is off')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {!ufw
-                  ? 'Сейчас все порты открыты для интернета'
+                  ? tr(
+                      'Сейчас все порты открыты для интернета',
+                      'All ports are open to the internet now',
+                    )
                   : f.active
-                    ? `ufw · ${groups.length} ${plural(groups.length, 'правило', 'правила', 'правил')}`
-                    : 'ufw · правила не действуют'}
+                    ? `ufw · ${groups.length} ${pl(groups.length, 'правило', 'правила', 'правил', 'rule', 'rules')}`
+                    : tr('ufw · правила не действуют', 'ufw · rules not in effect')}
               </ThemedText>
             </View>
             {ufw && (
@@ -269,8 +301,8 @@ export default function FirewallScreen() {
           </View>
           {ufw && (
             <View style={[styles.policies, { borderTopColor: theme.border }]}>
-              <Policy label="Входящие" value={f.defaultIncoming} incoming />
-              <Policy label="Исходящие" value={f.defaultOutgoing} />
+              <Policy label={tr('Входящие', 'Incoming')} value={f.defaultIncoming} incoming />
+              <Policy label={tr('Исходящие', 'Outgoing')} value={f.defaultOutgoing} />
             </View>
           )}
         </View>
@@ -295,7 +327,9 @@ export default function FirewallScreen() {
                   tintColor="#fff"
                 />
               </View>
-              <ThemedText style={[styles.formTitle, styles.flex]}>Добавить правило</ThemedText>
+              <ThemedText style={[styles.formTitle, styles.flex]}>
+                {tr('Добавить правило', 'Add rule')}
+              </ThemedText>
               <SymbolView
                 name={
                   showForm
@@ -308,7 +342,7 @@ export default function FirewallScreen() {
             </Pressable>
             {showForm && (
               <>
-                <FormLabel>Порт</FormLabel>
+                <FormLabel>{tr('Порт', 'Port')}</FormLabel>
                 <View style={styles.chips}>
                   {PRESETS.map((x) => (
                     <Chip
@@ -326,7 +360,7 @@ export default function FirewallScreen() {
                   <TextInput
                     value={customPort}
                     onChangeText={setCustomPort}
-                    placeholder="8080 или диапазон 6000:6010"
+                    placeholder={tr('8080 или диапазон 6000:6010', '8080 or range 6000:6010')}
                     placeholderTextColor={theme.textSecondary}
                     keyboardType="numbers-and-punctuation"
                     style={[
@@ -335,30 +369,33 @@ export default function FirewallScreen() {
                     ]}
                   />
                 )}
-                <FormLabel>Протокол</FormLabel>
+                <FormLabel>{tr('Протокол', 'Protocol')}</FormLabel>
                 <SegmentedControl
                   value={proto}
                   onChange={setProto}
                   options={[
                     { value: 'tcp', label: 'TCP' },
                     { value: 'udp', label: 'UDP' },
-                    { value: 'any', label: 'Оба' },
+                    { value: 'any', label: tr('Оба', 'Both') },
                   ]}
                 />
-                <FormLabel>Откуда</FormLabel>
+                <FormLabel>{tr('Откуда', 'From')}</FormLabel>
                 <SegmentedControl
                   value={source}
                   onChange={setSource}
                   options={[
-                    { value: 'any', label: 'Отовсюду' },
-                    { value: 'ip', label: 'Только с IP' },
+                    { value: 'any', label: tr('Отовсюду', 'Anywhere') },
+                    { value: 'ip', label: tr('Только с IP', 'Specific IP') },
                   ]}
                 />
                 {source === 'ip' && (
                   <TextInput
                     value={fromIp}
                     onChangeText={setFromIp}
-                    placeholder="203.0.113.5 или 203.0.113.0/24"
+                    placeholder={tr(
+                      '203.0.113.5 или 203.0.113.0/24',
+                      '203.0.113.5 or 203.0.113.0/24',
+                    )}
                     placeholderTextColor={theme.textSecondary}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -372,7 +409,7 @@ export default function FirewallScreen() {
                 <View style={styles.buttons}>
                   <View style={styles.flex}>
                     <Button
-                      title="Разрешить"
+                      title={tr('Разрешить', 'Allow')}
                       disabled={!canAdd}
                       loading={busy?.startsWith('firewall allow')}
                       onPress={() => submit('allow')}
@@ -380,7 +417,7 @@ export default function FirewallScreen() {
                   </View>
                   <View style={styles.flex}>
                     <Button
-                      title="Запретить"
+                      title={tr('Запретить', 'Deny')}
                       variant="secondary"
                       disabled={!canAdd}
                       loading={busy?.startsWith('firewall deny')}
@@ -398,17 +435,23 @@ export default function FirewallScreen() {
       {ports.loading && !ports.data && <ActivityIndicator style={styles.loader} />}
       {ports.data && (
         <ListSection
-          header="Доступ из интернета"
+          header={tr('Доступ из интернета', 'Internet access')}
           footer={
             openCount
-              ? `${openCount} ${plural(openCount, 'порт открыт', 'порта открыты', 'портов открыто')} без защиты файрвола. Нажмите на порт, чтобы открыть или закрыть его.`
-              : 'Нажмите на порт, чтобы открыть или закрыть его.'
+              ? `${openCount} ${pl(openCount, 'порт открыт', 'порта открыты', 'портов открыто', 'port is', 'ports are')} ${tr(
+                  'без защиты файрвола. Нажмите на порт, чтобы открыть или закрыть его.',
+                  'open without firewall protection. Tap a port to open or close it.',
+                )}`
+              : tr(
+                  'Нажмите на порт, чтобы открыть или закрыть его.',
+                  'Tap a port to open or close it.',
+                )
           }
           plain>
           {exposed.length === 0 ? (
             <View style={styles.row}>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                Снаружи ничего не слушает
+                {tr('Снаружи ничего не слушает', 'Nothing listens from outside')}
               </ThemedText>
             </View>
           ) : (
@@ -428,7 +471,8 @@ export default function FirewallScreen() {
               onPress={() => setShowLocal((v) => !v)}
               style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
               <ThemedText style={[styles.flex, styles.sub, { color: theme.textSecondary }]}>
-                Только локально: {local.length} {plural(local.length, 'порт', 'порта', 'портов')}
+                {tr('Только локально', 'Local only')}: {local.length}{' '}
+                {pl(local.length, 'порт', 'порта', 'портов', 'port', 'ports')}
               </ThemedText>
               <SymbolView
                 name={
@@ -456,17 +500,20 @@ export default function FirewallScreen() {
       {/* Rules */}
       {ufw && f && (
         <ListSection
-          header="Правила"
+          header={tr('Правила', 'Rules')}
           footer={
             groups.length
-              ? 'Правила проверяются сверху вниз, срабатывает первое подходящее. Нажмите, чтобы удалить.'
+              ? tr(
+                  'Правила проверяются сверху вниз, срабатывает первое подходящее. Нажмите, чтобы удалить.',
+                  'Rules are checked top to bottom; the first match applies. Tap to delete.',
+                )
               : undefined
           }
           plain>
           {groups.length === 0 ? (
             <View style={styles.row}>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                Правил нет
+                {tr('Правил нет', 'No rules')}
               </ThemedText>
             </View>
           ) : (
@@ -500,9 +547,15 @@ export default function FirewallScreen() {
                     <ThemedText
                       style={[styles.sub, { color: theme.textSecondary }]}
                       numberOfLines={1}>
-                      {g.outgoing ? 'исходящие · ' : ''}
-                      {isAny(g.from) ? 'отовсюду' : `с ${privacy.host(g.from)}`}
-                      {g.v4 && g.v6 ? ' · IPv4 и IPv6' : g.v6 ? ' · только IPv6' : ''}
+                      {g.outgoing ? tr('исходящие · ', 'outgoing · ') : ''}
+                      {isAny(g.from)
+                        ? tr('отовсюду', 'from anywhere')
+                        : `${tr('с', 'from')} ${privacy.host(g.from)}`}
+                      {g.v4 && g.v6
+                        ? tr(' · IPv4 и IPv6', ' · IPv4 and IPv6')
+                        : g.v6
+                          ? tr(' · только IPv6', ' · IPv6 only')
+                          : ''}
                     </ThemedText>
                   </View>
                 </Pressable>
@@ -514,19 +567,28 @@ export default function FirewallScreen() {
               onPress={() => setAllRules((v) => !v)}
               style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
               <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                {allRules ? 'Свернуть' : `Показать все (${groups.length})`}
+                {allRules
+                  ? tr('Свернуть', 'Show less')
+                  : tr(`Показать все (${groups.length})`, `Show all (${groups.length})`)}
               </ThemedText>
             </Pressable>
           )}
         </ListSection>
       )}
       {exposed.some((x) => x.kind === 'docker') && (
-        <ListSection footer="Порты, которые открывает Docker, файрвол не закрывает — их настраивают в compose-файле.">
+        <ListSection
+          footer={tr(
+            'Порты, которые открывает Docker, файрвол не закрывает — их настраивают в compose-файле.',
+            'The firewall doesn’t close ports that Docker opens — configure them in the compose file.',
+          )}>
           <ListRow
             icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
             iconColor="#0A84FF"
-            title="Порты контейнеров Docker"
-            subtitle="Какой контейнер что открывает и как закрыть"
+            title={tr('Порты контейнеров Docker', 'Docker container ports')}
+            subtitle={tr(
+              'Какой контейнер что открывает и как закрыть',
+              'Which container opens what, and how to close it',
+            )}
             chevron
             onPress={() => router.push(`/server/${id}/docker-network`)}
           />
@@ -540,11 +602,11 @@ function Policy({ label, value, incoming }: { label: string; value: string; inco
   const theme = useTheme();
   const v = value.toLowerCase();
   const text = v.startsWith('allow')
-    ? 'разрешены все'
+    ? tr('разрешены все', 'all allowed')
     : v.startsWith('deny') || v.startsWith('reject')
       ? incoming
-        ? 'запрещены, кроме правил'
-        : 'запрещены'
+        ? tr('запрещены, кроме правил', 'denied except by rules')
+        : tr('запрещены', 'denied')
       : value || '—';
   const color = incoming
     ? v.startsWith('allow')
@@ -563,12 +625,12 @@ const EXPOSURE: Record<
   Exposure,
   { label: string; tone: 'danger' | 'warning' | 'success' | 'accent' | 'muted' }
 > = {
-  open: { label: 'открыт всем', tone: 'warning' },
-  docker: { label: 'Docker, мимо ufw', tone: 'warning' },
-  allowed: { label: 'разрешён всем', tone: 'accent' },
-  restricted: { label: 'только с IP', tone: 'success' },
-  blocked: { label: 'закрыт', tone: 'success' },
-  local: { label: 'локально', tone: 'muted' },
+  open: { label: tr('открыт всем', 'open to all'), tone: 'warning' },
+  docker: { label: tr('Docker, мимо ufw', 'Docker, bypasses ufw'), tone: 'warning' },
+  allowed: { label: tr('разрешён всем', 'allowed for all'), tone: 'accent' },
+  restricted: { label: tr('только с IP', 'specific IPs'), tone: 'success' },
+  blocked: { label: tr('закрыт', 'closed'), tone: 'success' },
+  local: { label: tr('локально', 'local'), tone: 'muted' },
 };
 
 function PortRow({
@@ -620,14 +682,14 @@ function PortRow({
           style={[styles.sub, { color: sensitive ? theme.danger : theme.textSecondary }]}
           numberOfLines={1}>
           {sensitive
-            ? 'не стоит держать открытым в интернет'
+            ? tr('не стоит держать открытым в интернет', 'shouldn’t be open to the internet')
             : [
                 service && p.process ? p.process : null,
                 kind === 'local' ? address : null,
-                ruleFrom ? `с ${ruleFrom}` : null,
+                ruleFrom ? `${tr('с', 'from')} ${ruleFrom}` : null,
               ]
                 .filter(Boolean)
-                .join(' · ') || (p.process ? '' : 'процесс неизвестен')}
+                .join(' · ') || (p.process ? '' : tr('процесс неизвестен', 'unknown process'))}
         </ThemedText>
       </View>
       <View style={[styles.statusPill, { backgroundColor: `${color}1F` }]}>

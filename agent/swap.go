@@ -219,75 +219,75 @@ func createSwapFile(sizeMB int) error {
 		// fallocate-created files are rejected by some filesystems ("has holes") — retry with dd.
 	}
 	os.Remove(swapFilePath)
-	return failed("Не удалось создать swap-файл")
+	return failed("%s", T("Не удалось создать swap-файл", "Failed to create the swap file"))
 }
 
 func cmdSwap(sub string, args []string) (any, error) {
 	switch sub {
 	case "status":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
 		return getSwapStatus()
 	case "create":
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent swap create <sizeMB>")
+			return nil, badArgs("%s", usageText("smagent swap create <sizeMB>"))
 		}
 		size, err := strconv.Atoi(args[0])
 		if err != nil || size < 64 || size > 65536 {
-			return nil, badArgs("Размер swap должен быть от 64 до 65536 МБ")
+			return nil, badArgs("%s", T("Размер swap должен быть от 64 до 65536 МБ", "Swap size must be 64 to 65536 MB"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
 		}
 		if _, err := os.Lstat(swapFilePath); err == nil {
-			return nil, failed("Файл %s уже существует", swapFilePath)
+			return nil, failed(T("Файл %s уже существует", "File %s already exists"), swapFilePath)
 		}
 		if avail, err := diskAvailable("/"); err == nil {
 			need := uint64(size)*1024*1024 + 256*1024*1024
 			if avail < need {
-				return nil, failed("Недостаточно места на диске: нужно %d МБ (+256 МБ запас), свободно %d МБ", size, avail/1024/1024)
+				return nil, failed(T("Недостаточно места на диске: нужно %d МБ (+256 МБ запас), свободно %d МБ", "Not enough disk space: %d MB needed (+256 MB reserve), %d MB free"), size, avail/1024/1024)
 			}
 		}
 		if !hasCmd("mkswap") || !hasCmd("swapon") {
-			return nil, newErr(codeNotSupported, "Не найдены mkswap/swapon")
+			return nil, newErr(codeNotSupported, T("Не найдены mkswap/swapon", "mkswap/swapon not found"))
 		}
 		if err := createSwapFile(size); err != nil {
 			return nil, err
 		}
 		if err := updateFstab(func(c string) string { return fstabAddSwap(c, swapFilePath) }); err != nil {
-			return nil, failed("Swap включён, но не удалось записать /etc/fstab: %v", err)
+			return nil, failed(T("Swap включён, но не удалось записать /etc/fstab: %v", "Swap is on, but writing /etc/fstab failed: %v"), err)
 		}
 		return empty{}, nil
 	case "remove":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
 		}
 		if _, err := os.Lstat(swapFilePath); err != nil {
-			return nil, newErr(codeNotFound, "Файл %s не найден", swapFilePath)
+			return nil, newErr(codeNotFound, T("Файл %s не найден", "File %s not found"), swapFilePath)
 		}
 		if swapIsActive(swapFilePath) {
 			if _, stderr, err := runCmdTimeout(swapLongTimeout, "swapoff", swapFilePath); err != nil {
-				return nil, cmdFailed("swapoff (возможно, не хватает RAM)", stderr, err)
+				return nil, cmdFailed(T("swapoff (возможно, не хватает RAM)", "swapoff (possibly not enough RAM)"), stderr, err)
 			}
 		}
 		if err := os.Remove(swapFilePath); err != nil {
-			return nil, failed("Не удалось удалить %s: %v", swapFilePath, err)
+			return nil, failed(T("Не удалось удалить %s: %v", "Failed to delete %s: %v"), swapFilePath, err)
 		}
 		if err := updateFstab(func(c string) string { return fstabRemove(c, swapFilePath) }); err != nil {
-			return nil, failed("Не удалось обновить /etc/fstab: %v", err)
+			return nil, failed(T("Не удалось обновить /etc/fstab: %v", "Failed to update /etc/fstab: %v"), err)
 		}
 		return empty{}, nil
 	case "swappiness":
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent swap swappiness <0-100>")
+			return nil, badArgs("%s", usageText("smagent swap swappiness <0-100>"))
 		}
 		n, err := strconv.Atoi(args[0])
 		if err != nil || n < 0 || n > 100 {
-			return nil, badArgs("swappiness должен быть от 0 до 100")
+			return nil, badArgs("%s", T("swappiness должен быть от 0 до 100", "swappiness must be 0 to 100"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -298,16 +298,16 @@ func cmdSwap(sub string, args []string) (any, error) {
 				return nil, cmdFailed("sysctl", stderr, err)
 			}
 		} else if err := os.WriteFile(procPath("sys/vm/swappiness"), []byte(v), 0o644); err != nil {
-			return nil, failed("Не удалось установить swappiness: %v", err)
+			return nil, failed(T("Не удалось установить swappiness: %v", "Failed to set swappiness: %v"), err)
 		}
 		if err := os.MkdirAll("/etc/sysctl.d", 0o755); err != nil {
-			return nil, failed("Не удалось создать /etc/sysctl.d: %v", err)
+			return nil, failed(T("Не удалось создать /etc/sysctl.d: %v", "Failed to create /etc/sysctl.d: %v"), err)
 		}
 		content := "# Managed by smagent (ServerMonitor)\nvm.swappiness = " + v + "\n"
 		if err := writeFileAtomic("/etc/sysctl.d/99-smagent.conf", []byte(content), 0o644); err != nil {
-			return nil, failed("Не удалось записать /etc/sysctl.d/99-smagent.conf: %v", err)
+			return nil, failed(T("Не удалось записать /etc/sysctl.d/99-smagent.conf: %v", "Failed to write /etc/sysctl.d/99-smagent.conf: %v"), err)
 		}
 		return empty{}, nil
 	}
-	return nil, badArgs("Неизвестная команда swap %q", sub)
+	return nil, badArgs(T("Неизвестная команда swap %q", "Unknown swap command %q"), sub)
 }

@@ -34,6 +34,7 @@ import {
   prepareSecret,
   tfaBlocker,
 } from '@/lib/two-factor';
+import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parseTfaStatus(r.stdout);
 
@@ -88,7 +89,7 @@ export default function TwoFactorScreen() {
       setCode('');
       setStep({ kind: 'secret', ...r });
     } catch (e) {
-      fail('Не получилось', e);
+      fail(tr('Не получилось', 'That didn’t work'), e);
     } finally {
       setBusy(null);
     }
@@ -109,7 +110,7 @@ export default function TwoFactorScreen() {
         haptic(Haptics.NotificationFeedbackType.Success);
         setStep({ kind: 'done', codes });
       } catch (e) {
-        fail('2FA не включена', e);
+        fail(tr('2FA не включена', '2FA not turned on'), e);
       } finally {
         setBusy(null);
         q.refresh();
@@ -120,11 +121,14 @@ export default function TwoFactorScreen() {
       return;
     }
     Alert.alert(
-      'Включить двухфакторный вход?',
-      `Вход по паролю на ${s.name} будет требовать код из приложения-аутентификатора. Вход по SSH-ключу не изменится.\n\nПользователи, у которых код не настроен, продолжат входить только по паролю — настройте им код отдельно (google-authenticator).\n\nПосле изменения приложение войдёт заново; если не получится — всё вернётся как было.`,
+      tr('Включить двухфакторный вход?', 'Turn on two-factor login?'),
+      tr(
+        `Вход по паролю на ${s.name} будет требовать код из приложения-аутентификатора. Вход по SSH-ключу не изменится.\n\nПользователи, у которых код не настроен, продолжат входить только по паролю — настройте им код отдельно (google-authenticator).\n\nПосле изменения приложение войдёт заново; если не получится — всё вернётся как было.`,
+        `Password login on ${s.name} will require a code from an authenticator app. SSH key login won’t change.\n\nUsers without a code set up will keep logging in with just a password — set up their codes separately (google-authenticator).\n\nAfter the change the app logs in again; if that fails, everything is rolled back.`,
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Включить', onPress: run },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Включить', 'Turn On'), onPress: run },
       ],
     );
   };
@@ -133,12 +137,15 @@ export default function TwoFactorScreen() {
     const s = getServer(id);
     if (!s || !st) return;
     Alert.alert(
-      'Выключить двухфакторный вход?',
-      'Для входа по паролю снова будет достаточно одного пароля. Ключ в ~/.google_authenticator останется — его можно включить снова.',
+      tr('Выключить двухфакторный вход?', 'Turn off two-factor login?'),
+      tr(
+        'Для входа по паролю снова будет достаточно одного пароля. Ключ в ~/.google_authenticator останется — его можно включить снова.',
+        'A password alone will be enough to log in again. The key in ~/.google_authenticator stays — you can turn it back on.',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Выключить',
+          text: tr('Выключить', 'Turn Off'),
           style: 'destructive',
           onPress: async () => {
             setBusy('disable');
@@ -146,7 +153,7 @@ export default function TwoFactorScreen() {
               await disableTwoFactor(s, st);
               haptic(Haptics.NotificationFeedbackType.Success);
             } catch (e) {
-              fail('Не получилось', e);
+              fail(tr('Не получилось', 'That didn’t work'), e);
             } finally {
               setBusy(null);
               q.refresh();
@@ -173,23 +180,34 @@ export default function TwoFactorScreen() {
           />
           <View style={styles.flex}>
             <ThemedText style={styles.title}>
-              {!st ? 'Проверяю…' : st.enabled ? 'Двухфакторный вход включён' : 'Двухфакторный вход'}
+              {!st
+                ? tr('Проверяю…', 'Checking…')
+                : st.enabled
+                  ? tr('Двухфакторный вход включён', 'Two-factor login is on')
+                  : tr('Двухфакторный вход', 'Two-factor login')}
             </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {!st
                 ? ' '
                 : st.enabled
-                  ? `пароль + код из аутентификатора${st.hasSecret ? ` · код настроен для ${st.user}` : ''}`
-                  : 'для входа по паролю нужен ещё и код с телефона'}
+                  ? tr(
+                      `пароль + код из аутентификатора${st.hasSecret ? ` · код настроен для ${st.user}` : ''}`,
+                      `password + authenticator code${st.hasSecret ? ` · code set up for ${st.user}` : ''}`,
+                    )
+                  : tr(
+                      'для входа по паролю нужен ещё и код с телефона',
+                      'password login also needs a code from your phone',
+                    )}
             </ThemedText>
           </View>
           {!st && q.loading && <ActivityIndicator />}
         </View>
         {st && !st.enabled && (
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Даже если пароль подсмотрят или подберут, без кода из приложения-аутентификатора (Пароли
-            на iPhone, Google Authenticator, 1Password…) войти не получится. Вход по SSH-ключу, в
-            том числе у этого приложения, не меняется.
+            {tr(
+              'Даже если пароль подсмотрят или подберут, без кода из приложения-аутентификатора (Пароли на iPhone, Google Authenticator, 1Password…) войти не получится. Вход по SSH-ключу, в том числе у этого приложения, не меняется.',
+              'Even if someone sees or guesses the password, they can’t log in without a code from an authenticator app (Passwords on iPhone, Google Authenticator, 1Password…). SSH key login, including this app’s, doesn’t change.',
+            )}
           </ThemedText>
         )}
       </View>
@@ -202,7 +220,7 @@ export default function TwoFactorScreen() {
               <ThemedText style={styles.body}>{blocker}</ThemedText>
               {server?.authType !== 'key' && (
                 <Button
-                  title="Открыть сервер"
+                  title={tr('Открыть сервер', 'Open server')}
                   variant="secondary"
                   onPress={() => router.push(`/server/${id}`)}
                 />
@@ -212,7 +230,9 @@ export default function TwoFactorScreen() {
             <>
               <Button
                 title={
-                  st.hasSecret ? 'Сменить ключ аутентификатора' : `Настроить код для ${st.user}`
+                  st.hasSecret
+                    ? tr('Сменить ключ аутентификатора', 'Change authenticator key')
+                    : tr(`Настроить код для ${st.user}`, `Set up code for ${st.user}`)
                 }
                 variant="secondary"
                 onPress={prepare}
@@ -220,7 +240,7 @@ export default function TwoFactorScreen() {
                 disabled={!!busy}
               />
               <Button
-                title="Выключить 2FA"
+                title={tr('Выключить 2FA', 'Turn Off 2FA')}
                 variant="danger"
                 onPress={disable}
                 loading={busy === 'disable'}
@@ -229,7 +249,7 @@ export default function TwoFactorScreen() {
             </>
           ) : (
             <Button
-              title={`Настроить для ${st.user}`}
+              title={tr(`Настроить для ${st.user}`, `Set up for ${st.user}`)}
               onPress={prepare}
               loading={busy === 'prepare'}
               disabled={!!busy}
@@ -241,22 +261,30 @@ export default function TwoFactorScreen() {
       {/* Step: add the secret, type a code */}
       {step.kind === 'secret' && st && (
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-          <ThemedText style={styles.label}>1. Добавьте ключ в аутентификатор</ThemedText>
+          <ThemedText style={styles.label}>
+            {tr('1. Добавьте ключ в аутентификатор', '1. Add the key to an authenticator')}
+          </ThemedText>
           <Button
-            title="Открыть в приложении-аутентификаторе"
+            title={tr('Открыть в приложении-аутентификаторе', 'Open in authenticator app')}
             onPress={() =>
               Linking.openURL(
                 otpauthUrl(step.secret, `${st.user}@${server?.name ?? 'server'}`),
               ).catch(() =>
                 Alert.alert(
-                  'Нет приложения',
-                  'Не нашлось приложения для кодов. Скопируйте ключ и добавьте его вручную.',
+                  tr('Нет приложения', 'No app'),
+                  tr(
+                    'Не нашлось приложения для кодов. Скопируйте ключ и добавьте его вручную.',
+                    'No authenticator app found. Copy the key and add it by hand.',
+                  ),
                 ),
               )
             }
           />
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Аутентификатор на другом устройстве — отсканируйте:
+            {tr(
+              'Аутентификатор на другом устройстве — отсканируйте:',
+              'Authenticator on another device? Scan this:',
+            )}
           </ThemedText>
           <View style={styles.qr}>
             <QRCode
@@ -267,7 +295,10 @@ export default function TwoFactorScreen() {
             />
           </View>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Или введите ключ вручную (тип — по времени, 6 цифр):
+            {tr(
+              'Или введите ключ вручную (тип — по времени, 6 цифр):',
+              'Or enter the key by hand (time-based, 6 digits):',
+            )}
           </ThemedText>
           <Pressable
             onPress={() => copy(step.secret)}
@@ -286,7 +317,9 @@ export default function TwoFactorScreen() {
             />
           </Pressable>
 
-          <ThemedText style={[styles.label, styles.stepGap]}>2. Введите код из него</ThemedText>
+          <ThemedText style={[styles.label, styles.stepGap]}>
+            {tr('2. Введите код из него', '2. Enter the code from it')}
+          </ThemedText>
           <TextInput
             value={code}
             onChangeText={(t) => setCode(t.replace(/\D/g, '').slice(0, 6))}
@@ -303,11 +336,18 @@ export default function TwoFactorScreen() {
           />
           {wrong && (
             <ThemedText style={[styles.small, { color: theme.danger }]}>
-              Код не подходит. Проверьте, что время на телефоне выставлено автоматически.
+              {tr(
+                'Код не подходит. Проверьте, что время на телефоне выставлено автоматически.',
+                'Wrong code. Make sure the phone’s time is set automatically.',
+              )}
             </ThemedText>
           )}
           <Button
-            title={st.enabled ? 'Сохранить новый ключ' : 'Включить 2FA'}
+            title={
+              st.enabled
+                ? tr('Сохранить новый ключ', 'Save New Key')
+                : tr('Включить 2FA', 'Turn On 2FA')
+            }
             onPress={activate}
             loading={busy === 'activate'}
             disabled={!valid || !!busy}
@@ -321,7 +361,9 @@ export default function TwoFactorScreen() {
               setStep({ kind: 'idle' });
             }}
             hitSlop={8}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>Отмена</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.accent }]}>
+              {tr('Отмена', 'Cancel')}
+            </ThemedText>
           </Pressable>
         </View>
       )}
@@ -335,11 +377,13 @@ export default function TwoFactorScreen() {
               size={26}
               tintColor={theme.success}
             />
-            <ThemedText style={[styles.title, styles.flex]}>Готово</ThemedText>
+            <ThemedText style={[styles.title, styles.flex]}>{tr('Готово', 'Done')}</ThemedText>
           </View>
           <ThemedText style={styles.body}>
-            Сохраните резервные коды — каждый подойдёт один раз вместо кода из приложения, если
-            телефон потеряется:
+            {tr(
+              'Сохраните резервные коды — каждый подойдёт один раз вместо кода из приложения, если телефон потеряется:',
+              'Save these backup codes — each works once instead of an app code if you lose your phone:',
+            )}
           </ThemedText>
           <Pressable
             onPress={() => copy(step.codes.join('\n'))}
@@ -354,14 +398,16 @@ export default function TwoFactorScreen() {
               </ThemedText>
             ))}
             <ThemedText style={[styles.small, { color: theme.accent }]}>
-              Нажмите, чтобы скопировать
+              {tr('Нажмите, чтобы скопировать', 'Tap to copy')}
             </ThemedText>
           </Pressable>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            При входе по паролю (ssh с компьютера) после пароля появится запрос «Verification code».
-            Приложение продолжит входить по ключу без кода.
+            {tr(
+              'При входе по паролю (ssh с компьютера) после пароля появится запрос «Verification code». Приложение продолжит входить по ключу без кода.',
+              'When logging in with a password (ssh from a computer), you’ll see a “Verification code” prompt after the password. The app keeps logging in with its key, no code needed.',
+            )}
           </ThemedText>
-          <Button title="Понятно" onPress={() => setStep({ kind: 'idle' })} />
+          <Button title={tr('Понятно', 'Got It')} onPress={() => setStep({ kind: 'idle' })} />
         </View>
       )}
     </Screen>

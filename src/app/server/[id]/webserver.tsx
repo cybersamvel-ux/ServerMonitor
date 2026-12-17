@@ -25,6 +25,7 @@ import {
   type WebKind,
   type WebSite,
 } from '@/lib/webserver';
+import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parseWeb(r.stdout);
 const text = (r: { stdout: string }) => r.stdout;
@@ -48,7 +49,10 @@ export default function WebServerScreen() {
       if (done) Alert.alert(done);
       q.refresh();
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
     }
@@ -61,7 +65,10 @@ export default function WebServerScreen() {
     try {
       setTest({ kind: k, ...(await testConfig(s, k)) });
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
     }
@@ -74,7 +81,7 @@ export default function WebServerScreen() {
     const canToggle = site.mode !== 'fixed';
     showSheet(siteTitle(site), site.file, [
       {
-        text: 'Открыть конфиг',
+        text: tr('Открыть конфиг', 'Open config'),
         run: () =>
           router.push({
             pathname: '/server/[id]/edit-file',
@@ -84,7 +91,7 @@ export default function WebServerScreen() {
       ...(name
         ? [
             {
-              text: 'Открыть сайт',
+              text: tr('Открыть сайт', 'Open site'),
               run: () => Linking.openURL(`${site.ssl ? 'https' : 'http'}://${name}`),
             },
           ]
@@ -92,7 +99,7 @@ export default function WebServerScreen() {
       ...(name && !site.ssl && site.kind !== 'caddy'
         ? [
             {
-              text: 'Выпустить сертификат',
+              text: tr('Выпустить сертификат', 'Issue certificate'),
               run: () =>
                 router.push({
                   pathname: '/server/[id]/ssl-issue',
@@ -104,18 +111,23 @@ export default function WebServerScreen() {
       ...(canToggle
         ? [
             {
-              text: site.enabled ? 'Выключить сайт' : 'Включить сайт',
+              text: site.enabled
+                ? tr('Выключить сайт', 'Disable site')
+                : tr('Включить сайт', 'Enable site'),
               destructive: site.enabled,
               run: () => {
                 const go = () => run(site.file, () => setSiteEnabled(s, site, !site.enabled));
                 if (!site.enabled) go();
                 else
                   Alert.alert(
-                    `Выключить ${siteTitle(site)}?`,
-                    'Сайт перестанет открываться. Конфиг останется — включить можно в любой момент.',
+                    tr(`Выключить ${siteTitle(site)}?`, `Disable ${siteTitle(site)}?`),
+                    tr(
+                      'Сайт перестанет открываться. Конфиг останется — включить можно в любой момент.',
+                      'The site will stop opening. The config stays, so you can enable it again any time.',
+                    ),
                     [
-                      { text: 'Отмена', style: 'cancel' },
-                      { text: 'Выключить', style: 'destructive', onPress: go },
+                      { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+                      { text: tr('Выключить', 'Disable'), style: 'destructive', onPress: go },
                     ],
                   );
               },
@@ -139,11 +151,15 @@ export default function WebServerScreen() {
       <ErrorText error={q.error} />
       {q.loading && !info && <ActivityIndicator style={styles.loader} />}
       {info && !info.servers.length && (
-        <ListSection footer="Не нашёл nginx, Apache или Caddy. Если сайты работают в Docker (Traefik, Nginx Proxy Manager), смотрите экран «Docker».">
+        <ListSection
+          footer={tr(
+            'Не нашёл nginx, Apache или Caddy. Если сайты работают в Docker (Traefik, Nginx Proxy Manager), смотрите экран «Docker».',
+            'No nginx, Apache or Caddy found. If your sites run in Docker (Traefik, Nginx Proxy Manager), see the Docker screen.',
+          )}>
           <ListRow
             icon={{ ios: 'globe', android: 'public', web: 'public' }}
             iconColor="#8E8E93"
-            title="Веб-сервер не установлен"
+            title={tr('Веб-сервер не установлен', 'No web server installed')}
           />
         </ListSection>
       )}
@@ -154,20 +170,21 @@ export default function WebServerScreen() {
             icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
             iconColor={w.active ? '#34C759' : '#FF3B30'}
             title={`${WEB_NAMES[w.kind]}${w.version ? ` ${w.version}` : ''}`}
-            subtitle={w.active ? 'работает' : 'остановлен'}
+            subtitle={w.active ? tr('работает', 'running') : tr('остановлен', 'stopped')}
             right={busy === `restart-${w.kind}` ? <ActivityIndicator /> : undefined}
             onPress={() =>
               showSheet(WEB_NAMES[w.kind], undefined, [
                 {
-                  text: w.active ? 'Перезапустить' : 'Запустить',
+                  text: w.active ? tr('Перезапустить', 'Restart') : tr('Запустить', 'Start'),
                   destructive: w.active,
                   run: () => {
                     const s = getServer(id);
-                    if (s) run(`restart-${w.kind}`, () => restartWeb(s, w.kind), 'Готово');
+                    if (s)
+                      run(`restart-${w.kind}`, () => restartWeb(s, w.kind), tr('Готово', 'Done'));
                   },
                 },
                 {
-                  text: 'Журнал сервиса',
+                  text: tr('Журнал сервиса', 'Service log'),
                   run: () =>
                     router.push({ pathname: '/server/[id]/syslog', params: { id, unit: w.kind } }),
                 },
@@ -177,7 +194,7 @@ export default function WebServerScreen() {
           <View style={styles.buttons}>
             <View style={styles.flex}>
               <Button
-                title="Проверить конфиг"
+                title={tr('Проверить конфиг', 'Test config')}
                 variant="secondary"
                 loading={busy === 'test'}
                 disabled={!!busy}
@@ -186,13 +203,18 @@ export default function WebServerScreen() {
             </View>
             <View style={styles.flex}>
               <Button
-                title="Перезагрузить"
+                title={tr('Перезагрузить', 'Reload')}
                 variant="secondary"
                 loading={busy === `reload-${w.kind}`}
                 disabled={!!busy || !w.active}
                 onPress={() => {
                   const s = getServer(id);
-                  if (s) run(`reload-${w.kind}`, () => reloadWeb(s, w.kind), 'Конфиг применён');
+                  if (s)
+                    run(
+                      `reload-${w.kind}`,
+                      () => reloadWeb(s, w.kind),
+                      tr('Конфиг применён', 'Config applied'),
+                    );
                 }}
               />
             </View>
@@ -201,7 +223,9 @@ export default function WebServerScreen() {
             <Pressable onPress={() => setTest(null)} style={styles.testBox}>
               <ThemedText
                 style={[styles.testTitle, { color: test.ok ? theme.success : theme.danger }]}>
-                {test.ok ? 'Конфиг в порядке' : 'В конфиге ошибка'}
+                {test.ok
+                  ? tr('Конфиг в порядке', 'Config is OK')
+                  : tr('В конфиге ошибка', 'Config has errors')}
               </ThemedText>
               <ThemedText type="code" style={[styles.mono, { color: theme.textSecondary }]}>
                 {test.output}
@@ -213,8 +237,11 @@ export default function WebServerScreen() {
 
       {sites.length > 0 && (
         <ListSection
-          header={`Сайты: ${on.length}`}
-          footer="Нажмите на сайт: открыть конфиг (с проверкой и откатом при ошибке), включить или выключить, выпустить сертификат. Выключение для nginx и Apache — убрать из sites-enabled, для conf.d — переименовать в .off.">
+          header={tr(`Сайты: ${on.length}`, `Sites: ${on.length}`)}
+          footer={tr(
+            'Нажмите на сайт: открыть конфиг (с проверкой и откатом при ошибке), включить или выключить, выпустить сертификат. Выключение для nginx и Apache — убрать из sites-enabled, для conf.d — переименовать в .off.',
+            'Tap a site to open its config (tested, rolled back on error), enable or disable it, or issue a certificate. Disabling removes it from sites-enabled for nginx and Apache, or renames it to .off for conf.d.',
+          )}>
           {on.map((s) => (
             <SiteRow
               key={s.file + siteTitle(s)}
@@ -226,7 +253,7 @@ export default function WebServerScreen() {
         </ListSection>
       )}
       {off.length > 0 && (
-        <ListSection header={`Выключены: ${off.length}`}>
+        <ListSection header={tr(`Выключены: ${off.length}`, `Disabled: ${off.length}`)}>
           {off.map((s) => (
             <SiteRow key={s.file} site={s} busy={busy === s.file} onPress={() => siteMenu(s)} />
           ))}
@@ -234,7 +261,7 @@ export default function WebServerScreen() {
       )}
 
       {kind && (
-        <ListSection header="Журнал ошибок">
+        <ListSection header={tr('Журнал ошибок', 'Error log')}>
           <View style={styles.log}>
             {log.loading && !log.data ? (
               <ActivityIndicator />
@@ -243,7 +270,7 @@ export default function WebServerScreen() {
                 type="code"
                 style={[styles.mono, { color: theme.textSecondary }]}
                 selectable>
-                {log.data?.trim() || 'Пусто — ошибок нет'}
+                {log.data?.trim() || tr('Пусто — ошибок нет', 'Empty — no errors')}
               </ThemedText>
             )}
           </View>
@@ -251,7 +278,7 @@ export default function WebServerScreen() {
             <ListRow
               icon={{ ios: 'arrow.down.circle', android: 'expand_more', web: 'expand_more' }}
               iconColor="#007AFF"
-              title="Показать больше"
+              title={tr('Показать больше', 'Show more')}
               onPress={() => setLogLines((n) => n * 4)}
             />
           )}
@@ -263,15 +290,18 @@ export default function WebServerScreen() {
           <ListRow
             icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
             iconColor="#30B0C7"
-            title="SSL-сертификаты"
+            title={tr('SSL-сертификаты', 'SSL certificates')}
             chevron
             onPress={() => router.push(`/server/${id}/ssl`)}
           />
           <ListRow
             icon={{ ios: 'network', android: 'language', web: 'language' }}
             iconColor="#5856D6"
-            title="Домены"
-            subtitle="Куда смотрит DNS, когда кончается регистрация"
+            title={tr('Домены', 'Domains')}
+            subtitle={tr(
+              'Куда смотрит DNS, когда кончается регистрация',
+              'Where DNS points and when registration expires',
+            )}
             chevron
             onPress={() => router.push(`/server/${id}/domains`)}
           />

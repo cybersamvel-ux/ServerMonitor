@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
@@ -47,34 +48,50 @@ function explainError(message: string): { title: string; detail: string } {
   const m = message.toLowerCase();
   if (/auth|permission denied|password|publickey/.test(m))
     return {
-      title: 'Неверный логин, пароль или ключ',
-      detail: 'Сервер ответил, но не пустил. Проверьте пользователя и пароль или ключ.',
+      title: tr('Неверный логин, пароль или ключ', 'Wrong username, password or key'),
+      detail: tr(
+        'Сервер ответил, но не пустил. Проверьте пользователя и пароль или ключ.',
+        'The server answered but refused access. Check the username and password or key.',
+      ),
     };
   if (/timed? ?out|timeout|etimedout/.test(m))
     return {
-      title: 'Сервер не отвечает',
-      detail: 'Проверьте адрес и порт, и что SSH не закрыт файрволом.',
+      title: tr('Сервер не отвечает', 'Server not responding'),
+      detail: tr(
+        'Проверьте адрес и порт, и что SSH не закрыт файрволом.',
+        "Check the address and port, and that SSH isn't blocked by a firewall.",
+      ),
     };
   if (/refused|econnrefused/.test(m))
     return {
-      title: 'Подключение отклонено',
-      detail: 'Сервер доступен, но на этом порту SSH не работает. Проверьте порт.',
+      title: tr('Подключение отклонено', 'Connection refused'),
+      detail: tr(
+        'Сервер доступен, но на этом порту SSH не работает. Проверьте порт.',
+        "The server is reachable, but SSH isn't running on this port. Check the port.",
+      ),
     };
   if (/not found|enotfound|resolve|unknown host|getaddrinfo/.test(m))
-    return { title: 'Адрес не найден', detail: 'Проверьте домен или IP-адрес.' };
+    return {
+      title: tr('Адрес не найден', 'Address not found'),
+      detail: tr('Проверьте домен или IP-адрес.', 'Check the domain or IP address.'),
+    };
   if (/host key|fingerprint/.test(m))
     return {
-      title: 'Ключ сервера изменился',
-      detail:
+      title: tr('Ключ сервера изменился', 'Host key changed'),
+      detail: tr(
         'Если вы переустанавливали сервер, сбросьте отпечаток ниже. Иначе это может быть подмена.',
+        'If you reinstalled the server, reset the fingerprint below. Otherwise it may be an impostor.',
+      ),
     };
   if (/key|parse|pem|passphrase/.test(m))
     return {
-      title: 'Не удалось прочитать ключ',
-      detail:
+      title: tr('Не удалось прочитать ключ', "Couldn't read the key"),
+      detail: tr(
         'Нужен приватный ключ OpenSSH или PEM целиком. Если он зашифрован, укажите пароль ключа.',
+        'The full OpenSSH or PEM private key is needed. If it is encrypted, enter the key passphrase.',
+      ),
     };
-  return { title: 'Не удалось подключиться', detail: message };
+  return { title: tr('Не удалось подключиться', "Couldn't connect"), detail: message };
 }
 
 export default function AddServerScreen() {
@@ -180,7 +197,7 @@ export default function AddServerScreen() {
     } catch (e) {
       setTest({
         state: 'error',
-        title: 'Не удалось создать ключ',
+        title: tr('Не удалось создать ключ', "Couldn't create the key"),
         detail: e instanceof Error ? e.message : String(e),
       });
     } finally {
@@ -238,7 +255,7 @@ export default function AddServerScreen() {
     } catch (e) {
       setTest({
         state: 'error',
-        title: 'Не удалось сохранить',
+        title: tr('Не удалось сохранить', "Couldn't save"),
         detail: e instanceof Error ? e.message : String(e),
       });
     } finally {
@@ -255,10 +272,12 @@ export default function AddServerScreen() {
     <Screen>
       <Stack.Screen
         options={{
-          title: existing ? 'Изменить сервер' : 'Новый сервер',
+          title: existing ? tr('Изменить сервер', 'Edit server') : tr('Новый сервер', 'New server'),
           headerLeft: () => (
             <Pressable onPress={() => router.back()} hitSlop={8}>
-              <ThemedText style={[styles.headerBtn, { color: theme.accent }]}>Отмена</ThemedText>
+              <ThemedText style={[styles.headerBtn, { color: theme.accent }]}>
+                {tr('Отмена', 'Cancel')}
+              </ThemedText>
             </Pressable>
           ),
         }}
@@ -266,32 +285,40 @@ export default function AddServerScreen() {
 
       {/* Server */}
       <Section
-        header="Сервер"
+        header={tr('Сервер', 'Server')}
         footer={
           isDemo
-            ? 'Демо-режим: сервер с тестовыми данными, без настоящего подключения.'
-            : 'Можно вставить сразу «root@1.2.3.4:2222» — пользователь и порт заполнятся сами. Введите demo, чтобы посмотреть приложение на тестовых данных.'
+            ? tr(
+                'Демо-режим: сервер с тестовыми данными, без настоящего подключения.',
+                'Demo mode: a server with sample data, no real connection.',
+              )
+            : tr(
+                'Можно вставить сразу «root@1.2.3.4:2222» — пользователь и порт заполнятся сами. Введите demo, чтобы посмотреть приложение на тестовых данных.',
+                'You can paste “root@1.2.3.4:2222” — the user and port fill in automatically. Enter demo to try the app with sample data.',
+              )
         }>
-        <FormRow label="Название">
+        <FormRow label={tr('Название', 'Name')}>
           <FormInput
             value={name}
             onChangeText={setName}
-            placeholder={trimmedHost || 'Мой VPS'}
+            placeholder={trimmedHost || tr('Мой VPS', 'My VPS')}
             autoCapitalize="sentences"
           />
         </FormRow>
-        <FormRow label="Адрес">
+        <FormRow label={tr('Адрес', 'Address')}>
           <FormInput
             value={host}
             onChangeText={setHost}
             onBlur={onHostBlur}
-            placeholder="IP или домен"
+            placeholder={tr('IP или домен', 'IP or domain')}
             keyboardType="url"
             mono
           />
         </FormRow>
         {!isDemo && (
-          <FormRow label="Порт" error={!portValid && port !== '' ? 'от 1 до 65535' : undefined}>
+          <FormRow
+            label={tr('Порт', 'Port')}
+            error={!portValid && port !== '' ? tr('от 1 до 65535', '1 to 65535') : undefined}>
             <FormInput
               value={port}
               onChangeText={setPort}
@@ -304,16 +331,23 @@ export default function AddServerScreen() {
         {!isDemo && jumps.length > 0 && (
           <Pressable
             onPress={() =>
-              showSheet('Подключаться через', 'Сервер-посредник (jump-хост, бастион)', [
-                { text: 'Напрямую', run: () => setJumpId(undefined) },
-                ...jumps.map((s) => ({ text: s.name, run: () => setJumpId(s.id) })),
-              ])
+              showSheet(
+                tr('Подключаться через', 'Connect via'),
+                tr(
+                  'Сервер-посредник (jump-хост, бастион)',
+                  'Intermediate server (jump host, bastion)',
+                ),
+                [
+                  { text: tr('Напрямую', 'Directly'), run: () => setJumpId(undefined) },
+                  ...jumps.map((s) => ({ text: s.name, run: () => setJumpId(s.id) })),
+                ],
+              )
             }>
-            <FormRow label="Через">
+            <FormRow label={tr('Через', 'Via')}>
               <ThemedText
                 style={[styles.input, { color: jump ? theme.text : theme.textSecondary }]}
                 numberOfLines={1}>
-                {jump ? jump.name : 'напрямую'}
+                {jump ? jump.name : tr('напрямую', 'directly')}
               </ThemedText>
             </FormRow>
           </Pressable>
@@ -321,22 +355,34 @@ export default function AddServerScreen() {
       </Section>
       {!isDemo && jump && (
         <ThemedText style={[styles.small, styles.jumpNote, { color: theme.textSecondary }]}>
-          {`Приложение зайдёт на «${jump.name}», а оттуда — на ${trimmedHost || 'этот адрес'}:${portValid ? portNum : 22}. Адрес указывается так, как его видит посредник: например, внутренний 10.0.0.5. Ключ этого сервера проверяется как обычно.`}
+          {tr(
+            `Приложение зайдёт на «${jump.name}», а оттуда — на ${trimmedHost || 'этот адрес'}:${portValid ? portNum : 22}. Адрес указывается так, как его видит посредник: например, внутренний 10.0.0.5. Ключ этого сервера проверяется как обычно.`,
+            `The app will connect to “${jump.name}” and from there to ${trimmedHost || 'this address'}:${portValid ? portNum : 22}. Enter the address as the intermediate server sees it, e.g. an internal 10.0.0.5. This server's host key is checked as usual.`,
+          )}
         </ThemedText>
       )}
 
       {/* Login */}
       {!isDemo && (
         <Section
-          header="Вход"
+          header={tr('Вход', 'Login')}
           footer={
             authType === 'password'
-              ? 'Пароль хранится только на этом телефоне, в защищённом хранилище iOS.'
+              ? tr(
+                  'Пароль хранится только на этом телефоне, в защищённом хранилище iOS.',
+                  'The password is stored only on this phone, in iOS secure storage.',
+                )
               : usePhoneKey
-                ? 'Ключ этого телефона создаётся один раз и хранится в защищённом хранилище. На сервер его добавляет кнопка «Добавить SSH-ключ на сервер» на экране сервера.'
-                : 'Нужен приватный ключ целиком, вместе со строками BEGIN и END. Лучше ed25519. Ключ хранится только на этом телефоне.'
+                ? tr(
+                    'Ключ этого телефона создаётся один раз и хранится в защищённом хранилище. На сервер его добавляет кнопка «Добавить SSH-ключ на сервер» на экране сервера.',
+                    "This phone's key is created once and kept in secure storage. The “Add an SSH key to the server” button on the server screen adds it to the server.",
+                  )
+                : tr(
+                    'Нужен приватный ключ целиком, вместе со строками BEGIN и END. Лучше ed25519. Ключ хранится только на этом телефоне.',
+                    'Paste the whole private key, including the BEGIN and END lines. ed25519 is preferred. The key is stored only on this phone.',
+                  )
           }>
-          <FormRow label="Пользователь">
+          <FormRow label={tr('Пользователь', 'User')}>
             <FormInput value={username} onChangeText={setUsername} placeholder="root" mono />
           </FormRow>
           <View style={styles.segmentRow}>
@@ -344,18 +390,18 @@ export default function AddServerScreen() {
               value={authType}
               onChange={setAuthType}
               options={[
-                { value: 'password', label: 'Пароль' },
-                { value: 'key', label: 'SSH-ключ' },
+                { value: 'password', label: tr('Пароль', 'Password') },
+                { value: 'key', label: tr('SSH-ключ', 'SSH key') },
               ]}
             />
           </View>
           {authType === 'password' ? (
-            <FormRow label="Пароль">
+            <FormRow label={tr('Пароль', 'Password')}>
               <FormInput
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry={!showPassword}
-                placeholder="обязательно"
+                placeholder={tr('обязательно', 'required')}
                 textContentType="password"
               />
               <IconButton
@@ -364,7 +410,11 @@ export default function AddServerScreen() {
                     ? { ios: 'eye.slash', android: 'visibility_off', web: 'visibility_off' }
                     : { ios: 'eye', android: 'visibility', web: 'visibility' }
                 }
-                label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                label={
+                  showPassword
+                    ? tr('Скрыть пароль', 'Hide password')
+                    : tr('Показать пароль', 'Show password')
+                }
                 onPress={() => setShowPassword((v) => !v)}
               />
             </FormRow>
@@ -375,8 +425,8 @@ export default function AddServerScreen() {
                   value={keySource}
                   onChange={setKeySource}
                   options={[
-                    { value: 'phone', label: 'Ключ телефона' },
-                    { value: 'own', label: 'Свой ключ' },
+                    { value: 'phone', label: tr('Ключ телефона', 'Phone key') },
+                    { value: 'own', label: tr('Свой ключ', 'Own key') },
                   ]}
                 />
               </View>
@@ -392,13 +442,22 @@ export default function AddServerScreen() {
                       </ThemedText>
                       {existing?.deviceKeyInstalled ? (
                         <ThemedText style={[styles.small, { color: theme.success }]}>
-                          Добавлен на этот сервер, вход проверен
+                          {tr(
+                            'Добавлен на этот сервер, вход проверен',
+                            'Added to this server, login tested',
+                          )}
                         </ThemedText>
                       ) : (
                         <ThemedText style={[styles.small, { color: theme.warning }]}>
                           {existing
-                            ? 'Ключ ещё не добавлен на этот сервер. Добавьте его кнопкой на экране сервера или проверьте подключение ниже.'
-                            : 'Если ключ уже есть на сервере, проверьте подключение ниже. Иначе добавьте сервер по паролю и потом нажмите «Добавить SSH-ключ на сервер».'}
+                            ? tr(
+                                'Ключ ещё не добавлен на этот сервер. Добавьте его кнопкой на экране сервера или проверьте подключение ниже.',
+                                "The key isn't on this server yet. Add it with the button on the server screen or test the connection below.",
+                              )
+                            : tr(
+                                'Если ключ уже есть на сервере, проверьте подключение ниже. Иначе добавьте сервер по паролю и потом нажмите «Добавить SSH-ключ на сервер».',
+                                'If the key is already on the server, test the connection below. Otherwise add the server with a password, then tap “Add an SSH key to the server”.',
+                              )}
                         </ThemedText>
                       )}
                     </>
@@ -414,7 +473,7 @@ export default function AddServerScreen() {
                         <ActivityIndicator />
                       ) : (
                         <ThemedText style={[styles.bold, { color: theme.accent }]}>
-                          Создать ключ этого телефона
+                          {tr('Создать ключ этого телефона', "Create this phone's key")}
                         </ThemedText>
                       )}
                     </Pressable>
@@ -424,14 +483,18 @@ export default function AddServerScreen() {
                 <>
                   <View style={styles.keyBlock}>
                     <View style={styles.keyHead}>
-                      <ThemedText style={styles.label}>Приватный ключ</ThemedText>
+                      <ThemedText style={styles.label}>
+                        {tr('Приватный ключ', 'Private key')}
+                      </ThemedText>
                       {privateKey ? (
                         <ThemedText
                           style={[
                             styles.small,
                             { color: keyLooksValid ? theme.success : theme.warning },
                           ]}>
-                          {keyLooksValid ? 'похоже на ключ' : 'не похоже на ключ'}
+                          {keyLooksValid
+                            ? tr('похоже на ключ', 'looks like a key')
+                            : tr('не похоже на ключ', "doesn't look like a key")}
                         </ThemedText>
                       ) : null}
                       <Pressable onPress={pasteKey} hitSlop={6} style={styles.pasteBtn}>
@@ -445,7 +508,7 @@ export default function AddServerScreen() {
                           tintColor={theme.accent}
                         />
                         <ThemedText style={[styles.small, styles.bold, { color: theme.accent }]}>
-                          Вставить
+                          {tr('Вставить', 'Paste')}
                         </ThemedText>
                       </Pressable>
                     </View>
@@ -463,23 +526,23 @@ export default function AddServerScreen() {
                       ]}
                     />
                   </View>
-                  <FormRow label="Пароль ключа">
+                  <FormRow label={tr('Пароль ключа', 'Key passphrase')}>
                     <FormInput
                       value={passphrase}
                       onChangeText={setPassphrase}
                       secureTextEntry
-                      placeholder="если есть"
+                      placeholder={tr('если есть', 'if any')}
                     />
                   </FormRow>
                 </>
               )}
               {username.trim() !== 'root' && (
-                <FormRow label="Пароль sudo">
+                <FormRow label={tr('Пароль sudo', 'sudo password')}>
                   <FormInput
                     value={password}
                     onChangeText={setPassword}
                     secureTextEntry={!showPassword}
-                    placeholder="если sudo просит"
+                    placeholder={tr('если sudo просит', 'if sudo asks for it')}
                     textContentType="password"
                   />
                 </FormRow>
@@ -525,12 +588,12 @@ export default function AddServerScreen() {
             <View style={styles.flex}>
               <ThemedText style={[styles.label, test.state === 'error' && { color: theme.danger }]}>
                 {test.state === 'ok'
-                  ? 'Подключение работает'
+                  ? tr('Подключение работает', 'Connection works')
                   : test.state === 'error'
                     ? test.title
                     : test.state === 'testing'
-                      ? 'Подключаюсь…'
-                      : 'Проверка подключения'}
+                      ? tr('Подключаюсь…', 'Connecting…')
+                      : tr('Проверка подключения', 'Connection test')}
               </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                 {test.state === 'ok'
@@ -538,8 +601,11 @@ export default function AddServerScreen() {
                   : test.state === 'error'
                     ? test.detail
                     : test.state === 'testing'
-                      ? 'до 15 секунд'
-                      : 'Убедитесь, что всё верно, до сохранения'}
+                      ? tr('до 15 секунд', 'up to 15 seconds')
+                      : tr(
+                          'Убедитесь, что всё верно, до сохранения',
+                          'Make sure everything is right before saving',
+                        )}
               </ThemedText>
             </View>
           </View>
@@ -554,7 +620,9 @@ export default function AddServerScreen() {
               },
             ]}>
             <ThemedText style={[styles.label, { color: theme.accent }]}>
-              {test.state === 'error' ? 'Проверить ещё раз' : 'Проверить подключение'}
+              {test.state === 'error'
+                ? tr('Проверить ещё раз', 'Test again')
+                : tr('Проверить подключение', 'Test connection')}
             </ThemedText>
           </Pressable>
         </View>
@@ -563,8 +631,11 @@ export default function AddServerScreen() {
       {/* Host key */}
       {!isDemo && fingerprint && (
         <Section
-          header="Ключ сервера"
-          footer="Приложение запомнило ключ сервера при первом подключении и не подключится, если он изменится — это защита от подмены. Сбросьте, только если переустанавливали сервер.">
+          header={tr('Ключ сервера', 'Host key')}
+          footer={tr(
+            'Приложение запомнило ключ сервера при первом подключении и не подключится, если он изменится — это защита от подмены. Сбросьте, только если переустанавливали сервер.',
+            'The app remembered the host key on first connection and won’t connect if it changes — this protects against impostors. Reset it only if you reinstalled the server.',
+          )}>
           <View style={styles.fpRow}>
             <ThemedText style={[styles.fp, { color: theme.textSecondary }]} selectable>
               {fingerprint}
@@ -574,14 +645,20 @@ export default function AddServerScreen() {
             onPress={() => setFingerprint(undefined)}
             style={({ pressed }) => [styles.fpRow, pressed && { opacity: 0.6 }]}>
             <ThemedText style={[styles.label, { color: theme.danger, fontWeight: '400' }]}>
-              Сбросить ключ
+              {tr('Сбросить ключ', 'Reset key')}
             </ThemedText>
           </Pressable>
         </Section>
       )}
 
       <Button
-        title={existing ? 'Сохранить' : isDemo ? 'Добавить демо-сервер' : 'Добавить сервер'}
+        title={
+          existing
+            ? tr('Сохранить', 'Save')
+            : isDemo
+              ? tr('Добавить демо-сервер', 'Add demo server')
+              : tr('Добавить сервер', 'Add server')
+        }
         onPress={onSave}
         loading={saving}
         disabled={!valid}
@@ -589,18 +666,21 @@ export default function AddServerScreen() {
       {!valid && !isDemo && (
         <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
           {!trimmedHost
-            ? 'Укажите адрес сервера'
+            ? tr('Укажите адрес сервера', 'Enter the server address')
             : !username.trim()
-              ? 'Укажите пользователя'
+              ? tr('Укажите пользователя', 'Enter the user')
               : !portValid
-                ? 'Проверьте порт'
+                ? tr('Проверьте порт', 'Check the port')
                 : authType === 'password'
-                  ? 'Введите пароль'
+                  ? tr('Введите пароль', 'Enter the password')
                   : usePhoneKey && !phoneKey
-                    ? 'Создайте ключ этого телефона'
+                    ? tr('Создайте ключ этого телефона', "Create this phone's key")
                     : usePhoneKey
-                      ? 'Проверьте подключение с ключом телефона'
-                      : 'Вставьте приватный ключ'}
+                      ? tr(
+                          'Проверьте подключение с ключом телефона',
+                          "Test the connection with the phone's key",
+                        )
+                      : tr('Вставьте приватный ключ', 'Paste the private key')}
         </ThemedText>
       )}
     </Screen>

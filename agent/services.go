@@ -31,7 +31,7 @@ func parseSystemctlUnits(out string) []serviceUnit {
 
 func requireSystemd() error {
 	if !hasSystemd() {
-		return newErr(codeNotSupported, "systemd не обнаружен на сервере")
+		return newErr(codeNotSupported, T("systemd не обнаружен на сервере", "systemd was not found on the server"))
 	}
 	return nil
 }
@@ -72,14 +72,14 @@ var serviceActions = map[string]bool{"start": true, "stop": true, "restart": tru
 
 func cmdServiceAction(args []string) (any, error) {
 	if len(args) != 2 {
-		return nil, badArgs("Использование: smagent service action <start|stop|restart> <name>")
+		return nil, badArgs("%s", usageText("smagent service action <start|stop|restart> <name>"))
 	}
 	action, name := args[0], args[1]
 	if !serviceActions[action] {
-		return nil, badArgs("Неизвестное действие %q", action)
+		return nil, badArgs(T("Неизвестное действие %q", "Unknown action %q"), action)
 	}
 	if !validService(name) {
-		return nil, badArgs("Некорректное имя сервиса: %q", name)
+		return nil, badArgs(T("Некорректное имя сервиса: %q", "Invalid service name: %q"), name)
 	}
 	if err := requireRoot(); err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func cmdServiceAction(args []string) (any, error) {
 	_, stderr, err := runCmd("systemctl", action, normalizeService(name))
 	if err != nil {
 		if strings.Contains(stderr, "not found") || strings.Contains(stderr, "not loaded") {
-			return nil, newErr(codeNotFound, "Сервис %s не найден", name)
+			return nil, newErr(codeNotFound, T("Сервис %s не найден", "Service %s not found"), name)
 		}
 		return nil, cmdFailed("systemctl "+action, stderr, err)
 	}

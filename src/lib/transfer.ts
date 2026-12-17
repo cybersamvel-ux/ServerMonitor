@@ -3,6 +3,7 @@
  * snippets (and optionally this phone's SSH key) in one file encrypted with
  * a password of the user's choice.
  */
+import { tr } from '@/lib/i18n';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -36,7 +37,12 @@ function random(n: number) {
     const c = require('expo-crypto') as typeof import('expo-crypto');
     return c.getRandomBytes(n);
   } catch {
-    throw new Error('Экспорт заработает после обновления приложения (нужна новая сборка).');
+    throw new Error(
+      tr(
+        'Экспорт заработает после обновления приложения (нужна новая сборка).',
+        'Export will work after an app update (a new build is needed).',
+      ),
+    );
   }
 }
 
@@ -47,7 +53,8 @@ function portable(s: Server): Server {
 }
 
 export async function exportServers(password: string, withDeviceKey: boolean) {
-  if (password.length < 8) throw new Error('Пароль — не короче 8 символов');
+  if (password.length < 8)
+    throw new Error(tr('Пароль — не короче 8 символов', 'Password must be at least 8 characters'));
   await serversReady;
   const list = allServers().filter((s) => s.host !== 'demo');
   const payload: Payload = {
@@ -67,7 +74,7 @@ export async function exportServers(password: string, withDeviceKey: boolean) {
   file.write(JSON.stringify(sealed));
   await Sharing.shareAsync(file.uri, {
     mimeType: 'application/octet-stream',
-    dialogTitle: 'Файл с серверами',
+    dialogTitle: tr('Файл с серверами', 'Servers file'),
   });
   return list.length;
 }
@@ -83,7 +90,9 @@ export async function pickExportFile(): Promise<Sealed | null> {
   try {
     return JSON.parse(text) as Sealed;
   } catch {
-    throw new Error('Это не файл экспорта ServerMonitor');
+    throw new Error(
+      tr('Это не файл экспорта ServerMonitor', 'This is not a ServerMonitor export file'),
+    );
   }
 }
 
@@ -96,7 +105,7 @@ export type ImportResult = { added: number; skipped: number; snippets: number; d
 export async function importServers(file: Sealed, password: string): Promise<ImportResult> {
   const data = JSON.parse(await open(file, password)) as Payload;
   if (data?.app !== 'ServerMonitor' || !Array.isArray(data.servers))
-    throw new Error('Файл повреждён');
+    throw new Error(tr('Файл повреждён', 'The file is damaged'));
   await serversReady;
   // Old id → id here: a duplicate maps to the server we already have.
   const idMap = new Map<string, string>();

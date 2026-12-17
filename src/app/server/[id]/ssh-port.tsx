@@ -30,6 +30,7 @@ import {
   randomPort,
   validPort,
 } from '@/lib/ssh-port';
+import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parsePortInfo(r.stdout);
 const FW_LABEL = { ufw: 'ufw', firewalld: 'firewalld', iptables: 'iptables', none: '' } as const;
@@ -54,14 +55,20 @@ export default function SshPortScreen() {
   const start = () => {
     if (!info || !valid || same) return;
     Alert.alert(
-      `Перевести SSH на порт ${port}?`,
+      tr(`Перевести SSH на порт ${port}?`, `Move SSH to port ${port}?`),
       [
-        `Сначала SSH начнёт слушать порт ${port} рядом с ${info.ports.join(', ')}${info.firewall !== 'none' ? ` (он откроется в ${FW_LABEL[info.firewall]})` : ''}, и приложение проверит вход на него. Только если вход прошёл, старый порт закроется. При ошибке всё вернётся как было.`,
-        'Текущее подключение не прервётся. Другие программы и компьютеры, которые заходят по SSH, нужно будет перенастроить на новый порт.',
+        tr(
+          `Сначала SSH начнёт слушать порт ${port} рядом с ${info.ports.join(', ')}${info.firewall !== 'none' ? ` (он откроется в ${FW_LABEL[info.firewall]})` : ''}, и приложение проверит вход на него. Только если вход прошёл, старый порт закроется. При ошибке всё вернётся как было.`,
+          `First SSH starts listening on port ${port} next to ${info.ports.join(', ')}${info.firewall !== 'none' ? ` (it will be opened in ${FW_LABEL[info.firewall]})` : ''}, and the app checks that it can log in on it. Only if that works is the old port closed. On any error everything is rolled back.`,
+        ),
+        tr(
+          'Текущее подключение не прервётся. Другие программы и компьютеры, которые заходят по SSH, нужно будет перенастроить на новый порт.',
+          'The current connection won’t drop. Other programs and computers that connect over SSH will need to be switched to the new port.',
+        ),
       ].join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Перевести', onPress: run },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Перевести', 'Move'), onPress: run },
       ],
     );
   };
@@ -70,7 +77,7 @@ export default function SshPortScreen() {
     const s = getServer(id);
     if (!s) return;
     setResult(null);
-    setProgress('Начинаю…');
+    setProgress(tr('Начинаю…', 'Starting…'));
     try {
       const r = await changeSshPort(s, port, { closeOld }, setProgress);
       setResult({ port, warning: r.warning });
@@ -84,7 +91,10 @@ export default function SshPortScreen() {
     } catch (e) {
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      Alert.alert('Порт не изменён', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Порт не изменён', 'Port not changed'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setProgress(null);
       q.refresh();
@@ -95,11 +105,13 @@ export default function SshPortScreen() {
     <Screen refreshing={false} onRefresh={q.refresh}>
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Боты стучатся в основном на порт 22. Нестандартный порт не заменяет вход по ключу, но
-          убирает почти весь мусор из логов и попыток подбора.
+          {tr(
+            'Боты стучатся в основном на порт 22. Нестандартный порт не заменяет вход по ключу, но убирает почти весь мусор из логов и попыток подбора.',
+            'Bots mostly knock on port 22. A non-standard port doesn’t replace key login, but it removes almost all the noise from logs and guessing attempts.',
+          )}
         </ThemedText>
         <View style={styles.row}>
-          <ThemedText style={styles.label}>Сейчас</ThemedText>
+          <ThemedText style={styles.label}>{tr('Сейчас', 'Now')}</ThemedText>
           {info ? (
             <ThemedText style={[styles.value, styles.num]}>{info.ports.join(', ')}</ThemedText>
           ) : (
@@ -110,11 +122,18 @@ export default function SshPortScreen() {
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
             {[
               info.firewall === 'none'
-                ? 'файрвол не включён'
-                : `файрвол: ${FW_LABEL[info.firewall]}`,
-              info.socket ? 'SSH запускается через ssh.socket' : '',
-              info.selinux ? 'SELinux включён' : '',
-              info.fail2ban ? 'fail2ban перенастроится на новый порт' : '',
+                ? tr('файрвол не включён', 'firewall is off')
+                : `${tr('файрвол', 'firewall')}: ${FW_LABEL[info.firewall]}`,
+              info.socket
+                ? tr('SSH запускается через ssh.socket', 'SSH starts via ssh.socket')
+                : '',
+              info.selinux ? tr('SELinux включён', 'SELinux is on') : '',
+              info.fail2ban
+                ? tr(
+                    'fail2ban перенастроится на новый порт',
+                    'fail2ban will switch to the new port',
+                  )
+                : '',
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -136,14 +155,23 @@ export default function SshPortScreen() {
               tintColor={result.warning ? theme.warning : theme.success}
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.title}>SSH работает на порту {result.port}</ThemedText>
+              <ThemedText style={styles.title}>
+                {tr(`SSH работает на порту ${result.port}`, `SSH runs on port ${result.port}`)}
+              </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {result.warning ?? 'Приложение уже подключается к новому порту.'}
+                {result.warning ??
+                  tr(
+                    'Приложение уже подключается к новому порту.',
+                    'The app already connects to the new port.',
+                  )}
               </ThemedText>
             </View>
           </View>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            С компьютера теперь заходите так (или укажите Port {result.port} в ~/.ssh/config):
+            {tr(
+              `С компьютера теперь заходите так (или укажите Port ${result.port} в ~/.ssh/config):`,
+              `From a computer, connect like this now (or set Port ${result.port} in ~/.ssh/config):`,
+            )}
           </ThemedText>
           <Pressable
             onPress={() => {
@@ -163,14 +191,16 @@ export default function SshPortScreen() {
             />
           </Pressable>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Если у хостинга есть свой файрвол (Security Group, Cloud Firewall), откройте там порт{' '}
-            {result.port} и закройте старый.
+            {tr(
+              `Если у хостинга есть свой файрвол (Security Group, Cloud Firewall), откройте там порт ${result.port} и закройте старый.`,
+              `If your hosting provider has its own firewall (Security Group, Cloud Firewall), open port ${result.port} there and close the old one.`,
+            )}
           </ThemedText>
         </View>
       ) : (
         info && (
           <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-            <ThemedText style={styles.label}>Новый порт</ThemedText>
+            <ThemedText style={styles.label}>{tr('Новый порт', 'New port')}</ThemedText>
             <View style={styles.inputRow}>
               <TextInput
                 value={input}
@@ -197,16 +227,28 @@ export default function SshPortScreen() {
             </View>
             {(warning || same || (!valid && input)) && (
               <ThemedText style={[styles.small, { color: theme.warning }]}>
-                {!valid ? 'Порт — число от 1 до 65535.' : same ? 'SSH уже на этом порту.' : warning}
+                {!valid
+                  ? tr('Порт — число от 1 до 65535.', 'The port is a number from 1 to 65535.')
+                  : same
+                    ? tr('SSH уже на этом порту.', 'SSH is already on this port.')
+                    : warning}
               </ThemedText>
             )}
             <View style={[styles.switchRow, { borderTopColor: theme.border }]}>
               <View style={styles.flex}>
-                <ThemedText style={styles.body}>Закрыть старый порт в файрволе</ThemedText>
+                <ThemedText style={styles.body}>
+                  {tr('Закрыть старый порт в файрволе', 'Close the old port in the firewall')}
+                </ThemedText>
                 <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                   {info.firewall === 'none'
-                    ? 'файрвол не включён — закрывать нечего'
-                    : `правило для ${info.ports.join(', ')} удалится из ${FW_LABEL[info.firewall]}`}
+                    ? tr(
+                        'файрвол не включён — закрывать нечего',
+                        'firewall is off — nothing to close',
+                      )
+                    : tr(
+                        `правило для ${info.ports.join(', ')} удалится из ${FW_LABEL[info.firewall]}`,
+                        `the rule for ${info.ports.join(', ')} will be removed from ${FW_LABEL[info.firewall]}`,
+                      )}
                 </ThemedText>
               </View>
               <Switch
@@ -228,7 +270,7 @@ export default function SshPortScreen() {
 
       {info && !result && (
         <Button
-          title={`Перевести SSH на ${valid ? port : '…'}`}
+          title={tr(`Перевести SSH на ${valid ? port : '…'}`, `Move SSH to ${valid ? port : '…'}`)}
           onPress={start}
           loading={!!progress}
           disabled={!valid || same || !!progress}

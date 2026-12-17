@@ -6,6 +6,7 @@
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
+import { tr } from './i18n';
 
 export type WebKind = 'nginx' | 'apache2' | 'httpd' | 'caddy';
 
@@ -73,7 +74,10 @@ echo __WEB_OK__`;
 const clean = (s: string) => s.replace(/["';]/g, '').trim();
 
 export function parseWeb(stdout: string): WebInfo {
-  if (!stdout.includes('__WEB_OK__')) throw new Error('Сервер не вернул данные веб-сервера');
+  if (!stdout.includes('__WEB_OK__'))
+    throw new Error(
+      tr('Сервер не вернул данные веб-сервера', 'The server didn’t return web server info'),
+    );
   const info: WebInfo = {
     servers: [],
     sites: [],
@@ -205,14 +209,24 @@ export function siteTitle(s: WebSite) {
 export function siteSummary(s: WebSite) {
   const parts: string[] = [];
   if (s.names.length > 1)
-    parts.push(`ещё ${s.names.length - 1}: ${s.names.slice(1, 3).join(', ')}`);
+    parts.push(
+      tr(
+        `ещё ${s.names.length - 1}: ${s.names.slice(1, 3).join(', ')}`,
+        `${s.names.length - 1} more: ${s.names.slice(1, 3).join(', ')}`,
+      ),
+    );
   const toHttps = !!s.redirect && /^https:\/\/\$(host|server_name)/.test(s.redirect);
   if (s.proxies.length) parts.push(`→ ${s.proxies[0]}`);
-  else if (s.roots.length) parts.push(`папка ${s.roots[0]}`);
+  else if (s.roots.length) parts.push(tr(`папка ${s.roots[0]}`, `folder ${s.roots[0]}`));
   else if (s.redirect && !toHttps)
-    parts.push(`перенаправляет на ${s.redirect.replace(/\$\w+/g, '…')}`);
+    parts.push(
+      tr(
+        `перенаправляет на ${s.redirect.replace(/\$\w+/g, '…')}`,
+        `redirects to ${s.redirect.replace(/\$\w+/g, '…')}`,
+      ),
+    );
   if (toHttps) parts.push('http → https');
-  if (s.listen.length) parts.push(`порт ${s.listen.join(', ')}`);
+  if (s.listen.length) parts.push(tr(`порт ${s.listen.join(', ')}`, `port ${s.listen.join(', ')}`));
   return parts.join(' · ');
 }
 
@@ -235,26 +249,36 @@ export async function testConfig(server: Server, kind: WebKind) {
 }
 
 export function reloadWeb(server: Server, kind: WebKind) {
-  return logged(server, `Перезагрузка ${kind}`, async () => {
+  return logged(server, tr(`Перезагрузка ${kind}`, `Reload ${kind}`), async () => {
     const r = await runShell(
       server,
       `${testCommand(kind)} 2>&1 && systemctl reload ${kind} 2>&1 && echo __OK__`,
       { root: true },
     );
     if (!r.stdout.includes('__OK__'))
-      throw new Error(`Конфиг с ошибкой, перезагрузка отменена:\n${tail(r.stdout + r.stderr)}`);
+      throw new Error(
+        tr(
+          `Конфиг с ошибкой, перезагрузка отменена:\n${tail(r.stdout + r.stderr)}`,
+          `The config has errors, reload cancelled:\n${tail(r.stdout + r.stderr)}`,
+        ),
+      );
   });
 }
 
 export function restartWeb(server: Server, kind: WebKind) {
-  return logged(server, `Перезапуск ${kind}`, async () => {
+  return logged(server, tr(`Перезапуск ${kind}`, `Restart ${kind}`), async () => {
     const r = await runShell(
       server,
       `${testCommand(kind)} 2>&1 && systemctl restart ${kind} 2>&1 && echo __OK__`,
       { root: true },
     );
     if (!r.stdout.includes('__OK__'))
-      throw new Error(`Не перезапущен:\n${tail(r.stdout + r.stderr)}`);
+      throw new Error(
+        tr(
+          `Не перезапущен:\n${tail(r.stdout + r.stderr)}`,
+          `Not restarted:\n${tail(r.stdout + r.stderr)}`,
+        ),
+      );
   });
 }
 
@@ -263,7 +287,12 @@ const SAFE_FILE = /^\/etc\/(nginx|apache2|httpd)\/[\w./@+-]+$/;
 /** Switch a site on or off; tests the config and puts things back if the test fails. */
 export function setSiteEnabled(server: Server, site: WebSite, on: boolean) {
   if (site.mode === 'fixed' || !SAFE_FILE.test(site.file) || site.file.includes('..'))
-    throw new Error('Этот сайт так не выключить — правьте конфиг');
+    throw new Error(
+      tr(
+        'Этот сайт так не выключить — правьте конфиг',
+        'This site can’t be switched off this way — edit the config',
+      ),
+    );
   const f = shq(site.file);
   const base = site.file.split('/').pop() ?? '';
   let doIt: string;
@@ -287,7 +316,9 @@ export function setSiteEnabled(server: Server, site: WebSite, on: boolean) {
   const kind = site.kind;
   return logged(
     server,
-    `${on ? 'Включён' : 'Выключен'} сайт ${siteTitle(site)}`,
+    on
+      ? tr(`Включён сайт ${siteTitle(site)}`, `Enabled site ${siteTitle(site)}`)
+      : tr(`Выключен сайт ${siteTitle(site)}`, `Disabled site ${siteTitle(site)}`),
     async () => {
       const r = await runShell(
         server,
@@ -301,9 +332,12 @@ export function setSiteEnabled(server: Server, site: WebSite, on: boolean) {
       if (r.stdout.includes('__OK__')) return;
       if (r.stdout.includes('__BAD__'))
         throw new Error(
-          `Конфиг с ошибкой — всё вернул как было:\n${tail(r.stdout.replace('__BAD__', ''))}`,
+          tr(
+            `Конфиг с ошибкой — всё вернул как было:\n${tail(r.stdout.replace('__BAD__', ''))}`,
+            `The config has errors — everything was rolled back:\n${tail(r.stdout.replace('__BAD__', ''))}`,
+          ),
         );
-      throw new Error(tail(r.stdout + r.stderr) || 'Не получилось');
+      throw new Error(tail(r.stdout + r.stderr) || tr('Не получилось', 'Something went wrong'));
     },
     site.file,
   );

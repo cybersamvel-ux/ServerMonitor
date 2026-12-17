@@ -7,6 +7,7 @@ import { runShell, shq } from './agent';
 import { validIp } from './fail2ban';
 import type { Server } from './servers';
 import { logged } from './action-log';
+import { tr } from './i18n';
 
 export type Session = { user: string; tty: string; since: string; from: string };
 
@@ -125,7 +126,8 @@ export const LOGINS_COMMAND = [
 ].join('\n');
 
 export function parseLogins(stdout: string): Logins {
-  if (!stdout.includes('__LOGINS_OK__')) throw new Error('Сервер не вернул журнал входов');
+  if (!stdout.includes('__LOGINS_OK__'))
+    throw new Error(tr('Сервер не вернул журнал входов', 'The server returned no login log'));
   const r: Logins = {
     me: '',
     sessions: [],
@@ -185,10 +187,10 @@ export function parseLogins(stdout: string): Logins {
 }
 
 export const METHOD_LABEL: Record<string, string> = {
-  publickey: 'ключ',
-  password: 'пароль',
-  'keyboard-interactive/pam': 'пароль',
-  'keyboard-interactive': 'пароль',
+  publickey: tr('ключ', 'key'),
+  password: tr('пароль', 'password'),
+  'keyboard-interactive/pam': tr('пароль', 'password'),
+  'keyboard-interactive': tr('пароль', 'password'),
   hostbased: 'hostbased',
 };
 
@@ -202,8 +204,15 @@ export type BlockMethod = 'fail2ban' | 'ufw' | 'firewalld' | 'iptables';
  */
 async function blockIpRaw(server: Server, ip: string, me: string): Promise<BlockMethod> {
   const addr = ip.trim();
-  if (!validIp(addr) || addr.includes('/')) throw new Error('Некорректный адрес');
-  if (addr === me) throw new Error('Это адрес, с которого сейчас подключено приложение');
+  if (!validIp(addr) || addr.includes('/'))
+    throw new Error(tr('Некорректный адрес', 'Invalid address'));
+  if (addr === me)
+    throw new Error(
+      tr(
+        'Это адрес, с которого сейчас подключено приложение',
+        'This is the address the app is connected from right now',
+      ),
+    );
   const v6 = addr.includes(':');
   const q = shq(addr);
   const cmd = [
@@ -217,24 +226,30 @@ async function blockIpRaw(server: Server, ip: string, me: string): Promise<Block
   if (!m)
     throw new Error(
       `${r.stderr}\n${r.stdout}`.trim().split('\n').slice(-3).join('\n') ||
-        'Не удалось заблокировать',
+        tr('Не удалось заблокировать', 'Couldn’t block'),
     );
   return m[1] as BlockMethod;
 }
 
 /** Ends a login session by its terminal (pts/3). */
 async function endSessionRaw(server: Server, tty: string) {
-  if (!/^(pts\/\d+|tty\d+)$/.test(tty)) throw new Error('Некорректный терминал');
+  if (!/^(pts\/\d+|tty\d+)$/.test(tty))
+    throw new Error(tr('Некорректный терминал', 'Invalid terminal'));
   const r = await runShell(server, `pkill -KILL -t ${tty} && echo __OK__`, { root: true });
-  if (!r.stdout.includes('__OK__')) throw new Error('Сессия уже завершена');
+  if (!r.stdout.includes('__OK__'))
+    throw new Error(tr('Сессия уже завершена', 'The session has already ended'));
 }
 
 // ---------- journalled entry points ----------
 
 export function endSession(server: Server, tty: string) {
-  return logged(server, `Сессия ${tty} завершена`, () => endSessionRaw(server, tty));
+  return logged(server, tr(`Сессия ${tty} завершена`, `Session ${tty} ended`), () =>
+    endSessionRaw(server, tty),
+  );
 }
 
 export function blockIp(server: Server, ip: string, me: string) {
-  return logged(server, `Заблокирован ${ip}`, () => blockIpRaw(server, ip, me));
+  return logged(server, tr(`Заблокирован ${ip}`, `Blocked ${ip}`), () =>
+    blockIpRaw(server, ip, me),
+  );
 }

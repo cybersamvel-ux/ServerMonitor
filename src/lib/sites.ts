@@ -4,6 +4,7 @@
  */
 import { base64Encode, runAgent } from './agent';
 import type { Server } from './servers';
+import { tr } from './i18n';
 
 export const SITES_MIN_AGENT = '0.2.8';
 
@@ -78,9 +79,9 @@ export function uptimeText(p: number) {
 /** «5 мин», «3 ч», «2 д». */
 export function durationText(ms: number) {
   const m = Math.max(0, Math.round(ms / 60000));
-  if (m < 1) return 'меньше минуты';
-  if (m < 60) return `${m} мин`;
+  if (m < 1) return tr('меньше минуты', 'under a minute');
+  if (m < 60) return tr(`${m} мин`, `${m} min`);
   const h = Math.floor(m / 60);
-  if (h < 48) return `${h} ч`;
-  return `${Math.floor(h / 24)} д`;
+  if (h < 48) return tr(`${h} ч`, `${h} h`);
+  return tr(`${Math.floor(h / 24)} д`, `${Math.floor(h / 24)} d`);
 }

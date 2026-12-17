@@ -10,6 +10,7 @@ import { setServerMuted } from './agent-update';
 import { getPushToken } from './notifications';
 import { allServers, updateServer, type Server } from './servers';
 import { QUIET_DEFAULT, getSettings, type QuietHours } from './settings';
+import { tr } from './i18n';
 
 export { isMuted } from './servers';
 export { QUIET_DEFAULT, type QuietHours };
@@ -37,14 +38,19 @@ export function untilText(ms: number, now = Date.now()) {
   const d = new Date(ms);
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const today = new Date(now).toDateString() === d.toDateString();
-  return today ? `до ${hm}` : `до завтра ${hm}`;
+  return today ? tr(`до ${hm}`, `until ${hm}`) : tr(`до завтра ${hm}`, `until tomorrow ${hm}`);
 }
 
-const NEED_AGENT = 'Нужен агент 0.2.7 или новее — обновите его, и режим обслуживания заработает.';
+const NEED_AGENT = tr(
+  'Нужен агент 0.2.7 или новее — обновите его, и режим обслуживания заработает.',
+  'Requires agent 0.2.7 or later — update it to use maintenance mode.',
+);
 
 function agentError(e: unknown) {
   if (e instanceof AgentError && (e.code === 'BAD_ARGS' || e.code === 'NOT_INSTALLED'))
-    return new Error(e.code === 'NOT_INSTALLED' ? 'Агент не установлен' : NEED_AGENT);
+    return new Error(
+      e.code === 'NOT_INSTALLED' ? tr('Агент не установлен', 'Agent not installed') : NEED_AGENT,
+    );
   return e instanceof Error ? e : new Error(String(e));
 }
 

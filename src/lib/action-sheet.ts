@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import { ActionSheetIOS, Alert, Platform } from 'react-native';
 
 export type SheetOption = { text: string; destructive?: boolean; run: () => void };
@@ -10,7 +11,7 @@ export function showSheet(title: string, message: string | undefined, options: S
       {
         title,
         message,
-        options: [...options.map((o) => o.text), 'Отмена'],
+        options: [...options.map((o) => o.text), tr('Отмена', 'Cancel')],
         destructiveButtonIndex: d >= 0 ? d : undefined,
         cancelButtonIndex: options.length,
       },
@@ -24,6 +25,6 @@ export function showSheet(title: string, message: string | undefined, options: S
       style: o.destructive ? ('destructive' as const) : ('default' as const),
       onPress: o.run,
     })),
-    { text: 'Отмена', style: 'cancel' as const },
+    { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
   ]);
 }

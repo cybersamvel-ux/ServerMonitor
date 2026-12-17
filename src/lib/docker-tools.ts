@@ -6,6 +6,7 @@
  */
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
+import { tr } from './i18n';
 import { runJob, type JobProgress } from './jobs';
 import type { Server } from './servers';
 
@@ -38,7 +39,8 @@ export type DockerState = {
 };
 
 export function parseState(stdout: string): DockerState {
-  if (!stdout.includes('__STATE_OK__')) throw new Error('Сервер не ответил');
+  if (!stdout.includes('__STATE_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not respond'));
   const get = (k: string) => stdout.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1]?.trim() ?? '';
   const os = stdout.match(/^os=(\S*) ?(\S*) like=(.*)$/m);
   return {
@@ -66,7 +68,7 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 step() { echo "==> $*"; }
 case "$ID $ID_LIKE" in
   *alpine*)
-    step "Ставлю docker из репозитория Alpine"
+    step "${tr('Ставлю docker из репозитория Alpine', 'Installing docker from the Alpine repository')}"
     apk add --no-cache docker docker-cli-compose
     rc-update add docker default
     service docker start
@@ -77,29 +79,29 @@ case "$ID $ID_LIKE" in
     else
       DIST=ubuntu; CODE=${'$'}{UBUNTU_CODENAME:-$VERSION_CODENAME}
     fi
-    [ -n "$CODE" ] || { echo "Не удалось определить версию системы"; exit 1; }
-    step "Убираю конфликтующие пакеты (если есть)"
+    [ -n "$CODE" ] || { echo "${tr('Не удалось определить версию системы', 'Could not detect the OS version')}"; exit 1; }
+    step "${tr('Убираю конфликтующие пакеты (если есть)', 'Removing conflicting packages (if any)')}"
     for p in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do
       dpkg -s "$p" >/dev/null 2>&1 && apt-get remove -y -q "$p" || true
     done
-    step "Обновляю списки пакетов"
+    step "${tr('Обновляю списки пакетов', 'Updating package lists')}"
     apt-get update -q
     apt-get install -y -q ca-certificates curl
-    step "Подключаю репозиторий Docker ($DIST $CODE)"
+    step "${tr('Подключаю репозиторий Docker', 'Adding the Docker repository')} ($DIST $CODE)"
     install -m 0755 -d /etc/apt/keyrings
     curl -fsSL "https://download.docker.com/linux/$DIST/gpg" -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$DIST $CODE stable" > /etc/apt/sources.list.d/docker.list
     apt-get update -q
-    step "Ставлю Docker Engine, containerd, Buildx и Compose"
+    step "${tr('Ставлю Docker Engine, containerd, Buildx и Compose', 'Installing Docker Engine, containerd, Buildx and Compose')}"
     apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     ;;
   *fedora*|*rhel*|*centos*|*rocky*|*almalinux*|*ol*)
     case "$ID" in fedora) REPO=fedora;; rhel) REPO=rhel;; *) REPO=centos;; esac
     PM=dnf; command -v dnf >/dev/null 2>&1 || PM=yum
-    step "Убираю конфликтующие пакеты (если есть)"
+    step "${tr('Убираю конфликтующие пакеты (если есть)', 'Removing conflicting packages (if any)')}"
     $PM remove -y -q docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine podman-docker runc >/dev/null 2>&1 || true
-    step "Подключаю репозиторий Docker ($REPO)"
+    step "${tr('Подключаю репозиторий Docker', 'Adding the Docker repository')} ($REPO)"
     URL="https://download.docker.com/linux/$REPO/docker-ce.repo"
     if [ "$PM" = dnf ]; then
       $PM -y -q install dnf-plugins-core >/dev/null 2>&1 || true
@@ -107,25 +109,27 @@ case "$ID $ID_LIKE" in
     else
       yum install -y -q yum-utils && yum-config-manager --add-repo "$URL"
     fi
-    step "Ставлю Docker Engine, containerd, Buildx и Compose"
+    step "${tr('Ставлю Docker Engine, containerd, Buildx и Compose', 'Installing Docker Engine, containerd, Buildx and Compose')}"
     $PM install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     ;;
   *)
-    echo "Система $ID не поддерживается установщиком. Поставьте Docker по инструкции docs.docker.com/engine/install"
+    echo "${tr('Система ', '')}$ID ${tr('не поддерживается установщиком. Поставьте Docker по инструкции docs.docker.com/engine/install', 'is not supported by the installer. Install Docker using the guide at docs.docker.com/engine/install')}"
     exit 2
     ;;
 esac
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  step "Включаю и запускаю службу"
+  step "${tr('Включаю и запускаю службу', 'Enabling and starting the service')}"
   systemctl enable --now docker containerd >/dev/null 2>&1 || systemctl enable --now docker
 fi
-step "Проверка"
+step "${tr('Проверка', 'Checking')}"
 docker version --format 'Docker {{.Server.Version}}'
 docker compose version
-echo "Готово"`;
+echo "${tr('Готово', 'Done')}"`;
 
 export function installDocker(server: Server, onProgress?: (p: JobProgress) => void) {
-  return runJob(server, 'Установка Docker', INSTALL_SCRIPT, onProgress, { maxMinutes: 20 });
+  return runJob(server, tr('Установка Docker', 'Install Docker'), INSTALL_SCRIPT, onProgress, {
+    maxMinutes: 20,
+  });
 }
 
 export const COMPOSE_PLUGIN_SCRIPT = String.raw`set -e
@@ -140,13 +144,19 @@ fi
 docker compose version`;
 
 export function installComposePlugin(server: Server, onProgress?: (p: JobProgress) => void) {
-  return runJob(server, 'Установка Docker Compose', COMPOSE_PLUGIN_SCRIPT, onProgress, {
-    maxMinutes: 10,
-  });
+  return runJob(
+    server,
+    tr('Установка Docker Compose', 'Install Docker Compose'),
+    COMPOSE_PLUGIN_SCRIPT,
+    onProgress,
+    {
+      maxMinutes: 10,
+    },
+  );
 }
 
 export function startDocker(server: Server) {
-  return logged(server, 'Запуск Docker', async () => {
+  return logged(server, tr('Запуск Docker', 'Start Docker'), async () => {
     const r = await runShell(
       server,
       '(systemctl enable --now docker 2>&1 || service docker start 2>&1); sleep 2; docker info >/dev/null 2>&1 && echo __OK__',
@@ -155,7 +165,7 @@ export function startDocker(server: Server) {
     if (!r.stdout.includes('__OK__'))
       throw new Error(
         r.stdout.replace('__OK__', '').trim().split('\n').slice(-4).join('\n') ||
-          'Docker не запустился',
+          tr('Docker не запустился', 'Docker did not start'),
       );
   });
 }
@@ -179,7 +189,10 @@ docker ps -a --filter label=com.docker.compose.project --format '{{.Label "com.d
 echo __COMPOSE_OK__`;
 
 export function parseCompose(stdout: string): ComposeProject[] {
-  if (!stdout.includes('__COMPOSE_OK__')) throw new Error('Сервер не вернул проекты Compose');
+  if (!stdout.includes('__COMPOSE_OK__'))
+    throw new Error(
+      tr('Сервер не вернул проекты Compose', 'The server returned no Compose projects'),
+    );
   const [lsPart, psPart = ''] = stdout.split('__LS__');
   const map = new Map<string, ComposeProject>();
   try {
@@ -221,16 +234,17 @@ export function parseCompose(stdout: string): ComposeProject[] {
 export type ComposeAction = 'up' | 'down' | 'restart' | 'pull' | 'update' | 'stop';
 
 const ACTION_TITLE: Record<ComposeAction, string> = {
-  up: 'запуск',
-  down: 'остановка и удаление контейнеров',
-  stop: 'остановка',
-  restart: 'перезапуск',
-  pull: 'скачивание образов',
-  update: 'обновление',
+  up: tr('запуск', 'start'),
+  down: tr('остановка и удаление контейнеров', 'stop and remove containers'),
+  stop: tr('остановка', 'stop'),
+  restart: tr('перезапуск', 'restart'),
+  pull: tr('скачивание образов', 'pull images'),
+  update: tr('обновление', 'update'),
 };
 
 function composeBase(p: ComposeProject) {
-  if (!/^[\w.-]+$/.test(p.name)) throw new Error('Некорректное имя проекта');
+  if (!/^[\w.-]+$/.test(p.name))
+    throw new Error(tr('Некорректное имя проекта', 'Invalid project name'));
   const files = p.files.filter((f) => f.startsWith('/'));
   const dir = files[0]?.replace(/\/[^/]+$/, '') || '/';
   return `cd ${shq(dir)} && docker compose -p ${shq(p.name)}${files.map((f) => ` -f ${shq(f)}`).join('')}`;
@@ -243,7 +257,8 @@ export function composeAction(
   onProgress?: (j: JobProgress) => void,
   service?: string,
 ) {
-  if (service && !/^[\w.-]+$/.test(service)) throw new Error('Некорректный сервис');
+  if (service && !/^[\w.-]+$/.test(service))
+    throw new Error(tr('Некорректный сервис', 'Invalid service'));
   const base = composeBase(p);
   const svc = service ? ` ${shq(service)}` : '';
   const cmd: Record<ComposeAction, string> = {
@@ -255,7 +270,12 @@ export function composeAction(
     update: `${base} pull${svc} && ${base} up -d --remove-orphans${svc} && docker image prune -f`,
   };
   if (!p.files.length && action !== 'stop' && action !== 'restart')
-    throw new Error('Не нашёл docker-compose.yml проекта — его создали не через docker compose?');
+    throw new Error(
+      tr(
+        'Не нашёл docker-compose.yml проекта — его создали не через docker compose?',
+        'Could not find the project’s docker-compose.yml. Was it created without docker compose?',
+      ),
+    );
   return runJob(
     server,
     `Compose ${p.name}${service ? `/${service}` : ''}: ${ACTION_TITLE[action]}`,
@@ -323,7 +343,8 @@ export type ImageInfo = {
 
 export function parseUpdates(stdout: string): ImageInfo[] | 'no-curl' {
   if (stdout.includes('__NO_CURL__')) return 'no-curl';
-  if (!stdout.includes('__UPD_OK__')) throw new Error('Сервер не вернул образы');
+  if (!stdout.includes('__UPD_OK__'))
+    throw new Error(tr('Сервер не вернул образы', 'The server returned no images'));
   const out: ImageInfo[] = [];
   let cur: (ImageInfo & { local: string[] }) | null = null;
   for (const line of stdout.split('\n')) {
@@ -360,10 +381,10 @@ export function parseUpdates(stdout: string): ImageInfo[] | 'no-curl' {
 
 /** Standalone container (not Compose): pull only; recreating needs its original run options. */
 export function pullImage(server: Server, image: string, onProgress?: (j: JobProgress) => void) {
-  if (!/^[\w./:@-]+$/.test(image)) throw new Error('Некорректный образ');
+  if (!/^[\w./:@-]+$/.test(image)) throw new Error(tr('Некорректный образ', 'Invalid image'));
   return runJob(
     server,
-    `Скачан образ ${image}`,
+    tr(`Скачан образ ${image}`, `Pulled image ${image}`),
     `set -e\ndocker pull ${shq(image)} 2>&1`,
     onProgress,
     {
@@ -415,7 +436,7 @@ type Inspect = {
 };
 
 export function inspectCommand(cid: string) {
-  if (!/^[\w.-]+$/.test(cid)) throw new Error('Некорректный контейнер');
+  if (!/^[\w.-]+$/.test(cid)) throw new Error(tr('Некорректный контейнер', 'Invalid container'));
   return `docker inspect ${shq(cid)} 2>&1`;
 }
 
@@ -425,11 +446,12 @@ export function parseInspect(stdout: string): ContainerDetails {
     arr = JSON.parse(stdout) as Inspect[];
   } catch {
     throw new Error(
-      stdout.trim().split('\n').slice(-2).join('\n') || 'Не удалось прочитать контейнер',
+      stdout.trim().split('\n').slice(-2).join('\n') ||
+        tr('Не удалось прочитать контейнер', 'Could not read the container'),
     );
   }
   const c = arr[0];
-  if (!c) throw new Error('Контейнер не найден');
+  if (!c) throw new Error(tr('Контейнер не найден', 'Container not found'));
   const labels = c.Config.Labels ?? {};
   return {
     id: c.Id.slice(0, 12),
@@ -469,10 +491,10 @@ export function parseInspect(stdout: string): ContainerDetails {
 
 /** One command inside a running container (sh -c), up to 60 s. */
 export function execInContainer(server: Server, cid: string, command: string) {
-  if (!/^[\w.-]+$/.test(cid)) throw new Error('Некорректный контейнер');
+  if (!/^[\w.-]+$/.test(cid)) throw new Error(tr('Некорректный контейнер', 'Invalid container'));
   return logged(
     server,
-    `Команда в контейнере ${cid}`,
+    tr(`Команда в контейнере ${cid}`, `Command in container ${cid}`),
     async () => {
       const r = await runShell(
         server,
@@ -516,7 +538,8 @@ export function parseNetworks(stdout: string): {
   networks: DockerNetwork[];
   published: Published[];
 } {
-  if (!stdout.includes('__NET_OK__')) throw new Error('Сервер не вернул сети Docker');
+  if (!stdout.includes('__NET_OK__'))
+    throw new Error(tr('Сервер не вернул сети Docker', 'The server returned no Docker networks'));
   const [netPart, psPart = ''] = stdout.split('__NETS__');
   const networks: DockerNetwork[] = [];
   for (const line of netPart.split('\n')) {

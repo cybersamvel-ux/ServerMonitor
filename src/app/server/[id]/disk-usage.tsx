@@ -20,6 +20,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { duCommand, parseDu, type DuEntry } from '@/lib/disk';
 import { remove } from '@/lib/files';
 import { getServer } from '@/lib/servers';
+import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -44,16 +45,19 @@ export default function DiskUsageScreen() {
     if (!s) return;
     const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
     Alert.alert(
-      `Удалить ${e.name}?`,
-      `${e.path}\n${formatBytes(e.size)}${e.dir ? ' — папка со всем содержимым' : ''}. Без корзины, отменить нельзя.${
+      tr(`Удалить ${e.name}?`, `Delete ${e.name}?`),
+      `${e.path}\n${formatBytes(e.size)}${e.dir ? tr(' — папка со всем содержимым', ' — folder with all its contents') : ''}${tr('. Без корзины, отменить нельзя.', '. There’s no trash; this can’t be undone.')}${
         risky(e.path)
-          ? '\n\n⚠️ Это системная папка или данные программы (база, Docker). Удаление может сломать сервер или потерять данные. Для Docker и пакетов лучше «Очистка» на экране «Диск».'
+          ? tr(
+              '\n\n⚠️ Это системная папка или данные программы (база, Docker). Удаление может сломать сервер или потерять данные. Для Docker и пакетов лучше «Очистка» на экране «Диск».',
+              '\n\n⚠️ This is a system folder or app data (a database, Docker). Deleting it can break the server or lose data. For Docker and packages, use Cleanup on the Disk screen instead.',
+            )
           : ''
       }`,
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Удалить',
+          text: tr('Удалить', 'Delete'),
           style: 'destructive',
           onPress: async () => {
             setDeleting(e.path);
@@ -69,7 +73,10 @@ export default function DiskUsageScreen() {
               if (Platform.OS !== 'web')
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             } catch (err) {
-              Alert.alert('Не удалено', err instanceof Error ? err.message : String(err));
+              Alert.alert(
+                tr('Не удалено', 'Not deleted'),
+                err instanceof Error ? err.message : String(err),
+              );
             } finally {
               setDeleting(null);
               q.refresh();
@@ -83,23 +90,23 @@ export default function DiskUsageScreen() {
   const menu = (e: DuEntry) => {
     const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
     const options = [
-      { text: 'Удалить', run: () => del(e) },
+      { text: tr('Удалить', 'Delete'), run: () => del(e) },
       {
-        text: 'Показать в «Файлах»',
+        text: tr('Показать в «Файлах»', 'Show in Files'),
         run: () =>
           router.push({
             pathname: '/server/[id]/files',
             params: { id, path: e.dir ? e.path : dir, root: '1' },
           }),
       },
-      { text: 'Скопировать путь', run: () => copy(e.path) },
+      { text: tr('Скопировать путь', 'Copy path'), run: () => copy(e.path) },
     ];
     if (Platform.OS === 'ios')
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title: e.name,
           message: `${e.path} · ${formatBytes(e.size)}`,
-          options: [...options.map((o) => o.text), 'Отмена'],
+          options: [...options.map((o) => o.text), tr('Отмена', 'Cancel')],
           destructiveButtonIndex: 0,
           cancelButtonIndex: options.length,
         },
@@ -112,7 +119,7 @@ export default function DiskUsageScreen() {
           style: i === 0 ? ('destructive' as const) : undefined,
           onPress: o.run,
         })),
-        { text: 'Отмена', style: 'cancel' as const },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
       ]);
   };
 
@@ -137,8 +144,11 @@ export default function DiskUsageScreen() {
           <ActivityIndicator />
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
             {path === '/'
-              ? 'Считаю размер папок… На больших дисках это может занять до минуты'
-              : 'Считаю размер папок…'}
+              ? tr(
+                  'Считаю размер папок… На больших дисках это может занять до минуты',
+                  'Calculating folder sizes… On large disks this can take up to a minute',
+                )
+              : tr('Считаю размер папок…', 'Calculating folder sizes…')}
           </ThemedText>
         </View>
       )}
@@ -149,12 +159,15 @@ export default function DiskUsageScreen() {
           <ThemedText style={styles.total}>{formatBytes(d.total)}</ThemedText>
           {d.partial && (
             <ThemedText style={[styles.small, { color: theme.warning }]}>
-              Подсчёт прерван по времени — размеры неполные
+              {tr(
+                'Подсчёт прерван по времени — размеры неполные',
+                'The count timed out — sizes are incomplete',
+              )}
             </ThemedText>
           )}
           {d.entries.length === 0 ? (
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Папка пуста
+              {tr('Папка пуста', 'The folder is empty')}
             </ThemedText>
           ) : (
             <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
@@ -233,8 +246,10 @@ export default function DiskUsageScreen() {
             </View>
           )}
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-            Показаны 60 самых больших. Другие разделы диска (например, отдельный /home) считаются
-            отдельно. Долгое нажатие — удалить, открыть в «Файлах» или скопировать путь.
+            {tr(
+              'Показаны 60 самых больших. Другие разделы диска (например, отдельный /home) считаются отдельно. Долгое нажатие — удалить, открыть в «Файлах» или скопировать путь.',
+              'Showing the 60 largest. Other partitions (such as a separate /home) are counted separately. Long-press to delete, show in Files or copy the path.',
+            )}
           </ThemedText>
         </>
       )}

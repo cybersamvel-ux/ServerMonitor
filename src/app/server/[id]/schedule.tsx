@@ -37,6 +37,7 @@ import {
   type CronJob,
   type Timer,
 } from '@/lib/schedule';
+import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -46,12 +47,12 @@ type Tab = 'cron' | 'timers';
 
 /** Ready-made schedules for the add form. */
 const PRESETS: { label: string; value: string }[] = [
-  { label: 'Каждые 5 мин', value: '*/5 * * * *' },
-  { label: 'Каждый час', value: '0 * * * *' },
-  { label: 'Каждый день в 03:00', value: '0 3 * * *' },
-  { label: 'По воскресеньям', value: '0 4 * * 0' },
-  { label: 'Раз в месяц', value: '0 5 1 * *' },
-  { label: 'При загрузке', value: '@reboot' },
+  { label: tr('Каждые 5 мин', 'Every 5 min'), value: '*/5 * * * *' },
+  { label: tr('Каждый час', 'Hourly'), value: '0 * * * *' },
+  { label: tr('Каждый день в 03:00', 'Daily at 03:00'), value: '0 3 * * *' },
+  { label: tr('По воскресеньям', 'Sundays'), value: '0 4 * * 0' },
+  { label: tr('Раз в месяц', 'Monthly'), value: '0 5 1 * *' },
+  { label: tr('При загрузке', 'At boot'), value: '@reboot' },
 ];
 
 const short = (cmd: string, n = 90) => (cmd.length > n ? `${cmd.slice(0, n - 1)}…` : cmd);
@@ -86,19 +87,25 @@ export default function ScheduleScreen() {
     const s = getServer(id);
     if (!s) return;
     Alert.alert(
-      'Запустить сейчас?',
-      `${short(job.command, 200)}\n\nОт имени ${job.user}, не дольше 2 минут. Приложение покажет вывод.`,
+      tr('Запустить сейчас?', 'Run now?'),
+      tr(
+        `${short(job.command, 200)}\n\nОт имени ${job.user}, не дольше 2 минут. Приложение покажет вывод.`,
+        `${short(job.command, 200)}\n\nAs ${job.user}, up to 2 minutes. The app will show the output.`,
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Запустить',
+          text: tr('Запустить', 'Run'),
           onPress: async () => {
             setBusy(job.key);
             try {
               const r = await runCronNow(s, job);
               setOutput({ title: short(job.command, 60), text: r.output, code: r.code });
             } catch (e) {
-              Alert.alert('Не запустилось', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не запустилось', 'Did not start'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setBusy(null);
             }
@@ -112,37 +119,39 @@ export default function ScheduleScreen() {
     const s = getServer(id);
     if (!s) return;
     const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [
-      { text: 'Запустить сейчас', onPress: () => runNow(job) },
+      { text: tr('Запустить сейчас', 'Run now'), onPress: () => runNow(job) },
     ];
     if (job.kind === 'user') {
       buttons.push({
-        text: job.enabled ? 'Выключить' : 'Включить',
-        onPress: () => act(job.key, 'Не получилось', () => toggleCronJob(s, job, !job.enabled)),
+        text: job.enabled ? tr('Выключить', 'Disable') : tr('Включить', 'Enable'),
+        onPress: () =>
+          act(job.key, tr('Не получилось', 'Failed'), () => toggleCronJob(s, job, !job.enabled)),
       });
       buttons.push({
-        text: 'Удалить',
+        text: tr('Удалить', 'Delete'),
         style: 'destructive',
         onPress: () =>
-          Alert.alert('Удалить задачу?', short(job.command, 200), [
-            { text: 'Отмена', style: 'cancel' },
+          Alert.alert(tr('Удалить задачу?', 'Delete job?'), short(job.command, 200), [
+            { text: tr('Отмена', 'Cancel'), style: 'cancel' },
             {
-              text: 'Удалить',
+              text: tr('Удалить', 'Delete'),
               style: 'destructive',
-              onPress: () => act(job.key, 'Не удалилась', () => removeCronJob(s, job)),
+              onPress: () =>
+                act(job.key, tr('Не удалилась', 'Could not delete'), () => removeCronJob(s, job)),
             },
           ]),
       });
     }
-    buttons.push({ text: 'Отмена', style: 'cancel' });
+    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
     const where =
       job.kind === 'user'
-        ? `crontab пользователя ${job.user}`
+        ? tr(`crontab пользователя ${job.user}`, `crontab of user ${job.user}`)
         : job.kind === 'dir'
           ? `/etc/cron.${job.where}`
-          : `${job.where}, от имени ${job.user}`;
+          : tr(`${job.where}, от имени ${job.user}`, `${job.where}, as ${job.user}`);
     Alert.alert(
       cronText(job.schedule),
-      `${job.command}\n\n${where}${job.kind !== 'user' ? '\nСистемную задачу можно изменить в файле на сервере.' : ''}`,
+      `${job.command}\n\n${where}${job.kind !== 'user' ? tr('\nСистемную задачу можно изменить в файле на сервере.', '\nA system job can be changed in its file on the server.') : ''}`,
       buttons,
     );
   };
@@ -150,28 +159,34 @@ export default function ScheduleScreen() {
   const openTimer = (t: Timer) => {
     const s = getServer(id);
     if (!s) return;
-    Alert.alert(t.id.replace(/\.timer$/, ''), `${t.description}\n\nЗапускает ${t.unit}`, [
-      {
-        text: 'Запустить сейчас',
-        onPress: () => act(t.id, 'Не запустился', () => runTimerNow(s, t)),
-      },
-      {
-        text: 'Журнал запусков',
-        onPress: () =>
-          router.push({ pathname: '/server/[id]/syslog', params: { id, unit: t.unit } }),
-      },
-      t.enabled
-        ? {
-            text: 'Выключить таймер',
-            style: 'destructive',
-            onPress: () => act(t.id, 'Не получилось', () => setTimerEnabled(s, t, false)),
-          }
-        : {
-            text: 'Включить таймер',
-            onPress: () => act(t.id, 'Не получилось', () => setTimerEnabled(s, t, true)),
-          },
-      { text: 'Отмена', style: 'cancel' },
-    ]);
+    Alert.alert(
+      t.id.replace(/\.timer$/, ''),
+      tr(`${t.description}\n\nЗапускает ${t.unit}`, `${t.description}\n\nRuns ${t.unit}`),
+      [
+        {
+          text: tr('Запустить сейчас', 'Run now'),
+          onPress: () => act(t.id, tr('Не запустился', 'Did not start'), () => runTimerNow(s, t)),
+        },
+        {
+          text: tr('Журнал запусков', 'Run log'),
+          onPress: () =>
+            router.push({ pathname: '/server/[id]/syslog', params: { id, unit: t.unit } }),
+        },
+        t.enabled
+          ? {
+              text: tr('Выключить таймер', 'Disable timer'),
+              style: 'destructive',
+              onPress: () =>
+                act(t.id, tr('Не получилось', 'Failed'), () => setTimerEnabled(s, t, false)),
+            }
+          : {
+              text: tr('Включить таймер', 'Enable timer'),
+              onPress: () =>
+                act(t.id, tr('Не получилось', 'Failed'), () => setTimerEnabled(s, t, true)),
+            },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+      ],
+    );
   };
 
   const userJobs = d?.cron.filter((j) => j.kind === 'user') ?? [];
@@ -187,9 +202,9 @@ export default function ScheduleScreen() {
           : { ios: 'clock.fill', android: 'schedule', web: 'schedule' }
       }
       iconColor={j.enabled ? (j.kind === 'user' ? '#5856D6' : '#8E8E93') : '#C7C7CC'}
-      title={`${cronText(j.schedule)}${j.enabled ? '' : ' · выключена'}`}
+      title={`${cronText(j.schedule)}${j.enabled ? '' : tr(' · выключена', ' · disabled')}`}
       titleColor={j.enabled ? undefined : theme.textSecondary}
-      subtitle={`${short(j.command)}${j.kind === 'user' ? '' : ` · ${j.user}`}${j.lastRun ? ` · запуск ${relTime(j.lastRun, now)}` : ''}`}
+      subtitle={`${short(j.command)}${j.kind === 'user' ? '' : ` · ${j.user}`}${j.lastRun ? ` · ${tr('запуск', 'ran')} ${relTime(j.lastRun, now)}` : ''}`}
       onPress={busy ? undefined : () => openJob(j)}
       right={busy === j.key ? <ActivityIndicator /> : undefined}
     />
@@ -209,7 +224,7 @@ export default function ScheduleScreen() {
               { value: 'cron', label: `Cron · ${d.cron.length}` },
               {
                 value: 'timers',
-                label: `Таймеры · ${d.timers.length}`,
+                label: `${tr('Таймеры', 'Timers')} · ${d.timers.length}`,
                 color: failedTimers.length ? theme.danger : undefined,
               },
             ]}
@@ -220,22 +235,31 @@ export default function ScheduleScreen() {
               {!d.crond && d.cron.length > 0 && (
                 <View style={[styles.warn, { backgroundColor: theme.backgroundElement }]}>
                   <ThemedText style={[styles.small, { color: theme.warning }]}>
-                    Служба cron не запущена — задачи ниже не выполняются.
+                    {tr(
+                      'Служба cron не запущена — задачи ниже не выполняются.',
+                      'The cron service is not running — the jobs below do not run.',
+                    )}
                   </ThemedText>
                 </View>
               )}
               <ListSection
-                header="Мои задачи"
+                header={tr('Мои задачи', 'My jobs')}
                 footer={
                   userJobs.length
-                    ? `Время — по часам сервера (${d.tz}). Нажмите на задачу, чтобы запустить, выключить или удалить.`
-                    : 'Задачи из crontab пользователей сервера.'
+                    ? tr(
+                        `Время — по часам сервера (${d.tz}). Нажмите на задачу, чтобы запустить, выключить или удалить.`,
+                        `Times are in server time (${d.tz}). Tap a job to run, disable or delete it.`,
+                      )
+                    : tr(
+                        'Задачи из crontab пользователей сервера.',
+                        'Jobs from user crontabs on the server.',
+                      )
                 }>
                 {userJobs.map(jobRow)}
                 <ListRow
                   icon={{ ios: 'plus', android: 'add', web: 'add' }}
                   iconColor="#34C759"
-                  title="Добавить задачу"
+                  title={tr('Добавить задачу', 'Add job')}
                   titleColor={theme.accent}
                   onPress={() => setAdding(true)}
                 />
@@ -243,14 +267,24 @@ export default function ScheduleScreen() {
 
               {systemJobs.length > 0 && (
                 <ListSection
-                  header="Системные"
-                  footer="Задачи из /etc/crontab, /etc/cron.d и cron.daily/weekly — их ставят пакеты (обновления, сертификаты, ротация логов).">
+                  header={tr('Системные', 'System')}
+                  footer={tr(
+                    'Задачи из /etc/crontab, /etc/cron.d и cron.daily/weekly — их ставят пакеты (обновления, сертификаты, ротация логов).',
+                    'Jobs from /etc/crontab, /etc/cron.d and cron.daily/weekly — installed by packages (updates, certificates, log rotation).',
+                  )}>
                   {(showSystem ? systemJobs : systemJobs.slice(0, 4)).map(jobRow)}
                   {systemJobs.length > 4 && (
                     <ListRow
                       icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
                       iconColor="#8E8E93"
-                      title={showSystem ? 'Свернуть' : `Показать все (${systemJobs.length})`}
+                      title={
+                        showSystem
+                          ? tr('Свернуть', 'Show less')
+                          : tr(
+                              `Показать все (${systemJobs.length})`,
+                              `Show all (${systemJobs.length})`,
+                            )
+                      }
                       titleColor={theme.accent}
                       onPress={() => setShowSystem((v) => !v)}
                     />
@@ -262,13 +296,20 @@ export default function ScheduleScreen() {
 
           {tab === 'timers' && (
             <ListSection
-              header={failedTimers.length ? `С ошибкой: ${failedTimers.length}` : undefined}
-              footer="Таймеры systemd — замена cron: запускают сервис по расписанию. Нажмите, чтобы запустить сейчас, открыть журнал или выключить.">
+              header={
+                failedTimers.length
+                  ? tr(`С ошибкой: ${failedTimers.length}`, `Failed: ${failedTimers.length}`)
+                  : undefined
+              }
+              footer={tr(
+                'Таймеры systemd — замена cron: запускают сервис по расписанию. Нажмите, чтобы запустить сейчас, открыть журнал или выключить.',
+                'systemd timers are an alternative to cron: they start a service on a schedule. Tap to run now, open the log or disable.',
+              )}>
               {d.timers.length === 0 && (
                 <ListRow
                   icon={{ ios: 'timer', android: 'timer', web: 'timer' }}
                   iconColor="#8E8E93"
-                  title="Таймеров нет"
+                  title={tr('Таймеров нет', 'No timers')}
                 />
               )}
               {[...d.timers]
@@ -282,16 +323,16 @@ export default function ScheduleScreen() {
                 .map((t) => {
                   const failed = t.result && t.result !== 'success';
                   const parts = [timerText(t.schedule)];
-                  if (!t.enabled && !t.active) parts.push('выключен');
-                  else if (t.running) parts.push('выполняется');
-                  else if (t.next) parts.push(`следующий ${relTime(t.next, now)}`);
-                  if (t.last) parts.push(`был ${relTime(t.last, now)}`);
+                  if (!t.enabled && !t.active) parts.push(tr('выключен', 'disabled'));
+                  else if (t.running) parts.push(tr('выполняется', 'running'));
+                  else if (t.next) parts.push(`${tr('следующий', 'next')} ${relTime(t.next, now)}`);
+                  if (t.last) parts.push(`${tr('был', 'ran')} ${relTime(t.last, now)}`);
                   return (
                     <ListRow
                       key={t.id}
                       icon={{ ios: 'timer', android: 'timer', web: 'timer' }}
                       iconColor={failed ? '#FF3B30' : t.enabled || t.active ? '#FF9500' : '#C7C7CC'}
-                      title={`${t.id.replace(/\.timer$/, '')}${failed ? ` · ошибка${t.status ? ` (код ${t.status})` : ''}` : ''}`}
+                      title={`${t.id.replace(/\.timer$/, '')}${failed ? ` · ${tr('ошибка', 'failed')}${t.status ? ` (${tr('код', 'code')} ${t.status})` : ''}` : ''}`}
                       titleColor={failed ? theme.danger : undefined}
                       subtitle={`${t.description ? `${t.description} · ` : ''}${parts.join(' · ')}`}
                       onPress={busy ? undefined : () => openTimer(t)}
@@ -325,10 +366,14 @@ export default function ScheduleScreen() {
         <View style={[styles.sheet, { backgroundColor: theme.background }]}>
           <View style={styles.sheetHead}>
             <ThemedText style={[styles.title, styles.flex]} numberOfLines={1}>
-              {output?.code === 0 ? 'Выполнено' : `Код выхода ${output?.code}`}
+              {output?.code === 0
+                ? tr('Выполнено', 'Completed')
+                : tr(`Код выхода ${output?.code}`, `Exit code ${output?.code}`)}
             </ThemedText>
             <Pressable onPress={() => setOutput(null)} hitSlop={10}>
-              <ThemedText style={[styles.link, { color: theme.accent }]}>Готово</ThemedText>
+              <ThemedText style={[styles.link, { color: theme.accent }]}>
+                {tr('Готово', 'Done')}
+              </ThemedText>
             </Pressable>
           </View>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
@@ -338,7 +383,7 @@ export default function ScheduleScreen() {
             style={[styles.out, { backgroundColor: theme.backgroundElement }]}
             contentContainerStyle={styles.outInner}>
             <ThemedText style={styles.mono} selectable>
-              {output?.text || '(пустой вывод)'}
+              {output?.text || tr('(пустой вывод)', '(no output)')}
             </ThemedText>
           </ScrollView>
         </View>
@@ -391,13 +436,17 @@ function AddJobModal({
         contentContainerStyle={styles.sheet}
         keyboardShouldPersistTaps="handled">
         <View style={styles.sheetHead}>
-          <ThemedText style={[styles.title, styles.flex]}>Новая задача</ThemedText>
+          <ThemedText style={[styles.title, styles.flex]}>
+            {tr('Новая задача', 'New job')}
+          </ThemedText>
           <Pressable onPress={onClose} hitSlop={10}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>Отмена</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.accent }]}>
+              {tr('Отмена', 'Cancel')}
+            </ThemedText>
           </Pressable>
         </View>
 
-        <ThemedText style={styles.label}>Когда</ThemedText>
+        <ThemedText style={styles.label}>{tr('Когда', 'When')}</ThemedText>
         <View style={styles.presets}>
           {PRESETS.map((p) => (
             <Chip
@@ -414,7 +463,7 @@ function AddJobModal({
           autoCapitalize="none"
           autoCorrect={false}
           style={[...input, styles.mono]}
-          placeholder="мин час день месяц день_недели"
+          placeholder={tr('мин час день месяц день_недели', 'min hour day month weekday')}
           placeholderTextColor={theme.textSecondary}
         />
         <ThemedText
@@ -424,10 +473,13 @@ function AddJobModal({
           ]}>
           {validCronSchedule(schedule)
             ? cronText(schedule.trim())
-            : 'Формат: минута час день месяц день_недели, например 30 2 * * *'}
+            : tr(
+                'Формат: минута час день месяц день_недели, например 30 2 * * *',
+                'Format: minute hour day month weekday, e.g. 30 2 * * *',
+              )}
         </ThemedText>
 
-        <ThemedText style={styles.label}>Команда</ThemedText>
+        <ThemedText style={styles.label}>{tr('Команда', 'Command')}</ThemedText>
         <TextInput
           value={command}
           onChangeText={setCommand}
@@ -439,13 +491,16 @@ function AddJobModal({
           placeholderTextColor={theme.textSecondary}
         />
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Пишите полные пути: у cron короткий PATH. Знак % нужно писать как \%.
+          {tr(
+            'Пишите полные пути: у cron короткий PATH. Знак % нужно писать как \\%.',
+            'Use full paths: cron has a short PATH. Write % as \\%.',
+          )}
         </ThemedText>
 
-        <ThemedText style={styles.label}>От имени</ThemedText>
+        <ThemedText style={styles.label}>{tr('От имени', 'Run as')}</ThemedText>
         <View style={styles.presets}>
           <Chip
-            label={me || 'мой пользователь'}
+            label={me || tr('мой пользователь', 'my user')}
             active={!asRoot}
             onPress={() => setAsRoot(false)}
           />
@@ -453,7 +508,7 @@ function AddJobModal({
         </View>
 
         <Button
-          title="Добавить"
+          title={tr('Добавить', 'Add')}
           disabled={!ok || saving || !user}
           loading={saving}
           onPress={async () => {
@@ -462,7 +517,10 @@ function AddJobModal({
               await onAdd(user, schedule.trim(), command.trim().replace(/\s*\n\s*/g, ' '));
               setCommand('');
             } catch (e) {
-              Alert.alert('Не добавлена', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не добавлена', 'Not added'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setSaving(false);
             }
@@ -475,7 +533,11 @@ function AddJobModal({
             tintColor={theme.textSecondary}
           />
           <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
-            Перед изменением crontab копия сохраняется в /tmp/sm-crontab-{user || '…'}.bak
+            {tr(
+              'Перед изменением crontab копия сохраняется в',
+              'Before changing the crontab, a copy is saved to',
+            )}{' '}
+            /tmp/sm-crontab-{user || '…'}.bak
           </ThemedText>
         </View>
       </ScrollView>

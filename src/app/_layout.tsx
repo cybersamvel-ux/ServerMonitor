@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useColorScheme } from 'react-native';
@@ -8,9 +9,11 @@ import { AppLock } from '@/components/app-lock';
 import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
+import { initSync } from '@/lib/sync';
 
 SplashScreen.preventAutoHideAsync();
 initPurchases();
+initSync();
 
 const navTheme = (base: typeof DefaultTheme, c: (typeof Colors)['light' | 'dark']) => ({
   ...base,
@@ -30,59 +33,140 @@ export default function RootLayout() {
             headerBackButtonDisplayMode: 'minimal',
             headerTitleStyle: { fontSize: 16, fontWeight: '600' },
           }}>
-          <Stack.Screen name="index" options={{ title: 'Серверы' }} />
-          <Stack.Screen name="settings" options={{ title: 'Настройки' }} />
-          <Stack.Screen name="action-log" options={{ title: 'Журнал действий' }} />
-          <Stack.Screen name="snippets" options={{ title: 'Команды' }} />
-          <Stack.Screen name="add-server" options={{ presentation: 'modal', title: 'Сервер' }} />
-          <Stack.Screen name="server/[id]/index" options={{ title: 'Сервер' }} />
+          <Stack.Screen name="index" options={{ title: tr('Серверы', 'Servers') }} />
+          <Stack.Screen name="settings" options={{ title: tr('Настройки', 'Settings') }} />
+          <Stack.Screen
+            name="action-log"
+            options={{ title: tr('Журнал действий', 'Activity log') }}
+          />
+          <Stack.Screen name="snippets" options={{ title: tr('Команды', 'Commands') }} />
+          <Stack.Screen
+            name="add-server"
+            options={{ presentation: 'modal', title: tr('Сервер', 'Server') }}
+          />
+          <Stack.Screen name="server/[id]/index" options={{ title: tr('Сервер', 'Server') }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />
-          <Stack.Screen name="server/[id]/logs" options={{ title: 'Логи' }} />
-          <Stack.Screen name="server/[id]/network" options={{ title: 'Порты и файрвол' }} />
+          <Stack.Screen name="server/[id]/logs" options={{ title: tr('Логи', 'Logs') }} />
+          <Stack.Screen
+            name="server/[id]/network"
+            options={{ title: tr('Порты и файрвол', 'Ports & firewall') }}
+          />
           <Stack.Screen name="server/[id]/swap" options={{ title: 'Swap' }} />
-          <Stack.Screen name="server/[id]/services" options={{ title: 'Сервисы' }} />
-          <Stack.Screen name="server/[id]/alerts" options={{ title: 'Алерты' }} />
-          <Stack.Screen name="server/[id]/history" options={{ title: 'История алертов' }} />
-          <Stack.Screen name="server/[id]/syslog" options={{ title: 'Логи сервера' }} />
-          <Stack.Screen name="server/[id]/traffic" options={{ title: 'Трафик' }} />
-          <Stack.Screen name="server/[id]/ssh-keys" options={{ title: 'SSH-ключи' }} />
-          <Stack.Screen name="server/[id]/security" options={{ title: 'Безопасность' }} />
-          <Stack.Screen name="server/[id]/updates" options={{ title: 'Обновления' }} />
-          <Stack.Screen name="server/[id]/ssl" options={{ title: 'SSL-сертификаты' }} />
-          <Stack.Screen name="server/[id]/disk" options={{ title: 'Диск' }} />
-          <Stack.Screen name="server/[id]/logins" options={{ title: 'Кто заходил' }} />
-          <Stack.Screen name="server/[id]/processes" options={{ title: 'Процессы' }} />
-          <Stack.Screen name="server/[id]/sites" options={{ title: 'Сайты' }} />
-          <Stack.Screen name="server/[id]/host-key" options={{ title: 'Ключ сервера' }} />
-          <Stack.Screen name="server/[id]/ssh-port" options={{ title: 'Порт SSH' }} />
-          <Stack.Screen name="server/[id]/two-factor" options={{ title: 'Двухфакторный вход' }} />
-          <Stack.Screen name="server/[id]/schedule" options={{ title: 'Расписание' }} />
-          <Stack.Screen name="server/[id]/users" options={{ title: 'Пользователи' }} />
-          <Stack.Screen name="server/[id]/files" options={{ title: 'Файлы' }} />
-          <Stack.Screen name="server/[id]/edit-file" options={{ title: 'Файл' }} />
-          <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
+          <Stack.Screen
+            name="server/[id]/services"
+            options={{ title: tr('Сервисы', 'Services') }}
+          />
+          <Stack.Screen name="server/[id]/alerts" options={{ title: tr('Алерты', 'Alerts') }} />
+          <Stack.Screen
+            name="server/[id]/history"
+            options={{ title: tr('История алертов', 'Alert history') }}
+          />
+          <Stack.Screen
+            name="server/[id]/syslog"
+            options={{ title: tr('Логи сервера', 'Server logs') }}
+          />
+          <Stack.Screen name="server/[id]/traffic" options={{ title: tr('Трафик', 'Traffic') }} />
+          <Stack.Screen
+            name="server/[id]/ssh-keys"
+            options={{ title: tr('SSH-ключи', 'SSH keys') }}
+          />
+          <Stack.Screen
+            name="server/[id]/security"
+            options={{ title: tr('Безопасность', 'Security') }}
+          />
+          <Stack.Screen
+            name="server/[id]/updates"
+            options={{ title: tr('Обновления', 'Updates') }}
+          />
+          <Stack.Screen
+            name="server/[id]/ssl"
+            options={{ title: tr('SSL-сертификаты', 'SSL certificates') }}
+          />
+          <Stack.Screen name="server/[id]/disk" options={{ title: tr('Диск', 'Disk') }} />
+          <Stack.Screen
+            name="server/[id]/logins"
+            options={{ title: tr('Кто заходил', 'Logins') }}
+          />
+          <Stack.Screen
+            name="server/[id]/processes"
+            options={{ title: tr('Процессы', 'Processes') }}
+          />
+          <Stack.Screen name="server/[id]/sites" options={{ title: tr('Сайты', 'Sites') }} />
+          <Stack.Screen
+            name="server/[id]/host-key"
+            options={{ title: tr('Ключ сервера', 'Host key') }}
+          />
+          <Stack.Screen
+            name="server/[id]/ssh-port"
+            options={{ title: tr('Порт SSH', 'SSH port') }}
+          />
+          <Stack.Screen
+            name="server/[id]/two-factor"
+            options={{ title: tr('Двухфакторный вход', 'Two-factor login') }}
+          />
+          <Stack.Screen
+            name="server/[id]/schedule"
+            options={{ title: tr('Расписание', 'Schedule') }}
+          />
+          <Stack.Screen name="server/[id]/users" options={{ title: tr('Пользователи', 'Users') }} />
+          <Stack.Screen name="server/[id]/files" options={{ title: tr('Файлы', 'Files') }} />
+          <Stack.Screen name="server/[id]/edit-file" options={{ title: tr('Файл', 'File') }} />
+          <Stack.Screen
+            name="server/[id]/disk-usage"
+            options={{ title: tr('Что занимает место', 'Disk usage') }}
+          />
           <Stack.Screen name="server/[id]/compose" options={{ title: 'Docker Compose' }} />
-          <Stack.Screen name="server/[id]/report" options={{ title: 'История и отчёт' }} />
-          <Stack.Screen name="server/[id]/notes" options={{ title: 'Заметки и группы' }} />
+          <Stack.Screen
+            name="server/[id]/report"
+            options={{ title: tr('История и отчёт', 'History & report') }}
+          />
+          <Stack.Screen
+            name="server/[id]/notes"
+            options={{ title: tr('Заметки и группы', 'Notes & groups') }}
+          />
           <Stack.Screen
             name="server/[id]/docker-images"
-            options={{ title: 'Обновления образов' }}
+            options={{ title: tr('Обновления образов', 'Image updates') }}
           />
-          <Stack.Screen name="server/[id]/container" options={{ title: 'Контейнер' }} />
+          <Stack.Screen
+            name="server/[id]/container"
+            options={{ title: tr('Контейнер', 'Container') }}
+          />
           <Stack.Screen
             name="server/[id]/docker-network"
-            options={{ title: 'Сети и порты Docker' }}
+            options={{ title: tr('Сети и порты Docker', 'Docker networks & ports') }}
           />
-          <Stack.Screen name="server/[id]/webserver" options={{ title: 'Веб-сервер' }} />
-          <Stack.Screen name="server/[id]/ssl-issue" options={{ title: 'Новый сертификат' }} />
-          <Stack.Screen name="server/[id]/domains" options={{ title: 'Домены' }} />
-          <Stack.Screen name="server/[id]/tunnel" options={{ title: 'Туннель' }} />
-          <Stack.Screen name="server/[id]/databases" options={{ title: 'Базы данных' }} />
-          <Stack.Screen name="site-check" options={{ title: 'Проверка снаружи' }} />
-          <Stack.Screen name="compare" options={{ title: 'Сравнение серверов' }} />
-          <Stack.Screen name="reorder" options={{ title: 'Порядок серверов' }} />
-          <Stack.Screen name="server/[id]/disk-health" options={{ title: 'Состояние дисков' }} />
-          <Stack.Screen name="server/[id]/backups" options={{ title: 'Бэкапы' }} />
+          <Stack.Screen
+            name="server/[id]/webserver"
+            options={{ title: tr('Веб-сервер', 'Web server') }}
+          />
+          <Stack.Screen
+            name="server/[id]/ssl-issue"
+            options={{ title: tr('Новый сертификат', 'New certificate') }}
+          />
+          <Stack.Screen name="server/[id]/domains" options={{ title: tr('Домены', 'Domains') }} />
+          <Stack.Screen name="server/[id]/tunnel" options={{ title: tr('Туннель', 'Tunnel') }} />
+          <Stack.Screen
+            name="server/[id]/databases"
+            options={{ title: tr('Базы данных', 'Databases') }}
+          />
+          <Stack.Screen
+            name="site-check"
+            options={{ title: tr('Проверка снаружи', 'External check') }}
+          />
+          <Stack.Screen
+            name="compare"
+            options={{ title: tr('Сравнение серверов', 'Compare servers') }}
+          />
+          <Stack.Screen
+            name="reorder"
+            options={{ title: tr('Порядок серверов', 'Server order') }}
+          />
+          <Stack.Screen
+            name="server/[id]/disk-health"
+            options={{ title: tr('Состояние дисков', 'Disk health') }}
+          />
+          <Stack.Screen name="server/[id]/backups" options={{ title: tr('Бэкапы', 'Backups') }} />
         </Stack>
         <AnimatedSplashOverlay />
         <AppLock />

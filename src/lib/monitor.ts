@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
@@ -154,7 +155,8 @@ class Monitor {
     try {
       const res = await exec(server, metricsCommand(this.prevCpu == null));
       if (gen !== this.gen) return;
-      if (!res.stdout.trim()) throw new SshClientError('UNKNOWN', res.stderr || 'Пустой ответ');
+      if (!res.stdout.trim())
+        throw new SshClientError('UNKNOWN', res.stderr || tr('Пустой ответ', 'Empty response'));
       const { metrics, cpuSample } = parseMetrics(res.stdout, this.prevCpu);
       this.prevCpu = cpuSample;
       this.failures = 0;
@@ -180,7 +182,7 @@ class Monitor {
       if (gen !== this.gen) return;
       this.failures++;
       this.prevCpu = null;
-      const message = e instanceof Error ? e.message : 'Ошибка подключения';
+      const message = e instanceof Error ? e.message : tr('Ошибка подключения', 'Connection error');
       this.setState({
         ...this.state,
         status: 'offline',

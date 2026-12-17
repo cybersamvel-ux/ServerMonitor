@@ -25,6 +25,7 @@ import { deleteSecret } from '@/lib/secrets';
 import { removeServer, updateServer, type Server } from '@/lib/servers';
 import { useSettings } from '@/lib/settings';
 import { usePrivacy } from '@/lib/privacy';
+import { tr } from '@/lib/i18n';
 
 export function ServerCard({
   server,
@@ -76,30 +77,32 @@ export function ServerCard({
     if (Platform.OS === 'web') return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(server.name, privacy.address(server), [
-      { text: 'Открыть', onPress: open },
-      ...(onStartSelect ? [{ text: 'Выбрать несколько', onPress: onStartSelect }] : []),
+      { text: tr('Открыть', 'Open'), onPress: open },
+      ...(onStartSelect
+        ? [{ text: tr('Выбрать несколько', 'Select multiple'), onPress: onStartSelect }]
+        : []),
       {
-        text: 'Изменить',
+        text: tr('Изменить', 'Edit'),
         onPress: () => router.push({ pathname: '/add-server', params: { id: server.id } }),
       },
       {
-        text: server.pinned ? 'Открепить' : 'Закрепить сверху',
+        text: server.pinned ? tr('Открепить', 'Unpin') : tr('Закрепить сверху', 'Pin to top'),
         onPress: () => updateServer(server.id, { pinned: server.pinned ? undefined : true }),
       },
       {
-        text: 'Заметки и группы',
+        text: tr('Заметки и группы', 'Notes & groups'),
         onPress: () => router.push({ pathname: '/server/[id]/notes', params: { id: server.id } }),
       },
-      { text: 'Изменить порядок', onPress: () => router.push('/reorder') },
+      { text: tr('Изменить порядок', 'Reorder'), onPress: () => router.push('/reorder') },
       {
-        text: 'Удалить',
+        text: tr('Удалить', 'Delete'),
         style: 'destructive',
         onPress: () => {
           removeServer(server.id);
           deleteSecret(server.id).catch(() => {});
         },
       },
-      { text: 'Отмена', style: 'cancel' },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' },
     ]);
   };
 
@@ -189,7 +192,7 @@ export function ServerCard({
               )}
               {!!server.mutedUntil && !server.alertsMuted && muteLabel && (
                 <ThemedText type="small" style={{ color: theme.warning }} numberOfLines={1}>
-                  {muteLabel.replace('тишина ', '')}
+                  {muteLabel.replace(tr('тишина ', 'muted '), '')}
                 </ThemedText>
               )}
             </View>
@@ -226,16 +229,22 @@ export function ServerCard({
               {rebooting}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              Данные обновятся сами, когда сервер вернётся
+              {tr(
+                'Данные обновятся сами, когда сервер вернётся',
+                'Data will refresh once the server is back',
+              )}
             </ThemedText>
           </View>
         ) : server.poweredOffAt && status === 'offline' ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
             <ThemedText type="smallBold" themeColor="textSecondary">
-              Выключен с телефона
+              {tr('Выключен с телефона', 'Powered off from the phone')}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              Включите его в панели хостинга — данные появятся сами
+              {tr(
+                'Включите его в панели хостинга — данные появятся сами',
+                'Turn it on in your hosting panel — data will appear on its own',
+              )}
             </ThemedText>
           </View>
         ) : server.hostKeyMismatch ? (
@@ -247,19 +256,22 @@ export function ServerCard({
               pressed && { opacity: 0.7 },
             ]}>
             <ThemedText type="smallBold" style={{ color: theme.danger }}>
-              Ключ сервера изменился
+              {tr('Ключ сервера изменился', 'Server key changed')}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              Приложение не подключается, пока вы не проверите. Нажмите, чтобы разобраться
+              {tr(
+                'Приложение не подключается, пока вы не проверите. Нажмите, чтобы разобраться',
+                "The app won't connect until you check it. Tap to review",
+              )}
             </ThemedText>
           </Pressable>
         ) : status === 'offline' ? (
           <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
             <ThemedText type="small" style={{ color: theme.danger }} numberOfLines={2}>
-              {error ? privacy.text(error) : 'Нет связи'}
+              {error ? privacy.text(error) : tr('Нет связи', 'Offline')}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              Повторное подключение идёт автоматически
+              {tr('Повторное подключение идёт автоматически', 'Reconnecting automatically')}
             </ThemedText>
           </View>
         ) : (
@@ -267,10 +279,10 @@ export function ServerCard({
             <View style={styles.rings}>
               <Ring label="CPU" value={cpu} color={levelColor(cpu ?? 0)} />
               <Ring label="RAM" value={ram} color={levelColor(ram ?? 0)} />
-              <Ring label="Диск" value={disk} color={levelColor(disk ?? 0)} />
+              <Ring label={tr('Диск', 'Disk')} value={disk} color={levelColor(disk ?? 0)} />
               <View style={styles.loadBox}>
                 <ThemedText type="small" themeColor="textSecondary" style={styles.caption}>
-                  Нагрузка
+                  {tr('Нагрузка', 'Load')}
                 </ThemedText>
                 <ThemedText type="smallBold" style={styles.tabular}>
                   {m && status === 'online' ? formatNumber(m.load[0], 2) : '—'}
@@ -306,14 +318,14 @@ function StatusPill({
         ? theme.danger
         : theme.textSecondary;
   const text = rebooting
-    ? 'перезагрузка'
+    ? tr('перезагрузка', 'rebooting')
     : status === 'online'
       ? latency != null
-        ? `${latency} мс`
-        : 'онлайн'
+        ? tr(`${latency} мс`, `${latency} ms`)
+        : tr('онлайн', 'online')
       : status === 'offline'
-        ? 'офлайн'
-        : 'подключение';
+        ? tr('офлайн', 'offline')
+        : tr('подключение', 'connecting');
   return (
     <View style={[styles.pill, { backgroundColor: theme.backgroundSelected }]}>
       <View style={[styles.dot, { backgroundColor: color }]} />

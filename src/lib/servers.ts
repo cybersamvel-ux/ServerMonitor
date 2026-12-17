@@ -39,6 +39,8 @@ export type Server = {
   jumpId?: string;
   notes?: ServerNotes;
   createdAt: number;
+  /** Last edit of shared fields (ms): sync between devices keeps the newer copy. */
+  updatedAt?: number;
 };
 
 export type ServerNotes = {
@@ -58,7 +60,10 @@ export function isMuted(s: Server, now = Date.now()) {
   return !!s.alertsMuted || (s.mutedUntil ?? 0) > now;
 }
 
-export type NewServer = Omit<Server, 'id' | 'createdAt'>;
+export type NewServer = Omit<Server, 'id' | 'createdAt' | 'updatedAt'>;
+
+/** Fields that only describe this device's view of a server; editing them isn't an edit to sync. */
+const LOCAL_FIELDS = new Set(['poweredOffAt', 'hostKeyMismatch', 'mutedUntil']);
 
 const STORAGE_KEY = 'servers.v2';
 
@@ -136,7 +141,8 @@ export function newServerId() {
 }
 
 export function addServer(input: NewServer, id = newServerId()): Server {
-  const server: Server = { ...input, id, createdAt: Date.now() };
+  const now = Date.now();
+  const server: Server = { ...input, id, createdAt: now, updatedAt: now };
   servers = [...servers, server];
   emit();
   persist();
@@ -144,10 +150,21 @@ export function addServer(input: NewServer, id = newServerId()): Server {
 }
 
 export function updateServer(id: string, patch: Partial<NewServer>) {
-  servers = servers.map((s) => (s.id === id ? { ...s, ...patch } : s));
+  const shared = Object.keys(patch).some((k) => !LOCAL_FIELDS.has(k));
+  const stamp = shared ? { updatedAt: Date.now() } : {};
+  servers = servers.map((s) => (s.id === id ? { ...s, ...patch, ...stamp } : s));
   emit();
   persist();
   changeHandlers.forEach((h) => h(id, 'updated'));
+}
+
+/** Sync: puts another device's copy of a server in place (or adds it), as is. */
+export function replaceServer(server: Server) {
+  const exists = servers.some((s) => s.id === server.id);
+  servers = exists ? servers.map((s) => (s.id === server.id ? server : s)) : [...servers, server];
+  emit();
+  persist();
+  changeHandlers.forEach((h) => h(server.id, 'updated'));
 }
 
 export function removeServer(id: string) {

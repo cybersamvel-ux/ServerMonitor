@@ -1,4 +1,5 @@
 /** TOTP (RFC 6238, SHA-1, 6 digits, 30 s) to check a code before 2FA goes live. */
+import { tr } from './i18n';
 
 const rotl = (x: number, n: number) => (x << n) | (x >>> (32 - n));
 
@@ -69,7 +70,7 @@ export function base32Decode(s: string): Uint8Array {
   let value = 0;
   for (const ch of clean) {
     const v = B32.indexOf(ch);
-    if (v < 0) throw new Error('Некорректный ключ');
+    if (v < 0) throw new Error(tr('Некорректный ключ', 'Invalid key'));
     value = (value << 5) | v;
     bits += 5;
     if (bits >= 8) {

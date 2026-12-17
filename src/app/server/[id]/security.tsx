@@ -30,21 +30,39 @@ import {
 } from '@/lib/security';
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { tr } from '@/lib/i18n';
 
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 } as const;
 
 const parse = (r: { stdout: string }) => parseAudit(r.stdout);
 
 const CONFIRM: Record<string, { title: string; ok: string }> = {
-  'root-login': { title: 'Запретить root вход по паролю?', ok: 'Запретить' },
-  'password-login': { title: 'Выключить вход по паролю?', ok: 'Выключить' },
-  'auto-updates': { title: 'Включить автообновления безопасности?', ok: 'Включить' },
-  'lock-empty': { title: 'Заблокировать пароли?', ok: 'Заблокировать' },
-  ntp: { title: 'Включить синхронизацию времени?', ok: 'Включить' },
+  'root-login': {
+    title: tr('Запретить root вход по паролю?', 'Disable root password login?'),
+    ok: tr('Запретить', 'Disable'),
+  },
+  'password-login': {
+    title: tr('Выключить вход по паролю?', 'Turn off password login?'),
+    ok: tr('Выключить', 'Turn Off'),
+  },
+  'auto-updates': {
+    title: tr('Включить автообновления безопасности?', 'Turn on automatic security updates?'),
+    ok: tr('Включить', 'Turn On'),
+  },
+  'lock-empty': {
+    title: tr('Заблокировать пароли?', 'Lock passwords?'),
+    ok: tr('Заблокировать', 'Lock'),
+  },
+  ntp: {
+    title: tr('Включить синхронизацию времени?', 'Turn on time sync?'),
+    ok: tr('Включить', 'Turn On'),
+  },
 };
 
-const SSHD_NOTE =
-  'Настройка запишется в /etc/ssh/sshd_config.d/00-servermonitor.conf и будет проверена (sshd -t). Затем приложение войдёт на сервер заново; если не получится — всё вернётся как было. Текущее подключение не прервётся.';
+const SSHD_NOTE = tr(
+  'Настройка запишется в /etc/ssh/sshd_config.d/00-servermonitor.conf и будет проверена (sshd -t). Затем приложение войдёт на сервер заново; если не получится — всё вернётся как было. Текущее подключение не прервётся.',
+  'The setting is written to /etc/ssh/sshd_config.d/00-servermonitor.conf and checked (sshd -t). Then the app logs in to the server again; if that fails, everything is rolled back. The current connection won’t drop.',
+);
 
 export default function SecurityScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -71,12 +89,12 @@ export default function SecurityScreen() {
           : theme.danger;
   const scoreText =
     score == null
-      ? 'Проверяю…'
+      ? tr('Проверяю…', 'Checking…')
       : bad.some((c) => c.severity === 'critical')
-        ? 'Есть серьёзные проблемы'
+        ? tr('Есть серьёзные проблемы', 'Serious problems found')
         : bad.length
-          ? 'Есть что улучшить'
-          : 'Всё в порядке';
+          ? tr('Есть что улучшить', 'Room for improvement')
+          : tr('Всё в порядке', 'All good');
 
   const done = () => {
     if (Platform.OS !== 'web')
@@ -91,7 +109,7 @@ export default function SecurityScreen() {
       await applyFix(s, check, a);
       done();
     } catch (e) {
-      Alert.alert('Не исправлено', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не исправлено', 'Not fixed'), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
       q.refresh();
@@ -111,22 +129,30 @@ export default function SecurityScreen() {
     }
     const blocker = fixBlocker(s, check, audit);
     if (blocker) {
-      Alert.alert('Пока нельзя', blocker);
+      Alert.alert(tr('Пока нельзя', 'Not yet possible'), blocker);
       return;
     }
     const c = CONFIRM[check.fix];
     const sshd = check.fix === 'root-login' || check.fix === 'password-login';
     const extra =
       check.fix === 'password-login'
-        ? 'Все, кто сейчас входит по паролю (например, вы с компьютера), больше не смогут. Сначала добавьте их ключи на экране «SSH-ключи».'
+        ? tr(
+            'Все, кто сейчас входит по паролю (например, вы с компьютера), больше не смогут. Сначала добавьте их ключи на экране «SSH-ключи».',
+            'Everyone who logs in with a password now (for example, you from a computer) won’t be able to. Add their keys on the SSH keys screen first.',
+          )
         : '';
     Alert.alert(
       c.title,
       [check.advice, extra, sshd ? SSHD_NOTE : ''].filter(Boolean).join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         ...(check.fix === 'password-login'
-          ? [{ text: 'SSH-ключи', onPress: () => router.push(`/server/${id}/ssh-keys`) }]
+          ? [
+              {
+                text: tr('SSH-ключи', 'SSH Keys'),
+                onPress: () => router.push(`/server/${id}/ssh-keys`),
+              },
+            ]
           : []),
         {
           text: c.ok,
@@ -142,25 +168,31 @@ export default function SecurityScreen() {
     const removable = others.filter((u) => u.groups.length);
     const manual = others.filter((u) => !u.groups.length);
     const message = [
-      'Выберите, у кого забрать права администратора. Пользователь, его файлы и ключи останутся — он просто перестанет быть администратором.',
+      tr(
+        'Выберите, у кого забрать права администратора. Пользователь, его файлы и ключи останутся — он просто перестанет быть администратором.',
+        'Choose whose admin rights to remove. The user, their files and keys stay — they just stop being an admin.',
+      ),
       manual.length
-        ? `Вручную (права заданы в файле): ${manual.map((u) => `${u.user} — ${u.files.join(', ')}`).join('; ')}.`
+        ? `${tr('Вручную (права заданы в файле)', 'By hand (rights set in a file)')}: ${manual.map((u) => `${u.user} — ${u.files.join(', ')}`).join('; ')}.`
         : '',
     ]
       .filter(Boolean)
       .join('\n\n');
     if (!removable.length) {
-      Alert.alert('Права sudo', message);
+      Alert.alert(tr('Права sudo', 'sudo rights'), message);
       return;
     }
     const pick = (u: SudoUser) =>
       Alert.alert(
-        `Убрать ${u.user} из sudo?`,
-        `${u.user} будет удалён из ${u.groups.length > 1 ? 'групп' : 'группы'} ${u.groups.join(', ')}. Если сейчас под ним кто-то работает, уже открытые сессии сохранят права до выхода.${u.files.length ? `\n\nЕщё права заданы в ${u.files.join(', ')} — этот файл нужно поправить вручную.` : ''}`,
+        tr(`Убрать ${u.user} из sudo?`, `Remove ${u.user} from sudo?`),
+        tr(
+          `${u.user} будет удалён из ${u.groups.length > 1 ? 'групп' : 'группы'} ${u.groups.join(', ')}. Если сейчас под ним кто-то работает, уже открытые сессии сохранят права до выхода.${u.files.length ? `\n\nЕщё права заданы в ${u.files.join(', ')} — этот файл нужно поправить вручную.` : ''}`,
+          `${u.user} will be removed from the ${u.groups.join(', ')} ${u.groups.length > 1 ? 'groups' : 'group'}. If someone is working as this user now, open sessions keep the rights until they log out.${u.files.length ? `\n\nRights are also set in ${u.files.join(', ')} — that file has to be edited by hand.` : ''}`,
+        ),
         [
-          { text: 'Отмена', style: 'cancel' },
+          { text: tr('Отмена', 'Cancel'), style: 'cancel' },
           {
-            text: 'Убрать',
+            text: tr('Убрать', 'Remove'),
             style: 'destructive',
             onPress: async () => {
               const s = getServer(id);
@@ -170,7 +202,10 @@ export default function SecurityScreen() {
                 await removeFromSudo(s, u);
                 done();
               } catch (e) {
-                Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+                Alert.alert(
+                  tr('Не получилось', 'That didn’t work'),
+                  e instanceof Error ? e.message : String(e),
+                );
               } finally {
                 setBusy(null);
                 q.refresh();
@@ -179,33 +214,38 @@ export default function SecurityScreen() {
           },
         ],
       );
-    const labels = removable.map((u) => `${u.user}${u.nopasswd ? ' (без пароля)' : ''}`);
+    const labels = removable.map(
+      (u) => `${u.user}${u.nopasswd ? tr(' (без пароля)', ' (no password)') : ''}`,
+    );
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
-          title: 'Права sudo',
+          title: tr('Права sudo', 'sudo rights'),
           message,
-          options: [...labels, 'Отмена'],
+          options: [...labels, tr('Отмена', 'Cancel')],
           cancelButtonIndex: labels.length,
         },
         (i) => removable[i] && pick(removable[i]),
       );
     } else {
-      Alert.alert('Права sudo', message, [
+      Alert.alert(tr('Права sudo', 'sudo rights'), message, [
         ...removable.map((u, i) => ({ text: labels[i], onPress: () => pick(u) })),
-        { text: 'Отмена', style: 'cancel' as const },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
       ]);
     }
   };
 
   const reset = () =>
     Alert.alert(
-      'Сбросить настройки SSH от приложения?',
-      'Файл /etc/ssh/sshd_config.d/00-servermonitor.conf будет удалён — sshd снова будет работать по своему основному конфигу (например, вход по паролю может опять включиться).',
+      tr('Сбросить настройки SSH от приложения?', 'Reset the app’s SSH settings?'),
+      tr(
+        'Файл /etc/ssh/sshd_config.d/00-servermonitor.conf будет удалён — sshd снова будет работать по своему основному конфигу (например, вход по паролю может опять включиться).',
+        'The file /etc/ssh/sshd_config.d/00-servermonitor.conf will be deleted — sshd goes back to its main config (for example, password login may turn on again).',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Сбросить',
+          text: tr('Сбросить', 'Reset'),
           style: 'destructive',
           onPress: async () => {
             const s = getServer(id);
@@ -215,7 +255,10 @@ export default function SecurityScreen() {
               await resetSshdSettings(s);
               done();
             } catch (e) {
-              Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не получилось', 'That didn’t work'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setBusy(null);
               q.refresh();
@@ -241,9 +284,15 @@ export default function SecurityScreen() {
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
               {audit
                 ? bad.length
-                  ? `${bad.length} из ${bad.length + ok.length} проверок требуют внимания`
-                  : `Все ${ok.length} проверок пройдены`
-                : `Проверяю ${server?.name ?? 'сервер'}: SSH, файрвол, обновления, учётные записи`}
+                  ? tr(
+                      `${bad.length} из ${bad.length + ok.length} проверок требуют внимания`,
+                      `${bad.length} of ${bad.length + ok.length} checks need attention`,
+                    )
+                  : tr(`Все ${ok.length} проверок пройдены`, `All ${ok.length} checks passed`)
+                : tr(
+                    `Проверяю ${server?.name ?? 'сервер'}: SSH, файрвол, обновления, учётные записи`,
+                    `Checking ${server?.name ?? 'the server'}: SSH, firewall, updates, accounts`,
+                  )}
             </ThemedText>
           </View>
         </View>
@@ -257,7 +306,7 @@ export default function SecurityScreen() {
       <ErrorText error={q.error} />
 
       {bad.length > 0 && (
-        <Group title="Требует внимания">
+        <Group title={tr('Требует внимания', 'Needs attention')}>
           {bad.map((c, i) => (
             <CheckRow
               key={c.id}
@@ -272,7 +321,7 @@ export default function SecurityScreen() {
       )}
 
       {ok.length > 0 && (
-        <Group title="В порядке">
+        <Group title={tr('В порядке', 'OK')}>
           {ok.map((c, i) => (
             <CheckRow key={c.id} check={c} first={i === 0} />
           ))}
@@ -280,7 +329,7 @@ export default function SecurityScreen() {
       )}
 
       {unknown.length > 0 && (
-        <Group title="Не удалось проверить">
+        <Group title={tr('Не удалось проверить', 'Couldn’t check')}>
           {unknown.map((c, i) => (
             <CheckRow key={c.id} check={c} first={i === 0} />
           ))}
@@ -298,42 +347,53 @@ export default function SecurityScreen() {
           ]}>
           <View style={styles.flex}>
             <ThemedText style={[styles.rowTitle, { color: theme.danger }]}>
-              Сбросить настройки SSH от приложения
+              {tr('Сбросить настройки SSH от приложения', 'Reset the app’s SSH settings')}
             </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              удалить 00-servermonitor.conf и вернуть основной конфиг sshd
+              {tr(
+                'удалить 00-servermonitor.conf и вернуть основной конфиг sshd',
+                'delete 00-servermonitor.conf and go back to the main sshd config',
+              )}
             </ThemedText>
           </View>
           {busy === 'reset' && <ActivityIndicator />}
         </Pressable>
       )}
 
-      <Group title="Инструменты">
+      <Group title={tr('Инструменты', 'Tools')}>
         <ToolRow
           first
           icon={{ ios: 'number', android: 'tag', web: 'tag' }}
-          title="Порт SSH"
-          subtitle={`сейчас ${server?.port ?? 22} — перевести на другой без потери доступа`}
+          title={tr('Порт SSH', 'SSH port')}
+          subtitle={tr(
+            `сейчас ${server?.port ?? 22} — перевести на другой без потери доступа`,
+            `now ${server?.port ?? 22} — move to another without losing access`,
+          )}
           onPress={() => router.push(`/server/${id}/ssh-port`)}
         />
         <ToolRow
           icon={{ ios: 'lock.shield', android: 'shield', web: 'shield' }}
-          title="Двухфакторный вход"
-          subtitle="пароль + код из аутентификатора"
+          title={tr('Двухфакторный вход', 'Two-factor login')}
+          subtitle={tr('пароль + код из аутентификатора', 'password + authenticator code')}
           onPress={() => router.push(`/server/${id}/two-factor`)}
         />
         <ToolRow
           icon={{ ios: 'list.bullet.rectangle', android: 'list_alt', web: 'list_alt' }}
-          title="Журнал действий"
-          subtitle="что делалось на этом сервере с телефона"
+          title={tr('Журнал действий', 'Action log')}
+          subtitle={tr(
+            'что делалось на этом сервере с телефона',
+            'what was done on this server from the phone',
+          )}
           onPress={() => router.push({ pathname: '/action-log', params: { serverId: id } })}
         />
       </Group>
 
       {audit && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
-          Проверка только читает настройки. Сервер меняется лишь по кнопке «Исправить» и после
-          подтверждения.
+          {tr(
+            'Проверка только читает настройки. Сервер меняется лишь по кнопке «Исправить» и после подтверждения.',
+            'The audit only reads settings. The server changes only when you tap Fix and confirm.',
+          )}
         </ThemedText>
       )}
     </Screen>
@@ -457,10 +517,10 @@ function CheckRow({
             ) : (
               <ThemedText style={styles.fixText}>
                 {check.fix === 'open-network'
-                  ? 'Открыть «Порты и файрвол»'
+                  ? tr('Открыть «Порты и файрвол»', 'Open Ports & firewall')
                   : check.fix === 'sudo-review'
-                    ? 'Проверить список'
-                    : 'Исправить'}
+                    ? tr('Проверить список', 'Review list')
+                    : tr('Исправить', 'Fix')}
               </ThemedText>
             )}
           </Pressable>

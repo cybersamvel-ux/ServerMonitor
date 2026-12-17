@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 /** Listening TCP ports on the server, with hints for well-known web panels. */
 
 export const PORTS_COMMAND = String.raw`export LC_ALL=C
@@ -13,23 +14,23 @@ export type ListenPort = {
 };
 
 const KNOWN: Record<number, { name: string; https?: boolean; path?: string }> = {
-  80: { name: 'Веб-сервер' },
+  80: { name: tr('Веб-сервер', 'Web server') },
   81: { name: 'Nginx Proxy Manager' },
-  443: { name: 'Веб-сервер (HTTPS)', https: true },
+  443: { name: tr('Веб-сервер (HTTPS)', 'Web server (HTTPS)'), https: true },
   2019: { name: 'Caddy admin API' },
-  3000: { name: 'Grafana / Node-приложение' },
+  3000: { name: tr('Grafana / Node-приложение', 'Grafana / Node app') },
   3001: { name: 'Uptime Kuma' },
-  5000: { name: 'Веб-приложение' },
+  5000: { name: tr('Веб-приложение', 'Web app') },
   5601: { name: 'Kibana' },
   7681: { name: 'ttyd' },
-  8000: { name: 'Веб-приложение' },
+  8000: { name: tr('Веб-приложение', 'Web app') },
   8006: { name: 'Proxmox VE', https: true },
-  8080: { name: 'Веб-панель / приложение' },
-  8081: { name: 'Веб-приложение' },
+  8080: { name: tr('Веб-панель / приложение', 'Web panel / app') },
+  8081: { name: tr('Веб-приложение', 'Web app') },
   8083: { name: 'Vesta / Hestia', https: true },
   8086: { name: 'InfluxDB' },
   8384: { name: 'Syncthing' },
-  8443: { name: 'Веб-панель (HTTPS)', https: true },
+  8443: { name: tr('Веб-панель (HTTPS)', 'Web panel (HTTPS)'), https: true },
   8888: { name: 'Jupyter / aaPanel' },
   9000: { name: 'Portainer / MinIO' },
   9090: { name: 'Prometheus / Cockpit' },
@@ -48,7 +49,8 @@ const NOT_WEB = new Set([
 ]);
 
 export function parsePorts(stdout: string): ListenPort[] {
-  if (!stdout.includes('__PORTS_OK__')) throw new Error('Сервер не вернул список портов');
+  if (!stdout.includes('__PORTS_OK__'))
+    throw new Error(tr('Сервер не вернул список портов', 'The server didn’t return the port list'));
   const map = new Map<number, ListenPort>();
   for (const line of stdout.split('\n')) {
     const [addr, proc = ''] = line.trim().split(/\s+/);

@@ -11,7 +11,7 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import {
   SERVICE_STATE as KIND_LABEL,
   SYSTEM_SERVICE as SYSTEM,
@@ -23,13 +23,25 @@ import {
 
 type Filter = 'all' | 'running' | 'stopped' | 'failed';
 
+const SSH_NOTE = tr(
+  'Через SSH приложение подключается к серверу. После остановки подключиться не получится, пока сервис не запустят с консоли хостинга.',
+  'The app connects to the server over SSH. Once it is stopped, you cannot connect until the service is started from the hosting console.',
+);
+const DOCKER_NOTE = tr(
+  'Остановятся все контейнеры на сервере.',
+  'All containers on the server will stop.',
+);
+
 /** Services whose stop cuts the app off or takes a lot down with it. */
 const CRITICAL: Record<string, string> = {
-  ssh: 'Через SSH приложение подключается к серверу. После остановки подключиться не получится, пока сервис не запустят с консоли хостинга.',
-  sshd: 'Через SSH приложение подключается к серверу. После остановки подключиться не получится, пока сервис не запустят с консоли хостинга.',
-  smagent: 'Это агент приложения: перестанут работать алерты и управление сервером.',
-  docker: 'Остановятся все контейнеры на сервере.',
-  containerd: 'Остановятся все контейнеры на сервере.',
+  ssh: SSH_NOTE,
+  sshd: SSH_NOTE,
+  smagent: tr(
+    'Это агент приложения: перестанут работать алерты и управление сервером.',
+    'This is the app agent: alerts and server management will stop working.',
+  ),
+  docker: DOCKER_NOTE,
+  containerd: DOCKER_NOTE,
 };
 
 export default function ServicesScreen() {
@@ -80,12 +92,20 @@ export default function ServicesScreen() {
       action === 'start'
         ? undefined
         : [
-            action === 'stop' ? `Остановить ${name}?` : `Перезапустить ${name}?`,
+            action === 'stop'
+              ? tr(`Остановить ${name}?`, `Stop ${name}?`)
+              : tr(`Перезапустить ${name}?`, `Restart ${name}?`),
             critical && action === 'stop'
               ? critical
               : action === 'stop'
-                ? `${s.description}. Сервис не запустится сам до перезагрузки сервера.`
-                : `${s.description}. Сервис будет недоступен несколько секунд.`,
+                ? tr(
+                    `${s.description}. Сервис не запустится сам до перезагрузки сервера.`,
+                    `${s.description}. The service will not start by itself until the server reboots.`,
+                  )
+                : tr(
+                    `${s.description}. Сервис будет недоступен несколько секунд.`,
+                    `${s.description}. The service will be unavailable for a few seconds.`,
+                  ),
           ];
     await run(['service', 'action', action, s.name], { confirm, onDone: q.refresh });
   };
@@ -93,21 +113,26 @@ export default function ServicesScreen() {
   const open = (s: Service, k: Kind) => {
     const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [];
     if (k === 'running' || k === 'starting' || k === 'done') {
-      buttons.push({ text: 'Перезапустить', onPress: () => act(s, 'restart') });
-      buttons.push({ text: 'Остановить', style: 'destructive', onPress: () => act(s, 'stop') });
+      buttons.push({ text: tr('Перезапустить', 'Restart'), onPress: () => act(s, 'restart') });
+      buttons.push({
+        text: tr('Остановить', 'Stop'),
+        style: 'destructive',
+        onPress: () => act(s, 'stop'),
+      });
     } else {
-      buttons.push({ text: 'Запустить', onPress: () => act(s, 'start') });
-      if (k === 'failed') buttons.push({ text: 'Перезапустить', onPress: () => act(s, 'restart') });
+      buttons.push({ text: tr('Запустить', 'Start'), onPress: () => act(s, 'start') });
+      if (k === 'failed')
+        buttons.push({ text: tr('Перезапустить', 'Restart'), onPress: () => act(s, 'restart') });
     }
     buttons.push({
-      text: 'Уведомлять, если упадёт',
+      text: tr('Уведомлять, если упадёт', 'Notify if it fails'),
       onPress: () =>
         router.push({ pathname: '/server/[id]/alerts', params: { id, service: s.name } }),
     });
-    buttons.push({ text: 'Отмена', style: 'cancel' });
+    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
     Alert.alert(
       short(s.name),
-      `${s.description}\nСостояние: ${KIND_LABEL[k]} (${s.active}/${s.sub})`,
+      `${s.description}\n${tr('Состояние', 'State')}: ${KIND_LABEL[k]} (${s.active}/${s.sub})`,
       buttons,
     );
   };
@@ -130,11 +155,13 @@ export default function ServicesScreen() {
             </View>
             <View style={styles.flex}>
               <ThemedText style={styles.title}>
-                {all.length} {plural(all.length, 'сервис', 'сервиса', 'сервисов')}
+                {all.length}{' '}
+                {pl(all.length, 'сервис', 'сервиса', 'сервисов', 'service', 'services')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {running.length} {plural(running.length, 'работает', 'работают', 'работают')}
-                {failed.length === 0 ? ' · ошибок нет' : ''}
+                {running.length}{' '}
+                {pl(running.length, 'работает', 'работают', 'работают', 'running', 'running')}
+                {failed.length === 0 ? tr(' · ошибок нет', ' · no failures') : ''}
               </ThemedText>
             </View>
             {failed.length > 0 && (
@@ -142,7 +169,8 @@ export default function ServicesScreen() {
                 onPress={() => setFilter('failed')}
                 style={[styles.failPill, { backgroundColor: theme.danger }]}>
                 <ThemedText style={styles.failText}>
-                  {failed.length} {plural(failed.length, 'ошибка', 'ошибки', 'ошибок')}
+                  {failed.length}{' '}
+                  {pl(failed.length, 'ошибка', 'ошибки', 'ошибок', 'failed', 'failed')}
                 </ThemedText>
               </Pressable>
             )}
@@ -158,7 +186,7 @@ export default function ServicesScreen() {
             <TextInput
               value={query}
               onChangeText={setQuery}
-              placeholder="Имя или описание"
+              placeholder={tr('Имя или описание', 'Name or description')}
               placeholderTextColor={theme.textSecondary}
               autoCapitalize="none"
               autoCorrect={false}
@@ -170,12 +198,12 @@ export default function ServicesScreen() {
             value={filter}
             onChange={setFilter}
             options={[
-              { value: 'all', label: 'Все' },
-              { value: 'running', label: 'Работают' },
-              { value: 'stopped', label: 'Стоят' },
+              { value: 'all', label: tr('Все', 'All') },
+              { value: 'running', label: tr('Работают', 'Running') },
+              { value: 'stopped', label: tr('Стоят', 'Stopped') },
               {
                 value: 'failed',
-                label: `Ошибки${failed.length ? ` · ${failed.length}` : ''}`,
+                label: `${tr('Ошибки', 'Failed')}${failed.length ? ` · ${failed.length}` : ''}`,
                 color: failed.length ? theme.danger : undefined,
               },
             ]}
@@ -183,11 +211,16 @@ export default function ServicesScreen() {
 
           <ListSection
             plain
-            footer="Нажмите на сервис, чтобы запустить, остановить или перезапустить его.">
+            footer={tr(
+              'Нажмите на сервис, чтобы запустить, остановить или перезапустить его.',
+              'Tap a service to start, stop or restart it.',
+            )}>
             {shown.length === 0 ? (
               <View style={styles.row}>
                 <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                  {filter === 'failed' ? 'Упавших сервисов нет' : 'Ничего не найдено'}
+                  {filter === 'failed'
+                    ? tr('Упавших сервисов нет', 'No failed services')
+                    : tr('Ничего не найдено', 'Nothing found')}
                 </ThemedText>
               </View>
             ) : (
@@ -231,16 +264,23 @@ export default function ServicesScreen() {
               style={({ pressed }) => [styles.toggle, pressed && { opacity: 0.6 }]}>
               <ThemedText style={[styles.sub, { color: theme.accent }]}>
                 {showSystem
-                  ? 'Скрыть системные сервисы'
-                  : `Показать системные: ещё ${hidden} ${plural(hidden, 'сервис', 'сервиса', 'сервисов')}`}
+                  ? tr('Скрыть системные сервисы', 'Hide system services')
+                  : tr(
+                      `Показать системные: ещё ${hidden} ${pl(hidden, 'сервис', 'сервиса', 'сервисов', '', '')}`,
+                      `Show system services: ${hidden} more`,
+                    )}
               </ThemedText>
             </Pressable>
           )}
-          <ListSection footer="Сервисы, которые запускаются по расписанию, а не работают постоянно.">
+          <ListSection
+            footer={tr(
+              'Сервисы, которые запускаются по расписанию, а не работают постоянно.',
+              'Services that start on a schedule instead of running all the time.',
+            )}>
             <ListRow
               icon={{ ios: 'timer', android: 'timer', web: 'timer' }}
               iconColor="#FF9500"
-              title="Таймеры systemd"
+              title={tr('Таймеры systemd', 'systemd timers')}
               chevron
               onPress={() =>
                 router.push({ pathname: '/server/[id]/schedule', params: { id, tab: 'timers' } })

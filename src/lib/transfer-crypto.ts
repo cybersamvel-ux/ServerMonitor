@@ -3,6 +3,7 @@
  * Pure JS (noble), so the same code runs on the phone and in tests; only
  * the random bytes come from the platform.
  */
+import { tr } from '@/lib/i18n';
 import { gcm } from '@noble/ciphers/aes.js';
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -78,12 +79,17 @@ export async function seal(
 /** Throws «Неверный пароль» when the password (or the file) is wrong. */
 export async function open(file: Sealed, password: string): Promise<string> {
   if (file?.format !== 'servermonitor-export' || file.v !== 1)
-    throw new Error('Это не файл экспорта ServerMonitor');
-  if (!(file.iter >= 10_000 && file.iter <= 5_000_000)) throw new Error('Файл повреждён');
+    throw new Error(
+      tr('Это не файл экспорта ServerMonitor', 'This is not a ServerMonitor export file'),
+    );
+  if (!(file.iter >= 10_000 && file.iter <= 5_000_000))
+    throw new Error(tr('Файл повреждён', 'The file is damaged'));
   const k = await key(password, fromB64(file.salt), file.iter);
   try {
     return new TextDecoder().decode(gcm(k, fromB64(file.iv)).decrypt(fromB64(file.data)));
   } catch {
-    throw new Error('Неверный пароль или файл повреждён');
+    throw new Error(
+      tr('Неверный пароль или файл повреждён', 'Wrong password or the file is damaged'),
+    );
   }
 }

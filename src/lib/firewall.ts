@@ -1,4 +1,5 @@
 /** Understanding ufw rules and listening ports for the firewall screen. */
+import { tr } from './i18n';
 
 export type Port = { proto: string; address: string; port: number; process: string; pid: number };
 export type FwRule = { num: number; to: string; action: string; from: string; v6: boolean };
@@ -27,7 +28,7 @@ export const KNOWN_PORTS: Record<number, string> = {
   1433: 'MS SQL',
   2375: 'Docker API',
   2376: 'Docker API',
-  3000: 'веб-приложение',
+  3000: tr('веб-приложение', 'web app'),
   3306: 'MySQL',
   3389: 'RDP',
   5432: 'PostgreSQL',
@@ -35,7 +36,7 @@ export const KNOWN_PORTS: Record<number, string> = {
   6379: 'Redis',
   8080: 'HTTP',
   8443: 'HTTPS',
-  9000: 'веб-приложение',
+  9000: tr('веб-приложение', 'web app'),
   9090: 'Prometheus',
   9200: 'Elasticsearch',
   11211: 'Memcached',
@@ -67,10 +68,10 @@ export function ruleAction(r: FwRule): Action {
 export const isOutgoing = (r: FwRule) => /\bOUT\b/i.test(r.action);
 
 export const ACTION_LABEL: Record<Action, string> = {
-  allow: 'разрешить',
-  deny: 'запретить',
-  reject: 'отклонить',
-  limit: 'ограничить',
+  allow: tr('разрешить', 'allow'),
+  deny: tr('запретить', 'deny'),
+  reject: tr('отклонить', 'reject'),
+  limit: tr('ограничить', 'limit'),
 };
 
 /** "22/tcp", "6000:6010/udp", "80,443/tcp", "22" → ranges and proto; null for app profiles / Anywhere. */

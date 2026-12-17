@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
@@ -102,18 +103,21 @@ export function PinPad({
           <Key key={k} label={k} onPress={() => press(k)} disabled={disabled} />
         ))}
         {biometric ? (
-          <Pressable style={styles.key} onPress={biometric.onPress} accessibilityLabel="Биометрия">
+          <Pressable
+            style={styles.key}
+            onPress={biometric.onPress}
+            accessibilityLabel={tr('Биометрия', 'Biometrics')}>
             <SymbolView name={biometric.icon} size={30} tintColor={theme.text} />
           </Pressable>
         ) : onCancel ? (
           <Pressable style={styles.key} onPress={onCancel}>
-            <ThemedText style={styles.textKey}>Отмена</ThemedText>
+            <ThemedText style={styles.textKey}>{tr('Отмена', 'Cancel')}</ThemedText>
           </Pressable>
         ) : (
           <View style={styles.key} />
         )}
         <Key label="0" onPress={() => press('0')} disabled={disabled} />
-        <Pressable style={styles.key} onPress={erase} accessibilityLabel="Стереть">
+        <Pressable style={styles.key} onPress={erase} accessibilityLabel={tr('Стереть', 'Delete')}>
           {pin.length > 0 && (
             <SymbolView
               name={{ ios: 'delete.left', android: 'backspace', web: 'backspace' }}
@@ -125,13 +129,23 @@ export function PinPad({
       </View>
 
       <Pressable onPress={footer?.onPress} disabled={!footer} hitSlop={10}>
-        <ThemedText style={[styles.footer, { color: theme.accent }]}>{footer?.label ?? ' '}</ThemedText>
+        <ThemedText style={[styles.footer, { color: theme.accent }]}>
+          {footer?.label ?? ' '}
+        </ThemedText>
       </Pressable>
     </View>
   );
 }
 
-function Key({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
+function Key({
+  label,
+  onPress,
+  disabled,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
   const theme = useTheme();
   return (
     <Pressable

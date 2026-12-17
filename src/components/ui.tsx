@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import type { ReactNode } from 'react';
 import {
   Alert,
@@ -72,7 +73,13 @@ export function Chip({
   );
 }
 
-export function Badge({ label, tone }: { label: string; tone: 'success' | 'warning' | 'danger' | 'muted' }) {
+export function Badge({
+  label,
+  tone,
+}: {
+  label: string;
+  tone: 'success' | 'warning' | 'danger' | 'muted';
+}) {
   const theme = useTheme();
   const color =
     tone === 'success'
@@ -108,7 +115,15 @@ export function Input(props: TextInputProps) {
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) {
   return (
     <View style={styles.field}>
       <ThemedText type="smallBold">{label}</ThemedText>
@@ -133,15 +148,24 @@ export function ErrorText({ error }: { error: unknown }) {
 }
 
 /** Cross-platform confirm dialog (Alert on native, window.confirm on web). */
-export function confirmAction(title: string, message: string, confirmLabel = 'OK', destructive = true) {
+export function confirmAction(
+  title: string,
+  message: string,
+  confirmLabel = 'OK',
+  destructive = true,
+) {
   return new Promise<boolean>((resolve) => {
     if (Platform.OS === 'web') {
       resolve(window.confirm(`${title}\n\n${message}`));
       return;
     }
     Alert.alert(title, message, [
-      { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
-      { text: confirmLabel, style: destructive ? 'destructive' : 'default', onPress: () => resolve(true) },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel', onPress: () => resolve(false) },
+      {
+        text: confirmLabel,
+        style: destructive ? 'destructive' : 'default',
+        onPress: () => resolve(true),
+      },
     ]);
   });
 }

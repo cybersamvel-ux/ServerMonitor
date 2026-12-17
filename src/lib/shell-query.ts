@@ -4,6 +4,7 @@ import { AppState } from 'react-native';
 import { onAgentChanged, runShell } from './agent';
 import { onNetworkChange } from './network-watch';
 import { getServer } from './servers';
+import { tr } from './i18n';
 
 export type ShellResult = { stdout: string; stderr: string; exitCode: number };
 
@@ -45,7 +46,7 @@ export function useShellQuery<T>(
       if (s.host === 'demo') {
         setState({
           data: null,
-          error: new Error('В демо-режиме недоступно'),
+          error: new Error(tr('В демо-режиме недоступно', 'Not available in demo mode')),
           loading: false,
           updatedAt: null,
         });

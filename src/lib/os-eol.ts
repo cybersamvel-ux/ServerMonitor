@@ -5,27 +5,61 @@
  * Dates are the vendors' published ones; update the table with new releases.
  */
 
+import { isEn, tr } from './i18n';
+
 type Eol = { until: string; note?: string; next?: string };
 
 const UBUNTU: Record<string, Eol> = {
-  '16.04': { until: '2021-04-30', note: 'с Ubuntu Pro — до 2026 г.', next: '24.04' },
-  '18.04': { until: '2023-05-31', note: 'с Ubuntu Pro — до 2028 г.', next: '24.04' },
-  '20.04': { until: '2025-05-31', note: 'с Ubuntu Pro — до 2030 г.', next: '24.04' },
-  '22.04': { until: '2027-06-01', note: 'с Ubuntu Pro — до 2032 г.', next: '24.04' },
-  '24.04': { until: '2029-05-31', note: 'с Ubuntu Pro — до 2034 г.' },
+  '16.04': {
+    until: '2021-04-30',
+    note: tr('с Ubuntu Pro — до 2026 г.', 'with Ubuntu Pro — until 2026'),
+    next: '24.04',
+  },
+  '18.04': {
+    until: '2023-05-31',
+    note: tr('с Ubuntu Pro — до 2028 г.', 'with Ubuntu Pro — until 2028'),
+    next: '24.04',
+  },
+  '20.04': {
+    until: '2025-05-31',
+    note: tr('с Ubuntu Pro — до 2030 г.', 'with Ubuntu Pro — until 2030'),
+    next: '24.04',
+  },
+  '22.04': {
+    until: '2027-06-01',
+    note: tr('с Ubuntu Pro — до 2032 г.', 'with Ubuntu Pro — until 2032'),
+    next: '24.04',
+  },
+  '24.04': {
+    until: '2029-05-31',
+    note: tr('с Ubuntu Pro — до 2034 г.', 'with Ubuntu Pro — until 2034'),
+  },
   '23.10': { until: '2024-07-11', next: '24.04' },
   '24.10': { until: '2025-07-10', next: '24.04' },
   '25.04': { until: '2026-01-15', next: '26.04' },
   '25.10': { until: '2026-07-09', next: '26.04' },
-  '26.04': { until: '2031-05-31', note: 'с Ubuntu Pro — до 2036 г.' },
+  '26.04': {
+    until: '2031-05-31',
+    note: tr('с Ubuntu Pro — до 2036 г.', 'with Ubuntu Pro — until 2036'),
+  },
 };
 
 const DEBIAN: Record<string, Eol> = {
   '9': { until: '2022-06-30', next: '12' },
   '10': { until: '2024-06-30', next: '12' },
-  '11': { until: '2026-08-31', note: 'последние 2 года — Debian LTS', next: '12' },
-  '12': { until: '2028-06-30', note: 'последние 2 года — Debian LTS' },
-  '13': { until: '2030-06-30', note: 'последние 2 года — Debian LTS' },
+  '11': {
+    until: '2026-08-31',
+    note: tr('последние 2 года — Debian LTS', 'last 2 years via Debian LTS'),
+    next: '12',
+  },
+  '12': {
+    until: '2028-06-30',
+    note: tr('последние 2 года — Debian LTS', 'last 2 years via Debian LTS'),
+  },
+  '13': {
+    until: '2030-06-30',
+    note: tr('последние 2 года — Debian LTS', 'last 2 years via Debian LTS'),
+  },
 };
 
 // RHEL and rebuilds share the lifecycle.
@@ -37,8 +71,14 @@ const EL: Record<string, Eol> = {
 };
 
 const CENTOS: Record<string, Eol> = {
-  '7': { until: '2024-06-30', next: 'AlmaLinux или Rocky Linux 9' },
-  '8': { until: '2021-12-31', next: 'AlmaLinux или Rocky Linux 9' },
+  '7': {
+    until: '2024-06-30',
+    next: tr('AlmaLinux или Rocky Linux 9', 'AlmaLinux or Rocky Linux 9'),
+  },
+  '8': {
+    until: '2021-12-31',
+    next: tr('AlmaLinux или Rocky Linux 9', 'AlmaLinux or Rocky Linux 9'),
+  },
 };
 const CENTOS_STREAM: Record<string, Eol> = {
   '8': { until: '2024-05-31', next: 'CentOS Stream 9' },
@@ -161,11 +201,21 @@ const MONTHS = [
 
 export function supportDate(s: OsSupport) {
   const d = new Date(s.until);
+  if (isEn)
+    return d.toLocaleDateString('en-US', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
 export function supportText(s: OsSupport) {
   return s.state === 'ended'
-    ? `Поддержка закончилась ${supportDate(s)}`
-    : `Обновления безопасности до ${supportDate(s)}`;
+    ? tr(`Поддержка закончилась ${supportDate(s)}`, `Support ended on ${supportDate(s)}`)
+    : tr(
+        `Обновления безопасности до ${supportDate(s)}`,
+        `Security updates until ${supportDate(s)}`,
+      );
 }

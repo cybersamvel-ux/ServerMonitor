@@ -38,7 +38,7 @@ func pushPath() string   { return filepath.Join(configDir, "push.json") }
 func eventsPath() string { return filepath.Join(stateDir, "events.json") }
 func cpuPath() string    { return filepath.Join(stateDir, "cpu.json") }
 
-// agentError carries a protocol error code and a human-readable (Russian) message.
+// agentError carries a protocol error code and a human-readable message (in cliLang).
 type agentError struct {
 	Code string
 	Msg  string
@@ -60,7 +60,7 @@ func isRoot() bool { return os.Geteuid() == 0 }
 
 func requireRoot() error {
 	if !isRoot() {
-		return newErr(codeNotRoot, "Нужны права root (запустите через sudo)")
+		return newErr(codeNotRoot, T("Нужны права root (запустите через sudo)", "Root privileges required (run with sudo)"))
 	}
 	return nil
 }
@@ -68,9 +68,9 @@ func requireRoot() error {
 // permErr converts permission errors to NOT_ROOT, others to FAILED.
 func permErr(err error, what string) error {
 	if errors.Is(err, fs.ErrPermission) {
-		return newErr(codeNotRoot, "Нет доступа к %s: нужны права root", what)
+		return newErr(codeNotRoot, T("Нет доступа к %s: нужны права root", "No access to %s: root privileges required"), what)
 	}
-	return failed("Не удалось прочитать %s: %v", what, err)
+	return failed(T("Не удалось прочитать %s: %v", "Failed to read %s: %v"), what, err)
 }
 
 // ---------- command execution ----------
@@ -100,7 +100,7 @@ func runCmdTimeout(timeout time.Duration, name string, args ...string) (string, 
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		err = fmt.Errorf("таймаут выполнения %s", name)
+		err = fmt.Errorf(T("таймаут выполнения %s", "%s timed out"), name)
 	}
 	return stdout.String(), stderr.String(), err
 }
@@ -204,7 +204,7 @@ func validService(s string) bool   { return len(s) <= 256 && reService.MatchStri
 func parsePort(s string) (int, error) {
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 || n > 65535 {
-		return 0, badArgs("Некорректный порт: %q (допустимо 1-65535)", s)
+		return 0, badArgs(T("Некорректный порт: %q (допустимо 1-65535)", "Invalid port: %q (allowed 1-65535)"), s)
 	}
 	return n, nil
 }
@@ -215,7 +215,7 @@ func parsePortSpec(s string) (int, string, error) {
 	if i := strings.IndexByte(s, '/'); i >= 0 {
 		portStr, proto = s[:i], strings.ToLower(s[i+1:])
 		if proto != "tcp" && proto != "udp" {
-			return 0, "", badArgs("Протокол должен быть tcp или udp, а не %q", s[i+1:])
+			return 0, "", badArgs(T("Протокол должен быть tcp или udp, а не %q", "Protocol must be tcp or udp, not %q"), s[i+1:])
 		}
 	}
 	p, err := parsePort(portStr)
@@ -234,7 +234,7 @@ func validateSource(s string) (string, error) {
 	if ip := net.ParseIP(s); ip != nil {
 		return ip.String(), nil
 	}
-	return "", badArgs("Некорректный адрес источника: %q (ожидается IP или CIDR)", s)
+	return "", badArgs(T("Некорректный адрес источника: %q (ожидается IP или CIDR)", "Invalid source address: %q (expected IP or CIDR)"), s)
 }
 
 // takeFlag extracts "--name value" or "--name=value" from args.
@@ -243,7 +243,7 @@ func takeFlag(args []string, name string) (rest []string, value string, found bo
 		a := args[i]
 		if a == name {
 			if i+1 >= len(args) {
-				return nil, "", false, badArgs("Флагу %s нужно значение", name)
+				return nil, "", false, badArgs(T("Флагу %s нужно значение", "Flag %s needs a value"), name)
 			}
 			value, found = args[i+1], true
 			i++

@@ -5,6 +5,7 @@
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
 import { logged } from './action-log';
+import { tr } from './i18n';
 
 // ---------- filesystems ----------
 
@@ -28,7 +29,8 @@ export const FS_COMMAND = [
 ].join('\n');
 
 export function parseFilesystems(stdout: string): Filesystem[] {
-  if (!stdout.includes('__FS_OK__')) throw new Error('Сервер не вернул список дисков');
+  if (!stdout.includes('__FS_OK__'))
+    throw new Error(tr('Сервер не вернул список дисков', 'The server returned no disk list'));
   const inodes = new Map<string, number>();
   const out: Filesystem[] = [];
   for (const line of stdout.split('\n')) {
@@ -83,8 +85,10 @@ export function duCommand(path: string) {
 }
 
 export function parseDu(path: string, stdout: string): DuResult {
-  if (stdout.includes('__NODIR__')) throw new Error('Такой папки больше нет');
-  if (!stdout.includes('__DU_OK__')) throw new Error('Не удалось посчитать размер');
+  if (stdout.includes('__NODIR__'))
+    throw new Error(tr('Такой папки больше нет', 'This folder no longer exists'));
+  if (!stdout.includes('__DU_OK__'))
+    throw new Error(tr('Не удалось посчитать размер', 'Couldn’t calculate the size'));
   const norm = path.length > 1 ? path.replace(/\/+$/, '') : path;
   let total = 0;
   const entries: DuEntry[] = [];
@@ -166,7 +170,8 @@ export function parseDockerSize(s: string) {
 }
 
 export function parseCleanup(stdout: string): CleanupScan {
-  if (!stdout.includes('__CLEAN_OK__')) throw new Error('Сервер не ответил на проверку');
+  if (!stdout.includes('__CLEAN_OK__'))
+    throw new Error(tr('Сервер не ответил на проверку', 'The server didn’t answer the scan'));
   const scan: CleanupScan = { items: [], pm: null, docker: false };
   const kb = (v: string | undefined) => (Number(v) || 0) * 1024;
   let volumes: string[] = [];
@@ -185,8 +190,11 @@ export function parseCleanup(stdout: string): CleanupScan {
         const size = Math.max(0, kb(rest[0]) - JOURNAL_KEEP_MB * 1024 * 1024);
         scan.items.push({
           id: 'journal',
-          title: 'Системный журнал',
-          hint: `journald: оставить последние ${JOURNAL_KEEP_MB} МБ`,
+          title: tr('Системный журнал', 'System journal'),
+          hint: tr(
+            `journald: оставить последние ${JOURNAL_KEEP_MB} МБ`,
+            `journald: keep the last ${JOURNAL_KEEP_MB} MB`,
+          ),
           size,
         });
         break;
@@ -194,15 +202,18 @@ export function parseCleanup(stdout: string): CleanupScan {
       case 'pkgcache':
         scan.items.push({
           id: 'pkgcache',
-          title: 'Кэш пакетов',
-          hint: 'Скачанные установщики пакетов, скачаются снова при надобности',
+          title: tr('Кэш пакетов', 'Package cache'),
+          hint: tr(
+            'Скачанные установщики пакетов, скачаются снова при надобности',
+            'Downloaded package files; they’ll be downloaded again if needed',
+          ),
           size: kb(rest[0]),
         });
         break;
       case 'autoremove':
         scan.items.push({
           id: 'autoremove',
-          title: 'Старые ядра и ненужные пакеты',
+          title: tr('Старые ядра и ненужные пакеты', 'Old kernels and unused packages'),
           hint: '',
           size: kb(rest[0]),
           names: rest.slice(1).filter(Boolean),
@@ -211,15 +222,18 @@ export function parseCleanup(stdout: string): CleanupScan {
       case 'oldlogs':
         scan.items.push({
           id: 'oldlogs',
-          title: 'Старые архивы логов',
-          hint: 'Сжатые и ротированные файлы в /var/log (*.gz, *.1…)',
+          title: tr('Старые архивы логов', 'Old log archives'),
+          hint: tr(
+            'Сжатые и ротированные файлы в /var/log (*.gz, *.1…)',
+            'Compressed and rotated files in /var/log (*.gz, *.1…)',
+          ),
           size: kb(rest[0]),
         });
         break;
       case 'cores':
         scan.items.push({
           id: 'cores',
-          title: 'Дампы падений программ',
+          title: tr('Дампы падений программ', 'Crash dumps'),
           hint: '/var/lib/systemd/coredump, /var/crash',
           size: kb(rest[0]),
         });
@@ -237,30 +251,44 @@ export function parseCleanup(stdout: string): CleanupScan {
   const auto = scan.items.find((i) => i.id === 'autoremove');
   if (auto) {
     const kernels = auto.names?.filter((n) => /^(linux-(image|modules|headers)|kernel)/.test(n));
-    auto.title = kernels?.length ? 'Старые ядра и ненужные пакеты' : 'Ненужные пакеты';
+    auto.title = kernels?.length
+      ? tr('Старые ядра и ненужные пакеты', 'Old kernels and unused packages')
+      : tr('Ненужные пакеты', 'Unused packages');
     auto.hint =
       scan.pm === 'dnf'
-        ? 'Старые ядра, кроме двух последних и текущего'
-        : 'Установлены как зависимости и больше ничему не нужны (apt autoremove). Текущее ядро не трогается';
+        ? tr(
+            'Старые ядра, кроме двух последних и текущего',
+            'Old kernels, except the two latest and the running one',
+          )
+        : tr(
+            'Установлены как зависимости и больше ничему не нужны (apt autoremove). Текущее ядро не трогается',
+            'Installed as dependencies and no longer needed (apt autoremove). The running kernel is kept',
+          );
   }
   if (scan.docker) {
     scan.items.push({
       id: 'docker-images',
-      title: 'Docker: неиспользуемые образы',
-      hint: 'Образы, которые не нужны ни одному контейнеру (даже остановленному)',
+      title: tr('Docker: неиспользуемые образы', 'Docker: unused images'),
+      hint: tr(
+        'Образы, которые не нужны ни одному контейнеру (даже остановленному)',
+        'Images not used by any container, even a stopped one',
+      ),
       size: docker.Images ?? 0,
     });
     scan.items.push({
       id: 'docker-build',
-      title: 'Docker: кэш сборки',
-      hint: 'Промежуточные слои docker build',
+      title: tr('Docker: кэш сборки', 'Docker: build cache'),
+      hint: tr('Промежуточные слои docker build', 'Intermediate docker build layers'),
       size: docker['Build Cache'] ?? 0,
     });
     if (volumes.length)
       scan.items.push({
         id: 'docker-volumes',
-        title: 'Docker: тома без контейнеров',
-        hint: 'Могут хранить данные (базы, загрузки) — удаляйте, только если уверены',
+        title: tr('Docker: тома без контейнеров', 'Docker: volumes without containers'),
+        hint: tr(
+          'Могут хранить данные (базы, загрузки) — удаляйте, только если уверены',
+          'May hold data (databases, uploads) — delete only if you’re sure',
+        ),
         size: docker['Local Volumes'] ?? 0,
         names: volumes,
         risky: true,
@@ -328,11 +356,17 @@ async function runCleanupRaw(
   ].join('\n');
   const r = await runShell(server, cmd, { root: true });
   if (r.stdout.includes('__BUSY__'))
-    throw new Error('На сервере идёт обновление пакетов — дождитесь его окончания');
+    throw new Error(
+      tr(
+        'На сервере идёт обновление пакетов — дождитесь его окончания',
+        'A package update is running on the server — wait for it to finish',
+      ),
+    );
   const m = r.stdout.match(/__FREED__ (-?\d+)/);
   if (!m)
     throw new Error(
-      (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n') || 'Очистка не завершилась',
+      (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n') ||
+        tr('Очистка не завершилась', 'Cleanup didn’t finish'),
     );
   const failed: { title: string; error: string }[] = [];
   const parts = r.stdout.split(/^__FAIL__ /m).slice(1);
@@ -344,7 +378,7 @@ async function runCleanupRaw(
       .filter((l) => l.trim() && !l.startsWith('__'))
       .slice(0, 3)
       .join('\n');
-    failed.push({ title: it.title, error: err || 'ошибка' });
+    failed.push({ title: it.title, error: err || tr('ошибка', 'error') });
   }
   return { freed: Math.max(0, Number(m[1]) * 1024), failed };
 }
@@ -354,7 +388,7 @@ async function runCleanupRaw(
 export function runCleanup(server: Server, items: CleanupItem[], pm: CleanupScan['pm']) {
   return logged(
     server,
-    'Очистка диска',
+    tr('Очистка диска', 'Disk cleanup'),
     () => runCleanupRaw(server, items, pm),
     items.map((i) => i.title).join(', '),
   );

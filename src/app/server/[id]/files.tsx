@@ -41,6 +41,7 @@ import {
   upload,
   type Entry,
 } from '@/lib/files';
+import { locale, tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
@@ -88,13 +89,13 @@ function when(sec: number) {
   const d = new Date(sec * 1000);
   const now = new Date();
   return d.getFullYear() === now.getFullYear()
-    ? d.toLocaleString('ru-RU', {
+    ? d.toLocaleString(locale, {
         day: 'numeric',
         month: 'short',
         hour: '2-digit',
         minute: '2-digit',
       })
-    : d.toLocaleDateString('ru-RU');
+    : d.toLocaleDateString(locale);
 }
 
 export default function FilesScreen() {
@@ -133,7 +134,10 @@ export default function FilesScreen() {
     try {
       await fn();
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
       q.refresh();
@@ -153,19 +157,22 @@ export default function FilesScreen() {
   const share = async (e: Entry) => {
     const s = getServer(id);
     if (!s || !dir) return;
-    const p = progress(`Скачиваю ${e.name}`);
+    const p = progress(tr(`Скачиваю ${e.name}`, `Downloading ${e.name}`));
     try {
       const file = await download(s, root, join(dir, e.name), e.size, p.onProgress, p.signal);
       setTransfer(null);
       if (Platform.OS === 'web' || !(await Sharing.isAvailableAsync())) {
-        Alert.alert('Скачано', file.uri);
+        Alert.alert(tr('Скачано', 'Downloaded'), file.uri);
         return;
       }
       await Sharing.shareAsync(file.uri, { dialogTitle: e.name });
     } catch (err) {
       setTransfer(null);
       if (!p.signal.cancelled)
-        Alert.alert('Не скачалось', err instanceof Error ? err.message : String(err));
+        Alert.alert(
+          tr('Не скачалось', 'Download failed'),
+          err instanceof Error ? err.message : String(err),
+        );
     }
   };
 
@@ -181,7 +188,7 @@ export default function FilesScreen() {
     const name = asset.name.replace(/\//g, '_');
     const exists = q.data?.entries.some((e) => e.name === name);
     const run = async () => {
-      const p = progress(`Загружаю ${name}`);
+      const p = progress(tr(`Загружаю ${name}`, `Uploading ${name}`));
       try {
         await upload(s, root, dir, new File(asset.uri), name, p.onProgress, p.signal);
         setTransfer(null);
@@ -190,16 +197,23 @@ export default function FilesScreen() {
       } catch (err) {
         setTransfer(null);
         if (!p.signal.cancelled)
-          Alert.alert('Не загрузилось', err instanceof Error ? err.message : String(err));
+          Alert.alert(
+            tr('Не загрузилось', 'Upload failed'),
+            err instanceof Error ? err.message : String(err),
+          );
       } finally {
         q.refresh();
       }
     };
     if (!exists) return run();
-    Alert.alert(`${name} уже есть`, 'Заменить файл на сервере?', [
-      { text: 'Отмена', style: 'cancel' },
-      { text: 'Заменить', style: 'destructive', onPress: run },
-    ]);
+    Alert.alert(
+      tr(`${name} уже есть`, `${name} already exists`),
+      tr('Заменить файл на сервере?', 'Replace the file on the server?'),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Заменить', 'Replace'), style: 'destructive', onPress: run },
+      ],
+    );
   };
 
   const openEditor = (e: Entry) =>
@@ -213,33 +227,39 @@ export default function FilesScreen() {
     if (!s || !dir) return;
     const dirLike = isDir(e);
     const options: { text: string; destructive?: boolean; run: () => void }[] = [];
-    if (dirLike) options.push({ text: 'Открыть', run: () => go(join(dir, e.name)) });
+    if (dirLike) options.push({ text: tr('Открыть', 'Open'), run: () => go(join(dir, e.name)) });
     else {
-      options.push({ text: 'Открыть как текст', run: () => openEditor(e) });
-      options.push({ text: 'Скачать / поделиться', run: () => share(e) });
+      options.push({ text: tr('Открыть как текст', 'Open as text'), run: () => openEditor(e) });
+      options.push({ text: tr('Скачать / поделиться', 'Download / share'), run: () => share(e) });
     }
     options.push({
-      text: 'Переименовать',
+      text: tr('Переименовать', 'Rename'),
       run: () =>
         setNaming({
-          title: 'Новое имя',
+          title: tr('Новое имя', 'New name'),
           initial: e.name,
           run: (v) => rename(s, root, dir, e.name, v),
         }),
     });
     options.push({
-      text: 'Удалить',
+      text: tr('Удалить', 'Delete'),
       destructive: true,
       run: () =>
         Alert.alert(
-          `Удалить ${e.name}?`,
+          tr(`Удалить ${e.name}?`, `Delete ${e.name}?`),
           dirLike
-            ? 'Папка будет удалена вместе со всем содержимым. Это не отменить.'
-            : 'Файл будет удалён без корзины. Это не отменить.',
+            ? tr(
+                'Папка будет удалена вместе со всем содержимым. Это не отменить.',
+                'The folder and everything in it will be deleted. This can’t be undone.',
+              )
+            : tr(
+                'Файл будет удалён без корзины. Это не отменить.',
+                'The file will be deleted permanently. This can’t be undone.',
+              ),
           [
-            { text: 'Отмена', style: 'cancel' },
+            { text: tr('Отмена', 'Cancel'), style: 'cancel' },
             {
-              text: 'Удалить',
+              text: tr('Удалить', 'Delete'),
               style: 'destructive',
               onPress: () => act(e.name, () => remove(s, root, dir, e)),
             },
@@ -247,13 +267,13 @@ export default function FilesScreen() {
         ),
     });
     const title = `${e.name}`;
-    const message = `${dirLike ? 'папка' : fileSize(e.size)} · ${e.mode} · ${e.owner} · ${when(e.mtime)}`;
+    const message = `${dirLike ? tr('папка', 'folder') : fileSize(e.size)} · ${e.mode} · ${e.owner} · ${when(e.mtime)}`;
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title,
           message,
-          options: [...options.map((o) => o.text), 'Отмена'],
+          options: [...options.map((o) => o.text), tr('Отмена', 'Cancel')],
           cancelButtonIndex: options.length,
           destructiveButtonIndex: options.findIndex((o) => o.destructive),
         },
@@ -266,7 +286,7 @@ export default function FilesScreen() {
           style: o.destructive ? ('destructive' as const) : undefined,
           onPress: o.run,
         })),
-        { text: 'Отмена', style: 'cancel' as const },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
       ]);
     }
   };
@@ -286,17 +306,28 @@ export default function FilesScreen() {
     const s = getServer(id);
     if (!s || !dir) return;
     const newFolder = () =>
-      setNaming({ title: 'Новая папка', initial: '', run: (v) => makeDir(s, root, dir, v) });
+      setNaming({
+        title: tr('Новая папка', 'New folder'),
+        initial: '',
+        run: (v) => makeDir(s, root, dir, v),
+      });
     if (Platform.OS === 'ios')
       ActionSheetIOS.showActionSheetWithOptions(
-        { options: ['Загрузить файл с телефона', 'Новая папка', 'Отмена'], cancelButtonIndex: 2 },
+        {
+          options: [
+            tr('Загрузить файл с телефона', 'Upload file from phone'),
+            tr('Новая папка', 'New folder'),
+            tr('Отмена', 'Cancel'),
+          ],
+          cancelButtonIndex: 2,
+        },
         (i) => (i === 0 ? pickAndUpload() : i === 1 ? newFolder() : undefined),
       );
     else
       Alert.alert(dir, undefined, [
-        { text: 'Загрузить файл с телефона', onPress: pickAndUpload },
-        { text: 'Новая папка', onPress: newFolder },
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Загрузить файл с телефона', 'Upload file from phone'), onPress: pickAndUpload },
+        { text: tr('Новая папка', 'New folder'), onPress: newFolder },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       ]);
   };
 
@@ -304,7 +335,7 @@ export default function FilesScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen
         options={{
-          title: dir ? (dir === '/' ? '/' : (dir.split('/').pop() ?? dir)) : 'Файлы',
+          title: dir ? (dir === '/' ? '/' : (dir.split('/').pop() ?? dir)) : tr('Файлы', 'Files'),
           headerRight: () => (
             <Pressable onPress={addMenu} hitSlop={10} disabled={!q.data}>
               <SymbolView
@@ -353,14 +384,20 @@ export default function FilesScreen() {
         {(['name', 'date', 'size'] as Sort[]).map((k) => (
           <Chip
             key={k}
-            label={k === 'name' ? 'По имени' : k === 'date' ? 'Новые' : 'Большие'}
+            label={
+              k === 'name'
+                ? tr('По имени', 'Name')
+                : k === 'date'
+                  ? tr('Новые', 'Newest')
+                  : tr('Большие', 'Largest')
+            }
             active={sort === k}
             onPress={() => setSort(k)}
           />
         ))}
         {hiddenCount > 0 && (
           <Chip
-            label={`Скрытые · ${hiddenCount}`}
+            label={tr(`Скрытые · ${hiddenCount}`, `Hidden · ${hiddenCount}`)}
             active={hidden}
             onPress={() => setHidden((v) => !v)}
           />
@@ -381,15 +418,22 @@ export default function FilesScreen() {
 
       {atTop && (configs.data?.length ?? 0) > 0 && (
         <ListSection
-          header="Конфиги"
-          footer="Перед сохранением приложение делает копию и проверяет файл (nginx -t, sshd -t…).">
+          header={tr('Конфиги', 'Configs')}
+          footer={tr(
+            'Перед сохранением приложение делает копию и проверяет файл (nginx -t, sshd -t…).',
+            'Before saving, the app makes a backup and checks the file (nginx -t, sshd -t…).',
+          )}>
           {configs.data!.map((p) => (
             <ListRow
               key={p}
               icon={{ ios: 'gearshape.fill', android: 'settings', web: 'settings' }}
               iconColor="#8E8E93"
               title={p}
-              subtitle={checkerFor(p)?.label ? `проверка: ${checkerFor(p)?.label}` : undefined}
+              subtitle={
+                checkerFor(p)?.label
+                  ? tr(`проверка: ${checkerFor(p)?.label}`, `check: ${checkerFor(p)?.label}`)
+                  : undefined
+              }
               chevron
               onPress={() =>
                 /\.[a-z]+$|Caddyfile|hosts|fstab|crontab|environment|sshd_config$|jail\.local$/.test(
@@ -413,9 +457,15 @@ export default function FilesScreen() {
         <ListSection
           footer={
             q.data.truncated
-              ? 'Показаны первые 3000 — папка слишком большая.'
+              ? tr(
+                  'Показаны первые 3000 — папка слишком большая.',
+                  'Showing the first 3000 — the folder is too large.',
+                )
               : !q.data.writable
-                ? `Только чтение${root ? '' : ' — включите root, чтобы менять файлы здесь'}.`
+                ? tr(
+                    `Только чтение${root ? '' : ' — включите root, чтобы менять файлы здесь'}.`,
+                    `Read-only${root ? '' : ' — turn on root to change files here'}.`,
+                  )
                 : undefined
           }>
           {dir !== '/' && (
@@ -430,7 +480,7 @@ export default function FilesScreen() {
             <ListRow
               icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
               iconColor="#C7C7CC"
-              title="Пусто"
+              title={tr('Пусто', 'Empty')}
             />
           )}
           {list.map((e) => {
@@ -441,7 +491,7 @@ export default function FilesScreen() {
                   icon={ic.icon}
                   iconColor={ic.color}
                   title={e.name}
-                  subtitle={`${isDir(e) ? (e.type === 'link' ? 'ссылка на папку' : 'папка') : fileSize(e.size)} · ${when(e.mtime)}`}
+                  subtitle={`${isDir(e) ? (e.type === 'link' ? tr('ссылка на папку', 'folder link') : tr('папка', 'folder')) : fileSize(e.size)} · ${when(e.mtime)}`}
                   chevron={isDir(e)}
                   onPress={busy ? undefined : () => tap(e)}
                   right={busy === e.name ? <ActivityIndicator /> : undefined}
@@ -480,11 +530,14 @@ export default function FilesScreen() {
             </View>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {transfer?.total
-                ? `${fileSize(transfer.done)} из ${fileSize(transfer.total)}`
-                : 'Начинаю…'}
+                ? tr(
+                    `${fileSize(transfer.done)} из ${fileSize(transfer.total)}`,
+                    `${fileSize(transfer.done)} of ${fileSize(transfer.total)}`,
+                  )
+                : tr('Начинаю…', 'Starting…')}
             </ThemedText>
             <Button
-              title="Отменить"
+              title={tr('Отменить', 'Cancel')}
               variant="secondary"
               onPress={() => {
                 if (transferRef.current) transferRef.current.signal.cancelled = true;
@@ -548,11 +601,11 @@ function NameModal({
           )}
           <View style={styles.row}>
             <View style={styles.flex}>
-              <Button title="Отмена" variant="secondary" onPress={onClose} />
+              <Button title={tr('Отмена', 'Cancel')} variant="secondary" onPress={onClose} />
             </View>
             <View style={styles.flex}>
               <Button
-                title="Готово"
+                title={tr('Готово', 'Done')}
                 loading={saving}
                 disabled={!value.trim() || !!problem || value === state?.initial || saving}
                 onPress={async () => {
@@ -562,7 +615,10 @@ function NameModal({
                     await state.run(value.trim());
                     onDone();
                   } catch (e) {
-                    Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+                    Alert.alert(
+                      tr('Не получилось', 'Something went wrong'),
+                      e instanceof Error ? e.message : String(e),
+                    );
                   } finally {
                     setSaving(false);
                   }

@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { Platform } from 'react-native';
@@ -19,16 +20,18 @@ export function useAgentAction(serverId: string | undefined) {
   const run = async (args: string[], opts: RunOptions = {}) => {
     const server = serverId ? getServer(serverId) : undefined;
     if (!server || busy) return false;
-    if (opts.confirm && !(await confirmAction(opts.confirm[0], opts.confirm[1], 'Да'))) return false;
+    if (opts.confirm && !(await confirmAction(opts.confirm[0], opts.confirm[1], tr('Да', 'Yes'))))
+      return false;
     setBusy(args.join(' '));
     try {
       await runAgent(server, args, { root: true });
-      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       opts.onDone?.();
       return true;
     } catch (e) {
       if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      notify('Не получилось', e instanceof Error ? e.message : String(e));
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
       return false;
     } finally {
       setBusy(null);

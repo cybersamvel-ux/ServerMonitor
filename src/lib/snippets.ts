@@ -2,6 +2,7 @@
  * Saved commands («сниппеты»), kept on the phone, run on one or several
  * servers at once with each server's output and exit code.
  */
+import { tr } from '@/lib/i18n';
 import { useSyncExternalStore } from 'react';
 
 import { logAction } from './action-log';
@@ -22,30 +23,35 @@ export type Snippet = {
 const KEY = 'snippets';
 
 const DEFAULTS: Snippet[] = [
-  { id: 'd-uptime', name: 'Аптайм и нагрузка', command: 'uptime', root: false },
+  {
+    id: 'd-uptime',
+    name: tr('Аптайм и нагрузка', 'Uptime and load'),
+    command: 'uptime',
+    root: false,
+  },
   {
     id: 'd-df',
-    name: 'Место на дисках',
+    name: tr('Место на дисках', 'Disk space'),
     command: 'df -h -x tmpfs -x devtmpfs -x overlay',
     root: false,
   },
-  { id: 'd-free', name: 'Память', command: 'free -h', root: false },
+  { id: 'd-free', name: tr('Память', 'Memory'), command: 'free -h', root: false },
   {
     id: 'd-docker',
-    name: 'Контейнеры',
+    name: tr('Контейнеры', 'Containers'),
     command: "docker ps --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}'",
     root: true,
   },
   {
     id: 'd-failed',
-    name: 'Упавшие сервисы',
+    name: tr('Упавшие сервисы', 'Failed services'),
     command: 'systemctl --failed --no-pager --no-legend || true',
     root: false,
   },
   {
     id: 'd-nginx',
-    name: 'Проверить и перезагрузить nginx',
-    command: 'nginx -t && systemctl reload nginx && echo "nginx перезагружен"',
+    name: tr('Проверить и перезагрузить nginx', 'Test and reload nginx'),
+    command: `nginx -t && systemctl reload nginx && echo "${tr('nginx перезагружен', 'nginx reloaded')}"`,
     root: true,
     confirm: true,
   },
@@ -127,14 +133,20 @@ export function snippetScript(command: string) {
 
 export function parseRun(stdout: string, stderr: string): Omit<RunResult, 'ms'> {
   const m = stdout.match(/__RC__ (\d+)\s*$/);
-  if (!m) return { status: 'error', output: (stderr || stdout).trim() || 'Нет ответа' };
+  if (!m)
+    return {
+      status: 'error',
+      output: (stderr || stdout).trim() || tr('Нет ответа', 'No response'),
+    };
   const code = Number(m[1]);
   const output = stdout.slice(0, m.index).replace(/\n$/, '');
   return {
     status: code === 0 ? 'ok' : 'failed',
     code,
     output:
-      code === 124 ? `${output}\n\n(остановлено: дольше ${RUN_TIMEOUT_SEC} с)`.trim() : output,
+      code === 124
+        ? `${output}\n\n${tr(`(остановлено: дольше ${RUN_TIMEOUT_SEC} с)`, `(stopped: took longer than ${RUN_TIMEOUT_SEC} s)`)}`.trim()
+        : output,
   };
 }
 
@@ -143,7 +155,7 @@ export async function runOn(
   s: Pick<Snippet, 'name' | 'command' | 'root'>,
 ): Promise<RunResult> {
   const started = Date.now();
-  const title = `Команда: ${s.name || s.command.slice(0, 40)}`;
+  const title = tr('Команда: ', 'Command: ') + (s.name || s.command.slice(0, 40));
   let res: Omit<RunResult, 'ms'>;
   try {
     const r = await runShell(server, snippetScript(s.command), { root: s.root });
@@ -158,7 +170,7 @@ export async function runOn(
       res.status === 'ok'
         ? undefined
         : res.status === 'failed'
-          ? `код выхода ${res.code}`
+          ? tr(`код выхода ${res.code}`, `exit code ${res.code}`)
           : res.output.slice(0, 200),
   });
   return { ...res, ms: Date.now() - started };

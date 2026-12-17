@@ -8,6 +8,7 @@ import { File, Paths } from 'expo-file-system';
 
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
+import { tr } from './i18n';
 import type { Server } from './servers';
 
 export type Entry = {
@@ -39,8 +40,15 @@ export function listCommand(path: string) {
 }
 
 export function parseListing(stdout: string): Listing {
-  if (stdout.includes('__NODIR__')) throw new Error('Папка не открывается: её нет или нет прав');
-  if (!stdout.includes('__LS_OK__')) throw new Error('Сервер не вернул список файлов');
+  if (stdout.includes('__NODIR__'))
+    throw new Error(
+      tr(
+        'Папка не открывается: её нет или нет прав',
+        'Can’t open the folder: it doesn’t exist or access is denied',
+      ),
+    );
+  if (!stdout.includes('__LS_OK__'))
+    throw new Error(tr('Сервер не вернул список файлов', 'The server didn’t return a file list'));
   const path = stdout.match(/^path=(.*)$/m)?.[1] ?? '/';
   const linkDirs = new Set<string>();
   const entries: Entry[] = [];
@@ -96,9 +104,9 @@ export const join = (dir: string, name: string) => (dir === '/' ? `/${name}` : `
 export const parent = (p: string) => (p === '/' ? '/' : p.replace(/\/[^/]+\/?$/, '') || '/');
 
 export function nameProblem(name: string) {
-  if (!name.trim()) return 'Пустое имя';
-  if (name.includes('/')) return 'Без символа /';
-  if (name === '.' || name === '..') return 'Недопустимое имя';
+  if (!name.trim()) return tr('Пустое имя', 'Name is empty');
+  if (name.includes('/')) return tr('Без символа /', 'Name can’t contain /');
+  if (name === '.' || name === '..') return tr('Недопустимое имя', 'Invalid name');
   return null;
 }
 
@@ -112,18 +120,23 @@ async function sh(server: Server, root: boolean, script: string, fallback: strin
 }
 
 export function makeDir(server: Server, root: boolean, dir: string, name: string) {
-  return logged(server, `Файлы: создана папка ${name}`, () =>
-    sh(server, root, `set -e\nmkdir -- ${shq(join(dir, name))}`, 'Не удалось создать папку'),
+  return logged(server, tr(`Файлы: создана папка ${name}`, `Files: created folder ${name}`), () =>
+    sh(
+      server,
+      root,
+      `set -e\nmkdir -- ${shq(join(dir, name))}`,
+      tr('Не удалось создать папку', 'Couldn’t create the folder'),
+    ),
   );
 }
 
 export function rename(server: Server, root: boolean, dir: string, from: string, to: string) {
-  return logged(server, `Файлы: ${from} → ${to}`, () =>
+  return logged(server, tr(`Файлы: ${from} → ${to}`, `Files: ${from} → ${to}`), () =>
     sh(
       server,
       root,
-      `set -e\n[ ! -e ${shq(join(dir, to))} ] || { echo "Такое имя уже есть" >&2; exit 1; }\nmv -- ${shq(join(dir, from))} ${shq(join(dir, to))}`,
-      'Не удалось переименовать',
+      `set -e\n[ ! -e ${shq(join(dir, to))} ] || { echo "${tr('Такое имя уже есть', 'That name is already taken')}" >&2; exit 1; }\nmv -- ${shq(join(dir, from))} ${shq(join(dir, to))}`,
+      tr('Не удалось переименовать', 'Couldn’t rename'),
     ),
   );
 }
@@ -134,9 +147,10 @@ const PROTECTED =
 
 export function remove(server: Server, root: boolean, dir: string, e: Entry) {
   const p = join(dir, e.name);
-  if (PROTECTED.test(p) || p === '/home') throw new Error('Эту папку удалять нельзя');
-  return logged(server, `Файлы: удалено ${p}`, () =>
-    sh(server, root, `set -e\nrm -rf -- ${shq(p)}`, 'Не удалось удалить'),
+  if (PROTECTED.test(p) || p === '/home')
+    throw new Error(tr('Эту папку удалять нельзя', 'This folder can’t be deleted'));
+  return logged(server, tr(`Файлы: удалено ${p}`, `Files: deleted ${p}`), () =>
+    sh(server, root, `set -e\nrm -rf -- ${shq(p)}`, tr('Не удалось удалить', 'Couldn’t delete')),
   );
 }
 
@@ -164,7 +178,10 @@ export async function download(
 ) {
   if (size > MAX_DOWNLOAD)
     throw new Error(
-      `Файл больше ${MAX_DOWNLOAD / 1024 / 1024} МБ — такой лучше скачать с компьютера`,
+      tr(
+        `Файл больше ${MAX_DOWNLOAD / 1024 / 1024} МБ — такой лучше скачать с компьютера`,
+        `The file is over ${MAX_DOWNLOAD / 1024 / 1024} MB — better download it from a computer`,
+      ),
     );
   const name = safeLocalName(path.split('/').pop() ?? 'file');
   const file = new File(Paths.cache, `dl-${Date.now().toString(36)}`, name);
@@ -176,7 +193,7 @@ export async function download(
   for (let i = 0; i < blocks; i++) {
     if (signal?.cancelled) {
       file.delete();
-      throw new Error('Отменено');
+      throw new Error(tr('Отменено', 'Cancelled'));
     }
     const r = await runShell(
       server,
@@ -184,12 +201,15 @@ export async function download(
       { root },
     );
     if (!r.stdout.includes('__OK__'))
-      throw new Error(r.stderr.trim().split('\n').pop() || 'Не удалось прочитать файл');
+      throw new Error(
+        r.stderr.trim().split('\n').pop() ||
+          tr('Не удалось прочитать файл', 'Couldn’t read the file'),
+      );
     const b64 = r.stdout.slice(0, r.stdout.lastIndexOf('__OK__')).trim();
     if (b64) await file.write(b64, { encoding: 'base64', append: true });
     onProgress?.(Math.min(size, (i + 1) * DOWN_CHUNK), size);
   }
-  await logged(server, `Файлы: скачан ${path}`, async () => {});
+  await logged(server, tr(`Файлы: скачан ${path}`, `Files: downloaded ${path}`), async () => {});
   return file;
 }
 
@@ -200,15 +220,23 @@ export async function readText(server: Server, root: boolean, path: string, max 
     `f=${shq(path)}; [ -r "$f" ] || { echo __NOREAD__; exit 0; }; s=$(wc -c < "$f"); [ "$s" -le ${max} ] || { echo "__BIG__ $s"; exit 0; }; n=$(head -c 8000 "$f" | tr -dc '\\000' | wc -c); [ "$n" -eq 0 ] || { echo __BINARY__; exit 0; }; echo __TEXT__; base64 "$f" | tr -d '\\n'; echo; echo __OK__`,
     { root },
   );
-  if (r.stdout.includes('__NOREAD__')) throw new Error('Нет прав на чтение');
+  if (r.stdout.includes('__NOREAD__'))
+    throw new Error(tr('Нет прав на чтение', 'No read permission'));
   const big = r.stdout.match(/__BIG__ (\d+)/);
   if (big)
     throw new Error(
-      `Файл слишком большой для просмотра (${Math.round(Number(big[1]) / 1024)} КБ) — скачайте его`,
+      tr(
+        `Файл слишком большой для просмотра (${Math.round(Number(big[1]) / 1024)} КБ) — скачайте его`,
+        `The file is too large to view (${Math.round(Number(big[1]) / 1024)} KB) — download it instead`,
+      ),
     );
-  if (r.stdout.includes('__BINARY__')) throw new Error('Это не текстовый файл — скачайте его');
+  if (r.stdout.includes('__BINARY__'))
+    throw new Error(
+      tr('Это не текстовый файл — скачайте его', 'This isn’t a text file — download it instead'),
+    );
   const m = r.stdout.match(/__TEXT__\n([A-Za-z0-9+/=]*)\n__OK__/);
-  if (!m) throw new Error(r.stderr.trim() || 'Не удалось прочитать файл');
+  if (!m)
+    throw new Error(r.stderr.trim() || tr('Не удалось прочитать файл', 'Couldn’t read the file'));
   return decodeUtf8(m[1]);
 }
 
@@ -242,17 +270,25 @@ export async function upload(
   const size = local.size ?? 0;
   if (size > MAX_UPLOAD)
     throw new Error(
-      `Файл больше ${MAX_UPLOAD / 1024 / 1024} МБ — его лучше загрузить с компьютера`,
+      tr(
+        `Файл больше ${MAX_UPLOAD / 1024 / 1024} МБ — его лучше загрузить с компьютера`,
+        `The file is over ${MAX_UPLOAD / 1024 / 1024} MB — better upload it from a computer`,
+      ),
     );
   const target = join(dir, name);
   const tmp = join(dir, `.${name}.sm-upload`);
-  return logged(server, `Файлы: загружен ${target}`, async () => {
-    await sh(server, root, `set -e\n: > ${shq(tmp)}`, 'Нет прав на запись в эту папку');
+  return logged(server, tr(`Файлы: загружен ${target}`, `Files: uploaded ${target}`), async () => {
+    await sh(
+      server,
+      root,
+      `set -e\n: > ${shq(tmp)}`,
+      tr('Нет прав на запись в эту папку', 'No write permission for this folder'),
+    );
     const handle = local.open();
     try {
       let done = 0;
       while (done < size) {
-        if (signal?.cancelled) throw new Error('Отменено');
+        if (signal?.cancelled) throw new Error(tr('Отменено', 'Cancelled'));
         handle.offset = done;
         const bytes = await handle.readBytes(Math.min(UP_CHUNK, size - done));
         if (!bytes.length) break;
@@ -260,12 +296,17 @@ export async function upload(
           server,
           root,
           `printf %s ${shq(bytesToB64(bytes))} | base64 -d >> ${shq(tmp)}`,
-          'Ошибка записи',
+          tr('Ошибка записи', 'Write error'),
         );
         done += bytes.length;
         onProgress?.(done, size);
       }
-      await sh(server, root, `set -e\nmv -f -- ${shq(tmp)} ${shq(target)}`, 'Не удалось сохранить');
+      await sh(
+        server,
+        root,
+        `set -e\nmv -f -- ${shq(tmp)} ${shq(target)}`,
+        tr('Не удалось сохранить', 'Couldn’t save'),
+      );
     } catch (e) {
       await runShell(server, `rm -f -- ${shq(tmp)}`, { root }).catch(() => {});
       throw e;
@@ -276,8 +317,8 @@ export async function upload(
 }
 
 export function fileSize(n: number) {
-  if (n < 1024) return `${n} Б`;
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} КБ`;
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} МБ`;
-  return `${(n / 1024 ** 3).toFixed(1)} ГБ`;
+  if (n < 1024) return tr(`${n} Б`, `${n} B`);
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} ${tr('КБ', 'KB')}`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} ${tr('МБ', 'MB')}`;
+  return `${(n / 1024 ** 3).toFixed(1)} ${tr('ГБ', 'GB')}`;
 }

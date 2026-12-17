@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -21,9 +22,12 @@ import type { Server } from '@/lib/servers';
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 const FEATURES = [
-  'Алерты 24/7 и push, даже когда телефон выключен',
-  'Docker: контейнеры, логи, нагрузка',
-  'Файрвол, сервисы, swap',
+  tr(
+    'Алерты 24/7 и push, даже когда телефон выключен',
+    'Alerts 24/7 and push, even when the phone is off',
+  ),
+  tr('Docker: контейнеры, логи, нагрузка', 'Docker: containers, logs, load'),
+  tr('Файрвол, сервисы, swap', 'Firewall, services, swap'),
 ];
 
 /** smagent on this server: version, whether it's current, install / update / remove. */
@@ -87,11 +91,14 @@ export function AgentCard({
 
   const remove = () =>
     Alert.alert(
-      'Удалить агент?',
-      'Перестанут работать алерты, управление Docker, файрволом, сервисами и swap. Правила алертов будут удалены. Мониторинг нагрузки останется.',
+      tr('Удалить агент?', 'Remove the agent?'),
+      tr(
+        'Перестанут работать алерты, управление Docker, файрволом, сервисами и swap. Правила алертов будут удалены. Мониторинг нагрузки останется.',
+        'Alerts and management of Docker, firewall, services and swap will stop working. Alert rules will be deleted. Load monitoring stays.',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Удалить', style: 'destructive', onPress: () => run(true) },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Удалить', 'Remove'), style: 'destructive', onPress: () => run(true) },
       ],
     );
 
@@ -103,12 +110,12 @@ export function AgentCard({
     !agentAtLeast(installed.version, latest);
 
   const pill = !status
-    ? { text: 'проверка…', color: theme.textSecondary }
+    ? { text: tr('проверка…', 'checking…'), color: theme.textSecondary }
     : !installed
-      ? { text: 'не установлен', color: theme.warning }
+      ? { text: tr('не установлен', 'not installed'), color: theme.warning }
       : outdated
-        ? { text: `есть ${latest}`, color: theme.warning }
-        : { text: 'последняя версия', color: theme.success };
+        ? { text: tr(`есть ${latest}`, `${latest} available`), color: theme.warning }
+        : { text: tr('последняя версия', 'up to date'), color: theme.success };
 
   const iconColor = !installed ? theme.textSecondary : outdated ? theme.warning : theme.success;
 
@@ -123,15 +130,19 @@ export function AgentCard({
           />
         </View>
         <View style={styles.flex}>
-          <ThemedText style={styles.title}>Агент smagent</ThemedText>
+          <ThemedText style={styles.title}>{tr('Агент smagent', 'smagent agent')}</ThemedText>
           <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
             {installed
-              ? `версия ${installed.version}${
-                  daemon == null ? '' : daemon ? ' · следит за сервером' : ' · демон не запущен'
+              ? `${tr('версия', 'version')} ${installed.version}${
+                  daemon == null
+                    ? ''
+                    : daemon
+                      ? tr(' · следит за сервером', ' · watching the server')
+                      : tr(' · демон не запущен', ' · daemon not running')
                 }`
               : status
-                ? 'программа-помощник на сервере'
-                : 'проверяю…'}
+                ? tr('программа-помощник на сервере', 'helper program on the server')
+                : tr('проверяю…', 'checking…')}
           </ThemedText>
         </View>
         <View style={[styles.pill, { backgroundColor: `${pill.color}1F` }]}>
@@ -141,7 +152,10 @@ export function AgentCard({
 
       {installed && daemon === false && (
         <ThemedText style={[styles.sub, { color: theme.danger }]}>
-          Демон не работает — алерты не проверяются. Переустановите агент, это перезапустит его.
+          {tr(
+            'Демон не работает — алерты не проверяются. Переустановите агент, это перезапустит его.',
+            "The daemon isn't running — alerts aren't checked. Reinstall the agent to restart it.",
+          )}
         </ThemedText>
       )}
 
@@ -159,7 +173,10 @@ export function AgentCard({
             </View>
           ))}
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Ставится из релизов github.com/{AGENT_REPO} как сервис systemd. Нужен root или sudo.
+            {tr(
+              `Ставится из релизов github.com/${AGENT_REPO} как сервис systemd. Нужен root или sudo.`,
+              `Installed from github.com/${AGENT_REPO} releases as a systemd service. Requires root or sudo.`,
+            )}
           </ThemedText>
         </View>
       )}
@@ -169,10 +186,13 @@ export function AgentCard({
           <ActivityIndicator />
           <ThemedText style={[styles.sub, styles.flex]}>
             {busy === 'remove'
-              ? 'Удаляю агент…'
+              ? tr('Удаляю агент…', 'Removing agent…')
               : installed
-                ? 'Обновляю агент… обычно 10–30 секунд'
-                : 'Устанавливаю агент… обычно 10–30 секунд'}
+                ? tr('Обновляю агент… обычно 10–30 секунд', 'Updating agent… usually 10–30 seconds')
+                : tr(
+                    'Устанавливаю агент… обычно 10–30 секунд',
+                    'Installing agent… usually 10–30 seconds',
+                  )}
           </ThemedText>
         </View>
       )}
@@ -197,20 +217,30 @@ export function AgentCard({
       {!busy && status && (
         <View style={styles.actions}>
           {!installed ? (
-            <ActionButton primary label="Установить агент" onPress={() => run(false)} />
+            <ActionButton
+              primary
+              label={tr('Установить агент', 'Install agent')}
+              onPress={() => run(false)}
+            />
           ) : outdated ? (
-            <ActionButton primary label={`Обновить до ${latest}`} onPress={() => run(false)} />
+            <ActionButton
+              primary
+              label={tr(`Обновить до ${latest}`, `Update to ${latest}`)}
+              onPress={() => run(false)}
+            />
           ) : (
-            <ActionButton label="Переустановить" onPress={() => run(false)} />
+            <ActionButton label={tr('Переустановить', 'Reinstall')} onPress={() => run(false)} />
           )}
-          {installed && <ActionButton label="Удалить" danger onPress={remove} />}
+          {installed && <ActionButton label={tr('Удалить', 'Remove')} danger onPress={remove} />}
         </View>
       )}
 
       {log && !busy && (
         <Pressable onPress={() => setShowLog((v) => !v)} hitSlop={6}>
           <ThemedText style={[styles.small, { color: theme.accent }]}>
-            {showLog ? 'Скрыть журнал установки' : 'Готово · показать журнал установки'}
+            {showLog
+              ? tr('Скрыть журнал установки', 'Hide install log')
+              : tr('Готово · показать журнал установки', 'Done · show install log')}
           </ThemedText>
         </Pressable>
       )}

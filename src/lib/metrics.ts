@@ -1,3 +1,4 @@
+import { tr, isEn } from '@/lib/i18n';
 import { SshClientError } from './ssh/types';
 
 export type Metrics = {
@@ -109,7 +110,8 @@ function parseMetricsBody(
     // `smagent metrics`, then `smagent version` on the next line.
     const [first, second] = trimmed.split('\n').filter((l) => l.trim().startsWith('{'));
     const res = JSON.parse(first) as { ok: boolean; data?: Metrics; error?: string };
-    if (!res.ok || !res.data) throw new Error(res.error ?? 'Агент вернул ошибку');
+    if (!res.ok || !res.data)
+      throw new Error(res.error ?? tr('Агент вернул ошибку', 'The agent returned an error'));
     let agentVersion: string | undefined;
     try {
       agentVersion = second ? (JSON.parse(second)?.data?.version ?? undefined) : undefined;
@@ -131,7 +133,13 @@ function parseMetricsBody(
     .map(parseCpuLine)
     .filter((x) => x != null);
   if (!meminfo.MemTotal || cpuLines.length === 0) {
-    throw new SshClientError('UNSUPPORTED_OS', 'Пока поддерживаются только Linux-серверы (/proc)');
+    throw new SshClientError(
+      'UNSUPPORTED_OS',
+      tr(
+        'Пока поддерживаются только Linux-серверы (/proc)',
+        'Only Linux servers are supported for now (/proc)',
+      ),
+    );
   }
 
   const cpuSample = cpuLines[cpuLines.length - 1];
@@ -203,7 +211,7 @@ export function demoExecOutput(command: string): string {
 // ---------- formatting ----------
 
 export function formatBytes(bytes: number) {
-  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  const units = isEn ? ['B', 'KB', 'MB', 'GB', 'TB'] : ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
   let i = 0;
   let v = bytes;
   while (v >= 1024 && i < units.length - 1) {
@@ -217,9 +225,9 @@ export function formatUptime(seconds: number) {
   const d = Math.floor(seconds / 86400);
   const h = Math.floor((seconds % 86400) / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return `${d} д ${h} ч`;
-  if (h > 0) return `${h} ч ${m} мин`;
-  return `${m} мин`;
+  if (d > 0) return tr(`${d} д ${h} ч`, `${d}d ${h}h`);
+  if (h > 0) return tr(`${h} ч ${m} мин`, `${h}h ${m}m`);
+  return tr(`${m} мин`, `${m} min`);
 }
 
 export function percent(used: number, total: number) {

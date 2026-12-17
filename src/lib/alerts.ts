@@ -1,3 +1,5 @@
+import { isEn, tr } from './i18n';
+
 export type AlertMetric =
   | 'cpu'
   | 'memory'
@@ -45,6 +47,8 @@ export type AlertEvent = {
   value: number;
   ts: number;
   message: string;
+  /** English text of the message (agent 0.3.2+). */
+  messageEn?: string;
   /** Container a "*" rule fired for. */
   subject?: string;
 };
@@ -54,39 +58,39 @@ export const ANY_CONTAINER = '*';
 
 export const METRIC_LABELS: Record<AlertMetric, string> = {
   cpu: 'CPU',
-  memory: 'Память',
-  disk: 'Диск /',
+  memory: tr('Память', 'Memory'),
+  disk: tr('Диск /', 'Disk /'),
   swap: 'Swap',
-  load1: 'Средняя нагрузка',
-  net_in: 'Входящий трафик',
-  net_out: 'Исходящий трафик',
-  net_usage: 'Загрузка канала',
-  traffic_quota: 'Лимит трафика',
-  ssl_days: 'SSL-сертификат',
-  site_down: 'Сайт не отвечает',
-  host_down: 'Другой сервер недоступен',
-  login_new: 'Вход с нового адреса',
-  security_updates: 'Обновления безопасности',
+  load1: tr('Средняя нагрузка', 'Load average'),
+  net_in: tr('Входящий трафик', 'Inbound traffic'),
+  net_out: tr('Исходящий трафик', 'Outbound traffic'),
+  net_usage: tr('Загрузка канала', 'Link utilization'),
+  traffic_quota: tr('Лимит трафика', 'Traffic quota'),
+  ssl_days: tr('SSL-сертификат', 'SSL certificate'),
+  site_down: tr('Сайт не отвечает', 'Site down'),
+  host_down: tr('Другой сервер недоступен', 'Another server unreachable'),
+  login_new: tr('Вход с нового адреса', 'Login from a new address'),
+  security_updates: tr('Обновления безопасности', 'Security updates'),
   inodes: 'Inode',
-  disk_days: 'Прогноз заполнения диска',
-  disk_health: 'Состояние дисков',
-  backup_age: 'Бэкап',
-  service_down: 'Сервис не активен',
-  container_down: 'Контейнер упал',
-  container_unhealthy: 'Контейнер нездоров',
-  container_cpu: 'CPU контейнера',
-  container_memory: 'Память контейнера',
+  disk_days: tr('Прогноз заполнения диска', 'Disk fill forecast'),
+  disk_health: tr('Состояние дисков', 'Disk health'),
+  backup_age: tr('Бэкап', 'Backup'),
+  service_down: tr('Сервис не активен', 'Service inactive'),
+  container_down: tr('Контейнер упал', 'Container down'),
+  container_unhealthy: tr('Контейнер нездоров', 'Container unhealthy'),
+  container_cpu: tr('CPU контейнера', 'Container CPU'),
+  container_memory: tr('Память контейнера', 'Container memory'),
 };
 
 export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
-  { title: 'Сервер', metrics: ['cpu', 'memory', 'disk', 'swap', 'load1'] },
-  { title: 'Сеть', metrics: ['net_in', 'net_out', 'net_usage', 'traffic_quota'] },
-  { title: 'Сайты', metrics: ['ssl_days'] },
+  { title: tr('Сервер', 'Server'), metrics: ['cpu', 'memory', 'disk', 'swap', 'load1'] },
+  { title: tr('Сеть', 'Network'), metrics: ['net_in', 'net_out', 'net_usage', 'traffic_quota'] },
+  { title: tr('Сайты', 'Sites'), metrics: ['ssl_days'] },
   {
     title: 'Docker',
     metrics: ['container_down', 'container_unhealthy', 'container_cpu', 'container_memory'],
   },
-  { title: 'Сервисы', metrics: ['service_down'] },
+  { title: tr('Сервисы', 'Services'), metrics: ['service_down'] },
 ];
 
 export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
@@ -102,54 +106,100 @@ const isPercent = (m: AlertMetric) =>
 /** Unit shown after a threshold. */
 export const metricUnit = (m: AlertMetric) =>
   m === 'ssl_days' || m === 'security_updates' || m === 'disk_days'
-    ? ' дн.'
+    ? tr(' дн.', ' d')
     : m === 'backup_age'
-      ? ' ч'
+      ? tr(' ч', ' h')
       : isMbit(m)
-        ? ' Мбит/с'
+        ? tr(' Мбит/с', ' Mbit/s')
         : isPercent(m)
           ? '%'
           : '';
 
 function minutes(sec: number) {
   if (!sec) return '';
-  return sec < 60 ? ` дольше ${sec} с` : ` дольше ${Math.round(sec / 60)} мин`;
+  return sec < 60
+    ? tr(` дольше ${sec} с`, ` for over ${sec} s`)
+    : tr(` дольше ${Math.round(sec / 60)} мин`, ` for over ${Math.round(sec / 60)} min`);
 }
 
 /** Human description, e.g. "CPU > 90% дольше 5 мин", "Любой контейнер упал". */
 export function describeRule(r: AlertRule) {
-  const who = r.target === ANY_CONTAINER ? 'любой контейнер' : `«${r.target ?? '?'}»`;
+  const who =
+    r.target === ANY_CONTAINER
+      ? tr('любой контейнер', 'any container')
+      : tr(`«${r.target ?? '?'}»`, `"${r.target ?? '?'}"`);
   switch (r.metric) {
     case 'container_down':
       return r.target === ANY_CONTAINER
-        ? `Любой контейнер упал${minutes(r.forSeconds)}`
-        : `Контейнер «${r.target}» не работает${minutes(r.forSeconds)}`;
+        ? tr(`Любой контейнер упал`, `Any container down`) + minutes(r.forSeconds)
+        : tr(`Контейнер «${r.target}» не работает`, `Container "${r.target}" down`) +
+            minutes(r.forSeconds);
     case 'container_unhealthy':
-      return `${r.target === ANY_CONTAINER ? 'Любой контейнер' : `Контейнер «${r.target}»`} нездоров${minutes(r.forSeconds)}`;
+      return (
+        (r.target === ANY_CONTAINER
+          ? tr('Любой контейнер нездоров', 'Any container unhealthy')
+          : tr(`Контейнер «${r.target}» нездоров`, `Container "${r.target}" unhealthy`)) +
+        minutes(r.forSeconds)
+      );
     case 'container_cpu':
     case 'container_memory':
-      return `${r.metric === 'container_cpu' ? 'CPU' : 'Память'} (${who}) ${r.op} ${r.threshold}%${minutes(r.forSeconds)}`;
+      return `${r.metric === 'container_cpu' ? 'CPU' : tr('Память', 'Memory')} (${who}) ${r.op} ${r.threshold}%${minutes(r.forSeconds)}`;
     case 'service_down':
-      return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
+      return (
+        tr(`Сервис «${r.target ?? '?'}» не активен`, `Service "${r.target ?? '?'}" inactive`) +
+        minutes(r.forSeconds)
+      );
     case 'ssl_days':
-      return `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`;
+      return tr(
+        `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`,
+        `SSL certificate expires in under ${r.threshold} d`,
+      );
     case 'disk_days':
-      return `Диск заполнится быстрее чем за ${r.threshold} дн.`;
+      return tr(
+        `Диск заполнится быстрее чем за ${r.threshold} дн.`,
+        `Disk fills up in under ${r.threshold} d`,
+      );
     case 'disk_health':
-      return 'Проблема с дисками (SMART, RAID, ZFS)';
+      return tr('Проблема с дисками (SMART, RAID, ZFS)', 'Disk problem (SMART, RAID, ZFS)');
     case 'backup_age':
-      return `Бэкап «${r.name || r.target}» старше ${r.threshold} ч`;
+      return tr(
+        `Бэкап «${r.name || r.target}» старше ${r.threshold} ч`,
+        `Backup "${r.name || r.target}" older than ${r.threshold} h`,
+      );
     case 'security_updates':
-      return `Обновления безопасности не установлены дольше ${r.threshold} дн.`;
+      return tr(
+        `Обновления безопасности не установлены дольше ${r.threshold} дн.`,
+        `Security updates pending for over ${r.threshold} d`,
+      );
     case 'login_new':
-      return r.threshold >= 1 ? 'Вход из новой подсети' : 'Вход с нового адреса';
+      return r.threshold >= 1
+        ? tr('Вход из новой подсети', 'Login from a new subnet')
+        : tr('Вход с нового адреса', 'Login from a new address');
     case 'host_down':
-      return `${r.name} (${r.target ?? '?'}) недоступен${minutes(r.forSeconds)}`;
+      return `${r.name} (${r.target ?? '?'}) ${tr('недоступен', 'unreachable')}${minutes(r.forSeconds)}`;
     case 'site_down':
-      return `${r.target === ANY_CONTAINER ? 'Любой сайт' : `Сайт ${r.target ?? '?'}`} не отвечает${minutes(r.forSeconds)}`;
+      return (
+        (r.target === ANY_CONTAINER
+          ? tr('Любой сайт не отвечает', 'Any site down')
+          : tr(`Сайт ${r.target ?? '?'} не отвечает`, `Site ${r.target ?? '?'} down`)) +
+        minutes(r.forSeconds)
+      );
   }
   const unit = metricUnit(r.metric);
   return `${METRIC_LABELS[r.metric]} ${r.op} ${r.threshold}${unit}${minutes(r.forSeconds)}`;
+}
+
+/**
+ * Name to show for a rule. Default rules come from the agent with Russian
+ * names, so in English they are shown by their description.
+ */
+export function ruleLabel(r: AlertRule) {
+  return isEn && r.id.startsWith('default-') ? describeRule(r) : r.name;
+}
+
+/** Event text in the interface language (agent 0.3.2+ sends an English one). */
+export function eventMessage(e: Pick<AlertEvent, 'message' | 'messageEn'>) {
+  return isEn && e.messageEn ? e.messageEn : e.message;
 }
 
 export function newRuleId() {
@@ -184,10 +234,10 @@ export const CONTAINER_METRICS = [
 export type ContainerMetric = (typeof CONTAINER_METRICS)[number];
 
 export const SHORT_LABELS: Record<ContainerMetric, string> = {
-  container_down: 'Упал',
-  container_unhealthy: 'Нездоров',
+  container_down: tr('Упал', 'Down'),
+  container_unhealthy: tr('Нездоров', 'Unhealthy'),
   container_cpu: 'CPU',
-  container_memory: 'Память',
+  container_memory: tr('Память', 'Memory'),
 };
 
 const blank = (metric: AlertMetric, patch: Partial<AlertRule>): AlertRule => {
@@ -332,7 +382,7 @@ export function setLoginRule(
   const current = loginRule(rules);
   if (!current) {
     const r = blank('login_new', { threshold: 1, forSeconds: 0, enabled: true, ...patch });
-    r.name = 'Вход с нового адреса';
+    r.name = tr('Вход с нового адреса', 'Login from a new address');
     return [...rules, r];
   }
   return rules.map((r) => (r === current ? { ...r, ...patch } : r));
@@ -350,7 +400,7 @@ export function setSecUpdatesRule(
   const current = secUpdatesRule(rules);
   if (!current) {
     const r = blank('security_updates', { threshold: 7, forSeconds: 0, enabled: true, ...patch });
-    r.name = 'Обновления безопасности не установлены';
+    r.name = tr('Обновления безопасности не установлены', 'Security updates pending');
     return [...rules, r];
   }
   return rules.map((r) => (r === current ? { ...r, ...patch } : r));
@@ -359,9 +409,9 @@ export function setSecUpdatesRule(
 // ---------- disk and maintenance (agent 0.2.9+) ----------
 
 const SINGLE_DEFAULTS: Partial<Record<AlertMetric, Partial<AlertRule>>> = {
-  inodes: { op: '>', threshold: 90, name: 'Заканчиваются inode' },
-  disk_days: { op: '<', threshold: 7, name: 'Диск скоро заполнится' },
-  disk_health: { name: 'Проблема с дисками' },
+  inodes: { op: '>', threshold: 90, name: tr('Заканчиваются inode', 'Running out of inodes') },
+  disk_days: { op: '<', threshold: 7, name: tr('Диск скоро заполнится', 'Disk filling up soon') },
+  disk_health: { name: tr('Проблема с дисками', 'Disk problem') },
 };
 
 /** The one rule of a metric that has a single server-wide rule. */

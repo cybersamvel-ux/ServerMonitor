@@ -3,6 +3,7 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
 import { allServers, isMuted } from './servers';
+import { tr } from './i18n';
 
 export const ALERTS_CHANNEL = 'alerts';
 
@@ -25,7 +26,7 @@ Notifications.setNotificationHandler({
 async function ensureChannel() {
   if (Platform.OS !== 'android') return;
   await Notifications.setNotificationChannelAsync(ALERTS_CHANNEL, {
-    name: 'Алерты серверов',
+    name: tr('Алерты серверов', 'Server alerts'),
     // eslint-disable-next-line import/namespace -- re-exported enum, the plugin can't follow `export *` from .types
     importance: Notifications.AndroidImportance.HIGH,
     vibrationPattern: [0, 250, 250, 250],

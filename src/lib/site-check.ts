@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { isEn, tr } from './i18n';
 
 /**
  * Checking a site from outside the server: from this phone, and from
@@ -39,11 +40,14 @@ export async function checkFromPhone(url: string, keyword?: string): Promise<Pho
       ok: false,
       ms,
       error: ctl.signal.aborted
-        ? 'не ответил за 15 с'
+        ? tr('не ответил за 15 с', 'no response in 15 s')
         : /network|fetch/i.test(msg)
           ? Platform.OS === 'ios' && url.startsWith('http://')
-            ? 'не открылся (iOS не пускает приложения на http без шифрования — проверьте https-адрес)'
-            : 'нет соединения'
+            ? tr(
+                'не открылся (iOS не пускает приложения на http без шифрования — проверьте https-адрес)',
+                'didn’t open (iOS blocks apps from unencrypted http — try the https address)',
+              )
+            : tr('нет соединения', 'no connection')
           : msg,
     };
   } finally {
@@ -74,9 +78,11 @@ export async function startWorldCheck(url: string, maxNodes = 8) {
   const r = await fetch(`${API}/check-http?host=${encodeURIComponent(url)}&max_nodes=${maxNodes}`, {
     headers: { accept: 'application/json' },
   });
-  if (!r.ok) throw new Error(`check-host.net ответил ${r.status}`);
+  if (!r.ok)
+    throw new Error(tr(`check-host.net ответил ${r.status}`, `check-host.net replied ${r.status}`));
   const d = (await r.json()) as StartReply;
-  if (!d.ok || !d.request_id) throw new Error('check-host.net не принял проверку');
+  if (!d.ok || !d.request_id)
+    throw new Error(tr('check-host.net не принял проверку', 'check-host.net rejected the check'));
   const nodes: WorldNode[] = Object.entries(d.nodes).map(([node, info]) => ({
     node,
     country: info[1] ?? info[0] ?? '',
@@ -142,4 +148,4 @@ const COUNTRY_RU: Record<string, string> = {
   UAE: 'ОАЭ',
 };
 
-export const countryRu = (c: string) => COUNTRY_RU[c] ?? c;
+export const countryRu = (c: string) => (isEn ? c : (COUNTRY_RU[c] ?? c));

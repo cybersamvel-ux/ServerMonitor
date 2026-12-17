@@ -20,8 +20,9 @@ import (
 // ---------- host_down: is another server reachable from this one ----------
 
 type hostResult struct {
-	OK    bool
-	Error string
+	OK      bool
+	Error   string
+	ErrorEn string
 }
 
 func validHostPort(t string) bool {
@@ -47,20 +48,20 @@ func dialHost(target string) hostResult {
 		}
 		last = err
 	}
-	return hostResult{Error: dialError(last)}
+	return hostResult{Error: dialError(last, langRU), ErrorEn: dialError(last, langEN)}
 }
 
-func dialError(err error) string {
+func dialError(err error, lg lang) string {
 	s := err.Error()
 	switch {
 	case strings.Contains(s, "refused"):
-		return "порт закрыт (connection refused)"
+		return TL(lg, "порт закрыт (connection refused)", "port closed (connection refused)")
 	case strings.Contains(s, "timeout") || strings.Contains(s, "i/o timeout"):
-		return "не отвечает 5 с"
+		return TL(lg, "не отвечает 5 с", "no response for 5 s")
 	case strings.Contains(s, "no such host"):
-		return "имя не находится в DNS"
+		return TL(lg, "имя не находится в DNS", "name not found in DNS")
 	case strings.Contains(s, "unreachable"):
-		return "сеть недоступна"
+		return TL(lg, "сеть недоступна", "network unreachable")
 	}
 	return s
 }
@@ -203,10 +204,14 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 	var msgs []pushMessage
 	for _, a := range due {
 		r := byID[a.Event.RuleID]
-		mins := int((now.UnixMilli() - a.Event.TS) / 60_000)
-		title := d.host + ": всё ещё — " + a.Event.RuleName
-		body := a.Event.Message + " · уже " + formatDuration(mins*60)
-		m := alertMessages(f, now, title, body, ruleKey(a.Event.RuleID, a.Event.Subject), criticalMetrics[r.Metric])
+		e := a.Event
+		mins := int((now.UnixMilli() - e.TS) / 60_000)
+		text := func(lg lang) (string, string) {
+			title := d.host + TL(lg, ": всё ещё — ", ": still — ") + ruleTitle(e.RuleID, e.RuleName, lg)
+			body := eventText(e, lg) + TL(lg, " · уже ", " · for ") + formatDuration(mins*60, lg)
+			return title, body
+		}
+		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), criticalMetrics[r.Metric])
 		decorate(m, r.Metric, eventTarget(a.Event, r), "firing")
 		msgs = append(msgs, m...)
 	}
@@ -286,7 +291,7 @@ func (d *daemon) digestTick(now time.Time) {
 		if f.MuteUntil > now.Unix() {
 			continue
 		}
-		title, body := digestText(c, now, d.lastCPU, len(d.firing))
+		title, body := digestText(c, now, d.lastCPU, len(d.firing), f.lang(tok))
 		_, dead, err := sendPush(digestMessage(tok, title, body))
 		if err != nil {
 			logf("отправка сводки: %v", err)
@@ -307,12 +312,22 @@ func digestMessage(tok, title, body string) []pushMessage {
 	return m
 }
 
-func digestText(c digestCfg, now time.Time, cpu float64, firingNow int) (string, string) {
+// eventText: the event's message in a language (Russian when there is no
+// English text, e.g. events of older agents).
+func eventText(e Event, lg lang) string {
+	if lg == langEN && e.MessageEn != "" {
+		return e.MessageEn
+	}
+	return e.Message
+}
+
+func digestText(c digestCfg, now time.Time, cpu float64, firingNow int, lg lang) (string, string) {
+	t := func(ru, en string) string { return TL(lg, ru, en) }
 	host, _ := os.Hostname()
 	since := now.Add(-c.period())
-	word := "сутки"
+	word := t("сутки", "day")
 	if c.Every == "week" {
-		word = "неделю"
+		word = t("неделю", "week")
 	}
 	var lines []string
 
@@ -321,12 +336,12 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int) (string,
 	total := 0
 	for _, e := range filterEventsSince(ev, since.UnixMilli()) {
 		if e.State == "firing" || e.State == "info" {
-			counts[e.RuleName]++
+			counts[ruleTitle(e.RuleID, e.RuleName, lg)]++
 			total++
 		}
 	}
 	if total == 0 {
-		lines = append(lines, "Алертов не было")
+		lines = append(lines, t("Алертов не было", "No alerts"))
 	} else {
 		names := make([]string, 0, len(counts))
 		for n := range counts {
@@ -346,10 +361,10 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int) (string,
 			}
 			parts = append(parts, fmt.Sprintf("%s ×%d", n, counts[n]))
 		}
-		lines = append(lines, fmt.Sprintf("Алертов: %d (%s)", total, strings.Join(parts, ", ")))
+		lines = append(lines, fmt.Sprintf(t("Алертов: %d (%s)", "Alerts: %d (%s)"), total, strings.Join(parts, ", ")))
 	}
 	if firingNow > 0 {
-		lines = append(lines, fmt.Sprintf("Сейчас не решено: %d", firingNow))
+		lines = append(lines, fmt.Sprintf(t("Сейчас не решено: %d", "Unresolved now: %d"), firingNow))
 	}
 
 	snap := collectSnapshot([]Rule{
@@ -360,8 +375,8 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int) (string,
 	if cpu >= 0 {
 		stats = append(stats, fmt.Sprintf("CPU %.0f%%", cpu))
 	}
-	stats = append(stats, fmt.Sprintf("RAM %.0f%%", snap.Memory), fmt.Sprintf("диск %.0f%%", snap.Disk),
-		fmt.Sprintf("нагрузка %.2f", snap.Load1))
+	stats = append(stats, fmt.Sprintf("RAM %.0f%%", snap.Memory), fmt.Sprintf(t("диск %.0f%%", "disk %.0f%%"), snap.Disk),
+		fmt.Sprintf(t("нагрузка %.2f", "load %.2f"), snap.Load1))
 	lines = append(lines, strings.Join(stats, " · "))
 
 	more := []string{}
@@ -372,21 +387,21 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int) (string,
 				up++
 			}
 		}
-		more = append(more, fmt.Sprintf("контейнеры %d/%d", up, len(snap.Docker)))
+		more = append(more, fmt.Sprintf(t("контейнеры %d/%d", "containers %d/%d"), up, len(snap.Docker)))
 	}
 	if days := diskDaysLeft(loadDiskHistory()); days >= 0 && days < 60 {
-		more = append(more, fmt.Sprintf("диск заполнится через ~%d дн.", int(days)))
+		more = append(more, fmt.Sprintf(t("диск заполнится через ~%d дн.", "disk full in ~%d days"), int(days)))
 	}
 	if rx, tx := trafficSince(since); rx+tx > 0 {
-		more = append(more, "трафик ↓"+formatGB(float64(rx))+" ↑"+formatGB(float64(tx)))
+		more = append(more, t("трафик ↓", "traffic ↓")+formatGB(float64(rx), lg)+" ↑"+formatGB(float64(tx), lg))
 	}
 	if bt := bootTime(); bt > 0 {
-		more = append(more, "аптайм "+ageText(now.Unix()-bt))
+		more = append(more, t("аптайм ", "uptime ")+ageText(now.Unix()-bt, lg))
 	}
 	if len(more) > 0 {
 		lines = append(lines, strings.Join(more, " · "))
 	}
-	return host + ": сводка за " + word, strings.Join(lines, "\n")
+	return host + t(": сводка за ", ": summary for the ") + word, strings.Join(lines, "\n")
 }
 
 // trafficSince sums the daemon's per-day totals from the day of `since`.
@@ -409,7 +424,7 @@ var weekdays = map[string]int{"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, 
 
 // parseDigestArgs: day HH:MM [tz] | week HH:MM <mon..sun> [tz]
 func parseDigestArgs(args []string) (digestCfg, error) {
-	bad := badArgs("Использование: smagent push digest <token> off | day ЧЧ:ММ [пояс] | week ЧЧ:ММ <mon..sun> [пояс] | now")
+	bad := badArgs("%s", usageText(T("smagent push digest <token> off | day ЧЧ:ММ [пояс] | week ЧЧ:ММ <mon..sun> [пояс] | now", "smagent push digest <token> off | day HH:MM [tz] | week HH:MM <mon..sun> [tz] | now")))
 	if len(args) < 2 {
 		return digestCfg{}, bad
 	}
@@ -424,7 +439,7 @@ func parseDigestArgs(args []string) (digestCfg, error) {
 	h, err1 := strconv.Atoi(hm[0])
 	m, err2 := strconv.Atoi(hm[1])
 	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-		return c, badArgs("Время в виде 09:00")
+		return c, badArgs("%s", T("Время в виде 09:00", "Time as 09:00"))
 	}
 	c.At = h*60 + m
 	rest := args[2:]
@@ -434,7 +449,7 @@ func parseDigestArgs(args []string) (digestCfg, error) {
 		}
 		wd, ok := weekdays[rest[0]]
 		if !ok {
-			return c, badArgs("День недели: mon, tue, wed, thu, fri, sat, sun")
+			return c, badArgs("%s", T("День недели: mon, tue, wed, thu, fri, sat, sun", "Weekday: mon, tue, wed, thu, fri, sat, sun"))
 		}
 		c.Weekday = wd
 		rest = rest[1:]
@@ -446,7 +461,7 @@ func parseDigestArgs(args []string) (digestCfg, error) {
 		c.TZ = rest[0]
 		if _, err := time.LoadLocation(c.TZ); err != nil {
 			if off, err := strconv.Atoi(c.TZ); err != nil || off < -14*60 || off > 14*60 {
-				return c, badArgs("Неизвестный часовой пояс %q", c.TZ)
+				return c, badArgs(T("Неизвестный часовой пояс %q", "Unknown time zone %q"), c.TZ)
 			}
 		}
 	}

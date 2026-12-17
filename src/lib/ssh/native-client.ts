@@ -1,4 +1,5 @@
 import { SshClientError, type ConnectParams, type Connection, type ExecResult } from './types';
+import { tr } from '../i18n';
 
 /**
  * Thin wrapper around @osuki-dev/react-native-ssh (russh via Nitro Modules).
@@ -43,7 +44,10 @@ export async function openConnection(params: ConnectParams): Promise<Connection>
   if (!native) {
     throw new SshClientError(
       'UNAVAILABLE',
-      'SSH недоступен в этой сборке — нужен development build (Expo Go не подходит)',
+      tr(
+        'SSH недоступен в этой сборке — нужен development build (Expo Go не подходит)',
+        'SSH is not available in this build — a development build is required (Expo Go won’t work)',
+      ),
     );
   }
   try {
@@ -68,20 +72,32 @@ function mapError(e: unknown): SshClientError {
   const message = e instanceof Error ? e.message : String(e);
   switch (code) {
     case 'AUTH_FAILED':
-      return new SshClientError('AUTH_FAILED', 'Неверный логин, пароль или ключ');
+      return new SshClientError(
+        'AUTH_FAILED',
+        tr('Неверный логин, пароль или ключ', 'Wrong username, password or key'),
+      );
     case 'HOST_KEY_REJECTED':
       return new SshClientError(
         'HOST_KEY_REJECTED',
-        'Ключ сервера изменился — приложение не подключается. Откройте сервер, чтобы сверить ключ.',
+        tr(
+          'Ключ сервера изменился — приложение не подключается. Откройте сервер, чтобы сверить ключ.',
+          'The server key has changed, so the app won’t connect. Open the server to verify the key.',
+        ),
       );
     case 'TIMEOUT':
-      return new SshClientError('TIMEOUT', 'Таймаут подключения');
+      return new SshClientError('TIMEOUT', tr('Таймаут подключения', 'Connection timed out'));
     case 'KEY':
       return new SshClientError(
         'AUTH_FAILED',
-        'Не удалось прочитать приватный ключ (или неверная passphrase)',
+        tr(
+          'Не удалось прочитать приватный ключ (или неверная passphrase)',
+          'Couldn’t read the private key (or wrong passphrase)',
+        ),
       );
     default:
-      return new SshClientError('UNKNOWN', message || 'Не удалось подключиться');
+      return new SshClientError(
+        'UNKNOWN',
+        message || tr('Не удалось подключиться', 'Couldn’t connect'),
+      );
   }
 }

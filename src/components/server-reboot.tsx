@@ -1,3 +1,4 @@
+import { tr, locale } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { ActionSheetIOS, ActivityIndicator, Alert, Platform } from 'react-native';
@@ -27,9 +28,12 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
       const sec = await rebootAndWait(s);
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      Alert.alert('Сервер снова в сети', `Перезагрузка заняла ${sec} с.`);
+      Alert.alert(
+        tr('Сервер снова в сети', 'Server is back online'),
+        tr(`Перезагрузка заняла ${sec} с.`, `Reboot took ${sec} s.`),
+      );
     } catch (e) {
-      Alert.alert('Перезагрузка', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Перезагрузка', 'Reboot'), e instanceof Error ? e.message : String(e));
     } finally {
       onDone?.();
     }
@@ -39,12 +43,15 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
     const s = getServer(serverId);
     if (!s) return;
     Alert.alert(
-      `Перезагрузить ${s.name}?`,
-      'Сервер будет недоступен обычно 30–90 секунд: сайты и контейнеры остановятся и запустятся снова (если включён их автозапуск). Перед перезагрузкой приложение проверит, что SSH поднимется, а после — дождётся сервера.',
+      tr(`Перезагрузить ${s.name}?`, `Reboot ${s.name}?`),
+      tr(
+        'Сервер будет недоступен обычно 30–90 секунд: сайты и контейнеры остановятся и запустятся снова (если включён их автозапуск). Перед перезагрузкой приложение проверит, что SSH поднимется, а после — дождётся сервера.',
+        'The server is usually unavailable for 30–90 seconds: sites and containers will stop and start again (if autostart is on). Before rebooting, the app checks that SSH will come back, and afterwards waits for the server.',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Перезагрузить',
+          text: tr('Перезагрузить', 'Reboot'),
           style: 'destructive',
           onPress: async () => {
             setChecking(true);
@@ -53,17 +60,24 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
               problems = await rebootPreflight(s);
             } catch (e) {
               setChecking(false);
-              Alert.alert('Не удалось проверить', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не удалось проверить', "Couldn't check"),
+                e instanceof Error ? e.message : String(e),
+              );
               return;
             }
             setChecking(false);
             if (!problems.length) return go();
             Alert.alert(
-              'Перезагрузка опасна',
-              `${problems.map((p) => `• ${p}`).join('\n')}\n\nЛучше сначала исправить это — иначе можно потерять доступ к серверу.`,
+              tr('Перезагрузка опасна', 'Reboot is risky'),
+              `${problems.map((p) => `• ${p}`).join('\n')}\n\n${tr('Лучше сначала исправить это — иначе можно потерять доступ к серверу.', 'Better fix this first, or you may lose access to the server.')}`,
               [
-                { text: 'Не перезагружать', style: 'cancel' },
-                { text: 'Всё равно перезагрузить', style: 'destructive', onPress: go },
+                { text: tr('Не перезагружать', "Don't reboot"), style: 'cancel' },
+                {
+                  text: tr('Всё равно перезагрузить', 'Reboot anyway'),
+                  style: 'destructive',
+                  onPress: go,
+                },
               ],
             );
           },
@@ -72,19 +86,38 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
     );
   };
 
-  return { rebooting: rebooting ?? (checking ? 'Проверяю, что SSH поднимется…' : null), reboot };
+  return {
+    rebooting:
+      rebooting ??
+      (checking ? tr('Проверяю, что SSH поднимется…', 'Checking that SSH will come back…') : null),
+    reboot,
+  };
 }
 
 function askShutdown(server: Server, setBusy: (b: boolean) => void) {
   const run = (delay: ShutdownDelay) =>
     Alert.alert(
-      delay ? `Выключить ${server.name} через ${delay} мин?` : `Выключить ${server.name} сейчас?`,
-      'Включить сервер обратно из приложения нельзя — только в панели хостинга (или кнопкой на самом компьютере). Сайты, контейнеры и сервисы будут недоступны до включения.' +
-        (delay ? '\n\nДо выключения его можно отменить здесь же.' : ''),
+      delay
+        ? tr(
+            `Выключить ${server.name} через ${delay} мин?`,
+            `Shut down ${server.name} in ${delay} min?`,
+          )
+        : tr(`Выключить ${server.name} сейчас?`, `Shut down ${server.name} now?`),
+      tr(
+        'Включить сервер обратно из приложения нельзя — только в панели хостинга (или кнопкой на самом компьютере). Сайты, контейнеры и сервисы будут недоступны до включения.',
+        "The server can't be turned back on from the app — only in the hosting panel (or with the power button on the machine). Sites, containers and services will be unavailable until then.",
+      ) +
+        (delay
+          ? '\n\n' +
+            tr(
+              'До выключения его можно отменить здесь же.',
+              'You can cancel it here before it shuts down.',
+            )
+          : ''),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Выключить',
+          text: tr('Выключить', 'Shut down'),
           style: 'destructive',
           onPress: async () => {
             setBusy(true);
@@ -93,7 +126,10 @@ function askShutdown(server: Server, setBusy: (b: boolean) => void) {
               if (Platform.OS !== 'web')
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             } catch (e) {
-              Alert.alert('Не выключен', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не выключен', 'Not shut down'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setBusy(false);
             }
@@ -102,26 +138,36 @@ function askShutdown(server: Server, setBusy: (b: boolean) => void) {
       ],
     );
   const options: { label: string; delay: ShutdownDelay }[] = [
-    { label: 'Выключить сейчас', delay: 0 },
-    { label: 'Через 5 минут', delay: 5 },
-    { label: 'Через 15 минут', delay: 15 },
+    { label: tr('Выключить сейчас', 'Shut down now'), delay: 0 },
+    { label: tr('Через 5 минут', 'In 5 minutes'), delay: 5 },
+    { label: tr('Через 15 минут', 'In 15 minutes'), delay: 15 },
   ];
   if (Platform.OS === 'ios') {
     ActionSheetIOS.showActionSheetWithOptions(
       {
-        title: 'Выключить сервер',
-        message: 'Обратно его можно включить только в панели хостинга.',
-        options: [...options.map((o) => o.label), 'Отмена'],
+        title: tr('Выключить сервер', 'Shut down server'),
+        message: tr(
+          'Обратно его можно включить только в панели хостинга.',
+          'It can only be turned back on in the hosting panel.',
+        ),
+        options: [...options.map((o) => o.label), tr('Отмена', 'Cancel')],
         cancelButtonIndex: options.length,
         destructiveButtonIndex: 0,
       },
       (i) => options[i] && run(options[i].delay),
     );
   } else {
-    Alert.alert('Выключить сервер', 'Обратно его можно включить только в панели хостинга.', [
-      ...options.map((o) => ({ text: o.label, onPress: () => run(o.delay) })),
-      { text: 'Отмена', style: 'cancel' as const },
-    ]);
+    Alert.alert(
+      tr('Выключить сервер', 'Shut down server'),
+      tr(
+        'Обратно его можно включить только в панели хостинга.',
+        'It can only be turned back on in the hosting panel.',
+      ),
+      [
+        ...options.map((o) => ({ text: o.label, onPress: () => run(o.delay) })),
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
+      ],
+    );
   }
 }
 
@@ -136,18 +182,23 @@ export function RebootSection({ server }: { server: Server }) {
   const off = server.poweredOffAt && !scheduled;
   return (
     <ListSection
-      header="Питание"
+      header={tr('Питание', 'Power')}
       footer={
         scheduled
-          ? 'Сервер выключится в указанное время. Включить его обратно можно только в панели хостинга.'
+          ? tr(
+              'Сервер выключится в указанное время. Включить его обратно можно только в панели хостинга.',
+              'The server will shut down at the set time. It can only be turned back on in the hosting panel.',
+            )
           : undefined
       }>
       <ListRow
         icon={{ ios: 'arrow.clockwise', android: 'restart_alt', web: 'restart_alt' }}
         iconColor="#FF9500"
-        title="Перезагрузить сервер"
+        title={tr('Перезагрузить сервер', 'Reboot server')}
         titleColor={rebooting ? undefined : theme.danger}
-        subtitle={rebooting ?? 'с проверкой, что SSH поднимется'}
+        subtitle={
+          rebooting ?? tr('с проверкой, что SSH поднимется', 'with a check that SSH comes back')
+        }
         onPress={rebooting ? undefined : reboot}
         right={rebooting ? <ActivityIndicator /> : undefined}
       />
@@ -155,9 +206,12 @@ export function RebootSection({ server }: { server: Server }) {
         <ListRow
           icon={{ ios: 'power', android: 'power_settings_new', web: 'power_settings_new' }}
           iconColor="#8E8E93"
-          title="Отменить выключение"
+          title={tr('Отменить выключение', 'Cancel shutdown')}
           titleColor={theme.accent}
-          subtitle={`выключится в ${new Date(scheduled).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`}
+          subtitle={
+            tr('выключится в ', 'shuts down at ') +
+            new Date(scheduled).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+          }
           onPress={
             busy
               ? undefined
@@ -166,7 +220,10 @@ export function RebootSection({ server }: { server: Server }) {
                   try {
                     await cancelShutdown(server);
                   } catch (e) {
-                    Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+                    Alert.alert(
+                      tr('Не получилось', "Didn't work"),
+                      e instanceof Error ? e.message : String(e),
+                    );
                   } finally {
                     setBusy(false);
                   }
@@ -178,10 +235,19 @@ export function RebootSection({ server }: { server: Server }) {
         <ListRow
           icon={{ ios: 'power', android: 'power_settings_new', web: 'power_settings_new' }}
           iconColor="#8E8E93"
-          title={off ? 'Выключен с телефона' : 'Выключить сервер'}
+          title={
+            off
+              ? tr('Выключен с телефона', 'Shut down from phone')
+              : tr('Выключить сервер', 'Shut down server')
+          }
           titleColor={off || rebooting ? undefined : theme.danger}
           subtitle={
-            off ? 'включите его в панели хостинга' : 'включить обратно — только в панели хостинга'
+            off
+              ? tr('включите его в панели хостинга', 'turn it on in the hosting panel')
+              : tr(
+                  'включить обратно — только в панели хостинга',
+                  'can only be turned back on in the hosting panel',
+                )
           }
           onPress={busy || rebooting || off ? undefined : () => askShutdown(server, setBusy)}
           right={busy ? <ActivityIndicator /> : undefined}

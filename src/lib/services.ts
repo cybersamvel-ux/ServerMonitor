@@ -1,4 +1,5 @@
 /** systemd services: state, labels, which ones are routine system plumbing. */
+import { tr } from './i18n';
 
 export type Service = { name: string; active: string; sub: string; description: string };
 export type ServiceKind = 'running' | 'done' | 'failed' | 'starting' | 'stopped';
@@ -17,11 +18,11 @@ export function serviceKind(s: Service): ServiceKind {
 }
 
 export const SERVICE_STATE: Record<ServiceKind, string> = {
-  running: 'работает',
-  done: 'выполнен',
-  failed: 'ошибка',
-  starting: 'запускается',
-  stopped: 'остановлен',
+  running: tr('работает', 'running'),
+  done: tr('выполнен', 'done'),
+  failed: tr('ошибка', 'failed'),
+  starting: tr('запускается', 'starting'),
+  stopped: tr('остановлен', 'stopped'),
 };
 
 export const shortService = (name: string) => name.replace(/\.service$/, '');

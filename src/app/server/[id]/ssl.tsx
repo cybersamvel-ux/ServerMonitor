@@ -17,7 +17,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
-import { plural } from '@/lib/format';
+import { locale, pl, tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import {
@@ -42,7 +42,7 @@ const SOURCE_LABEL = {
   apache: 'Apache',
   caddy: 'Caddy',
   docker: 'Docker',
-  served: 'сайт',
+  served: tr('сайт', 'site'),
 };
 
 /** «certbot, nginx», «Docker: traefik», «порт 443». */
@@ -53,7 +53,7 @@ function sourcesText(c: Cert) {
       s === 'docker' && c.containers?.length
         ? `Docker: ${c.containers.slice(0, 2).join(', ')}`
         : s === 'served'
-          ? `порт ${c.servedPort ?? 443}`
+          ? tr(`порт ${c.servedPort ?? 443}`, `port ${c.servedPort ?? 443}`)
           : SOURCE_LABEL[s],
     );
   return parts.join(', ');
@@ -62,11 +62,23 @@ function sourcesText(c: Cert) {
 /** Who renews a certificate the app can't renew with certbot. */
 function renewNote(c: Cert, i: SslInfo) {
   if (c.certbotName && i.certbot) return '';
-  if (c.selfSigned) return 'Самоподписанный: браузеры ему не доверяют, продлевать некому.';
+  if (c.selfSigned)
+    return tr(
+      'Самоподписанный: браузеры ему не доверяют, продлевать некому.',
+      'Self-signed: browsers don’t trust it and nothing renews it.',
+    );
   const who = c.containers?.[0] ?? (i.proxies.length === 1 ? i.proxies[0].name : null);
-  if (who) return `Продлевает контейнер «${who}» — приложение его не трогает.`;
-  if (c.sources.includes('caddy')) return 'Caddy продлевает его сам.';
-  return 'Выпущен не через certbot на этом сервере — продлевается там, где его выпустили.';
+  if (who)
+    return tr(
+      `Продлевает контейнер «${who}» — приложение его не трогает.`,
+      `Renewed by the “${who}” container — the app doesn’t touch it.`,
+    );
+  if (c.sources.includes('caddy'))
+    return tr('Caddy продлевает его сам.', 'Caddy renews it itself.');
+  return tr(
+    'Выпущен не через certbot на этом сервере — продлевается там, где его выпустили.',
+    'Not issued by certbot on this server — it’s renewed wherever it was issued.',
+  );
 }
 const WEB_LABEL: Record<string, string> = {
   nginx: 'nginx',
@@ -76,13 +88,17 @@ const WEB_LABEL: Record<string, string> = {
 };
 
 function daysText(d: number) {
-  if (d < 0) return `истёк ${-d} ${plural(-d, 'день', 'дня', 'дней')} назад`;
-  if (d === 0) return 'истекает сегодня';
-  return `${d} ${plural(d, 'день', 'дня', 'дней')}`;
+  if (d < 0)
+    return tr(
+      `истёк ${-d} ${pl(-d, 'день', 'дня', 'дней', 'day', 'days')} назад`,
+      `expired ${-d} ${pl(-d, 'день', 'дня', 'дней', 'day', 'days')} ago`,
+    );
+  if (d === 0) return tr('истекает сегодня', 'expires today');
+  return `${d} ${pl(d, 'день', 'дня', 'дней', 'day', 'days')}`;
 }
 
 function dateText(ms: number) {
-  return new Date(ms).toLocaleDateString('ru-RU', {
+  return new Date(ms).toLocaleDateString(locale, {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -124,10 +140,19 @@ export default function SslScreen() {
       const res = await fn();
       done();
       if (res === 'not-due')
-        Alert.alert('Ещё рано', 'certbot считает, что продлевать пока не нужно (больше 30 дней).');
-      else if (okText) Alert.alert('Готово', okText);
+        Alert.alert(
+          tr('Ещё рано', 'Too early'),
+          tr(
+            'certbot считает, что продлевать пока не нужно (больше 30 дней).',
+            'certbot says renewal isn’t needed yet (more than 30 days left).',
+          ),
+        );
+      else if (okText) Alert.alert(tr('Готово', 'Done'), okText);
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
       q.refresh();
@@ -140,27 +165,38 @@ export default function SslScreen() {
     const d = daysLeft(c, now);
     const force = d > 30;
     Alert.alert(
-      force ? 'Продлить принудительно?' : 'Продлить сертификат?',
+      force
+        ? tr('Продлить принудительно?', 'Force renewal?')
+        : tr('Продлить сертификат?', 'Renew certificate?'),
       [
-        `certbot запросит новый сертификат для ${c.domains.join(', ')}.`,
+        tr(
+          `certbot запросит новый сертификат для ${c.domains.join(', ')}.`,
+          `certbot will request a new certificate for ${c.domains.join(', ')}.`,
+        ),
         force
-          ? "До истечения ещё больше 30 дней, поэтому продление будет принудительным. Let's Encrypt разрешает не больше 5 одинаковых сертификатов в неделю — не злоупотребляйте."
+          ? tr(
+              "До истечения ещё больше 30 дней, поэтому продление будет принудительным. Let's Encrypt разрешает не больше 5 одинаковых сертификатов в неделю — не злоупотребляйте.",
+              "More than 30 days are left, so the renewal will be forced. Let's Encrypt allows at most 5 identical certificates per week — don’t overuse it.",
+            )
           : '',
         i.webServer && WEB_LABEL[i.webServer] !== 'Caddy'
-          ? `После продления ${WEB_LABEL[i.webServer]} будет перезагружен (только после проверки конфига), соединения не обрываются.`
+          ? tr(
+              `После продления ${WEB_LABEL[i.webServer]} будет перезагружен (только после проверки конфига), соединения не обрываются.`,
+              `After renewal ${WEB_LABEL[i.webServer]} will be reloaded (only after a config check); connections aren’t dropped.`,
+            )
           : '',
       ]
         .filter(Boolean)
         .join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Продлить',
+          text: tr('Продлить', 'Renew'),
           onPress: () =>
             act(
               c.path,
               () => renewCert(s, c.certbotName!, { force, web: i.webServer }),
-              'Сертификат продлён.',
+              tr('Сертификат продлён.', 'Certificate renewed.'),
             ),
         },
       ],
@@ -173,29 +209,35 @@ export default function SslScreen() {
     if (!i || !s) return;
     const items: { label: string; run: () => void; destructive?: boolean }[] = [];
     if (c.certbotName && i.certbot) {
-      items.push({ label: 'Продлить сейчас', run: () => renew(c, i) });
+      items.push({ label: tr('Продлить сейчас', 'Renew now'), run: () => renew(c, i) });
       items.push({
-        label: 'Проверить продление (тест)',
+        label: tr('Проверить продление (тест)', 'Test renewal (dry run)'),
         run: () =>
           act(
             c.path,
             () => dryRun(s, c.certbotName!),
-            'Тестовое продление прошло: certbot сможет продлить сертификат сам.',
+            tr(
+              'Тестовое продление прошло: certbot сможет продлить сертификат сам.',
+              'Test renewal passed: certbot will be able to renew the certificate on its own.',
+            ),
           ),
       });
     }
     if (c.staleServed && i.webServer)
       items.push({
-        label: `Перезагрузить ${WEB_LABEL[i.webServer]}`,
+        label: tr(`Перезагрузить ${WEB_LABEL[i.webServer]}`, `Reload ${WEB_LABEL[i.webServer]}`),
         run: () =>
           act(
             c.path,
             () => reloadWebServer(s, i.webServer),
-            'Веб-сервер перезагружен и отдаёт новый сертификат.',
+            tr(
+              'Веб-сервер перезагружен и отдаёт новый сертификат.',
+              'Web server reloaded and now serves the new certificate.',
+            ),
           ),
       });
     items.push({
-      label: 'Скопировать домены',
+      label: tr('Скопировать домены', 'Copy domains'),
       run: () => {
         Clipboard.setStringAsync(c.domains.join('\n')).then(done);
       },
@@ -203,15 +245,15 @@ export default function SslScreen() {
     const title = c.domains[0] ?? c.path;
     const note = renewNote(c, i);
     const where = c.path.startsWith('served:')
-      ? `отдаётся на порту ${c.servedPort ?? 443}`
+      ? tr(`отдаётся на порту ${c.servedPort ?? 443}`, `served on port ${c.servedPort ?? 443}`)
       : c.path;
-    const message = `${c.issuerLabel} · до ${dateText(c.notAfter)}\n${where}${note ? `\n\n${note}` : ''}`;
+    const message = `${c.issuerLabel} · ${tr('до', 'until')} ${dateText(c.notAfter)}\n${where}${note ? `\n\n${note}` : ''}`;
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title,
           message,
-          options: [...items.map((x) => x.label), 'Отмена'],
+          options: [...items.map((x) => x.label), tr('Отмена', 'Cancel')],
           cancelButtonIndex: items.length,
         },
         (idx) => items[idx]?.run(),
@@ -219,7 +261,7 @@ export default function SslScreen() {
     } else {
       Alert.alert(title, message, [
         ...items.map((x) => ({ text: x.label, onPress: x.run })),
-        { text: 'Отмена', style: 'cancel' as const },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
       ]);
     }
   };
@@ -245,21 +287,30 @@ export default function SslScreen() {
           <View style={styles.flex}>
             <ThemedText style={styles.title}>
               {!info
-                ? 'Ищу сертификаты…'
+                ? tr('Ищу сертификаты…', 'Looking for certificates…')
                 : certs.length
-                  ? `${certs.length} ${plural(certs.length, 'сертификат', 'сертификата', 'сертификатов')}`
-                  : 'Сертификатов не найдено'}
+                  ? `${certs.length} ${pl(certs.length, 'сертификат', 'сертификата', 'сертификатов', 'certificate', 'certificates')}`
+                  : tr('Сертификатов не найдено', 'No certificates found')}
             </ThemedText>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
               {!info
                 ? 'Let’s Encrypt, nginx, Apache, Caddy'
                 : nearest
-                  ? `ближайший истекает ${daysLeft(nearest, now) < 0 ? '' : 'через '}${daysText(daysLeft(nearest, now))} · ${nearest.domains[0] ?? ''}`
+                  ? tr(
+                      `ближайший истекает ${daysLeft(nearest, now) < 0 ? '' : 'через '}${daysText(daysLeft(nearest, now))} · ${nearest.domains[0] ?? ''}`,
+                      `${daysLeft(nearest, now) < 0 ? 'nearest: ' : 'nearest expires in '}${daysText(daysLeft(nearest, now))} · ${nearest.domains[0] ?? ''}`,
+                    )
                   : certs.length
-                    ? 'только самоподписанные'
+                    ? tr('только самоподписанные', 'self-signed only')
                     : info.probe?.ports.length
-                      ? `Порт ${info.probe.ports.join(', ')} не отвечает по TLS`
-                      : 'Сервер не принимает HTTPS-соединения (порт 443 не открыт)'}
+                      ? tr(
+                          `Порт ${info.probe.ports.join(', ')} не отвечает по TLS`,
+                          `Port ${info.probe.ports.join(', ')} doesn’t answer over TLS`,
+                        )
+                      : tr(
+                          'Сервер не принимает HTTPS-соединения (порт 443 не открыт)',
+                          'The server doesn’t accept HTTPS connections (port 443 isn’t open)',
+                        )}
             </ThemedText>
           </View>
         </View>
@@ -277,12 +328,20 @@ export default function SslScreen() {
             />
             <View style={styles.flex}>
               <ThemedText style={styles.rowTitle}>
-                {info.autoRenew ? 'Автопродление включено' : 'Автопродление выключено'}
+                {info.autoRenew
+                  ? tr('Автопродление включено', 'Auto-renewal on')
+                  : tr('Автопродление выключено', 'Auto-renewal off')}
               </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                 {info.autoRenew
-                  ? 'certbot сам продлевает сертификаты за 30 дней до конца'
-                  : 'Сертификаты Let’s Encrypt живут 90 дней — без продления сайт перестанет открываться'}
+                  ? tr(
+                      'certbot сам продлевает сертификаты за 30 дней до конца',
+                      'certbot renews certificates 30 days before they expire',
+                    )
+                  : tr(
+                      'Сертификаты Let’s Encrypt живут 90 дней — без продления сайт перестанет открываться',
+                      'Let’s Encrypt certificates last 90 days — without renewal the site will stop opening',
+                    )}
               </ThemedText>
             </View>
             {!info.autoRenew && info.timerUnit && (
@@ -294,14 +353,16 @@ export default function SslScreen() {
                     act(
                       'timer',
                       () => enableAutoRenew(s, info.timerUnit!),
-                      'Автопродление включено.',
+                      tr('Автопродление включено.', 'Auto-renewal enabled.'),
                     );
                 }}
                 hitSlop={8}>
                 {busy === 'timer' ? (
                   <ActivityIndicator />
                 ) : (
-                  <ThemedText style={[styles.link, { color: theme.accent }]}>Включить</ThemedText>
+                  <ThemedText style={[styles.link, { color: theme.accent }]}>
+                    {tr('Включить', 'Enable')}
+                  </ThemedText>
                 )}
               </Pressable>
             )}
@@ -321,9 +382,14 @@ export default function SslScreen() {
               tintColor={theme.warning}
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.rowTitle}>Сайт отдаёт старый сертификат</ThemedText>
+              <ThemedText style={styles.rowTitle}>
+                {tr('Сайт отдаёт старый сертификат', 'The site serves an old certificate')}
+              </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {`Сертификат продлён, но ${WEB_LABEL[info.webServer]} его ещё не подхватил: посетители видят копию до ${dateText(stale[0].staleServed!.notAfter)}.`}
+                {tr(
+                  `Сертификат продлён, но ${WEB_LABEL[info.webServer]} его ещё не подхватил: посетители видят копию до ${dateText(stale[0].staleServed!.notAfter)}.`,
+                  `The certificate was renewed, but ${WEB_LABEL[info.webServer]} hasn’t picked it up yet: visitors see the copy valid until ${dateText(stale[0].staleServed!.notAfter)}.`,
+                )}
               </ThemedText>
             </View>
           </View>
@@ -332,7 +398,11 @@ export default function SslScreen() {
             onPress={() => {
               const s = getServer(id);
               if (s)
-                act('reload', () => reloadWebServer(s, info.webServer), 'Веб-сервер перезагружен.');
+                act(
+                  'reload',
+                  () => reloadWebServer(s, info.webServer),
+                  tr('Веб-сервер перезагружен.', 'Web server reloaded.'),
+                );
             }}
             style={({ pressed }) => [
               styles.button,
@@ -342,7 +412,10 @@ export default function SslScreen() {
               <ActivityIndicator color="#fff" />
             ) : (
               <ThemedText style={styles.buttonText}>
-                {`Перезагрузить ${WEB_LABEL[info.webServer]}`}
+                {tr(
+                  `Перезагрузить ${WEB_LABEL[info.webServer]}`,
+                  `Reload ${WEB_LABEL[info.webServer]}`,
+                )}
               </ThemedText>
             )}
           </Pressable>
@@ -378,11 +451,11 @@ export default function SslScreen() {
                   <ThemedText
                     style={[styles.small, { color: theme.textSecondary }]}
                     numberOfLines={1}>
-                    {`${c.issuerLabel} · ${sourcesText(c)} · до ${dateText(c.notAfter)}`}
+                    {`${c.issuerLabel} · ${sourcesText(c)} · ${tr('до', 'until')} ${dateText(c.notAfter)}`}
                   </ThemedText>
                   {c.staleServed && (
                     <ThemedText style={[styles.small, { color: theme.warning }]}>
-                      сайт отдаёт старую копию
+                      {tr('сайт отдаёт старую копию', 'site serves an old copy')}
                     </ThemedText>
                   )}
                 </View>
@@ -391,7 +464,11 @@ export default function SslScreen() {
                 ) : (
                   <View style={[styles.pill, { backgroundColor: `${color}22` }]}>
                     <ThemedText style={[styles.pillText, { color }]}>
-                      {c.selfSigned ? 'свой' : d < 0 ? 'истёк' : daysText(d)}
+                      {c.selfSigned
+                        ? tr('свой', 'self')
+                        : d < 0
+                          ? tr('истёк', 'expired')
+                          : daysText(d)}
                     </ThemedText>
                   </View>
                 )}
@@ -415,9 +492,14 @@ export default function SslScreen() {
             tintColor={theme.accent}
           />
           <View style={styles.flex}>
-            <ThemedText style={styles.rowTitle}>Выпустить сертификат</ThemedText>
+            <ThemedText style={styles.rowTitle}>
+              {tr('Выпустить сертификат', 'Issue certificate')}
+            </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Let’s Encrypt для нового домена — certbot сам настроит nginx или Apache
+              {tr(
+                'Let’s Encrypt для нового домена — certbot сам настроит nginx или Apache',
+                'Let’s Encrypt for a new domain — certbot configures nginx or Apache for you',
+              )}
             </ThemedText>
           </View>
           <SymbolView
@@ -430,7 +512,10 @@ export default function SslScreen() {
 
       {info && (
         <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
-          {`Ищутся сертификаты Let’s Encrypt (certbot), из конфигов nginx и Apache, Caddy, из томов Docker-контейнеров, а также то, что сервер реально отдаёт на портах ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (проверено доменов: ${info.probe.domains})` : ''}. Уведомление за 14 дней до истечения присылает агент — правило «SSL-сертификат» на экране алертов.`}
+          {tr(
+            `Ищутся сертификаты Let’s Encrypt (certbot), из конфигов nginx и Apache, Caddy, из томов Docker-контейнеров, а также то, что сервер реально отдаёт на портах ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (проверено доменов: ${info.probe.domains})` : ''}. Уведомление за 14 дней до истечения присылает агент — правило «SSL-сертификат» на экране алертов.`,
+            `Looks for Let’s Encrypt (certbot) certificates, those in nginx, Apache and Caddy configs, in Docker container volumes, and what the server actually serves on ports ${info.probe?.ports.length ? info.probe.ports.join(', ') : '443/8443'}${info.probe ? ` (domains checked: ${info.probe.domains})` : ''}. The agent sends an alert 14 days before expiry — the “SSL certificate” rule on the alerts screen.`,
+          )}
         </ThemedText>
       )}
     </Screen>

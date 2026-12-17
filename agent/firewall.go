@@ -107,7 +107,7 @@ func parseUfwDefaults(content string) (incoming, outgoing string) {
 
 func requireUfw() error {
 	if !hasCmd("ufw") {
-		return newErr(codeNotSupported, "ufw не установлен на сервере")
+		return newErr(codeNotSupported, T("ufw не установлен на сервере", "ufw is not installed on the server"))
 	}
 	return nil
 }
@@ -229,7 +229,7 @@ func cmdFirewall(sub string, args []string) (any, error) {
 	switch sub {
 	case "status":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
 		return firewallStatus()
 	case "allow", "deny":
@@ -238,7 +238,7 @@ func cmdFirewall(sub string, args []string) (any, error) {
 			return nil, err
 		}
 		if len(rest) != 1 {
-			return nil, badArgs("Использование: smagent firewall %s <port>[/tcp|/udp] [--from <ip/cidr>]", sub)
+			return nil, badArgs("%s", usageText("smagent firewall "+sub+" <port>[/tcp|/udp] [--from <ip/cidr>]"))
 		}
 		port, proto, err := parsePortSpec(rest[0])
 		if err != nil {
@@ -261,11 +261,11 @@ func cmdFirewall(sub string, args []string) (any, error) {
 		return empty{}, nil
 	case "delete":
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent firewall delete <num>")
+			return nil, badArgs("%s", usageText("smagent firewall delete <num>"))
 		}
 		n, err := strconv.Atoi(args[0])
 		if err != nil || n < 1 || n > 100000 {
-			return nil, badArgs("Некорректный номер правила: %q", args[0])
+			return nil, badArgs(T("Некорректный номер правила: %q", "Invalid rule number: %q"), args[0])
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -279,7 +279,7 @@ func cmdFirewall(sub string, args []string) (any, error) {
 		return empty{}, nil
 	case "enable":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -290,7 +290,7 @@ func cmdFirewall(sub string, args []string) (any, error) {
 		ports := detectSSHPorts()
 		for _, p := range ports {
 			if err := ufw("allow", strconv.Itoa(p)+"/tcp"); err != nil {
-				return nil, failed("Не удалось разрешить SSH-порт %d, файрвол не включён: %v", p, err)
+				return nil, failed(T("Не удалось разрешить SSH-порт %d, файрвол не включён: %v", "Failed to allow SSH port %d, the firewall was not enabled: %v"), p, err)
 			}
 		}
 		if err := ufw("--force", "enable"); err != nil {
@@ -299,7 +299,7 @@ func cmdFirewall(sub string, args []string) (any, error) {
 		return map[string]int{"sshPortAllowed": ports[0]}, nil
 	case "disable":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -312,7 +312,7 @@ func cmdFirewall(sub string, args []string) (any, error) {
 		}
 		return empty{}, nil
 	}
-	return nil, badArgs("Неизвестная команда firewall %q", sub)
+	return nil, badArgs(T("Неизвестная команда firewall %q", "Unknown firewall command %q"), sub)
 }
 
 func collapseSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }

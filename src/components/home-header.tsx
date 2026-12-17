@@ -15,6 +15,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { locale, tr } from '@/lib/i18n';
 
 export const BAR_HEIGHT = 52;
 /** Scroll distance after which the large title is gone under the bar. */
@@ -120,18 +121,20 @@ export function HomeHeader({
         <View style={[styles.bar, { marginTop: insets.top }]}>
           <Pressable onPress={selection.onToggleAll} hitSlop={8} style={styles.textBtn}>
             <ThemedText style={[styles.cancel, styles.noMargin, { color: theme.accent }]}>
-              {selection.count === selection.total ? 'Снять все' : 'Выбрать все'}
+              {selection.count === selection.total
+                ? tr('Снять все', 'Deselect all')
+                : tr('Выбрать все', 'Select all')}
             </ThemedText>
           </Pressable>
           <View style={styles.centerTitle} pointerEvents="none">
             <ThemedText style={styles.smallTitle}>
-              {`Выбрано: ${selection.count}`}
+              {tr(`Выбрано: ${selection.count}`, `${selection.count} selected`)}
             </ThemedText>
           </View>
           <Pressable onPress={selection.onDone} hitSlop={8} style={styles.textBtn}>
             <ThemedText
               style={[styles.cancel, styles.noMargin, styles.done, { color: theme.accent }]}>
-              Готово
+              {tr('Готово', 'Done')}
             </ThemedText>
           </Pressable>
         </View>
@@ -147,7 +150,7 @@ export function HomeHeader({
               autoFocus
               value={search.query}
               onChangeText={search.onChange}
-              placeholder="Имя, адрес или пользователь"
+              placeholder={tr('Имя, адрес или пользователь', 'Name, address or user')}
               placeholderTextColor={theme.textSecondary}
               style={[styles.input, { color: theme.text }]}
               autoCapitalize="none"
@@ -157,13 +160,15 @@ export function HomeHeader({
             />
           </View>
           <Pressable onPress={search.onClose} hitSlop={8}>
-            <ThemedText style={[styles.cancel, { color: theme.accent }]}>Отмена</ThemedText>
+            <ThemedText style={[styles.cancel, { color: theme.accent }]}>
+              {tr('Отмена', 'Cancel')}
+            </ThemedText>
           </Pressable>
         </View>
       ) : (
         <View style={[styles.bar, { marginTop: insets.top }]} pointerEvents="box-none">
           <HeaderButton
-            label="Настройки"
+            label={tr('Настройки', 'Settings')}
             icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
             onPress={onSettings}
           />
@@ -173,20 +178,20 @@ export function HomeHeader({
           <View style={styles.right}>
             {onSelect && (
               <HeaderButton
-                label="Выбрать несколько"
+                label={tr('Выбрать несколько', 'Select multiple')}
                 icon={{ ios: 'checkmark.circle', android: 'checklist', web: 'checklist' }}
                 onPress={onSelect}
               />
             )}
             {search && (
               <HeaderButton
-                label="Поиск"
+                label={tr('Поиск', 'Search')}
                 icon={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
                 onPress={search.onOpen}
               />
             )}
             <HeaderButton
-              label="Добавить сервер"
+              label={tr('Добавить сервер', 'Add server')}
               icon={{ ios: 'plus', android: 'add', web: 'add' }}
               onPress={onAdd}
               weight="semibold"
@@ -231,7 +236,7 @@ function HeaderButton({
 
 /** Big title that scrolls away under the bar, with today's date above it. */
 export function LargeTitle({ title }: { title: string }) {
-  const date = new Date().toLocaleDateString('ru-RU', {
+  const date = new Date().toLocaleDateString(locale, {
     weekday: 'long',
     day: 'numeric',
     month: 'long',

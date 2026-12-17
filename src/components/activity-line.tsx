@@ -6,11 +6,12 @@ import { useTheme } from '@/hooks/use-theme';
 import type { Metrics } from '@/lib/metrics';
 import { useBusy } from '@/lib/reboot-state';
 import { JOB_ACTIVITY } from '@/lib/updates';
+import { tr } from '@/lib/i18n';
 
 /** «Обновляет пакеты…» / «Обновляю агент…» for a server, or null. */
 export function useServerActivity(serverId: string | undefined, job: string | undefined) {
   const busy = useBusy(serverId);
-  return busy ?? (job ? (JOB_ACTIVITY[job] ?? 'Идёт обновление…') : null);
+  return busy ?? (job ? (JOB_ACTIVITY[job] ?? tr('Идёт обновление…', 'Updating…')) : null);
 }
 
 /** A tinted line with a spinner: work in progress on the server. */
@@ -66,17 +67,24 @@ export function jobOutcome(m: Metrics | null | undefined): JobOutcome | null {
   if (j && !j.ok && j.ageSec < 86_400)
     return {
       kind: 'failed',
-      text: rollback ? 'Откат завершился с ошибкой' : 'Обновление завершилось с ошибкой',
+      text: rollback
+        ? tr('Откат завершился с ошибкой', 'Rollback failed')
+        : tr('Обновление завершилось с ошибкой', 'Update failed'),
     };
   if (m.rebootRequired)
     return {
       kind: 'reboot',
       text: j?.ok
-        ? `${rollback ? 'Откат выполнен' : 'Пакеты обновлены'} · ждёт перезагрузки`
-        : 'Ждёт перезагрузки, чтобы применить обновления',
+        ? `${rollback ? tr('Откат выполнен', 'Rolled back') : tr('Пакеты обновлены', 'Packages updated')} · ${tr('ждёт перезагрузки', 'reboot pending')}`
+        : tr('Ждёт перезагрузки, чтобы применить обновления', 'Reboot pending to apply updates'),
     };
   if (j?.ok && j.ageSec < 3600)
-    return { kind: 'done', text: rollback ? 'Откат выполнен' : 'Пакеты обновлены' };
+    return {
+      kind: 'done',
+      text: rollback
+        ? tr('Откат выполнен', 'Rolled back')
+        : tr('Пакеты обновлены', 'Packages updated'),
+    };
   return null;
 }
 

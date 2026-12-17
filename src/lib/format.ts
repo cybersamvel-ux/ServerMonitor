@@ -1,3 +1,5 @@
+import { isEn, pl } from './i18n';
+
 /** Russian plural: plural(2, 'ядро', 'ядра', 'ядер') → 'ядра'. */
 export function plural(n: number, one: string, few: string, many: string) {
   const m10 = Math.abs(n) % 10;
@@ -9,10 +11,10 @@ export function plural(n: number, one: string, few: string, many: string) {
 
 /** Number with a decimal comma: 0.09 → "0,09". */
 export function formatNumber(n: number, digits = 0) {
-  return n.toFixed(digits).replace('.', ',');
+  return isEn ? n.toFixed(digits) : n.toFixed(digits).replace('.', ',');
 }
 
 /** "2 ядра", "11 ядер". */
 export function formatCores(n: number) {
-  return `${n} ${plural(n, 'ядро', 'ядра', 'ядер')}`;
+  return `${n} ${pl(n, 'ядро', 'ядра', 'ядер', 'core', 'cores')}`;
 }

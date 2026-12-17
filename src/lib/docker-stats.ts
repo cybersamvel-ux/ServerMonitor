@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
+import { tr } from './i18n';
 import { getServer } from './servers';
 import { exec } from './ssh/connection-manager';
 
@@ -84,7 +85,8 @@ async function fetchStats(
     return out;
   }
   const res = await exec(server, "docker stats --no-stream --no-trunc --format '{{json .}}'");
-  if (res.exitCode !== 0) throw new Error(res.stderr.trim() || 'docker stats не выполнился');
+  if (res.exitCode !== 0)
+    throw new Error(res.stderr.trim() || tr('docker stats не выполнился', 'docker stats failed'));
   for (const line of res.stdout.split('\n')) {
     if (!line.startsWith('{')) continue;
     try {

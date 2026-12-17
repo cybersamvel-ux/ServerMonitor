@@ -1,3 +1,4 @@
+import { getLanguageSetting, locale, pl, setLanguage, tr } from '@/lib/i18n';
 import { router } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Clipboard from 'expo-clipboard';
@@ -19,6 +20,7 @@ import {
 } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { SyncSection } from '@/components/sync-section';
 import { TransferSection } from '@/components/transfer-section';
 import { PinFlow, type PinFlowMode } from '@/components/pin-flow';
 import { ThemedText } from '@/components/themed-text';
@@ -39,7 +41,6 @@ import {
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
-import { plural } from '@/lib/format';
 import { syncQuietHoursAll } from '@/lib/maintenance';
 import { NOTIFY_MIN_AGENT, sendDigestNow, syncNotifyPrefsAll } from '@/lib/notify-extras';
 import { isMuted, useServers } from '@/lib/servers';
@@ -53,9 +54,9 @@ import {
 import { closeAll, openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
 const THEMES: [ThemeMode, string][] = [
-  ['auto', 'Авто'],
-  ['light', 'Светлая'],
-  ['dark', 'Тёмная'],
+  ['auto', tr('Авто', 'Auto')],
+  ['light', tr('Светлая', 'Light')],
+  ['dark', tr('Тёмная', 'Dark')],
 ];
 
 export default function SettingsScreen() {
@@ -83,7 +84,13 @@ export default function SettingsScreen() {
 
   const toggleBackground = async (enabled: boolean) => {
     if (enabled && !(await requestNotificationPermission())) {
-      notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
+      notify(
+        tr('Нет разрешения', 'No permission'),
+        tr(
+          'Разрешите уведомления для приложения в настройках телефона.',
+          'Allow notifications for the app in the phone settings.',
+        ),
+      );
       return;
     }
     setBackground(enabled);
@@ -92,12 +99,18 @@ export default function SettingsScreen() {
 
   const testNotification = async () => {
     if (!(await requestNotificationPermission())) {
-      notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
+      notify(
+        tr('Нет разрешения', 'No permission'),
+        tr(
+          'Разрешите уведомления для приложения в настройках телефона.',
+          'Allow notifications for the app in the phone settings.',
+        ),
+      );
       return;
     }
     await showLocalNotification(
-      '🔔 Проверка уведомлений',
-      'Если вы это видите, уведомления работают.',
+      tr('🔔 Проверка уведомлений', '🔔 Notification test'),
+      tr('Если вы это видите, уведомления работают.', 'If you see this, notifications work.'),
     );
   };
 
@@ -107,7 +120,11 @@ export default function SettingsScreen() {
       return;
     }
     // Make sure Face ID actually works before relying on it.
-    if (await authenticate(`Включить ${lockLabel ?? 'биометрию'}`)) {
+    if (
+      await authenticate(
+        tr(`Включить ${lockLabel ?? 'биометрию'}`, `Enable ${lockLabel ?? 'biometrics'}`),
+      )
+    ) {
       updateSettings({ biometrics: true });
     }
   };
@@ -116,19 +133,24 @@ export default function SettingsScreen() {
     const list = servers.filter((s) => s.host !== 'demo');
     if (!list.length) return;
     Alert.alert(
-      'Обновить агент на всех серверах?',
-      `${latest ? `Версия ${latest} с GitHub. ` : ''}Серверы с последней версией и без агента пропускаются.`,
+      tr('Обновить агент на всех серверах?', 'Update the agent on all servers?'),
+      (latest ? tr(`Версия ${latest} с GitHub. `, `Version ${latest} from GitHub. `) : '') +
+        tr(
+          'Серверы с последней версией и без агента пропускаются.',
+          'Servers already up to date or without the agent are skipped.',
+        ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Обновить',
+          text: tr('Обновить', 'Update'),
           onPress: async () => {
-            setUpdating(`0 из ${list.length}`);
+            setUpdating(tr(`0 из ${list.length}`, `0 of ${list.length}`));
             const results = await updateAgents(list, {
-              onProgress: (done, total) => setUpdating(`${done} из ${total}`),
+              onProgress: (done, total) =>
+                setUpdating(tr(`${done} из ${total}`, `${done} of ${total}`)),
             });
             setUpdating(null);
-            Alert.alert('Агент', describeResults(results) || 'Готово');
+            Alert.alert(tr('Агент', 'Agent'), describeResults(results) || tr('Готово', 'Done'));
           },
         },
       ],
@@ -138,9 +160,12 @@ export default function SettingsScreen() {
   const resetConnections = async () => {
     if (
       await confirmAction(
-        'Закрыть SSH-соединения?',
-        'Все открытые соединения будут закрыты. Экраны переподключатся сами.',
-        'Закрыть',
+        tr('Закрыть SSH-соединения?', 'Close SSH connections?'),
+        tr(
+          'Все открытые соединения будут закрыты. Экраны переподключатся сами.',
+          'All open connections will be closed. Screens will reconnect on their own.',
+        ),
+        tr('Закрыть', 'Close'),
       )
     ) {
       closeAll();
@@ -169,8 +194,8 @@ export default function SettingsScreen() {
         <View style={styles.flex}>
           <ThemedText style={styles.appName}>ServerMonitor</ThemedText>
           <ThemedText style={[styles.appSub, { color: theme.textSecondary }]}>
-            Версия {version} · {servers.length}{' '}
-            {plural(servers.length, 'сервер', 'сервера', 'серверов')}
+            {tr('Версия', 'Version')} {version} · {servers.length}{' '}
+            {pl(servers.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}
           </ThemedText>
           <View style={styles.tags}>
             <Tag
@@ -179,7 +204,11 @@ export default function SettingsScreen() {
                   ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
                   : { ios: 'lock.open', android: 'lock_open', web: 'lock_open' }
               }
-              text={settings.pinEnabled ? 'Защищено' : 'Без код-пароля'}
+              text={
+                settings.pinEnabled
+                  ? tr('Защищено', 'Protected')
+                  : tr('Без код-пароля', 'No passcode')
+              }
               color={settings.pinEnabled ? theme.success : theme.warning}
             />
             <Tag
@@ -188,14 +217,16 @@ export default function SettingsScreen() {
                   ? { ios: 'bell.fill', android: 'notifications', web: 'notifications' }
                   : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
               }
-              text={background ? 'Фон вкл.' : 'Фон выкл.'}
+              text={
+                background ? tr('Фон вкл.', 'Background on') : tr('Фон выкл.', 'Background off')
+              }
               color={background ? theme.success : theme.textSecondary}
             />
           </View>
         </View>
       </View>
 
-      <ListSection header="Оформление">
+      <ListSection header={tr('Оформление', 'Appearance')}>
         <View style={styles.themes}>
           {THEMES.map(([mode, label]) => (
             <ThemeTile
@@ -213,25 +244,55 @@ export default function SettingsScreen() {
       </ListSection>
 
       <ListSection
-        header="Обновление данных"
-        footer="Как часто обновляются карточки серверов, которые видны на экране. Остальные проверяются реже, раз в 30 секунд. Меньше интервал — свежее данные, но больше трафика и заряда.">
+        header="Язык / Language"
+        footer={tr(
+          'Приложение перезапустится. Сообщения самого агента переводятся на английский начиная с агента 0.3.2.',
+          "The app will restart. The agent's own messages are in English starting with agent 0.3.2.",
+        )}>
+        <View style={styles.padded}>
+          <Segmented
+            value={getLanguageSetting()}
+            options={[
+              ['auto', tr('Как в системе', 'System')],
+              ['ru', 'Русский'],
+              ['en', 'English'],
+            ]}
+            onChange={(v) => {
+              if (v !== getLanguageSetting()) void setLanguage(v);
+            }}
+          />
+        </View>
+      </ListSection>
+
+      <ListSection
+        header={tr('Обновление данных', 'Data refresh')}
+        footer={tr(
+          'Как часто обновляются карточки серверов, которые видны на экране. Остальные проверяются реже, раз в 30 секунд. Меньше интервал — свежее данные, но больше трафика и заряда.',
+          'How often the server cards on screen refresh. Others are checked less often, every 30 seconds. A shorter interval means fresher data but more traffic and battery use.',
+        )}>
         <View style={styles.padded}>
           <Segmented
             value={settings.refreshSeconds}
-            options={REFRESH_OPTIONS.map((s) => [s, `${s} с`] as [number, string])}
+            options={REFRESH_OPTIONS.map((s) => [s, tr(`${s} с`, `${s} s`)] as [number, string])}
             onChange={(refreshSeconds) => updateSettings({ refreshSeconds })}
           />
         </View>
       </ListSection>
 
       <ListSection
-        header="Уведомления"
-        footer="Что именно присылать, настраивается для каждого сервера на экране «Алерты».">
+        header={tr('Уведомления', 'Notifications')}
+        footer={tr(
+          'Что именно присылать, настраивается для каждого сервера на экране «Алерты».',
+          'What to send is set up per server on the Alerts screen.',
+        )}>
         <ListRow
           icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
           iconColor={theme.danger}
-          title="Фоновая проверка"
-          subtitle="примерно раз в 15 мин, когда разрешит iOS"
+          title={tr('Фоновая проверка', 'Background check')}
+          subtitle={tr(
+            'примерно раз в 15 мин, когда разрешит iOS',
+            'about every 15 min, when iOS allows',
+          )}
           right={
             <Switch
               value={!!background}
@@ -245,8 +306,8 @@ export default function SettingsScreen() {
         <ListRow
           icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
           iconColor={theme.accent}
-          title="Тестовое уведомление"
-          subtitle="проверить, что уведомления приходят"
+          title={tr('Тестовое уведомление', 'Test notification')}
+          subtitle={tr('проверить, что уведомления приходят', 'check that notifications arrive')}
           onPress={testNotification}
         />
         {muted > 0 && (
@@ -257,8 +318,8 @@ export default function SettingsScreen() {
               web: 'notifications_off',
             }}
             iconColor="#8E8E93"
-            title="Серверы без уведомлений"
-            subtitle="выключены или на обслуживании"
+            title={tr('Серверы без уведомлений', 'Servers without notifications')}
+            subtitle={tr('выключены или на обслуживании', 'muted or in maintenance')}
             right={<Value text={String(muted)} />}
           />
         )}
@@ -266,13 +327,14 @@ export default function SettingsScreen() {
           <ListRow
             icon={{ ios: 'gear', android: 'settings', web: 'settings' }}
             iconColor="#8E8E93"
-            title="Разрешения в настройках телефона"
+            title={tr('Разрешения в настройках телефона', 'Permissions in phone settings')}
             onPress={() => Linking.openSettings()}
             chevron
           />
         )}
       </ListSection>
 
+      <SyncSection />
       <TransferSection />
       <QuietHoursSection />
       <RemindersSection />
@@ -280,17 +342,36 @@ export default function SettingsScreen() {
 
       {lockSupported && (
         <ListSection
-          header="Безопасность"
+          header={tr('Безопасность', 'Security')}
           footer={
             settings.pinEnabled
-              ? `Приложение блокируется при запуске и когда уходит в фон.${lockLabel ? ` ${lockLabel} — быстрый способ разблокировки, код-пароль работает всегда.` : ''}`
-              : 'Код-пароль защищает доступ к серверам, если телефон окажется в чужих руках. Пароли и ключи серверов всегда хранятся в защищённом хранилище.'
+              ? tr(
+                  'Приложение блокируется при запуске и когда уходит в фон.',
+                  'The app locks on launch and when it goes to the background.',
+                ) +
+                (lockLabel
+                  ? tr(
+                      ` ${lockLabel} — быстрый способ разблокировки, код-пароль работает всегда.`,
+                      ` ${lockLabel} is a quick way to unlock; the passcode always works.`,
+                    )
+                  : '')
+              : tr(
+                  'Код-пароль защищает доступ к серверам, если телефон окажется в чужих руках. Пароли и ключи серверов всегда хранятся в защищённом хранилище.',
+                  'A passcode protects access to your servers if the phone falls into the wrong hands. Server passwords and keys are always kept in secure storage.',
+                )
           }>
           <ListRow
             icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
             iconColor={theme.success}
-            title="Код-пароль"
-            subtitle={settings.pinEnabled ? 'при запуске и возврате в приложение' : 'выключен'}
+            title={tr('Код-пароль', 'Passcode')}
+            subtitle={
+              settings.pinEnabled
+                ? tr(
+                    'при запуске и возврате в приложение',
+                    'on launch and when returning to the app',
+                  )
+                : tr('выключен', 'off')
+            }
             right={
               <Switch
                 value={settings.pinEnabled}
@@ -306,7 +387,7 @@ export default function SettingsScreen() {
                 web: 'fingerprint',
               }}
               iconColor={theme.success}
-              title={`Разблокировка по ${lockLabel}`}
+              title={tr(`Разблокировка по ${lockLabel}`, `Unlock with ${lockLabel}`)}
               right={
                 <Switch
                   value={settings.biometrics}
@@ -321,7 +402,7 @@ export default function SettingsScreen() {
             <ListRow
               icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
               iconColor="#8E8E93"
-              title="Сменить код-пароль"
+              title={tr('Сменить код-пароль', 'Change passcode')}
               titleColor={theme.accent}
               onPress={() => setPinFlow('change')}
             />
@@ -330,32 +411,43 @@ export default function SettingsScreen() {
       )}
       <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
 
-      <ListSection footer="Что и когда делалось с этого телефона на серверах.">
+      <ListSection
+        footer={tr(
+          'Что и когда делалось с этого телефона на серверах.',
+          'What was done on the servers from this phone, and when.',
+        )}>
         <ListRow
           icon={{ ios: 'terminal.fill', android: 'terminal', web: 'terminal' }}
           iconColor="#34C759"
-          title="Команды"
-          subtitle="сохранённые команды для серверов"
+          title={tr('Команды', 'Commands')}
+          subtitle={tr('сохранённые команды для серверов', 'saved commands for servers')}
           chevron
           onPress={() => router.push('/snippets')}
         />
         <ListRow
           icon={{ ios: 'list.bullet.rectangle.fill', android: 'list_alt', web: 'list_alt' }}
           iconColor="#5856D6"
-          title="Журнал действий"
+          title={tr('Журнал действий', 'Activity log')}
           chevron
           onPress={() => router.push('/action-log')}
         />
       </ListSection>
 
       <ListSection
-        header="Агент smagent"
-        footer="Агент — небольшая программа на сервере: алерты, Docker, файрвол. При автообновлении приложение раз в несколько часов проверяет GitHub и обновляет агент там, где он уже установлен. На сервер, где агента нет, он сам не ставится.">
+        header={tr('Агент smagent', 'smagent agent')}
+        footer={tr(
+          'Агент — небольшая программа на сервере: алерты, Docker, файрвол. При автообновлении приложение раз в несколько часов проверяет GitHub и обновляет агент там, где он уже установлен. На сервер, где агента нет, он сам не ставится.',
+          'The agent is a small program on the server: alerts, Docker, firewall. With auto-update on, the app checks GitHub every few hours and updates the agent where it is already installed. It is never installed on a server that doesn’t have it.',
+        )}>
         <ListRow
           icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
           iconColor="#34C759"
-          title="Обновлять автоматически"
-          subtitle={latest ? `последняя версия ${latest}` : 'когда выходит новая версия'}
+          title={tr('Обновлять автоматически', 'Update automatically')}
+          subtitle={
+            latest
+              ? tr(`последняя версия ${latest}`, `latest version ${latest}`)
+              : tr('когда выходит новая версия', 'when a new version is released')
+          }
           right={
             <Switch
               value={settings.autoUpdateAgent}
@@ -366,9 +458,13 @@ export default function SettingsScreen() {
         <ListRow
           icon={{ ios: 'arrow.down.circle.fill', android: 'system_update', web: 'system_update' }}
           iconColor="#007AFF"
-          title="Обновить на всех серверах"
+          title={tr('Обновить на всех серверах', 'Update on all servers')}
           titleColor={theme.accent}
-          subtitle={updating ? `обновление: ${updating}` : 'проверить и обновить сейчас'}
+          subtitle={
+            updating
+              ? tr(`обновление: ${updating}`, `updating: ${updating}`)
+              : tr('проверить и обновить сейчас', 'check and update now')
+          }
           onPress={updating ? undefined : updateAll}
           right={updating ? <ActivityIndicator /> : undefined}
         />
@@ -377,13 +473,16 @@ export default function SettingsScreen() {
       <PhoneKeySection />
 
       <ListSection
-        header="Конфиденциальность"
-        footer="Удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.">
+        header={tr('Конфиденциальность', 'Privacy')}
+        footer={tr(
+          'Удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.',
+          'Handy for screenshots and screen sharing. The full address is still shown in the server edit form.',
+        )}>
         <ListRow
           icon={{ ios: 'eye.slash.fill', android: 'visibility_off', web: 'visibility_off' }}
           iconColor="#5856D6"
-          title="Скрывать IP и хосты"
-          subtitle="•••.•••.•••.87 и w•••.com"
+          title={tr('Скрывать IP и хосты', 'Hide IPs and hosts')}
+          subtitle={tr('•••.•••.•••.87 и w•••.com', '•••.•••.•••.87 and w•••.com')}
           right={
             <Switch
               value={settings.hideAddresses}
@@ -394,29 +493,32 @@ export default function SettingsScreen() {
       </ListSection>
 
       <ListSection
-        header="Подключения"
-        footer="На каждый сервер одно SSH-соединение, его используют все экраны. Закройте все, если что-то зависло — экраны переподключатся сами.">
+        header={tr('Подключения', 'Connections')}
+        footer={tr(
+          'На каждый сервер одно SSH-соединение, его используют все экраны. Закройте все, если что-то зависло — экраны переподключатся сами.',
+          'One SSH connection per server, shared by all screens. Close them all if something hangs — screens will reconnect on their own.',
+        )}>
         <ListRow
           icon={{ ios: 'network', android: 'lan', web: 'lan' }}
           iconColor="#5856D6"
-          title="Открыто SSH-соединений"
+          title={tr('Открыто SSH-соединений', 'Open SSH connections')}
           right={<Value text={String(connections)} />}
         />
         <ListRow
           icon={{ ios: 'xmark.circle.fill', android: 'link_off', web: 'link_off' }}
           iconColor={theme.warning}
-          title="Закрыть все соединения"
+          title={tr('Закрыть все соединения', 'Close all connections')}
           titleColor={connections ? theme.danger : undefined}
           onPress={connections ? resetConnections : undefined}
         />
       </ListSection>
 
-      <ListSection header="О приложении">
+      <ListSection header={tr('О приложении', 'About')}>
         <ListRow
           icon={{ ios: 'chevron.left.forwardslash.chevron.right', android: 'code', web: 'code' }}
           iconColor="#24292F"
-          title="Исходный код на GitHub"
-          subtitle="приложение и агент smagent"
+          title={tr('Исходный код на GitHub', 'Source code on GitHub')}
+          subtitle={tr('приложение и агент smagent', 'the app and the smagent agent')}
           onPress={() => Linking.openURL(`https://github.com/${AGENT_REPO}`)}
           chevron
         />
@@ -655,35 +757,47 @@ function PhoneKeySection() {
           style: b.destructive ? ('destructive' as const) : ('default' as const),
           onPress: () => resolve(b.value),
         })),
-        { text: 'Отмена', style: 'cancel' as const, onPress: () => resolve(null) },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const, onPress: () => resolve(null) },
       ]),
     );
 
   const replace = async () => {
     const n = usage?.installed ?? 0;
     const choice = await ask(
-      'Заменить ключ?',
+      tr('Заменить ключ?', 'Replace the key?'),
       n
-        ? `Новый ключ добавится на ${n} ${plural(n, 'сервер', 'сервера', 'серверов')}, где есть текущий, и вход с ним будет проверен. Если на каком-то сервере не получится, он продолжит входить со старым ключом — доступ не пропадёт.`
-        : 'Создастся новый ключ. Текущий ни на один сервер не добавлен.',
+        ? tr(
+            `Новый ключ добавится на ${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}, где есть текущий, и вход с ним будет проверен. Если на каком-то сервере не получится, он продолжит входить со старым ключом — доступ не пропадёт.`,
+            `The new key will be added to ${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')} that have the current one, and login with it will be tested. If it fails on a server, that server keeps using the old key — access won't be lost.`,
+          )
+        : tr(
+            'Создастся новый ключ. Текущий ни на один сервер не добавлен.',
+            "A new key will be created. The current one isn't added to any server.",
+          ),
       n
         ? [
-            { text: 'Заменить и отозвать старый', value: 'revoke' },
-            { text: 'Заменить, старый оставить', value: 'keep' },
+            {
+              text: tr('Заменить и отозвать старый', 'Replace and revoke the old one'),
+              value: 'revoke',
+            },
+            { text: tr('Заменить, старый оставить', 'Replace, keep the old one'), value: 'keep' },
           ]
-        : [{ text: 'Заменить', value: 'keep' }],
+        : [{ text: tr('Заменить', 'Replace'), value: 'keep' }],
     );
     if (!choice) return;
-    setWorking('Создаю новый ключ…');
+    setWorking(tr('Создаю новый ключ…', 'Creating a new key…'));
     try {
       const results = await rotateDeviceKey(servers, {
         revokeOld: choice === 'revoke',
         onProgress: setWorking,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      if (results.length) notify('Ключ заменён', describeKeyResults(results));
+      if (results.length) notify(tr('Ключ заменён', 'Key replaced'), describeKeyResults(results));
     } catch (e) {
-      notify('Не удалось заменить ключ', e instanceof Error ? e.message : String(e));
+      notify(
+        tr('Не удалось заменить ключ', "Couldn't replace the key"),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setWorking(null);
     }
@@ -692,32 +806,56 @@ function PhoneKeySection() {
   const remove = async () => {
     if (usage?.login) {
       notify(
-        'Ключ используется',
-        `Этим ключом приложение входит на ${usage.login} ${plural(usage.login, 'сервер', 'сервера', 'серверов')}. Сначала переключите там вход на пароль («Изменить» → Вход) или замените ключ.`,
+        tr('Ключ используется', 'Key in use'),
+        tr(
+          `Этим ключом приложение входит на ${usage.login} ${pl(usage.login, 'сервер', 'сервера', 'серверов', 'server', 'servers')}. Сначала переключите там вход на пароль («Изменить» → Вход) или замените ключ.`,
+          `The app uses this key to log in to ${usage.login} ${pl(usage.login, 'сервер', 'сервера', 'серверов', 'server', 'servers')}. First switch their login to a password (Edit → Login) or replace the key.`,
+        ),
       );
       return;
     }
     const n = usage?.installed ?? 0;
     const choice = await ask(
-      'Удалить ключ?',
-      'Приватная часть исчезнет с телефона навсегда, восстановить её нельзя.' +
+      tr('Удалить ключ?', 'Delete the key?'),
+      tr(
+        'Приватная часть исчезнет с телефона навсегда, восстановить её нельзя.',
+        "The private part will be removed from the phone forever; it can't be recovered.",
+      ) +
         (n
-          ? ` Ключ добавлен на ${n} ${plural(n, 'сервер', 'сервера', 'серверов')} — его можно сразу отозвать там.`
+          ? tr(
+              ` Ключ добавлен на ${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')} — его можно сразу отозвать там.`,
+              ` The key is on ${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')} — you can revoke it there right away.`,
+            )
           : ''),
       n
         ? [
-            { text: `Удалить и отозвать с ${n}`, value: 'revoke', destructive: true },
-            { text: 'Удалить только с телефона', value: 'local', destructive: true },
+            {
+              text: tr(`Удалить и отозвать с ${n}`, `Delete and revoke from ${n}`),
+              value: 'revoke',
+              destructive: true,
+            },
+            {
+              text: tr('Удалить только с телефона', 'Delete from phone only'),
+              value: 'local',
+              destructive: true,
+            },
           ]
-        : [{ text: 'Удалить', value: 'local', destructive: true }],
+        : [{ text: tr('Удалить', 'Delete'), value: 'local', destructive: true }],
     );
     if (!choice) return;
-    setWorking(choice === 'revoke' ? 'Отзываю ключ с серверов…' : 'Удаляю…');
+    setWorking(
+      choice === 'revoke'
+        ? tr('Отзываю ключ с серверов…', 'Revoking the key from servers…')
+        : tr('Удаляю…', 'Deleting…'),
+    );
     try {
       const results = await deleteDeviceKey(servers, { revoke: choice === 'revoke' });
-      if (results.length) notify('Ключ удалён', describeKeyResults(results));
+      if (results.length) notify(tr('Ключ удалён', 'Key deleted'), describeKeyResults(results));
     } catch (e) {
-      notify('Не удалось удалить ключ', e instanceof Error ? e.message : String(e));
+      notify(
+        tr('Не удалось удалить ключ', "Couldn't delete the key"),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setWorking(null);
     }
@@ -730,7 +868,10 @@ function PhoneKeySection() {
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e) {
-      notify('Не удалось создать ключ', e instanceof Error ? e.message : String(e));
+      notify(
+        tr('Не удалось создать ключ', "Couldn't create the key"),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setCreating(false);
     }
@@ -746,11 +887,17 @@ function PhoneKeySection() {
 
   return (
     <ListSection
-      header="SSH-ключ этого телефона"
+      header={tr('SSH-ключ этого телефона', "This phone's SSH key")}
       footer={
         key
-          ? 'На сервер ключ добавляется кнопкой «Добавить SSH-ключ на сервер» на экране сервера. Приватная часть не покидает телефон; копируется и отправляется только публичная.'
-          : 'Ключ Ed25519 создаётся на телефоне и хранится в защищённом хранилище. Им можно входить на серверы вместо пароля.'
+          ? tr(
+              'На сервер ключ добавляется кнопкой «Добавить SSH-ключ на сервер» на экране сервера. Приватная часть не покидает телефон; копируется и отправляется только публичная.',
+              'The key is added to a server with the “Add an SSH key to the server” button on the server screen. The private part never leaves the phone; only the public part is copied and shared.',
+            )
+          : tr(
+              'Ключ Ed25519 создаётся на телефоне и хранится в защищённом хранилище. Им можно входить на серверы вместо пароля.',
+              'An Ed25519 key is created on the phone and kept in secure storage. You can use it to log in to servers instead of a password.',
+            )
       }>
       {key ? (
         <>
@@ -758,39 +905,48 @@ function PhoneKeySection() {
             icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
             iconColor="#FF9500"
             title="Ed25519"
-            subtitle={`${key.fingerprint.replace('SHA256:', '').slice(0, 16)}… · создан ${new Date(key.createdAt).toLocaleDateString('ru-RU')}${
+            subtitle={`${key.fingerprint.replace('SHA256:', '').slice(0, 16)}… · ${tr('создан', 'created')} ${new Date(key.createdAt).toLocaleDateString(locale)}${
               usage
-                ? ` · на ${usage.installed} ${plural(usage.installed, 'сервере', 'серверах', 'серверах')}${usage.login ? `, вход на ${usage.login}` : ''}`
+                ? tr(
+                    ` · на ${usage.installed} ${pl(usage.installed, 'сервере', 'серверах', 'серверах', 'server', 'servers')}${usage.login ? `, вход на ${usage.login}` : ''}`,
+                    ` · on ${usage.installed} ${pl(usage.installed, 'сервере', 'серверах', 'серверах', 'server', 'servers')}${usage.login ? `, login on ${usage.login}` : ''}`,
+                  )
                 : ''
             }`}
           />
           <ListRow
             icon={{ ios: 'doc.on.doc', android: 'content_copy', web: 'content_copy' }}
             iconColor="#007AFF"
-            title="Скопировать публичный ключ"
+            title={tr('Скопировать публичный ключ', 'Copy public key')}
             titleColor={theme.accent}
             onPress={copy}
           />
           <ListRow
             icon={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
             iconColor="#34C759"
-            title="Отправить публичный ключ"
+            title={tr('Отправить публичный ключ', 'Share public key')}
             titleColor={theme.accent}
             onPress={share}
           />
           <ListRow
             icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
             iconColor="#5856D6"
-            title="Заменить ключ"
+            title={tr('Заменить ключ', 'Replace key')}
             titleColor={theme.accent}
-            subtitle={working ?? 'новый ключ на все серверы, где есть этот'}
+            subtitle={
+              working ??
+              tr(
+                'новый ключ на все серверы, где есть этот',
+                'a new key on every server that has this one',
+              )
+            }
             onPress={working ? undefined : replace}
             right={working ? <ActivityIndicator /> : undefined}
           />
           <ListRow
             icon={{ ios: 'trash.fill', android: 'delete', web: 'delete' }}
             iconColor="#FF3B30"
-            title="Удалить ключ"
+            title={tr('Удалить ключ', 'Delete key')}
             titleColor={theme.danger}
             onPress={working ? undefined : remove}
           />
@@ -799,9 +955,13 @@ function PhoneKeySection() {
         <ListRow
           icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
           iconColor="#FF9500"
-          title="Создать ключ"
+          title={tr('Создать ключ', 'Create key')}
           titleColor={theme.accent}
-          subtitle={creating ? 'создаю…' : 'один раз для всех серверов'}
+          subtitle={
+            creating
+              ? tr('создаю…', 'creating…')
+              : tr('один раз для всех серверов', 'once for all servers')
+          }
           onPress={creating ? undefined : create}
           right={creating ? <ActivityIndicator /> : undefined}
         />
@@ -827,20 +987,30 @@ function QuietHoursSection() {
     const r = await syncQuietHoursAll(next).finally(() => setSyncing(false));
     if (r.total && r.ok < r.total)
       notify(
-        'Тихие часы',
-        `Применено на ${r.ok} из ${r.total} ${plural(r.total, 'сервера', 'серверов', 'серверов')}. На остальных нужен агент 0.2.7 или новее и включённые push-уведомления.`,
+        tr('Тихие часы', 'Quiet hours'),
+        tr(
+          `Применено на ${r.ok} из ${r.total} ${pl(r.total, 'сервера', 'серверов', 'серверов', 'server', 'servers')}. На остальных нужен агент 0.2.7 или новее и включённые push-уведомления.`,
+          `Applied on ${r.ok} of ${r.total} ${pl(r.total, 'сервера', 'серверов', 'серверов', 'server', 'servers')}. The rest need agent 0.2.7 or newer and push notifications turned on.`,
+        ),
       );
   };
 
   return (
     <ListSection
-      header="Тихие часы"
-      footer="Ночью алерты приходят без звука и не будят экран — кроме важных: заполнен диск, кончилась память, упал контейнер или сервис. Работает и с закрытым приложением: время хранит агент на каждом сервере (нужна версия 0.2.7+).">
+      header={tr('Тихие часы', 'Quiet hours')}
+      footer={tr(
+        'Ночью алерты приходят без звука и не будят экран — кроме важных: заполнен диск, кончилась память, упал контейнер или сервис. Работает и с закрытым приложением: время хранит агент на каждом сервере (нужна версия 0.2.7+).',
+        'At night alerts arrive silently and don’t wake the screen — except important ones: disk full, out of memory, a container or service down. Works with the app closed too: each server’s agent keeps the schedule (needs version 0.2.7+).',
+      )}>
       <ListRow
         icon={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }}
         iconColor="#5856D6"
-        title="Тихие часы"
-        subtitle={q.enabled ? `с ${q.start} до ${q.end}` : 'выключены'}
+        title={tr('Тихие часы', 'Quiet hours')}
+        subtitle={
+          q.enabled
+            ? tr(`с ${q.start} до ${q.end}`, `${q.start} to ${q.end}`)
+            : tr('выключены', 'off')
+        }
         right={
           syncing ? (
             <ActivityIndicator />
@@ -852,7 +1022,7 @@ function QuietHoursSection() {
       {q.enabled && (
         <View style={[styles.padded, { gap: 10 }]}>
           <ThemedText type="small" style={{ color: theme.textSecondary }}>
-            Начало
+            {tr('Начало', 'Start')}
           </ThemedText>
           <Segmented
             value={q.start}
@@ -860,7 +1030,7 @@ function QuietHoursSection() {
             onChange={(start) => change({ start })}
           />
           <ThemedText type="small" style={{ color: theme.textSecondary }}>
-            Конец
+            {tr('Конец', 'End')}
           </ThemedText>
           <Segmented
             value={q.end}
@@ -884,21 +1054,27 @@ function useNotifySync() {
     if (r.total && r.ok < r.total)
       notify(
         title,
-        `Применено на ${r.ok} из ${r.total} ${plural(r.total, 'сервера', 'серверов', 'серверов')}.${
-          r.old
-            ? ` Нужен агент ${NOTIFY_MIN_AGENT} или новее — обновите его в разделе «Агент».`
-            : ''
-        } Нужны и включённые push-уведомления.`,
+        tr(
+          `Применено на ${r.ok} из ${r.total} ${pl(r.total, 'сервера', 'серверов', 'серверов', 'server', 'servers')}.`,
+          `Applied on ${r.ok} of ${r.total} ${pl(r.total, 'сервера', 'серверов', 'серверов', 'server', 'servers')}.`,
+        ) +
+          (r.old
+            ? tr(
+                ` Нужен агент ${NOTIFY_MIN_AGENT} или новее — обновите его в разделе «Агент».`,
+                ` Agent ${NOTIFY_MIN_AGENT} or newer is needed — update it in the Agent section.`,
+              )
+            : '') +
+          tr(' Нужны и включённые push-уведомления.', ' Push notifications must be on too.'),
       );
   };
   return { syncing, apply };
 }
 
 const REPEAT_OPTIONS: [number, string][] = [
-  [0, 'Нет'],
-  [15, '15 мин'],
-  [30, '30 мин'],
-  [60, '1 час'],
+  [0, tr('Нет', 'Off')],
+  [15, tr('15 мин', '15 min')],
+  [30, tr('30 мин', '30 min')],
+  [60, tr('1 час', '1 hour')],
 ];
 
 /** Escalation: the agent repeats the push while the problem lasts. */
@@ -907,8 +1083,11 @@ function RemindersSection() {
   const { syncing, apply } = useNotifySync();
   return (
     <ListSection
-      header="Напоминания"
-      footer="Пока проблема не решена, сервер повторяет уведомление с этим интервалом (не больше 24 раз). В режиме обслуживания молчит. Нужен агент 0.3.0+.">
+      header={tr('Напоминания', 'Reminders')}
+      footer={tr(
+        'Пока проблема не решена, сервер повторяет уведомление с этим интервалом (не больше 24 раз). В режиме обслуживания молчит. Нужен агент 0.3.0+.',
+        'While a problem persists, the server repeats the notification at this interval (up to 24 times). Silent in maintenance mode. Needs agent 0.3.0+.',
+      )}>
       <ListRow
         icon={{
           ios: 'bell.badge.fill',
@@ -916,14 +1095,14 @@ function RemindersSection() {
           web: 'notification_important',
         }}
         iconColor="#FF3B30"
-        title="Повторять, если не решено"
+        title={tr('Повторять, если не решено', 'Repeat until resolved')}
         right={syncing ? <ActivityIndicator /> : undefined}
       />
       <View style={styles.padded}>
         <Segmented
           value={repeatMin}
           options={REPEAT_OPTIONS}
-          onChange={(v) => apply({ repeatMin: v }, 'Напоминания')}
+          onChange={(v) => apply({ repeatMin: v }, tr('Напоминания', 'Reminders'))}
         />
       </View>
     </ListSection>
@@ -932,13 +1111,13 @@ function RemindersSection() {
 
 const DIGEST_TIMES = ['08:00', '09:00', '12:00', '20:00'];
 const WEEKDAYS: [string, string][] = [
-  ['mon', 'Пн'],
-  ['tue', 'Вт'],
-  ['wed', 'Ср'],
-  ['thu', 'Чт'],
-  ['fri', 'Пт'],
-  ['sat', 'Сб'],
-  ['sun', 'Вс'],
+  ['mon', tr('Пн', 'Mon')],
+  ['tue', tr('Вт', 'Tue')],
+  ['wed', tr('Ср', 'Wed')],
+  ['thu', tr('Чт', 'Thu')],
+  ['fri', tr('Пт', 'Fri')],
+  ['sat', tr('Сб', 'Sat')],
+  ['sun', tr('Вс', 'Sun')],
 ];
 
 /** Daily / weekly digest, sent by each server's agent as a silent push. */
@@ -947,18 +1126,22 @@ function DigestSection() {
   const { digest: d } = useSettings();
   const { syncing, apply } = useNotifySync();
   const [sending, setSending] = useState(false);
-  const change = (patch: Partial<typeof d>) => apply({ digest: { ...d, ...patch } }, 'Сводка');
+  const change = (patch: Partial<typeof d>) =>
+    apply({ digest: { ...d, ...patch } }, tr('Сводка', 'Digest'));
 
   const testNow = async () => {
     setSending(true);
     try {
       const r = await sendDigestNow();
       notify(
-        'Сводка отправлена',
-        `${r.ok} из ${r.total} ${plural(r.total, 'сервера', 'серверов', 'серверов')} — придёт тихим уведомлением.`,
+        tr('Сводка отправлена', 'Digest sent'),
+        tr(
+          `${r.ok} из ${r.total} ${pl(r.total, 'сервера', 'серверов', 'серверов', 'server', 'servers')} — придёт тихим уведомлением.`,
+          `${r.ok} of ${r.total} ${pl(r.total, 'сервера', 'серверов', 'серверов', 'server', 'servers')} — it will arrive as a silent notification.`,
+        ),
       );
     } catch (e) {
-      notify('Не отправлено', e instanceof Error ? e.message : String(e));
+      notify(tr('Не отправлено', 'Not sent'), e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
     }
@@ -966,28 +1149,31 @@ function DigestSection() {
 
   return (
     <ListSection
-      header="Сводка"
-      footer="Тихое уведомление от каждого сервера: сколько было алертов, что не решено, CPU, память, диск, контейнеры, трафик, аптайм. Время — по часовому поясу телефона. Нужен агент 0.3.0+.">
+      header={tr('Сводка', 'Digest')}
+      footer={tr(
+        'Тихое уведомление от каждого сервера: сколько было алертов, что не решено, CPU, память, диск, контейнеры, трафик, аптайм. Время — по часовому поясу телефона. Нужен агент 0.3.0+.',
+        'A silent notification from each server: how many alerts there were, what is unresolved, CPU, memory, disk, containers, traffic, uptime. Time follows the phone’s time zone. Needs agent 0.3.0+.',
+      )}>
       <ListRow
         icon={{ ios: 'doc.text.fill', android: 'summarize', web: 'summarize' }}
         iconColor="#30B0C7"
-        title="Присылать сводку"
+        title={tr('Присылать сводку', 'Send digest')}
         right={syncing ? <ActivityIndicator /> : undefined}
       />
       <View style={[styles.padded, { gap: 10 }]}>
         <Segmented
           value={d.every}
           options={[
-            ['off', 'Нет'],
-            ['day', 'Каждый день'],
-            ['week', 'Раз в неделю'],
+            ['off', tr('Нет', 'Off')],
+            ['day', tr('Каждый день', 'Daily')],
+            ['week', tr('Раз в неделю', 'Weekly')],
           ]}
           onChange={(every) => change({ every })}
         />
         {d.every !== 'off' && (
           <>
             <ThemedText type="small" style={{ color: theme.textSecondary }}>
-              Время
+              {tr('Время', 'Time')}
             </ThemedText>
             <Segmented
               value={d.at}
@@ -999,7 +1185,7 @@ function DigestSection() {
         {d.every === 'week' && (
           <>
             <ThemedText type="small" style={{ color: theme.textSecondary }}>
-              День
+              {tr('День', 'Day')}
             </ThemedText>
             <Segmented
               value={d.weekday}
@@ -1012,7 +1198,7 @@ function DigestSection() {
       <ListRow
         icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
         iconColor="#0A84FF"
-        title="Прислать сводку сейчас"
+        title={tr('Прислать сводку сейчас', 'Send digest now')}
         titleColor={theme.accent}
         onPress={sending ? undefined : testNow}
         right={sending ? <ActivityIndicator /> : undefined}

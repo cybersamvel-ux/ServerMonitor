@@ -14,6 +14,7 @@ import {
   type ComposeAction,
   type ComposeProject,
 } from '@/lib/docker-tools';
+import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -21,12 +22,15 @@ import { useShellQuery } from '@/lib/shell-query';
 const parse = (r: { stdout: string }) => parseCompose(r.stdout);
 
 const RUNNING_TEXT: Record<ComposeAction, string> = {
-  up: 'Запускаю',
-  down: 'Останавливаю и удаляю контейнеры',
-  stop: 'Останавливаю',
-  restart: 'Перезапускаю',
-  pull: 'Скачиваю образы',
-  update: 'Обновляю: скачиваю образы и пересоздаю контейнеры',
+  up: tr('Запускаю', 'Starting'),
+  down: tr('Останавливаю и удаляю контейнеры', 'Stopping and removing containers'),
+  stop: tr('Останавливаю', 'Stopping'),
+  restart: tr('Перезапускаю', 'Restarting'),
+  pull: tr('Скачиваю образы', 'Pulling images'),
+  update: tr(
+    'Обновляю: скачиваю образы и пересоздаю контейнеры',
+    'Updating: pulling images and recreating containers',
+  ),
 };
 
 export default function ComposeScreen() {
@@ -44,7 +48,10 @@ export default function ComposeScreen() {
     try {
       await composeAction(s, p, a, setJob, service);
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setRunning(null);
       q.refresh();
@@ -59,7 +66,7 @@ export default function ComposeScreen() {
     destructive = false,
   ) =>
     Alert.alert(title, text, [
-      { text: 'Отмена', style: 'cancel' },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       { text: label, style: destructive ? 'destructive' : 'default', onPress: go },
     ]);
 
@@ -67,35 +74,49 @@ export default function ComposeScreen() {
     const up = p.running > 0;
     showSheet(p.name, p.files[0] ?? undefined, [
       {
-        text: 'Обновить (pull + пересоздать)',
+        text: tr('Обновить (pull + пересоздать)', 'Update (pull + recreate)'),
         run: () =>
           confirm(
-            `Обновить ${p.name}?`,
-            'Скачаю свежие образы и пересоздам контейнеры, у которых образ изменился. Данные в томах сохранятся. Сервисы будут недоступны несколько секунд.',
-            'Обновить',
+            tr(`Обновить ${p.name}?`, `Update ${p.name}?`),
+            tr(
+              'Скачаю свежие образы и пересоздам контейнеры, у которых образ изменился. Данные в томах сохранятся. Сервисы будут недоступны несколько секунд.',
+              'Pulls fresh images and recreates containers whose image changed. Data in volumes is kept. Services will be unavailable for a few seconds.',
+            ),
+            tr('Обновить', 'Update'),
             () => run(p, 'update'),
           ),
       },
       ...(up
         ? [
             {
-              text: 'Перезапустить',
+              text: tr('Перезапустить', 'Restart'),
               run: () =>
                 confirm(
-                  `Перезапустить ${p.name}?`,
-                  'Все сервисы проекта перезапустятся.',
-                  'Перезапустить',
+                  tr(`Перезапустить ${p.name}?`, `Restart ${p.name}?`),
+                  tr(
+                    'Все сервисы проекта перезапустятся.',
+                    'All services of the project will restart.',
+                  ),
+                  tr('Перезапустить', 'Restart'),
                   () => run(p, 'restart'),
                 ),
             },
           ]
         : []),
-      { text: up ? 'Применить изменения (up -d)' : 'Запустить (up -d)', run: () => run(p, 'up') },
-      { text: 'Только скачать образы (pull)', run: () => run(p, 'pull') },
+      {
+        text: up
+          ? tr('Применить изменения (up -d)', 'Apply changes (up -d)')
+          : tr('Запустить (up -d)', 'Start (up -d)'),
+        run: () => run(p, 'up'),
+      },
+      {
+        text: tr('Только скачать образы (pull)', 'Pull images only (pull)'),
+        run: () => run(p, 'pull'),
+      },
       ...(p.files[0]
         ? [
             {
-              text: 'Открыть compose-файл',
+              text: tr('Открыть compose-файл', 'Open compose file'),
               run: () =>
                 router.push({
                   pathname: '/server/[id]/edit-file',
@@ -107,25 +128,31 @@ export default function ComposeScreen() {
       ...(up
         ? [
             {
-              text: 'Остановить (stop)',
+              text: tr('Остановить (stop)', 'Stop (stop)'),
               run: () =>
                 confirm(
-                  `Остановить ${p.name}?`,
-                  'Контейнеры остановятся, но останутся — запустить можно в любой момент.',
-                  'Остановить',
+                  tr(`Остановить ${p.name}?`, `Stop ${p.name}?`),
+                  tr(
+                    'Контейнеры остановятся, но останутся — запустить можно в любой момент.',
+                    'Containers will stop but stay in place. You can start them again any time.',
+                  ),
+                  tr('Остановить', 'Stop'),
                   () => run(p, 'stop'),
                 ),
             },
           ]
         : []),
       {
-        text: 'Удалить контейнеры (down)',
+        text: tr('Удалить контейнеры (down)', 'Remove containers (down)'),
         destructive: true,
         run: () =>
           confirm(
-            `docker compose down для ${p.name}?`,
-            'Контейнеры и сеть проекта будут удалены. Тома с данными и образы останутся, «up» создаст всё заново.',
-            'Удалить контейнеры',
+            tr(`docker compose down для ${p.name}?`, `docker compose down for ${p.name}?`),
+            tr(
+              'Контейнеры и сеть проекта будут удалены. Тома с данными и образы останутся, «up» создаст всё заново.',
+              'The project’s containers and network will be removed. Data volumes and images stay; “up” recreates everything.',
+            ),
+            tr('Удалить контейнеры', 'Remove containers'),
             () => run(p, 'down'),
             true,
           ),
@@ -135,15 +162,18 @@ export default function ComposeScreen() {
 
   const serviceMenu = (p: ComposeProject, svc: ComposeProject['services'][number]) =>
     showSheet(`${p.name} / ${svc.name}`, svc.image, [
-      { text: 'Обновить этот сервис', run: () => run(p, 'update', svc.name) },
-      { text: 'Перезапустить', run: () => run(p, 'restart', svc.name) },
       {
-        text: 'Подробнее',
+        text: tr('Обновить этот сервис', 'Update this service'),
+        run: () => run(p, 'update', svc.name),
+      },
+      { text: tr('Перезапустить', 'Restart'), run: () => run(p, 'restart', svc.name) },
+      {
+        text: tr('Подробнее', 'Details'),
         run: () =>
           router.push({ pathname: '/server/[id]/container', params: { id, cid: svc.container } }),
       },
       {
-        text: 'Логи',
+        text: tr('Логи', 'Logs'),
         run: () =>
           router.push({
             pathname: '/server/[id]/logs',
@@ -158,11 +188,15 @@ export default function ComposeScreen() {
       {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
       {running && <JobLog title={`${RUNNING_TEXT[running.a]} · ${running.p}`} job={job} running />}
       {q.data && !projects.length && (
-        <ListSection footer="Проекты появляются здесь, когда их запускают через docker compose up.">
+        <ListSection
+          footer={tr(
+            'Проекты появляются здесь, когда их запускают через docker compose up.',
+            'Projects appear here once they are started with docker compose up.',
+          )}>
           <ListRow
             icon={{ ios: 'square.stack.3d.up', android: 'stacks', web: 'stacks' }}
             iconColor="#8E8E93"
-            title="Проектов Compose нет"
+            title={tr('Проектов Compose нет', 'No Compose projects')}
           />
         </ListSection>
       )}
@@ -173,8 +207,15 @@ export default function ComposeScreen() {
             iconColor={
               p.running === p.total && p.total ? '#34C759' : p.running ? '#FF9500' : '#8E8E93'
             }
-            title={p.total ? `Работает ${p.running} из ${p.total}` : p.status || 'нет контейнеров'}
-            subtitle="Нажмите: обновить, перезапустить, остановить…"
+            title={
+              p.total
+                ? tr(`Работает ${p.running} из ${p.total}`, `${p.running} of ${p.total} running`)
+                : p.status || tr('нет контейнеров', 'no containers')
+            }
+            subtitle={tr(
+              'Нажмите: обновить, перезапустить, остановить…',
+              'Tap to update, restart, stop…',
+            )}
             onPress={running ? undefined : () => menu(p)}
             chevron
           />
@@ -190,7 +231,7 @@ export default function ComposeScreen() {
                     : '#8E8E93'
               }
               title={svc.name}
-              subtitle={`${svc.image} · ${svc.state === 'running' ? 'работает' : svc.state === 'exited' ? 'остановлен' : svc.state}`}
+              subtitle={`${svc.image} · ${svc.state === 'running' ? tr('работает', 'running') : svc.state === 'exited' ? tr('остановлен', 'stopped') : svc.state}`}
               onPress={running ? undefined : () => serviceMenu(p, svc)}
             />
           ))}

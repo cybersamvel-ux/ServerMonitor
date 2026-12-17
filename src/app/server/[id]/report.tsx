@@ -25,6 +25,7 @@ import {
 } from '@/lib/history';
 import { formatBytes } from '@/lib/metrics';
 import { useServer } from '@/lib/servers';
+import { isEn, pl, tr } from '@/lib/i18n';
 
 type PeriodKey = (typeof PERIODS)[number]['key'];
 
@@ -72,7 +73,10 @@ export default function ReportScreen() {
         options={{
           headerRight: () =>
             s?.from ? (
-              <Pressable hitSlop={8} onPress={share} accessibilityLabel="Поделиться отчётом">
+              <Pressable
+                hitSlop={8}
+                onPress={share}
+                accessibilityLabel={tr('Поделиться отчётом', 'Share report')}>
                 <SymbolView
                   name={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
                   size={20}
@@ -89,18 +93,25 @@ export default function ReportScreen() {
       />
       {version.data && !ok && (
         <ErrorText
-          error={`История хранится в агенте ${HISTORY_MIN_AGENT} и новее — обновите агент, и он начнёт её собирать.`}
+          error={tr(
+            `История хранится в агенте ${HISTORY_MIN_AGENT} и новее — обновите агент, и он начнёт её собирать.`,
+            `History requires agent ${HISTORY_MIN_AGENT} or later — update the agent and it will start collecting it.`,
+          )}
         />
       )}
       <ErrorText error={q.error} />
       {ok && q.loading && !h && <ActivityIndicator style={styles.loader} />}
 
       {h && s && !s.from && (
-        <ListSection footer="Агент записывает точку раз в 5 минут и хранит 31 день. Первые данные появятся через несколько минут.">
+        <ListSection
+          footer={tr(
+            'Агент записывает точку раз в 5 минут и хранит 31 день. Первые данные появятся через несколько минут.',
+            'The agent records a point every 5 minutes and keeps 31 days. The first data will appear in a few minutes.',
+          )}>
           <ListRow
             icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
             iconColor="#8E8E93"
-            title="Истории пока нет"
+            title={tr('Истории пока нет', 'No history yet')}
           />
         </ListSection>
       )}
@@ -109,21 +120,29 @@ export default function ReportScreen() {
         <>
           {cover < 0.95 && (
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {`Данные с ${when(s.from)} — агент начал собирать историю позже начала периода.`}
+              {tr(
+                `Данные с ${when(s.from)} — агент начал собирать историю позже начала периода.`,
+                `Data since ${when(s.from)} — the agent started collecting history after the period began.`,
+              )}
             </ThemedText>
           )}
 
-          <ListSection header="Доступность">
+          <ListSection header={tr('Доступность', 'Availability')}>
             <ListRow
               icon={{ ios: 'checkmark.seal.fill', android: 'verified', web: 'verified' }}
               iconColor={uptimeColor(s.uptimePct)}
-              title={`${s.uptimePct.toFixed(2).replace('.', ',')}%`}
+              title={`${s.uptimePct.toFixed(2).replace('.', isEn ? '.' : ',')}%`}
               subtitle={
                 s.downtimes.length
-                  ? `простоев: ${s.downtimes.length}, всего ${duration(
-                      s.downtimes.reduce((a, d) => a + d.to - d.from, 0),
-                    )}`
-                  : 'без простоев'
+                  ? tr(
+                      `простоев: ${s.downtimes.length}, всего ${duration(
+                        s.downtimes.reduce((a, d) => a + d.to - d.from, 0),
+                      )}`,
+                      `downtime events: ${s.downtimes.length}, total ${duration(
+                        s.downtimes.reduce((a, d) => a + d.to - d.from, 0),
+                      )}`,
+                    )
+                  : tr('без простоев', 'no downtime')
               }
             />
             {s.downtimes.slice(-5).map((d) => (
@@ -132,7 +151,10 @@ export default function ReportScreen() {
                 icon={{ ios: 'bolt.slash.fill', android: 'power_off', web: 'power_off' }}
                 iconColor="#FF3B30"
                 title={when(d.from)}
-                subtitle={`нет данных ${duration(d.to - d.from)} — сервер или агент были выключены`}
+                subtitle={tr(
+                  `нет данных ${duration(d.to - d.from)} — сервер или агент были выключены`,
+                  `no data for ${duration(d.to - d.from)} — the server or agent was off`,
+                )}
               />
             ))}
             {(s.boots ?? []).map((b) => (
@@ -144,7 +166,7 @@ export default function ReportScreen() {
                   web: 'restart_alt',
                 }}
                 iconColor="#FF9500"
-                title="Перезагрузка"
+                title={tr('Перезагрузка', 'Reboot')}
                 subtitle={when(b)}
               />
             ))}
@@ -155,29 +177,35 @@ export default function ReportScreen() {
               'CPU',
               pts.map((x) => x[1]),
               '#0A84FF',
-              `ср. ${s.cpuAvg}% · пик ${s.cpuPeak.v}%`,
+              tr(
+                `ср. ${s.cpuAvg}% · пик ${s.cpuPeak.v}%`,
+                `avg ${s.cpuAvg}% · peak ${s.cpuPeak.v}%`,
+              ),
             )}
             {chart(
-              'Память',
+              tr('Память', 'Memory'),
               pts.map((x) => x[3]),
               '#AF52DE',
-              `ср. ${s.memAvg}% · пик ${s.memPeak.v}%`,
+              tr(
+                `ср. ${s.memAvg}% · пик ${s.memPeak.v}%`,
+                `avg ${s.memAvg}% · peak ${s.memPeak.v}%`,
+              ),
             )}
             {chart(
-              'Нагрузка',
+              tr('Нагрузка', 'Load'),
               pts.map((x) => x[5]),
               '#FF9500',
-              `пик ${s.loadPeak.v}`,
+              tr(`пик ${s.loadPeak.v}`, `peak ${s.loadPeak.v}`),
               false,
             )}
             {chart(
-              'Диск /',
+              tr('Диск /', 'Disk /'),
               pts.map((x) => x[4]),
               '#34C759',
               `${s.diskFrom}% → ${s.diskTo}%`,
             )}
             {chart(
-              'Трафик ↓',
+              tr('Трафик ↓', 'Traffic ↓'),
               pts.map((x) => x[6]),
               '#30B0C7',
               `${formatBytes(s.rxBytes)} · ↑ ${formatBytes(s.txBytes)}`,
@@ -185,7 +213,7 @@ export default function ReportScreen() {
             )}
           </View>
 
-          <ListSection header="Пики">
+          <ListSection header={tr('Пики', 'Peaks')}>
             <ListRow
               icon={{ ios: 'cpu', android: 'memory', web: 'memory' }}
               iconColor="#0A84FF"
@@ -195,18 +223,18 @@ export default function ReportScreen() {
             <ListRow
               icon={{ ios: 'memorychip.fill', android: 'memory', web: 'memory' }}
               iconColor="#AF52DE"
-              title={`Память ${s.memPeak.v}%`}
+              title={`${tr('Память', 'Memory')} ${s.memPeak.v}%`}
               subtitle={when(s.memPeak.ts)}
             />
             <ListRow
               icon={{ ios: 'gauge.with.dots.needle.67percent', android: 'speed', web: 'speed' }}
               iconColor="#FF9500"
-              title={`Нагрузка ${s.loadPeak.v}`}
+              title={`${tr('Нагрузка', 'Load')} ${s.loadPeak.v}`}
               subtitle={when(s.loadPeak.ts)}
             />
           </ListSection>
 
-          <ListSection header="События">
+          <ListSection header={tr('События', 'Events')}>
             {events.length ? (
               events
                 .slice(0, 8)
@@ -216,7 +244,7 @@ export default function ReportScreen() {
                     icon={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
                     iconColor="#FF3B30"
                     title={name}
-                    subtitle={`${n} раз`}
+                    subtitle={`${n} ${pl(n, 'раз', 'раз', 'раз', 'time', 'times')}`}
                   />
                 ))
             ) : (
@@ -227,7 +255,7 @@ export default function ReportScreen() {
                   web: 'check_circle',
                 }}
                 iconColor="#34C759"
-                title="Алертов не было"
+                title={tr('Алертов не было', 'No alerts')}
               />
             )}
           </ListSection>

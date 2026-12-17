@@ -10,6 +10,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { clearActionLog, useActionLog, type ActionEntry } from '@/lib/action-log';
 import { usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
+import { locale, tr } from '@/lib/i18n';
 
 type Filter = 'all' | 'errors';
 const PAGE = 100;
@@ -19,9 +20,9 @@ function dayLabel(ts: number) {
   const today = new Date();
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return 'Сегодня';
-  if (d.toDateString() === yesterday.toDateString()) return 'Вчера';
-  return d.toLocaleDateString('ru-RU', {
+  if (d.toDateString() === today.toDateString()) return tr('Сегодня', 'Today');
+  if (d.toDateString() === yesterday.toDateString()) return tr('Вчера', 'Yesterday');
+  return d.toLocaleDateString(locale, {
     day: 'numeric',
     month: 'long',
     ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
@@ -29,7 +30,7 @@ function dayLabel(ts: number) {
 }
 
 const time = (ts: number) =>
-  new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
 export default function ActionLogScreen() {
   const { serverId } = useLocalSearchParams<{ serverId?: string }>();
@@ -53,20 +54,37 @@ export default function ActionLogScreen() {
 
   const clear = () =>
     Alert.alert(
-      serverId ? 'Очистить журнал этого сервера?' : 'Очистить весь журнал?',
-      'Записи удалятся с телефона. На серверы это не влияет.',
+      serverId
+        ? tr('Очистить журнал этого сервера?', "Clear this server's log?")
+        : tr('Очистить весь журнал?', 'Clear the entire log?'),
+      tr(
+        'Записи удалятся с телефона. На серверы это не влияет.',
+        'Entries will be deleted from the phone. Servers are not affected.',
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Очистить', style: 'destructive', onPress: () => clearActionLog(serverId) },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Очистить', 'Clear'),
+          style: 'destructive',
+          onPress: () => clearActionLog(serverId),
+        },
       ],
     );
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: server ? `Журнал: ${server.name}` : 'Журнал действий' }} />
+      <Stack.Screen
+        options={{
+          title: server
+            ? `${tr('Журнал', 'Log')}: ${server.name}`
+            : tr('Журнал действий', 'Activity log'),
+        }}
+      />
       <ThemedText style={[styles.small, styles.pad, { color: theme.textSecondary }]}>
-        Что делалось с этого телефона: обновления, перезагрузки, изменения SSH, файрвола,
-        контейнеров и сервисов. Хранится только на телефоне, 90 дней.
+        {tr(
+          'Что делалось с этого телефона: обновления, перезагрузки, изменения SSH, файрвола, контейнеров и сервисов. Хранится только на телефоне, 90 дней.',
+          'What was done from this phone: updates, reboots, changes to SSH, firewall, containers and services. Kept on the phone only, for 90 days.',
+        )}
       </ThemedText>
 
       {!all ? (
@@ -79,7 +97,10 @@ export default function ActionLogScreen() {
             tintColor={theme.textSecondary}
           />
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-            Пока пусто. Здесь появятся действия, которые вы выполните из приложения.
+            {tr(
+              'Пока пусто. Здесь появятся действия, которые вы выполните из приложения.',
+              'Nothing yet. Actions you perform in the app will appear here.',
+            )}
           </ThemedText>
         </View>
       ) : (
@@ -88,8 +109,8 @@ export default function ActionLogScreen() {
             <SegmentedControl<Filter>
               value={filter}
               options={[
-                { value: 'all', label: 'Все' },
-                { value: 'errors', label: `Ошибки (${errors})` },
+                { value: 'all', label: tr('Все', 'All') },
+                { value: 'errors', label: `${tr('Ошибки', 'Errors')} (${errors})` },
               ]}
               onChange={(v) => {
                 setFilter(v);
@@ -157,12 +178,17 @@ export default function ActionLogScreen() {
           {list.length > limit && (
             <Pressable onPress={() => setLimit((l) => l + PAGE)} hitSlop={8}>
               <ThemedText style={[styles.link, { color: theme.accent }]}>
-                Показать ещё {Math.min(PAGE, list.length - limit)}
+                {tr(
+                  `Показать ещё ${Math.min(PAGE, list.length - limit)}`,
+                  `Show ${Math.min(PAGE, list.length - limit)} more`,
+                )}
               </ThemedText>
             </Pressable>
           )}
           <Pressable onPress={clear} hitSlop={8}>
-            <ThemedText style={[styles.link, { color: theme.danger }]}>Очистить журнал</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.danger }]}>
+              {tr('Очистить журнал', 'Clear log')}
+            </ThemedText>
           </Pressable>
         </>
       )}

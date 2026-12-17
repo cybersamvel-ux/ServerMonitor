@@ -183,40 +183,51 @@ func stepSecUpdates(st *secUpdatesState, r Rule, pkgs []string, now time.Time) [
 	if len(old) > 0 && !st.Firing {
 		st.Firing = true
 		return []Event{{
-			ID:       newEventID(ms),
-			RuleID:   r.ID,
-			RuleName: r.Name,
-			State:    "firing",
-			Value:    float64(int(days)),
-			TS:       ms,
-			Message:  secUpdatesMessage(old, len(pkgs), int(days)),
+			ID:        newEventID(ms),
+			RuleID:    r.ID,
+			RuleName:  r.Name,
+			State:     "firing",
+			Value:     float64(int(days)),
+			TS:        ms,
+			Message:   secUpdatesMessage(old, len(pkgs), int(days), langRU),
+			MessageEn: secUpdatesMessage(old, len(pkgs), int(days), langEN),
 		}}
 	}
 	if len(old) == 0 && st.Firing {
 		st.Firing = false
-		msg := "Обновления безопасности установлены"
+		msg, msgEn := "Обновления безопасности установлены", "Security updates are installed"
 		if len(pkgs) > 0 {
 			msg = fmt.Sprintf("Давних обновлений безопасности не осталось (новых: %d)", len(pkgs))
+			msgEn = fmt.Sprintf("No old security updates left (new ones: %d)", len(pkgs))
 		}
 		return []Event{{
-			ID:       newEventID(ms),
-			RuleID:   r.ID,
-			RuleName: r.Name,
-			State:    "resolved",
-			Value:    0,
-			TS:       ms,
-			Message:  msg,
+			ID:        newEventID(ms),
+			RuleID:    r.ID,
+			RuleName:  r.Name,
+			State:     "resolved",
+			Value:     0,
+			TS:        ms,
+			Message:   msg,
+			MessageEn: msgEn,
 		}}
 	}
 	return nil
 }
 
-func secUpdatesMessage(old []string, total, days int) string {
+func secUpdatesMessage(old []string, total, days int, lg lang) string {
 	names := old
 	more := ""
 	if len(names) > 5 {
-		more = fmt.Sprintf(" и ещё %d", len(names)-5)
+		more = fmt.Sprintf(TL(lg, " и ещё %d", " and %d more"), len(names)-5)
 		names = names[:5]
+	}
+	if lg == langEN {
+		unit := "days"
+		if days == 1 {
+			unit = "day"
+		}
+		return fmt.Sprintf("Security updates not installed for %d %s: %s%s (pending in total: %d)",
+			days, unit, strings.Join(names, ", "), more, total)
 	}
 	return fmt.Sprintf("Обновления безопасности не установлены %d %s: %s%s (всего ждут: %d)",
 		days, plural(days, "день", "дня", "дней"), strings.Join(names, ", "), more, total)
@@ -239,7 +250,7 @@ func plural(n int, one, few, many string) string {
 // cmdSecUpdates: `smagent secupdates status` - what the alert sees.
 func cmdSecUpdates(sub string) (any, error) {
 	if sub != "status" {
-		return nil, badArgs("использование: smagent secupdates status")
+		return nil, badArgs("%s", usageText("smagent secupdates status"))
 	}
 	st := loadSecState()
 	type pkg struct {

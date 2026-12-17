@@ -13,6 +13,7 @@ import { setMaintenance, syncQuietHours, untilText } from './maintenance';
 import { getPushToken } from './notifications';
 import { allServers, serversReady, type Server } from './servers';
 import { getSettings, type DigestSettings } from './settings';
+import { isEn, tr } from './i18n';
 
 export const NOTIFY_MIN_AGENT = '0.3.0';
 
@@ -23,7 +24,7 @@ const RESTART = 'restart';
 export async function registerNotificationActions() {
   const mute = {
     identifier: MUTE,
-    buttonTitle: 'Заглушить на час',
+    buttonTitle: tr('Заглушить на час', 'Mute for 1 hour'),
     options: { opensAppToForeground: true },
   };
   await Promise.all([
@@ -31,7 +32,7 @@ export async function registerNotificationActions() {
     Notifications.setNotificationCategoryAsync('container', [
       {
         identifier: RESTART,
-        buttonTitle: 'Перезапустить контейнер',
+        buttonTitle: tr('Перезапустить контейнер', 'Restart container'),
         options: { opensAppToForeground: true },
       },
       mute,
@@ -39,7 +40,7 @@ export async function registerNotificationActions() {
     Notifications.setNotificationCategoryAsync('service', [
       {
         identifier: RESTART,
-        buttonTitle: 'Перезапустить сервис',
+        buttonTitle: tr('Перезапустить сервис', 'Restart service'),
         options: { opensAppToForeground: true },
       },
       mute,
@@ -79,26 +80,59 @@ export async function handleNotificationResponse(response: Notifications.Notific
     const until = Date.now() + 60 * 60_000;
     try {
       await setMaintenance(server, until);
-      logAction(server, 'Алерты заглушены на час (из уведомления)');
-      Alert.alert('Алерты заглушены', `${server.name}: тишина ${untilText(until)}.`);
+      logAction(
+        server,
+        tr(
+          'Алерты заглушены на час (из уведомления)',
+          'Alerts muted for 1 hour (from notification)',
+        ),
+      );
+      Alert.alert(
+        tr('Алерты заглушены', 'Alerts muted'),
+        tr(
+          `${server.name}: тишина ${untilText(until)}.`,
+          `${server.name}: muted ${untilText(until)}.`,
+        ),
+      );
     } catch (e) {
-      Alert.alert('Не получилось заглушить', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось заглушить', "Couldn't mute"),
+        e instanceof Error ? e.message : String(e),
+      );
     }
     return;
   }
   if (action === RESTART && data?.target) {
     const isService = data.metric === 'service_down';
-    const what = isService ? `Сервис ${data.target}` : `Контейнер ${data.target}`;
+    const what = isService
+      ? tr(`Сервис ${data.target}`, `Service ${data.target}`)
+      : tr(`Контейнер ${data.target}`, `Container ${data.target}`);
     const args = isService
       ? ['service', 'action', 'restart', data.target]
       : ['docker', 'action', 'restart', data.target];
     try {
       await runAgent(server, args, { root: true });
-      logAction(server, `${what} перезапущен (из уведомления)`);
-      Alert.alert('Перезапущен', `${server.name}: ${what.toLowerCase()} перезапущен.`);
+      logAction(
+        server,
+        tr(`${what} перезапущен (из уведомления)`, `${what} restarted (from notification)`),
+      );
+      Alert.alert(
+        tr('Перезапущен', 'Restarted'),
+        tr(
+          `${server.name}: ${what.toLowerCase()} перезапущен.`,
+          `${server.name}: ${what.toLowerCase()} restarted.`,
+        ),
+      );
     } catch (e) {
-      logAction(server, `${what}: перезапуск из уведомления`, { ok: false, error: e });
-      Alert.alert('Не перезапустился', e instanceof Error ? e.message : String(e));
+      logAction(
+        server,
+        tr(`${what}: перезапуск из уведомления`, `${what}: restart from notification`),
+        { ok: false, error: e },
+      );
+      Alert.alert(
+        tr('Не перезапустился', "Couldn't restart"),
+        e instanceof Error ? e.message : String(e),
+      );
     }
     router.push(`/server/${server.id}/${isService ? 'services' : 'docker'}` as Href);
     return;
@@ -141,6 +175,10 @@ export async function syncNotifyPrefs(server: Server) {
   const s = getSettings();
   try {
     await runAgent(server, ['push', 'repeat', String(s.repeatMin)], { root: true });
+    // Language of the pushes; older agents don't know the command.
+    await runAgent(server, ['push', 'lang', token, isEn ? 'en' : 'ru'], { root: true }).catch(
+      () => {},
+    );
     await runAgent(server, digestArgs(token, s.digest), { root: true });
     return true;
   } catch (e) {
@@ -162,14 +200,25 @@ export async function syncNotifyPrefsAll() {
 /** Asks every server to send its digest right now (to check how it looks). */
 export async function sendDigestNow() {
   const token = await getPushToken().catch(() => null);
-  if (!token) throw new Error('Push-уведомления недоступны в этой сборке приложения');
+  if (!token)
+    throw new Error(
+      tr(
+        'Push-уведомления недоступны в этой сборке приложения',
+        'Push notifications are not available in this build of the app',
+      ),
+    );
   const list = allServers().filter((s) => s.host !== 'demo' && !s.alertsMuted);
   const res = await Promise.allSettled(
     list.map((s) => runAgent(s, ['push', 'digest', token, 'now'], { root: true })),
   );
   const ok = res.filter((r) => r.status === 'fulfilled').length;
   if (!ok && res.some((r) => r.status === 'rejected' && isOld(r.reason)))
-    throw new Error(`Нужен агент ${NOTIFY_MIN_AGENT} или новее`);
+    throw new Error(
+      tr(
+        `Нужен агент ${NOTIFY_MIN_AGENT} или новее`,
+        `Requires agent ${NOTIFY_MIN_AGENT} or later`,
+      ),
+    );
   return { ok, total: list.length };
 }
 
@@ -224,5 +273,10 @@ export async function setWatch(watcher: Server, target: Server, on: boolean) {
       target: t,
     });
   await setRules(watcher, rules);
-  logAction(watcher, on ? `Слежу за ${target.name} снаружи` : `Не слежу за ${target.name}`);
+  logAction(
+    watcher,
+    on
+      ? tr(`Слежу за ${target.name} снаружи`, `Watching ${target.name} from outside`)
+      : tr(`Не слежу за ${target.name}`, `Stopped watching ${target.name}`),
+  );
 }

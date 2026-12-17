@@ -11,6 +11,7 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
+import { tr } from '@/lib/i18n';
 import { useLevelColor } from '@/lib/levels';
 import { formatBytes, percent } from '@/lib/metrics';
 import { useServerMonitor } from '@/lib/monitor';
@@ -26,9 +27,9 @@ const GB = 1024 ** 3;
 const SIZES = [1, 2, 4, 8]; // GB
 
 const SWAPPINESS = [
-  { value: 10, label: '10', hint: 'для серверов' },
-  { value: 30, label: '30', hint: 'умеренно' },
-  { value: 60, label: '60', hint: 'по умолчанию' },
+  { value: 10, label: '10', hint: tr('для серверов', 'servers') },
+  { value: 30, label: '30', hint: tr('умеренно', 'moderate') },
+  { value: 60, label: '60', hint: tr('по умолчанию', 'default') },
 ];
 
 /** Common advice: small servers get 2× RAM, mid ones as much as RAM, big ones 4 GB. */
@@ -40,10 +41,19 @@ function recommendedGb(ram: number) {
 
 function swappinessText(v: number) {
   if (v <= 10)
-    return 'Ядро почти не трогает swap, пока есть свободная память. Хорошо для серверов.';
+    return tr(
+      'Ядро почти не трогает swap, пока есть свободная память. Хорошо для серверов.',
+      'The kernel barely touches swap while there is free memory. Good for servers.',
+    );
   if (v <= 40)
-    return 'Ядро переносит в swap редко используемые данные, когда памяти становится мало.';
-  return 'Ядро охотно переносит данные в swap даже при свободной памяти. Так настроено по умолчанию, для серверов обычно ставят 10.';
+    return tr(
+      'Ядро переносит в swap редко используемые данные, когда памяти становится мало.',
+      'The kernel moves rarely used data to swap when memory runs low.',
+    );
+  return tr(
+    'Ядро охотно переносит данные в swap даже при свободной памяти. Так настроено по умолчанию, для серверов обычно ставят 10.',
+    'The kernel readily moves data to swap even with free memory. This is the default; servers usually use 10.',
+  );
 }
 
 export default function SwapScreen() {
@@ -88,15 +98,33 @@ export default function SwapScreen() {
     ? ''
     : s.total === 0
       ? ram && ram <= 2 * GB
-        ? 'Swap выключен. На сервере мало памяти: если её не хватит, система завершит какой-нибудь процесс. Рекомендуем включить.'
-        : 'Swap выключен. Если память закончится, система завершит самый тяжёлый процесс.'
+        ? tr(
+            'Swap выключен. На сервере мало памяти: если её не хватит, система завершит какой-нибудь процесс. Рекомендуем включить.',
+            'Swap is off. The server is low on memory: if it runs out, the system will kill some process. We recommend turning it on.',
+          )
+        : tr(
+            'Swap выключен. Если память закончится, система завершит самый тяжёлый процесс.',
+            'Swap is off. If memory runs out, the system will kill the heaviest process.',
+          )
       : pct >= 90
-        ? 'Swap почти заполнен: памяти не хватает, сервер может тормозить. Стоит увеличить swap или память.'
+        ? tr(
+            'Swap почти заполнен: памяти не хватает, сервер может тормозить. Стоит увеличить swap или память.',
+            'Swap is almost full: memory is short and the server may slow down. Consider adding swap or memory.',
+          )
         : pct >= 50
-          ? 'Swap активно используется: оперативной памяти мало, часть данных лежит на диске.'
+          ? tr(
+              'Swap активно используется: оперативной памяти мало, часть данных лежит на диске.',
+              'Swap is in active use: RAM is short and some data is on disk.',
+            )
           : pct > 0
-            ? 'Всё в порядке: в swap лежит немного редко используемых данных.'
-            : 'Всё в порядке: swap не используется, памяти хватает.';
+            ? tr(
+                'Всё в порядке: в swap лежит немного редко используемых данных.',
+                'All good: swap holds a little rarely used data.',
+              )
+            : tr(
+                'Всё в порядке: swap не используется, памяти хватает.',
+                'All good: swap is unused, memory is sufficient.',
+              );
 
   return (
     <Screen refreshing={q.loading && !!s} onRefresh={q.refresh}>
@@ -120,10 +148,10 @@ export default function SwapScreen() {
               </View>
               <View style={styles.flex}>
                 <ThemedText style={styles.title}>
-                  {s.total ? `Swap ${formatBytes(s.total)}` : 'Swap выключен'}
+                  {s.total ? `Swap ${formatBytes(s.total)}` : tr('Swap выключен', 'Swap is off')}
                 </ThemedText>
                 <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                  Запасная память на диске
+                  {tr('Запасная память на диске', 'Backup memory on disk')}
                 </ThemedText>
               </View>
               {s.total > 0 && (
@@ -134,15 +162,15 @@ export default function SwapScreen() {
             {s.total > 0 && (
               <Meter
                 label="Swap"
-                value={`${formatBytes(s.used)} из ${formatBytes(s.total)}`}
+                value={`${formatBytes(s.used)} ${tr('из', 'of')} ${formatBytes(s.total)}`}
                 pct={pct}
                 color={color}
               />
             )}
             {m && (
               <Meter
-                label="Оперативная память"
-                value={`${formatBytes(m.memory.used)} из ${formatBytes(m.memory.total)}`}
+                label={tr('Оперативная память', 'RAM')}
+                value={`${formatBytes(m.memory.used)} ${tr('из', 'of')} ${formatBytes(m.memory.total)}`}
                 pct={ramPct}
                 color={ramColor}
               />
@@ -153,18 +181,21 @@ export default function SwapScreen() {
           {/* Devices */}
           {s.devices.length > 0 && (
             <ListSection
-              header="Где лежит"
+              header={tr('Где лежит', 'Location')}
               footer={
                 s.devices.some((d) => d.path !== '/swapfile')
-                  ? 'Swap на разделе диска приложение не меняет — им управляют через fstab на сервере.'
+                  ? tr(
+                      'Swap на разделе диска приложение не меняет — им управляют через fstab на сервере.',
+                      'The app does not change swap partitions — they are managed via fstab on the server.',
+                    )
                   : undefined
               }
               plain>
               {s.devices.map((d) => (
                 <InfoRow
                   key={d.path}
-                  label={`${d.path} · ${d.type === 'partition' ? 'раздел' : 'файл'}`}
-                  value={`${formatBytes(d.used)} из ${formatBytes(d.size)}`}
+                  label={`${d.path} · ${d.type === 'partition' ? tr('раздел', 'partition') : tr('файл', 'file')}`}
+                  value={`${formatBytes(d.used)} ${tr('из', 'of')} ${formatBytes(d.size)}`}
                   mono
                 />
               ))}
@@ -175,17 +206,23 @@ export default function SwapScreen() {
           {swapfile ? (
             <View style={styles.section}>
               <Button
-                title="Удалить /swapfile"
+                title={tr('Удалить /swapfile', 'Delete /swapfile')}
                 variant="danger"
                 loading={busy?.startsWith('swap remove')}
                 disabled={!!busy}
                 onPress={() =>
                   run(['swap', 'remove'], {
                     confirm: [
-                      'Удалить swap-файл?',
+                      tr('Удалить swap-файл?', 'Delete the swap file?'),
                       swapfile.used > 0
-                        ? `Сейчас в нём ${formatBytes(swapfile.used)}: эти данные вернутся в оперативную память. Если её не хватит, система может завершить процессы.`
-                        : 'Файл будет отключён и удалён, запись из fstab тоже.',
+                        ? tr(
+                            `Сейчас в нём ${formatBytes(swapfile.used)}: эти данные вернутся в оперативную память. Если её не хватит, система может завершить процессы.`,
+                            `It currently holds ${formatBytes(swapfile.used)}: this data will move back to RAM. If there is not enough, the system may kill processes.`,
+                          )
+                        : tr(
+                            'Файл будет отключён и удалён, запись из fstab тоже.',
+                            'The file will be turned off and deleted, along with its fstab entry.',
+                          ),
                     ],
                     onDone: q.refresh,
                   })
@@ -195,7 +232,9 @@ export default function SwapScreen() {
           ) : (
             <View style={styles.section}>
               <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
-                {s.total ? 'ДОБАВИТЬ SWAP-ФАЙЛ' : 'ВКЛЮЧИТЬ SWAP'}
+                {s.total
+                  ? tr('ДОБАВИТЬ SWAP-ФАЙЛ', 'ADD SWAP FILE')
+                  : tr('ВКЛЮЧИТЬ SWAP', 'TURN ON SWAP')}
               </ThemedText>
               <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
                 <View style={styles.sizes}>
@@ -216,7 +255,7 @@ export default function SwapScreen() {
                         ]}>
                         <ThemedText
                           style={[styles.sizeVal, { color: active ? '#fff' : theme.text }]}>
-                          {gb} ГБ
+                          {gb} {tr('ГБ', 'GB')}
                         </ThemedText>
                         {gb === rec && ram > 0 && (
                           <ThemedText
@@ -224,7 +263,7 @@ export default function SwapScreen() {
                               styles.sizeHint,
                               { color: active ? '#fff' : theme.textSecondary },
                             ]}>
-                            рекоменд.
+                            {tr('рекоменд.', 'recommended')}
                           </ThemedText>
                         )}
                       </Pressable>
@@ -232,19 +271,36 @@ export default function SwapScreen() {
                   })}
                 </View>
                 <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                  {ram ? `Памяти на сервере ${formatBytes(ram)}` : ''}
-                  {diskFree != null ? ` · на диске свободно ${formatBytes(diskFree)}` : ''}
-                  {'. '}Будет создан файл /swapfile, swap останется после перезагрузки.
+                  {ram
+                    ? tr(
+                        `Памяти на сервере ${formatBytes(ram)}`,
+                        `Server memory ${formatBytes(ram)}`,
+                      )
+                    : ''}
+                  {diskFree != null
+                    ? tr(
+                        ` · на диске свободно ${formatBytes(diskFree)}`,
+                        ` · ${formatBytes(diskFree)} free on disk`,
+                      )
+                    : ''}
+                  {'. '}
+                  {tr(
+                    'Будет создан файл /swapfile, swap останется после перезагрузки.',
+                    'A /swapfile will be created; swap stays on after a reboot.',
+                  )}
                 </ThemedText>
                 <Button
-                  title={`Создать swap ${size} ГБ`}
+                  title={tr(`Создать swap ${size} ГБ`, `Create ${size} GB swap`)}
                   loading={busy?.startsWith('swap create')}
                   disabled={!!busy || !fits(size)}
                   onPress={() =>
                     run(['swap', 'create', String(size * 1024)], {
                       confirm: [
-                        `Создать swap ${size} ГБ?`,
-                        `На диске будет занято ${size} ГБ. Создание может занять до минуты.`,
+                        tr(`Создать swap ${size} ГБ?`, `Create ${size} GB swap?`),
+                        tr(
+                          `На диске будет занято ${size} ГБ. Создание может занять до минуты.`,
+                          `This will use ${size} GB of disk. Creating it may take up to a minute.`,
+                        ),
                       ],
                       onDone: q.refresh,
                     })
@@ -257,14 +313,14 @@ export default function SwapScreen() {
           {/* Swappiness */}
           <View style={styles.section}>
             <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
-              КАК ЧАСТО ИСПОЛЬЗОВАТЬ SWAP
+              {tr('КАК ЧАСТО ИСПОЛЬЗОВАТЬ SWAP', 'HOW OFTEN TO USE SWAP')}
             </ThemedText>
             <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
               <View style={styles.head}>
                 <View style={styles.flex}>
                   <ThemedText style={styles.label}>Swappiness</ThemedText>
                   <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                    от 0 (реже) до 100 (чаще)
+                    {tr('от 0 (реже) до 100 (чаще)', 'from 0 (less) to 100 (more)')}
                   </ThemedText>
                 </View>
                 <ThemedText style={styles.big}>{s.swappiness}</ThemedText>
@@ -308,7 +364,7 @@ export default function SwapScreen() {
                     return (
                       <>
                         <ThemedText style={[styles.sizeVal, { color: on ? '#fff' : theme.text }]}>
-                          Своё
+                          {tr('Своё', 'Custom')}
                         </ThemedText>
                         <ThemedText
                           style={[styles.sizeHint, { color: on ? '#fff' : theme.textSecondary }]}>
@@ -333,7 +389,7 @@ export default function SwapScreen() {
                     ]}
                   />
                   <Button
-                    title="Применить"
+                    title={tr('Применить', 'Apply')}
                     variant="secondary"
                     disabled={!customValid || !!busy}
                     onPress={() => setSwappiness(customVal)}

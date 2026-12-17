@@ -4,7 +4,7 @@
  * closed app never interrupts apt/dnf halfway; the app only polls the log.
  */
 import { agentChanged, runShell } from './agent';
-import { plural } from './format';
+import { pl, tr } from './i18n';
 import { refreshServer } from './monitor';
 import { muteForReboot } from './maintenance';
 import { setRebooting } from './reboot-state';
@@ -80,7 +80,10 @@ export const LIST_COMMAND = [
 ].join('\n');
 
 export function parseUpdates(stdout: string): UpdatesInfo {
-  if (!stdout.includes('__UPDATES_OK__')) throw new Error('Сервер не вернул список обновлений');
+  if (!stdout.includes('__UPDATES_OK__'))
+    throw new Error(
+      tr('Сервер не вернул список обновлений', 'The server did not return the update list'),
+    );
   let pm: UpdatesInfo['pm'] = null;
   let os = '';
   let kernel = '';
@@ -176,18 +179,18 @@ export function parseUpdates(stdout: string): UpdatesInfo {
 export type JobKind = 'refresh' | 'upgrade-security' | 'upgrade-all' | 'rollback';
 
 export const JOB_LABEL: Record<JobKind, string> = {
-  refresh: 'Проверка обновлений',
-  'upgrade-security': 'Установка обновлений безопасности',
-  'upgrade-all': 'Обновление всех пакетов',
-  rollback: 'Откат последнего обновления',
+  refresh: tr('Проверка обновлений', 'Update check'),
+  'upgrade-security': tr('Установка обновлений безопасности', 'Install security updates'),
+  'upgrade-all': tr('Обновление всех пакетов', 'Upgrade all packages'),
+  rollback: tr('Откат последнего обновления', 'Roll back last update'),
 };
 
 /** Short «what's going on» text for cards and the server screen. */
 export const JOB_ACTIVITY: Record<string, string> = {
-  refresh: 'Проверяет обновления…',
-  'upgrade-security': 'Ставит обновления безопасности…',
-  'upgrade-all': 'Обновляет пакеты…',
-  rollback: 'Откатывает обновление…',
+  refresh: tr('Проверяет обновления…', 'Checking for updates…'),
+  'upgrade-security': tr('Ставит обновления безопасности…', 'Installing security updates…'),
+  'upgrade-all': tr('Обновляет пакеты…', 'Upgrading packages…'),
+  rollback: tr('Откатывает обновление…', 'Rolling back the update…'),
 };
 
 const DIR = '/var/lib/servermonitor';
@@ -207,19 +210,28 @@ const SSHD = 'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)';
 
 /** Safe mode, before: refuse to start on a server that is already in trouble. */
 const PREFLIGHT = [
-  'echo "== Проверка перед обновлением"',
+  tr('echo "== Проверка перед обновлением"', 'echo "== Pre-update check"'),
   SSHD,
   "free=$(df -Pk / | awk 'NR==2{print $4}')",
-  'if [ "${free:-0}" -lt 1048576 ]; then echo "__PREFLIGHT__ На диске меньше 1 ГБ свободного места"; exit 10; fi',
-  'if mountpoint -q /boot 2>/dev/null; then bf=$(df -Pk /boot | awk \'NR==2{print $4}\'); if [ "${bf:-0}" -lt 102400 ]; then echo "__PREFLIGHT__ В /boot меньше 100 МБ — новое ядро может не поместиться"; exit 10; fi; fi',
-  'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then echo "__PREFLIGHT__ В конфиге sshd уже есть ошибка (sshd -t) — сначала исправьте её"; exit 10; fi',
-  'echo "место на диске и конфиг sshd в порядке"',
+  tr(
+    'if [ "${free:-0}" -lt 1048576 ]; then echo "__PREFLIGHT__ На диске меньше 1 ГБ свободного места"; exit 10; fi',
+    'if [ "${free:-0}" -lt 1048576 ]; then echo "__PREFLIGHT__ Less than 1 GB of free disk space"; exit 10; fi',
+  ),
+  tr(
+    'if mountpoint -q /boot 2>/dev/null; then bf=$(df -Pk /boot | awk \'NR==2{print $4}\'); if [ "${bf:-0}" -lt 102400 ]; then echo "__PREFLIGHT__ В /boot меньше 100 МБ — новое ядро может не поместиться"; exit 10; fi; fi',
+    'if mountpoint -q /boot 2>/dev/null; then bf=$(df -Pk /boot | awk \'NR==2{print $4}\'); if [ "${bf:-0}" -lt 102400 ]; then echo "__PREFLIGHT__ Less than 100 MB free in /boot — a new kernel may not fit"; exit 10; fi; fi',
+  ),
+  tr(
+    'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then echo "__PREFLIGHT__ В конфиге sshd уже есть ошибка (sshd -t) — сначала исправьте её"; exit 10; fi',
+    'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then echo "__PREFLIGHT__ The sshd config already has an error (sshd -t) — fix it first"; exit 10; fi',
+  ),
+  tr('echo "место на диске и конфиг sshd в порядке"', 'echo "disk space and sshd config are fine"'),
 ].join('\n');
 
 /** Safe mode, before: copy /etc and the list of package versions. */
 function snapshot(pm: 'apt' | 'dnf', kind: JobKind) {
   return [
-    'echo "== Резервная копия"',
+    tr('echo "== Резервная копия"', 'echo "== Backup"'),
     `mkdir -p ${BACKUPS}; chmod 700 ${BACKUPS}`,
     `b=${BACKUPS}/$(date +%Y%m%d-%H%M%S)`,
     'mkdir -p "$b"',
@@ -233,7 +245,10 @@ function snapshot(pm: 'apt' | 'dnf', kind: JobKind) {
     `echo ${kind} > "$b/kind"`,
     // Keep the three newest copies.
     `ls -1d ${BACKUPS}/2* 2>/dev/null | sort -r | tail -n +4 | while read -r old; do rm -rf "$old"; done`,
-    'echo "сохранено: $b (/etc и версии пакетов)"',
+    tr(
+      'echo "сохранено: $b (/etc и версии пакетов)"',
+      'echo "saved: $b (/etc and package versions)"',
+    ),
   ].join('\n');
 }
 
@@ -241,7 +256,10 @@ function snapshot(pm: 'apt' | 'dnf', kind: JobKind) {
 const RESTORE_SSH = [
   SSHD,
   'if [ -n "$b" ] && [ -f "$b/etc.tar.gz" ] && [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then',
-  '  echo "конфиг sshd сломан — восстанавливаю /etc/ssh из копии"',
+  tr(
+    '  echo "конфиг sshd сломан — восстанавливаю /etc/ssh из копии"',
+    '  echo "sshd config is broken — restoring /etc/ssh from the backup"',
+  ),
   '  t=$(mktemp -d)',
   '  tar -xzf "$b/etc.tar.gz" -C "$t" etc/ssh && cp -a "$t/etc/ssh/." /etc/ssh/',
   '  rm -rf "$t"',
@@ -250,7 +268,10 @@ const RESTORE_SSH = [
   'if command -v systemctl >/dev/null 2>&1; then',
   '  if ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet sshd && ! systemctl is-active --quiet ssh.socket; then',
   '    systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null || true',
-  '    echo "служба SSH была остановлена — запущена снова"',
+  tr(
+    '    echo "служба SSH была остановлена — запущена снова"',
+    '    echo "the SSH service was stopped — started it again"',
+  ),
   '  fi',
   '  systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true',
   'fi',
@@ -258,25 +279,34 @@ const RESTORE_SSH = [
 
 /** Safe mode, after: SSH must still accept logins. */
 const POSTCHECK = [
-  'echo "== Проверка доступа после обновления"',
+  tr('echo "== Проверка доступа после обновления"', 'echo "== Post-update access check"'),
   RESTORE_SSH,
   'echo "__POSTCHECK_OK__"',
 ].join('\n');
 
 /** Snapshot of / before updating (needs "$b"); records it in "$b/fs-snapshot". */
 const FS_SNAPSHOT = [
-  'echo "== Снимок файловой системы"',
+  tr('echo "== Снимок файловой системы"', 'echo "== Filesystem snapshot"'),
   FS_DETECT,
   'ts=$(basename "$b")',
   'case "$sk" in',
   'snapper)',
-  '  n=$(snapper -c root create -c number --description "ServerMonitor: перед обновлением" --print-number) && echo "snapper $n" > "$b/fs-snapshot" && echo "snapper: снимок №$n" ;;',
+  tr(
+    '  n=$(snapper -c root create -c number --description "ServerMonitor: перед обновлением" --print-number) && echo "snapper $n" > "$b/fs-snapshot" && echo "snapper: снимок №$n" ;;',
+    '  n=$(snapper -c root create -c number --description "ServerMonitor: before update" --print-number) && echo "snapper $n" > "$b/fs-snapshot" && echo "snapper: snapshot #$n" ;;',
+  ),
   'btrfs)',
   '  d=/.servermonitor-snapshots; mkdir -p "$d"',
-  '  btrfs subvolume snapshot -r / "$d/$ts" >/dev/null && echo "btrfs $d/$ts" > "$b/fs-snapshot" && echo "Btrfs: снимок $d/$ts"',
+  tr(
+    '  btrfs subvolume snapshot -r / "$d/$ts" >/dev/null && echo "btrfs $d/$ts" > "$b/fs-snapshot" && echo "Btrfs: снимок $d/$ts"',
+    '  btrfs subvolume snapshot -r / "$d/$ts" >/dev/null && echo "btrfs $d/$ts" > "$b/fs-snapshot" && echo "Btrfs: snapshot $d/$ts"',
+  ),
   '  ls -1d "$d"/2* 2>/dev/null | sort -r | tail -n +3 | while read -r o; do btrfs subvolume delete "$o" >/dev/null 2>&1; done ;;',
   'zfs)',
-  '  zfs snapshot "$src@servermonitor-$ts" && echo "zfs $src@servermonitor-$ts" > "$b/fs-snapshot" && echo "ZFS: снимок $src@servermonitor-$ts"',
+  tr(
+    '  zfs snapshot "$src@servermonitor-$ts" && echo "zfs $src@servermonitor-$ts" > "$b/fs-snapshot" && echo "ZFS: снимок $src@servermonitor-$ts"',
+    '  zfs snapshot "$src@servermonitor-$ts" && echo "zfs $src@servermonitor-$ts" > "$b/fs-snapshot" && echo "ZFS: snapshot $src@servermonitor-$ts"',
+  ),
   '  zfs list -H -t snapshot -o name -s creation 2>/dev/null | grep -F "$src@servermonitor-" | sort -r | tail -n +3 | while read -r o; do zfs destroy "$o"; done ;;',
   'lvm)',
   '  vg=${lv%/*}',
@@ -284,19 +314,31 @@ const FS_SNAPSHOT = [
   '  free=$(vgs --noheadings --units m --nosuffix -o vg_free "$vg" 2>/dev/null | tr -d \' \' | cut -d. -f1)',
   '  if [ "${free:-0}" -ge 1024 ]; then',
   '    sz=$(( free * 8 / 10 )); [ "$sz" -gt 10240 ] && sz=10240',
-  '    lvcreate -s -n sm-pre-update -L "${sz}m" "$lv" >/dev/null && echo "lvm $vg/sm-pre-update" > "$b/fs-snapshot" && echo "LVM: снимок $vg/sm-pre-update (${sz} МБ под изменения)"',
-  '  else echo "LVM: в группе $vg нет свободного места для снимка"; fi ;;',
-  '*) echo "снимки не поддерживаются: нет snapper, Btrfs, ZFS или LVM" ;;',
+  tr(
+    '    lvcreate -s -n sm-pre-update -L "${sz}m" "$lv" >/dev/null && echo "lvm $vg/sm-pre-update" > "$b/fs-snapshot" && echo "LVM: снимок $vg/sm-pre-update (${sz} МБ под изменения)"',
+    '    lvcreate -s -n sm-pre-update -L "${sz}m" "$lv" >/dev/null && echo "lvm $vg/sm-pre-update" > "$b/fs-snapshot" && echo "LVM: snapshot $vg/sm-pre-update (${sz} MB for changes)"',
+  ),
+  tr(
+    '  else echo "LVM: в группе $vg нет свободного места для снимка"; fi ;;',
+    '  else echo "LVM: no free space in group $vg for a snapshot"; fi ;;',
+  ),
+  tr(
+    '*) echo "снимки не поддерживаются: нет snapper, Btrfs, ZFS или LVM" ;;',
+    '*) echo "snapshots not supported: no snapper, Btrfs, ZFS or LVM" ;;',
+  ),
   'esac',
 ].join('\n');
 
 /** Removes an LVM snapshot (it slows writes while it exists). */
 export function removeLvmSnapshot(server: Server, ref: string) {
-  if (!/^[\w.+-]+\/sm-pre-update$/.test(ref)) throw new Error('Некорректный снимок');
-  return logged(server, `Удалён LVM-снимок ${ref}`, async () => {
+  if (!/^[\w.+-]+\/sm-pre-update$/.test(ref))
+    throw new Error(tr('Некорректный снимок', 'Invalid snapshot'));
+  return logged(server, tr(`Удалён LVM-снимок ${ref}`, `Deleted LVM snapshot ${ref}`), async () => {
     const r = await runShell(server, `lvremove -f ${ref} 2>&1 && echo __OK__`, { root: true });
     if (!r.stdout.includes('__OK__'))
-      throw new Error(r.stdout.trim() || 'Не удалось удалить снимок');
+      throw new Error(
+        r.stdout.trim() || tr('Не удалось удалить снимок', 'Could not delete the snapshot'),
+      );
   });
 }
 
@@ -305,22 +347,34 @@ export function fsRollbackHint(s: FsSnapshot) {
   switch (s.kind) {
     case 'snapper':
       return {
-        text: 'Откат всей системы через snapper, затем перезагрузка:',
+        text: tr(
+          'Откат всей системы через snapper, затем перезагрузка:',
+          'Roll back the whole system with snapper, then reboot:',
+        ),
         cmd: `snapper rollback ${s.ref} && reboot`,
       };
     case 'lvm':
       return {
-        text: 'Откат тома LVM к снимку (применится при перезагрузке):',
+        text: tr(
+          'Откат тома LVM к снимку (применится при перезагрузке):',
+          'Roll the LVM volume back to the snapshot (applied on reboot):',
+        ),
         cmd: `lvconvert --merge ${s.ref} && reboot`,
       };
     case 'zfs':
       return {
-        text: 'Откат набора данных ZFS (лучше из консоли восстановления):',
+        text: tr(
+          'Откат набора данных ZFS (лучше из консоли восстановления):',
+          'Roll back the ZFS dataset (best from a recovery console):',
+        ),
         cmd: `zfs rollback -r ${s.ref}`,
       };
     case 'btrfs':
       return {
-        text: 'Файлы до обновления лежат в снимке только для чтения — оттуда их можно скопировать:',
+        text: tr(
+          'Файлы до обновления лежат в снимке только для чтения — оттуда их можно скопировать:',
+          'The pre-update files are in a read-only snapshot — you can copy them from there:',
+        ),
         cmd: `ls ${s.ref}`,
       };
   }
@@ -336,8 +390,11 @@ function upgradeSteps(pm: 'apt' | 'dnf', kind: 'upgrade-security' | 'upgrade-all
         'dpkg --configure -a',
         '$APT update',
         "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
-        'if [ -z "$pk" ]; then echo "Обновлений безопасности нет"; exit 0; fi',
-        'echo "Пакеты: $pk"',
+        tr(
+          'if [ -z "$pk" ]; then echo "Обновлений безопасности нет"; exit 0; fi',
+          'if [ -z "$pk" ]; then echo "No security updates"; exit 0; fi',
+        ),
+        tr('echo "Пакеты: $pk"', 'echo "Packages: $pk"'),
         '$APT install --only-upgrade $pk',
       ].join('\n');
 }
@@ -346,7 +403,10 @@ function rollbackSteps(pm: 'apt' | 'dnf') {
   if (pm === 'dnf') {
     return [
       'id=$(cat "$b/dnf-history-id" 2>/dev/null)',
-      'if [ -z "$id" ]; then echo "В копии нет номера транзакции dnf"; exit 1; fi',
+      tr(
+        'if [ -z "$id" ]; then echo "В копии нет номера транзакции dnf"; exit 1; fi',
+        'if [ -z "$id" ]; then echo "The backup has no dnf transaction ID"; exit 1; fi',
+      ),
       'dnf -y history rollback "$id"',
     ].join('\n');
   }
@@ -354,10 +414,16 @@ function rollbackSteps(pm: 'apt' | 'dnf') {
     "dpkg-query -W -f='${Package}:${Architecture}=${Version}\\n' > /tmp/sm-now.txt",
     "changed=$(awk -F= 'NR==FNR {old[$1]=$2; next} ($1 in old) && old[$1] != $2 {print $1 \"=\" old[$1]}' \"$b/packages.txt\" /tmp/sm-now.txt | tr '\\n' ' ')",
     'rm -f /tmp/sm-now.txt',
-    'if [ -z "$changed" ]; then echo "Версии пакетов не менялись — откатывать нечего"; exit 0; fi',
-    'echo "Возвращаю: $changed"',
+    tr(
+      'if [ -z "$changed" ]; then echo "Версии пакетов не менялись — откатывать нечего"; exit 0; fi',
+      'if [ -z "$changed" ]; then echo "Package versions have not changed — nothing to roll back"; exit 0; fi',
+    ),
+    tr('echo "Возвращаю: $changed"', 'echo "Restoring: $changed"'),
     'if ! $APT install --allow-downgrades $changed; then',
-    '  echo "не все старые версии есть в репозитории — пробую по одному"',
+    tr(
+      '  echo "не все старые версии есть в репозитории — пробую по одному"',
+      '  echo "not all old versions are in the repository — trying one by one"',
+    ),
     '  fail=""',
     '  for p in $changed; do $APT install --allow-downgrades "$p" >/dev/null 2>&1 || fail="$fail $p"; done',
     '  [ -n "$fail" ] && echo "__ROLLBACK_PARTIAL__$fail"',
@@ -373,8 +439,14 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
     return [
       env,
       LATEST,
-      'if [ -z "$b" ]; then echo "Резервной копии нет"; exit 1; fi',
-      'echo "Откат к состоянию до $(basename "$b")"',
+      tr(
+        'if [ -z "$b" ]; then echo "Резервной копии нет"; exit 1; fi',
+        'if [ -z "$b" ]; then echo "No backup"; exit 1; fi',
+      ),
+      tr(
+        'echo "Откат к состоянию до $(basename "$b")"',
+        'echo "Rolling back to the state before $(basename "$b")"',
+      ),
       '( set -e',
       rollbackSteps(pm),
       ')',
@@ -395,13 +467,16 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
     '( set -e',
     snapshot(pm, kind),
     ')',
-    'if [ $? -ne 0 ]; then echo "__PREFLIGHT__ Не удалось сделать резервную копию"; exit 10; fi',
+    tr(
+      'if [ $? -ne 0 ]; then echo "__PREFLIGHT__ Не удалось сделать резервную копию"; exit 10; fi',
+      'if [ $? -ne 0 ]; then echo "__PREFLIGHT__ Could not make a backup"; exit 10; fi',
+    ),
     LATEST,
     // A filesystem snapshot is a bonus: no snapshot never stops the update.
     '(',
     FS_SNAPSHOT,
-    ') || echo "снимок файловой системы не сделан"',
-    'echo "== Обновление"',
+    tr(') || echo "снимок файловой системы не сделан"', ') || echo "filesystem snapshot not made"'),
+    tr('echo "== Обновление"', 'echo "== Update"'),
     '( set -e',
     upgradeSteps(pm, kind),
     ')',
@@ -442,7 +517,8 @@ async function startJobRaw(
   if (r.stdout.includes('__BUSY__')) return false;
   if (!r.stdout.includes('__STARTED__'))
     throw new Error(
-      (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') || 'Не запустилось',
+      (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') ||
+        tr('Не запустилось', 'Did not start'),
     );
   return true;
 }
@@ -530,7 +606,8 @@ export async function verifyLogin(server: Server) {
   const conn = await connectTo(s, await loadSecret(s.id));
   try {
     const r = await conn.exec('echo __LOGIN_OK__');
-    if (!r.stdout.includes('__LOGIN_OK__')) throw new Error('Сервер не ответил');
+    if (!r.stdout.includes('__LOGIN_OK__'))
+      throw new Error(tr('Сервер не ответил', 'The server did not respond'));
   } finally {
     await conn.disconnect().catch(() => {});
   }
@@ -549,10 +626,16 @@ export async function ensureAccess(server: Server): Promise<string | null> {
     await runShell(server, [LATEST, RESTORE_SSH].join('\n'), { root: true }).catch(() => {});
     try {
       await verifyLogin(server);
-      return 'После обновления не удавалось войти по SSH — настройки SSH восстановлены из резервной копии, вход снова работает.';
+      return tr(
+        'После обновления не удавалось войти по SSH — настройки SSH восстановлены из резервной копии, вход снова работает.',
+        'SSH login failed after the update — SSH settings were restored from the backup and login works again.',
+      );
     } catch (e) {
       throw new Error(
-        `После обновления приложение не может войти заново (${e instanceof Error ? e.message : String(e)}). Текущее подключение ещё открыто — не закрывайте приложение и попробуйте «Откатить», либо проверьте сервер через консоль хостинга.`,
+        tr(
+          `После обновления приложение не может войти заново (${e instanceof Error ? e.message : String(e)}). Текущее подключение ещё открыто — не закрывайте приложение и попробуйте «Откатить», либо проверьте сервер через консоль хостинга.`,
+          `After the update the app cannot log in again (${e instanceof Error ? e.message : String(e)}). The current connection is still open — keep the app open and try Roll back, or check the server from your hosting console.`,
+        ),
       );
     }
   }
@@ -591,7 +674,11 @@ export async function upgradeMany(
     try {
       const info = parseUpdates((await runShell(server, LIST_COMMAND, { root: true })).stdout);
       if (!info.pm)
-        return push({ server, state: 'skipped', message: 'неизвестный менеджер пакетов' });
+        return push({
+          server,
+          state: 'skipped',
+          message: tr('неизвестный менеджер пакетов', 'unknown package manager'),
+        });
       const n =
         kind === 'upgrade-all'
           ? info.packages.length
@@ -600,27 +687,44 @@ export async function upgradeMany(
         return push({
           server,
           state: 'skipped',
-          message: 'нечего обновлять (по последней проверке)',
+          message: tr(
+            'нечего обновлять (по последней проверке)',
+            'nothing to update (as of last check)',
+          ),
           reboot: info.reboot,
         });
       if (!(await startJob(server, info.pm, kind, { safe: opts.safe })))
-        return push({ server, state: 'skipped', message: 'там уже идёт операция с пакетами' });
+        return push({
+          server,
+          state: 'skipped',
+          message: tr('там уже идёт операция с пакетами', 'a package operation is already running'),
+        });
       const st = await waitForJob(server);
-      if (!st) return push({ server, state: 'running', message: 'всё ещё обновляется на сервере' });
+      if (!st)
+        return push({
+          server,
+          state: 'running',
+          message: tr('всё ещё обновляется на сервере', 'still updating on the server'),
+        });
       if (st.preflight)
-        return push({ server, state: 'skipped', message: `не начато: ${st.preflight}` });
+        return push({
+          server,
+          state: 'skipped',
+          message: tr(`не начато: ${st.preflight}`, `not started: ${st.preflight}`),
+        });
       const note = opts.safe ? await ensureAccess(server) : null;
       if (st.exit !== 0)
         return push({
           server,
           state: 'error',
-          message: `ошибка (код ${st.exit})${note ? `. ${note}` : ''}`,
+          message:
+            tr(`ошибка (код ${st.exit})`, `error (code ${st.exit})`) + (note ? `. ${note}` : ''),
           reboot: st.reboot,
         });
       push({
         server,
         state: 'ok',
-        message: `${n} ${plural(n, 'пакет', 'пакета', 'пакетов')}${st.sshRestored || note ? ', SSH восстановлен из копии' : ''}`,
+        message: `${n} ${pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages')}${st.sshRestored || note ? tr(', SSH восстановлен из копии', ', SSH restored from backup') : ''}`,
         reboot: st.reboot,
       });
     } catch (e) {
@@ -635,7 +739,7 @@ export function describeBulk(results: BulkResult[]) {
   return results
     .map(
       (r) =>
-        `${icon[r.state]} ${r.server.name}: ${r.message}${r.reboot ? ' · нужна перезагрузка' : ''}`,
+        `${icon[r.state]} ${r.server.name}: ${r.message}${r.reboot ? tr(' · нужна перезагрузка', ' · reboot required') : ''}`,
     )
     .join('\n');
 }
@@ -648,23 +752,44 @@ const BOOT_ID = 'cat /proc/sys/kernel/random/boot_id';
 export const REBOOT_PREFLIGHT = [
   SSHD,
   'p=""',
-  'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then p="$p|В конфиге sshd ошибка (sshd -t) — после перезагрузки SSH может не запуститься"; fi',
+  tr(
+    'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then p="$p|В конфиге sshd ошибка (sshd -t) — после перезагрузки SSH может не запуститься"; fi',
+    'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then p="$p|The sshd config has an error (sshd -t) — SSH may not start after a reboot"; fi',
+  ),
   'if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
   '  en=0; for u in ssh.service sshd.service ssh.socket sshd.socket; do [ "$(systemctl is-enabled $u 2>/dev/null)" = enabled ] && en=1; done',
-  '  [ $en = 1 ] || p="$p|Служба SSH не включена в автозапуск — после перезагрузки она не запустится"',
+  tr(
+    '  [ $en = 1 ] || p="$p|Служба SSH не включена в автозапуск — после перезагрузки она не запустится"',
+    '  [ $en = 1 ] || p="$p|The SSH service is not enabled at boot — it will not start after a reboot"',
+  ),
   'fi',
   'if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then',
   '  port=$("$S" -T 2>/dev/null | awk \'$1=="port"{print $2; exit}\'); port=${port:-22}',
-  '  ufw status 2>/dev/null | grep -Eiq "^($port(/tcp)?|OpenSSH)[[:space:]].*ALLOW" || p="$p|Файрвол ufw не разрешает порт SSH $port — после перезагрузки доступа может не быть"',
+  tr(
+    '  ufw status 2>/dev/null | grep -Eiq "^($port(/tcp)?|OpenSSH)[[:space:]].*ALLOW" || p="$p|Файрвол ufw не разрешает порт SSH $port — после перезагрузки доступа может не быть"',
+    '  ufw status 2>/dev/null | grep -Eiq "^($port(/tcp)?|OpenSSH)[[:space:]].*ALLOW" || p="$p|The ufw firewall does not allow SSH port $port — you may lose access after a reboot"',
+  ),
   'fi',
-  `if [ -f ${DIR}/job.pid ] && [ ! -f ${DIR}/job.exit ] && kill -0 "$(cat ${DIR}/job.pid)" 2>/dev/null; then p="$p|Сейчас идёт обновление пакетов — перезагрузка его прервёт"; fi`,
-  'if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || pgrep -x dnf >/dev/null 2>&1; then p="$p|Сейчас работает менеджер пакетов (apt/dpkg/dnf)"; fi',
+  tr(
+    `if [ -f ${DIR}/job.pid ] && [ ! -f ${DIR}/job.exit ] && kill -0 "$(cat ${DIR}/job.pid)" 2>/dev/null; then p="$p|Сейчас идёт обновление пакетов — перезагрузка его прервёт"; fi`,
+    `if [ -f ${DIR}/job.pid ] && [ ! -f ${DIR}/job.exit ] && kill -0 "$(cat ${DIR}/job.pid)" 2>/dev/null; then p="$p|A package update is running — a reboot will interrupt it"; fi`,
+  ),
+  tr(
+    'if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || pgrep -x dnf >/dev/null 2>&1; then p="$p|Сейчас работает менеджер пакетов (apt/dpkg/dnf)"; fi',
+    'if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || pgrep -x dnf >/dev/null 2>&1; then p="$p|The package manager (apt/dpkg/dnf) is running"; fi',
+  ),
   'echo "__RB__$p"',
 ].join('\n');
 
 export function parseRebootPreflight(stdout: string) {
   const line = stdout.split('\n').find((l) => l.startsWith('__RB__'));
-  if (line == null) throw new Error('Не удалось проверить сервер перед перезагрузкой');
+  if (line == null)
+    throw new Error(
+      tr(
+        'Не удалось проверить сервер перед перезагрузкой',
+        'Could not check the server before rebooting',
+      ),
+    );
   return line.slice(6).split('|').filter(Boolean);
 }
 
@@ -685,7 +810,7 @@ async function rebootAndWaitRaw(
     setRebooting(server.id, text);
     onProgress?.(text);
   };
-  progress('Отправляю команду…');
+  progress(tr('Отправляю команду…', 'Sending the command…'));
   // No «server down» / «container down» pushes while it boots.
   await muteForReboot(server);
   try {
@@ -696,9 +821,9 @@ async function rebootAndWaitRaw(
       { root: true },
     );
     if (!r.stdout.includes('__REBOOTING__'))
-      throw new Error(r.stderr.trim() || 'Не удалось перезагрузить');
+      throw new Error(r.stderr.trim() || tr('Не удалось перезагрузить', 'Could not reboot'));
     closeServer(server.id);
-    progress('Перезагружается…');
+    progress(tr('Перезагружается…', 'Rebooting…'));
     const started = Date.now();
     await sleep(15_000);
     while (Date.now() - started < timeoutMs) {
@@ -709,10 +834,21 @@ async function rebootAndWaitRaw(
       } catch {
         // still down
       }
-      progress(`Жду, пока сервер вернётся… ${Math.round((Date.now() - started) / 1000)} с`);
+      const secs = Math.round((Date.now() - started) / 1000);
+      progress(
+        tr(
+          `Жду, пока сервер вернётся… ${secs} с`,
+          `Waiting for the server to come back… ${secs} s`,
+        ),
+      );
       await sleep(5_000);
     }
-    throw new Error('Сервер не вернулся за 6 минут. Проверьте его в панели хостинга.');
+    throw new Error(
+      tr(
+        'Сервер не вернулся за 6 минут. Проверьте его в панели хостинга.',
+        'The server did not come back within 6 minutes. Check it in your hosting panel.',
+      ),
+    );
   } finally {
     setRebooting(server.id, null);
     // Everything on screen polled a dead server: poll again right away
@@ -740,7 +876,7 @@ export function rebootAndWait(
   onProgress?: (text: string) => void,
   timeoutMs = 6 * 60_000,
 ) {
-  return logged(server, 'Перезагрузка сервера', () =>
+  return logged(server, tr('Перезагрузка сервера', 'Server reboot'), () =>
     rebootAndWaitRaw(server, onProgress, timeoutMs),
   );
 }

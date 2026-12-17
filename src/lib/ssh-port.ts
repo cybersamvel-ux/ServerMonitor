@@ -13,6 +13,7 @@ import { loadSecret } from './secrets';
 import { RELOAD_SSHD } from './security';
 import { getServer, updateServer, type Server } from './servers';
 import { closeServer, connectTo } from './ssh/connection-manager';
+import { tr } from './i18n';
 
 const F = '/etc/ssh/sshd_config.d/00-servermonitor-port.conf';
 const MAIN = '/etc/ssh/sshd_config';
@@ -43,7 +44,8 @@ export type PortInfo = {
 };
 
 export function parsePortInfo(stdout: string): PortInfo {
-  if (!stdout.includes('__PORT_OK__')) throw new Error('Сервер не ответил');
+  if (!stdout.includes('__PORT_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server didn’t respond'));
   const get = (k: string) => stdout.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1]?.trim() ?? '';
   const fw = get('fw');
   return {
@@ -67,11 +69,21 @@ export function validPort(n: number) {
 /** Ports better left alone: well-known services and the usual scanner targets. */
 export function portWarning(n: number): string | null {
   if (n === 22) return null;
-  if (n < 1024) return 'Порты до 1024 обычно заняты системными службами — лучше взять от 1024.';
+  if (n < 1024)
+    return tr(
+      'Порты до 1024 обычно заняты системными службами — лучше взять от 1024.',
+      'Ports below 1024 are usually used by system services — better pick 1024 or above.',
+    );
   if ([2222, 2022, 22222, 8022].includes(n))
-    return 'Этот порт боты проверяют сразу после 22 — от сканирования он почти не спасёт.';
+    return tr(
+      'Этот порт боты проверяют сразу после 22 — от сканирования он почти не спасёт.',
+      'Bots check this port right after 22 — it barely helps against scanning.',
+    );
   if ([3306, 5432, 6379, 8080, 8443, 27017, 9000, 3000, 5000].includes(n))
-    return 'Этот порт обычно занят другой программой.';
+    return tr(
+      'Этот порт обычно занят другой программой.',
+      'This port is usually used by another program.',
+    );
   return null;
 }
 
@@ -229,7 +241,8 @@ async function loginOn(server: Server, port: number) {
   const conn = await connectTo({ ...server, port }, await loadSecret(server.id));
   try {
     const r = await conn.exec('echo __LOGIN_OK__');
-    if (!r.stdout.includes('__LOGIN_OK__')) throw new Error('Сервер не ответил');
+    if (!r.stdout.includes('__LOGIN_OK__'))
+      throw new Error(tr('Сервер не ответил', 'The server didn’t respond'));
   } finally {
     await conn.disconnect().catch(() => {});
   }
@@ -247,9 +260,9 @@ export async function changeSshPort(
 ) {
   return logged(
     server,
-    `Порт SSH изменён на ${port}`,
+    tr(`Порт SSH изменён на ${port}`, `SSH port changed to ${port}`),
     () => move(server, port, opts, progress),
-    `было: ${server.port}`,
+    tr(`было: ${server.port}`, `was: ${server.port}`),
   );
 }
 
@@ -259,42 +272,79 @@ async function move(
   opts: { closeOld: boolean },
   progress: (text: string) => void,
 ) {
-  if (!validPort(port)) throw new Error('Порт должен быть от 1 до 65535');
-  progress('Читаю настройки SSH…');
+  if (!validPort(port))
+    throw new Error(tr('Порт должен быть от 1 до 65535', 'The port must be between 1 and 65535'));
+  progress(tr('Читаю настройки SSH…', 'Reading SSH settings…'));
   const info = parsePortInfo((await runShell(server, PORT_INFO_COMMAND, { root: true })).stdout);
   if (!info.dropin)
     throw new Error(
-      'Эта версия sshd не читает /etc/ssh/sshd_config.d — порт нужно менять вручную в /etc/ssh/sshd_config.',
+      tr(
+        'Эта версия sshd не читает /etc/ssh/sshd_config.d — порт нужно менять вручную в /etc/ssh/sshd_config.',
+        'This sshd version doesn’t read /etc/ssh/sshd_config.d — change the port by hand in /etc/ssh/sshd_config.',
+      ),
     );
   if (info.ports.length === 1 && info.ports[0] === port)
-    throw new Error('SSH уже работает на этом порту');
+    throw new Error(tr('SSH уже работает на этом порту', 'SSH already runs on this port'));
   const old = info.ports.length ? info.ports : [server.port];
 
-  progress(`Открываю порт ${port} рядом с ${old.join(', ')}…`);
+  progress(
+    tr(
+      `Открываю порт ${port} рядом с ${old.join(', ')}…`,
+      `Opening port ${port} next to ${old.join(', ')}…`,
+    ),
+  );
   const r = await runShell(server, addPortCommand(port, old), { root: true });
   const out = r.stdout;
   if (out.includes('__NO_DROPIN__'))
-    throw new Error('sshd не читает /etc/ssh/sshd_config.d — измените порт вручную.');
+    throw new Error(
+      tr(
+        'sshd не читает /etc/ssh/sshd_config.d — измените порт вручную.',
+        'sshd doesn’t read /etc/ssh/sshd_config.d — change the port by hand.',
+      ),
+    );
   if (out.includes('__BUSY__'))
-    throw new Error(`Порт ${port} уже занят другой программой — выберите другой.`);
+    throw new Error(
+      tr(
+        `Порт ${port} уже занят другой программой — выберите другой.`,
+        `Port ${port} is already used by another program — pick another one.`,
+      ),
+    );
   if (out.includes('__SELINUX__'))
     throw new Error(
-      'Включён SELinux, а утилиты semanage нет. Установите policycoreutils-python-utils и повторите.',
+      tr(
+        'Включён SELinux, а утилиты semanage нет. Установите policycoreutils-python-utils и повторите.',
+        'SELinux is on but semanage isn’t installed. Install policycoreutils-python-utils and try again.',
+      ),
     );
   const invalid = out.match(/__INVALID__ (.*)/);
-  if (invalid) throw new Error(`sshd отклонил настройку, всё возвращено как было: ${invalid[1]}`);
+  if (invalid)
+    throw new Error(
+      tr(
+        `sshd отклонил настройку, всё возвращено как было: ${invalid[1]}`,
+        `sshd rejected the setting, everything was rolled back: ${invalid[1]}`,
+      ),
+    );
   if (out.includes('__NOT_LISTENING__'))
-    throw new Error(`sshd не начал слушать порт ${port}, всё возвращено как было.`);
-  if (!out.includes('__ADDED__')) throw new Error(tail(r) || 'Не удалось добавить порт');
+    throw new Error(
+      tr(
+        `sshd не начал слушать порт ${port}, всё возвращено как было.`,
+        `sshd didn’t start listening on port ${port}, everything was rolled back.`,
+      ),
+    );
+  if (!out.includes('__ADDED__'))
+    throw new Error(tail(r) || tr('Не удалось добавить порт', 'Couldn’t add the port'));
 
-  progress(`Проверяю вход на порт ${port}…`);
+  progress(tr(`Проверяю вход на порт ${port}…`, `Checking login on port ${port}…`));
   try {
     await loginOn(server, port);
   } catch (e) {
-    progress('Не получилось — возвращаю как было…');
+    progress(tr('Не получилось — возвращаю как было…', 'That didn’t work — rolling back…'));
     await runShell(server, rollbackAddCommand(port), { root: true }).catch(() => {});
     throw new Error(
-      `С телефона не получилось войти на порт ${port} (${msg(e)}). Всё возвращено как было. Частая причина — внешний файрвол у хостинга (Security Group, Cloud Firewall): откройте там порт ${port} и повторите.`,
+      tr(
+        `С телефона не получилось войти на порт ${port} (${msg(e)}). Всё возвращено как было. Частая причина — внешний файрвол у хостинга (Security Group, Cloud Firewall): откройте там порт ${port} и повторите.`,
+        `Couldn’t log in on port ${port} from the phone (${msg(e)}). Everything was rolled back. A common cause is the hosting provider’s external firewall (Security Group, Cloud Firewall): open port ${port} there and try again.`,
+      ),
     );
   }
 
@@ -303,24 +353,42 @@ async function move(
   closeServer(server.id);
   const s = getServer(server.id) ?? { ...server, port };
 
-  progress(`Закрываю ${old.length > 1 ? 'старые порты' : `порт ${old[0]}`} в SSH…`);
+  progress(
+    tr(
+      `Закрываю ${old.length > 1 ? 'старые порты' : `порт ${old[0]}`} в SSH…`,
+      `Closing ${old.length > 1 ? 'the old ports' : `port ${old[0]}`} in SSH…`,
+    ),
+  );
   const f = await runShell(s, finalizeCommand(port), { root: true });
   if (!f.stdout.includes('__FINAL__')) {
     // Both ports still work; leave it so and say so.
-    return { oldStillOpen: true, warning: `Старый порт оставлен открытым: ${tail(f)}` };
+    return {
+      oldStillOpen: true,
+      warning: tr(
+        `Старый порт оставлен открытым: ${tail(f)}`,
+        `The old port was left open: ${tail(f)}`,
+      ),
+    };
   }
   try {
     await loginOn(s, port);
   } catch (e) {
-    progress('Возвращаю оба порта…');
+    progress(tr('Возвращаю оба порта…', 'Restoring both ports…'));
     await runShell(s, addPortCommand(port, old, { again: true }), { root: true }).catch(() => {});
     return {
       oldStillOpen: true,
-      warning: `После закрытия старого порта вход не прошёл (${msg(e)}), поэтому SSH слушает оба порта.`,
+      warning: tr(
+        `После закрытия старого порта вход не прошёл (${msg(e)}), поэтому SSH слушает оба порта.`,
+        `Login failed after closing the old port (${msg(e)}), so SSH listens on both ports.`,
+      ),
     };
   }
 
-  progress(info.fail2ban ? 'Настраиваю файрвол и fail2ban…' : 'Настраиваю файрвол…');
+  progress(
+    info.fail2ban
+      ? tr('Настраиваю файрвол и fail2ban…', 'Setting up the firewall and fail2ban…')
+      : tr('Настраиваю файрвол…', 'Setting up the firewall…'),
+  );
   await runShell(s, cleanupCommand(port, old, opts.closeOld), { root: true }).catch(() => {});
   return { oldStillOpen: false, warning: null as string | null, firewall: info.firewall };
 }

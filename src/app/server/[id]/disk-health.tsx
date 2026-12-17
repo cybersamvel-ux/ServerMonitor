@@ -8,26 +8,38 @@ import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { HEALTH_COMMAND, installSmartmontools, parseHealth, type Drive } from '@/lib/disk-health';
+import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
 const parse = (r: { stdout: string }) => parseHealth(r.stdout);
 
 function hoursText(h: number) {
-  if (h < 48) return `${h} ч`;
+  if (h < 48) return tr(`${h} ч`, `${h} h`);
   const d = Math.round(h / 24);
-  return d < 730 ? `${d} дн.` : `${(d / 365).toFixed(1)} г.`;
+  return d < 730
+    ? tr(`${d} дн.`, `${d} d`)
+    : tr(`${(d / 365).toFixed(1)} г.`, `${(d / 365).toFixed(1)} yr`);
 }
 
 function driveSubtitle(d: Drive) {
   if (d.passed === null && d.temp == null && d.hours == null)
-    return 'SMART недоступен — обычно так у виртуальных дисков VPS';
+    return tr(
+      'SMART недоступен — обычно так у виртуальных дисков VPS',
+      'SMART unavailable — typical for virtual VPS disks',
+    );
   const parts: string[] = [];
   if (d.problems.length) parts.push(d.problems.join('; '));
-  else parts.push(d.passed === false ? 'самопроверка не пройдена' : 'исправен');
+  else
+    parts.push(
+      d.passed === false
+        ? tr('самопроверка не пройдена', 'self-test failed')
+        : tr('исправен', 'healthy'),
+    );
   if (d.temp != null) parts.push(`${d.temp} °C`);
-  if (d.hours != null) parts.push(`наработка ${hoursText(d.hours)}`);
-  if (d.wear != null) parts.push(`износ ${d.wear}%`);
+  if (d.hours != null)
+    parts.push(tr(`наработка ${hoursText(d.hours)}`, `power-on ${hoursText(d.hours)}`));
+  if (d.wear != null) parts.push(tr(`износ ${d.wear}%`, `wear ${d.wear}%`));
   return parts.join(' · ');
 }
 
@@ -46,7 +58,7 @@ export default function DiskHealthScreen() {
       await installSmartmontools(s, h.pm);
       q.refresh();
     } catch (e) {
-      Alert.alert('Не установлен', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
     }
@@ -64,10 +76,15 @@ export default function DiskHealthScreen() {
       {h && (
         <>
           <ListSection
-            header={problems ? `Проблем: ${problems}` : 'Диски'}
+            header={
+              problems ? tr(`Проблем: ${problems}`, `Problems: ${problems}`) : tr('Диски', 'Disks')
+            }
             footer={
               h.smartctl
-                ? 'Агент проверяет SMART, RAID и ZFS раз в 30 минут и пришлёт уведомление, если диск начнёт сбоить (алерт «Проблема с дисками»).'
+                ? tr(
+                    'Агент проверяет SMART, RAID и ZFS раз в 30 минут и пришлёт уведомление, если диск начнёт сбоить (алерт «Проблема с дисками»).',
+                    'The agent checks SMART, RAID and ZFS every 30 minutes and notifies you if a disk starts failing (the “Disk problem” alert).',
+                  )
                 : undefined
             }>
             {h.drives.length
@@ -97,16 +114,20 @@ export default function DiskHealthScreen() {
                     icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
                     iconColor="#8E8E93"
                     title={`${d.name} · ${d.size}`}
-                    subtitle={`${d.model || (d.rota ? 'HDD' : 'SSD / виртуальный')}${h.smartctl ? ' · SMART недоступен' : ''}`}
+                    subtitle={`${d.model || (d.rota ? 'HDD' : tr('SSD / виртуальный', 'SSD / virtual'))}${h.smartctl ? tr(' · SMART недоступен', ' · SMART unavailable') : ''}`}
                   />
                 ))}
           </ListSection>
 
           {!h.smartctl && (
-            <ListSection footer="smartctl (пакет smartmontools) читает самодиагностику дисков: износ SSD, сбойные сектора, температуру. На VPS диски обычно виртуальные — SMART там недоступен, и ставить пакет незачем.">
+            <ListSection
+              footer={tr(
+                'smartctl (пакет smartmontools) читает самодиагностику дисков: износ SSD, сбойные сектора, температуру. На VPS диски обычно виртуальные — SMART там недоступен, и ставить пакет незачем.',
+                'smartctl (the smartmontools package) reads drive self-diagnostics: SSD wear, bad sectors, temperature. VPS disks are usually virtual — SMART isn’t available there, so there’s no need to install it.',
+              )}>
               {h.pm ? (
                 <Button
-                  title="Установить smartmontools"
+                  title={tr('Установить smartmontools', 'Install smartmontools')}
                   variant="secondary"
                   loading={installing}
                   disabled={installing}
@@ -125,7 +146,7 @@ export default function DiskHealthScreen() {
                   iconColor={r.degraded ? '#FF3B30' : r.sync ? '#FF9500' : '#34C759'}
                   title={`${r.name} · ${r.level}`}
                   titleColor={r.degraded ? theme.danger : undefined}
-                  subtitle={`${r.degraded ? 'деградировал — один из дисков выпал' : r.state === 'active' ? 'в порядке' : r.state}${r.sync ? ` · ${r.sync}` : ''} · ${r.members}`}
+                  subtitle={`${r.degraded ? tr('деградировал — один из дисков выпал', 'degraded — a drive has dropped out') : r.state === 'active' ? tr('в порядке', 'OK') : r.state}${r.sync ? ` · ${r.sync}` : ''} · ${r.members}`}
                 />
               ))}
             </ListSection>
@@ -140,7 +161,7 @@ export default function DiskHealthScreen() {
                   iconColor={p.health === 'ONLINE' ? '#34C759' : '#FF3B30'}
                   title={p.name}
                   titleColor={p.health === 'ONLINE' ? undefined : theme.danger}
-                  subtitle={`${p.health === 'ONLINE' ? 'в порядке' : p.health} · занято ${p.alloc} из ${p.size}`}
+                  subtitle={`${p.health === 'ONLINE' ? tr('в порядке', 'OK') : p.health} · ${tr(`занято ${p.alloc} из ${p.size}`, `${p.alloc} of ${p.size} used`)}`}
                 />
               ))}
             </ListSection>
@@ -150,7 +171,7 @@ export default function DiskHealthScreen() {
             <ListRow
               icon={{ ios: 'bell.badge', android: 'notifications', web: 'notifications' }}
               iconColor="#FF3B30"
-              title="Настроить уведомления"
+              title={tr('Настроить уведомления', 'Set up alerts')}
               chevron
               onPress={() => router.push(`/server/${id}/alerts`)}
             />

@@ -30,7 +30,7 @@ import {
   unbanCommand,
   validIp,
 } from '@/lib/fail2ban';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import type { Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -79,7 +79,13 @@ export function Fail2banCard({ server }: { server: Server }) {
       const r = await runShell(server, command, { root: true });
       if (r.exitCode !== 0) {
         const msg = (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
-        throw new Error(msg || `Команда завершилась с кодом ${r.exitCode}`);
+        throw new Error(
+          msg ||
+            tr(
+              `Команда завершилась с кодом ${r.exitCode}`,
+              `The command exited with code ${r.exitCode}`,
+            ),
+        );
       }
       return true;
     } catch (e) {
@@ -112,14 +118,20 @@ export function Fail2banCard({ server }: { server: Server }) {
     }
     const mine = myIp && covered(myIp, [ip]);
     Alert.alert(
-      'Убрать из белого списка?',
+      tr('Убрать из белого списка?', 'Remove from whitelist?'),
       mine
-        ? 'Это ваш текущий адрес. После нескольких неверных паролей fail2ban сможет заблокировать и вас.'
-        : `${privacy.host(ip)} снова сможет быть заблокирован.`,
+        ? tr(
+            'Это ваш текущий адрес. После нескольких неверных паролей fail2ban сможет заблокировать и вас.',
+            'This is your current address. After a few wrong passwords, fail2ban could ban you too.',
+          )
+        : tr(
+            `${privacy.host(ip)} снова сможет быть заблокирован.`,
+            `${privacy.host(ip)} can be banned again.`,
+          ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Убрать',
+          text: tr('Убрать', 'Remove'),
           style: 'destructive',
           onPress: () => act('whitelist', setWhitelistCommand(f.whitelist.filter((x) => x !== ip))),
         },
@@ -130,12 +142,15 @@ export function Fail2banCard({ server }: { server: Server }) {
   const install = () => {
     const list = [...new Set([...(myIp ? [myIp] : []), ...extra])];
     Alert.alert(
-      'Установить fail2ban?',
-      `Сначала белый список (${list.length ? list.map(privacy.host).join(', ') : 'пусто'}), потом установка через пакетный менеджер и запуск. Обычно до минуты.`,
+      tr('Установить fail2ban?', 'Install fail2ban?'),
+      tr(
+        `Сначала белый список (${list.length ? list.map(privacy.host).join(', ') : 'пусто'}), потом установка через пакетный менеджер и запуск. Обычно до минуты.`,
+        `First the whitelist (${list.length ? list.map(privacy.host).join(', ') : 'empty'}), then install via the package manager and start. Usually under a minute.`,
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Установить',
+          text: tr('Установить', 'Install'),
           onPress: async () => {
             if (await act('install', installCommand(list, server.port))) setExtra([]);
           },
@@ -152,10 +167,21 @@ export function Fail2banCard({ server }: { server: Server }) {
       return;
     }
     if (!on) {
-      Alert.alert('Выключить fail2ban?', 'Подбор паролей по SSH перестанет блокироваться.', [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Выключить', style: 'destructive', onPress: () => act('stop', stopCommand) },
-      ]);
+      Alert.alert(
+        tr('Выключить fail2ban?', 'Turn off fail2ban?'),
+        tr(
+          'Подбор паролей по SSH перестанет блокироваться.',
+          'SSH password guessing will no longer be blocked.',
+        ),
+        [
+          { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+          {
+            text: tr('Выключить', 'Turn Off'),
+            style: 'destructive',
+            onPress: () => act('stop', stopCommand),
+          },
+        ],
+      );
       return;
     }
     act('start', startCommand);
@@ -172,7 +198,7 @@ export function Fail2banCard({ server }: { server: Server }) {
   return (
     <View style={styles.section}>
       <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
-        ЗАЩИТА ОТ ПОДБОРА ПАРОЛЕЙ
+        {tr('ЗАЩИТА ОТ ПОДБОРА ПАРОЛЕЙ', 'PASSWORD GUESSING PROTECTION')}
       </ThemedText>
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
         <View style={styles.head}>
@@ -203,12 +229,15 @@ export function Fail2banCard({ server }: { server: Server }) {
             </View>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
               {!f
-                ? 'проверяю…'
+                ? tr('проверяю…', 'checking…')
                 : !f.installed
-                  ? 'не установлен'
+                  ? tr('не установлен', 'not installed')
                   : f.active
-                    ? `работает · блокирует после ${f.maxretry ?? 5} ошибок на ${bantimeLabel(f.bantime)}`
-                    : 'установлен, но выключен'}
+                    ? tr(
+                        `работает · блокирует после ${f.maxretry ?? 5} ошибок на ${bantimeLabel(f.bantime)}`,
+                        `running · bans after ${f.maxretry ?? 5} failures for ${bantimeLabel(f.bantime)}`,
+                      )
+                    : tr('установлен, но выключен', 'installed but off')}
             </ThemedText>
           </Pressable>
           {busy ? (
@@ -224,9 +253,10 @@ export function Fail2banCard({ server }: { server: Server }) {
 
         {f && !f.installed && (
           <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-            Следит за попытками входа по SSH и на время блокирует адреса, с которых много раз ввели
-            неверный пароль. Перед установкой адреса из белого списка добавляются в исключения — их
-            fail2ban не заблокирует никогда.
+            {tr(
+              'Следит за попытками входа по SSH и на время блокирует адреса, с которых много раз ввели неверный пароль. Перед установкой адреса из белого списка добавляются в исключения — их fail2ban не заблокирует никогда.',
+              'Watches SSH login attempts and temporarily bans addresses that entered a wrong password many times. Before installing, whitelisted addresses are added as exceptions — fail2ban will never ban them.',
+            )}
           </ThemedText>
         )}
 
@@ -234,18 +264,21 @@ export function Fail2banCard({ server }: { server: Server }) {
           <View style={styles.stats}>
             <Stat
               value={bannedNow}
-              label="заблокировано сейчас"
+              label={tr('заблокировано сейчас', 'banned now')}
               color={bannedNow ? theme.danger : undefined}
             />
-            <Stat value={bannedTotal} label="блокировок всего" />
-            <Stat value={failed} label="неверных входов" />
+            <Stat value={bannedTotal} label={tr('блокировок всего', 'bans total')} />
+            <Stat value={failed} label={tr('неверных входов', 'failed logins')} />
           </View>
         )}
 
         {meMissing && (
           <View style={[styles.warn, { backgroundColor: `${theme.warning}1F` }]}>
             <ThemedText style={[styles.sub, styles.flex, { color: theme.warning }]}>
-              Ваш текущий адрес {privacy.host(myIp!)} не в белом списке.
+              {tr(
+                `Ваш текущий адрес ${privacy.host(myIp!)} не в белом списке.`,
+                `Your current address ${privacy.host(myIp!)} isn’t whitelisted.`,
+              )}
             </ThemedText>
             <Pressable
               disabled={!!busy}
@@ -253,7 +286,7 @@ export function Fail2banCard({ server }: { server: Server }) {
                 f?.installed && act('whitelist', setWhitelistCommand([...f.whitelist, myIp!]))
               }>
               <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
-                Добавить
+                {tr('Добавить', 'Add')}
               </ThemedText>
             </Pressable>
           </View>
@@ -266,7 +299,7 @@ export function Fail2banCard({ server }: { server: Server }) {
               <View style={styles.block}>
                 <Pressable onPress={() => setShowBans((v) => !v)} style={styles.blockHead}>
                   <ThemedText style={[styles.label, styles.flex]}>
-                    Заблокированы · {banned.length}
+                    {tr('Заблокированы', 'Banned')} · {banned.length}
                   </ThemedText>
                   <SymbolView
                     name={
@@ -284,14 +317,14 @@ export function Fail2banCard({ server }: { server: Server }) {
                       <ThemedText
                         style={[styles.ip, { color: myIp === ip ? theme.danger : theme.text }]}>
                         {privacy.host(ip)}
-                        {myIp === ip ? '  (это вы)' : ''}
+                        {myIp === ip ? tr('  (это вы)', '  (you)') : ''}
                       </ThemedText>
                       <Pressable
                         disabled={!!busy}
                         hitSlop={6}
                         onPress={() => act('unban', unbanCommand(ip))}>
                         <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                          Разблокировать
+                          {tr('Разблокировать', 'Unban')}
                         </ThemedText>
                       </Pressable>
                     </View>
@@ -302,12 +335,14 @@ export function Fail2banCard({ server }: { server: Server }) {
             {/* Whitelist */}
             {f && (
               <View style={styles.block}>
-                <ThemedText style={styles.label}>Белый список — никогда не блокировать</ThemedText>
+                <ThemedText style={styles.label}>
+                  {tr('Белый список — никогда не блокировать', 'Whitelist — never ban')}
+                </ThemedText>
                 {!f.installed && myIp && (
                   <View style={styles.ipRow}>
                     <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(myIp)}</ThemedText>
                     <ThemedText style={[styles.small, { color: theme.success }]}>
-                      ваш IP сейчас
+                      {tr('ваш IP сейчас', 'your IP now')}
                     </ThemedText>
                   </View>
                 )}
@@ -316,7 +351,7 @@ export function Fail2banCard({ server }: { server: Server }) {
                     <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(ip)}</ThemedText>
                     {myIp && covered(myIp, [ip]) && (
                       <ThemedText style={[styles.small, { color: theme.success }]}>
-                        это вы
+                        {tr('это вы', 'you')}
                       </ThemedText>
                     )}
                     <Pressable disabled={!!busy} hitSlop={8} onPress={() => removeIp(ip)}>
@@ -334,14 +369,17 @@ export function Fail2banCard({ server }: { server: Server }) {
                 ))}
                 {f.installed && whitelist.length === 0 && (
                   <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                    Пусто
+                    {tr('Пусто', 'Empty')}
                   </ThemedText>
                 )}
                 <View style={styles.addRow}>
                   <TextInput
                     value={input}
                     onChangeText={setInput}
-                    placeholder="IP или подсеть, 203.0.113.0/24"
+                    placeholder={tr(
+                      'IP или подсеть, 203.0.113.0/24',
+                      'IP or subnet, 203.0.113.0/24',
+                    )}
                     placeholderTextColor={theme.textSecondary}
                     keyboardType="numbers-and-punctuation"
                     autoCapitalize="none"
@@ -367,7 +405,10 @@ export function Fail2banCard({ server }: { server: Server }) {
                   </Pressable>
                 </View>
                 <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                  Мобильный интернет часто меняет IP. Добавьте адрес дома, офиса или VPN.
+                  {tr(
+                    'Мобильный интернет часто меняет IP. Добавьте адрес дома, офиса или VPN.',
+                    'Mobile internet often changes IPs. Add your home, office or VPN address.',
+                  )}
                 </ThemedText>
               </View>
             )}
@@ -375,19 +416,19 @@ export function Fail2banCard({ server }: { server: Server }) {
             {/* Settings */}
             {f?.installed && (
               <View style={styles.block}>
-                <ThemedText style={styles.label}>Блокировать после</ThemedText>
+                <ThemedText style={styles.label}>{tr('Блокировать после', 'Ban after')}</ThemedText>
                 <View style={styles.choices}>
                   {MAXRETRIES.map((n) => (
                     <Choice
                       key={n}
-                      label={`${n} ${plural(Number(n), 'ошибки', 'ошибок', 'ошибок')}`}
+                      label={`${n} ${pl(Number(n), 'ошибки', 'ошибок', 'ошибок', 'failure', 'failures')}`}
                       active={(f.maxretry ?? '5') === n}
                       disabled={!!busy}
                       onPress={() => act('maxretry', setOptionCommand('maxretry', n))}
                     />
                   ))}
                 </View>
-                <ThemedText style={styles.label}>На сколько</ThemedText>
+                <ThemedText style={styles.label}>{tr('На сколько', 'For how long')}</ThemedText>
                 <View style={styles.choices}>
                   {BANTIMES.map(([v, label]) => (
                     <Choice
@@ -401,7 +442,10 @@ export function Fail2banCard({ server }: { server: Server }) {
                 </View>
                 {!f.managed && (
                   <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                    Настройки из вашего jail.local: приложение меняет только эти строки.
+                    {tr(
+                      'Настройки из вашего jail.local: приложение меняет только эти строки.',
+                      'Settings from your jail.local: the app changes only these lines.',
+                    )}
                   </ThemedText>
                 )}
               </View>
@@ -426,13 +470,15 @@ export function Fail2banCard({ server }: { server: Server }) {
             {busy === 'install' ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <ThemedText style={styles.primaryText}>Установить и включить</ThemedText>
+              <ThemedText style={styles.primaryText}>
+                {tr('Установить и включить', 'Install and Turn On')}
+              </ThemedText>
             )}
           </Pressable>
         )}
         {busy === 'install' && (
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Устанавливаю… обычно до минуты
+            {tr('Устанавливаю… обычно до минуты', 'Installing… usually under a minute')}
           </ThemedText>
         )}
       </View>

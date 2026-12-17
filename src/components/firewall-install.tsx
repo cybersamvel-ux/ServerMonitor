@@ -7,6 +7,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
 import { KNOWN_PORTS, type Port } from '@/lib/firewall';
 import type { Server } from '@/lib/servers';
+import { tr } from '@/lib/i18n';
 
 type Opt = { port: number; proto: 'tcp' | 'udp'; label: string; locked?: boolean };
 
@@ -18,12 +19,12 @@ export function ufwInstallCommand(allow: Opt[]) {
   const rules = allow.map((o) => `ufw allow ${o.port}/${o.proto} >/dev/null`);
   return [
     'set -e',
-    'if systemctl is-active --quiet firewalld 2>/dev/null; then echo "На сервере уже работает firewalld. Два файрвола одновременно мешают друг другу — управляйте firewalld или отключите его." >&2; exit 3; fi',
+    `if systemctl is-active --quiet firewalld 2>/dev/null; then echo "${tr('На сервере уже работает firewalld. Два файрвола одновременно мешают друг другу — управляйте firewalld или отключите его.', 'firewalld is already running on the server. Two firewalls at once get in each other’s way — manage firewalld or turn it off.')}" >&2; exit 3; fi`,
     'if ! command -v ufw >/dev/null 2>&1; then',
     '  if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq </dev/null; apt-get install -y -qq ufw </dev/null;',
     '  elif command -v dnf >/dev/null 2>&1; then dnf install -y epel-release </dev/null || true; dnf install -y ufw </dev/null;',
     '  elif command -v yum >/dev/null 2>&1; then yum install -y epel-release </dev/null || true; yum install -y ufw </dev/null;',
-    '  else echo "Не найден пакетный менеджер (apt, dnf, yum)" >&2; exit 1; fi',
+    `  else echo "${tr('Не найден пакетный менеджер (apt, dnf, yum)', 'No package manager found (apt, dnf, yum)')}" >&2; exit 1; fi`,
     'fi',
     'ufw default deny incoming >/dev/null',
     'ufw default allow outgoing >/dev/null',
@@ -70,7 +71,13 @@ export function FirewallInstall({
 
   const toggle = (o: Opt) => {
     if (o.locked) {
-      Alert.alert('SSH всегда открыт', 'Иначе вы потеряете доступ к серверу из приложения.');
+      Alert.alert(
+        tr('SSH всегда открыт', 'SSH is always open'),
+        tr(
+          'Иначе вы потеряете доступ к серверу из приложения.',
+          'Otherwise you’d lose access to the server from the app.',
+        ),
+      );
       return;
     }
     setPicked((s) => {
@@ -85,18 +92,23 @@ export function FirewallInstall({
     const allow = options.filter((o) => picked.has(key(o)));
     const closed = options.filter((o) => !picked.has(key(o)) && listening.has(o.port));
     Alert.alert(
-      'Установить файрвол?',
+      tr('Установить файрвол?', 'Install firewall?'),
       [
-        `Будут открыты: ${allow.map((o) => o.port).join(', ')}.`,
-        closed.length ? `Закроются из интернета: ${closed.map((o) => o.port).join(', ')}.` : '',
-        'Остальные входящие подключения будут запрещены. Сначала добавляются правила, потом файрвол включается.',
+        `${tr('Будут открыты', 'Will be open')}: ${allow.map((o) => o.port).join(', ')}.`,
+        closed.length
+          ? `${tr('Закроются из интернета', 'Will be closed to the internet')}: ${closed.map((o) => o.port).join(', ')}.`
+          : '',
+        tr(
+          'Остальные входящие подключения будут запрещены. Сначала добавляются правила, потом файрвол включается.',
+          'All other incoming connections will be blocked. The rules are added first, then the firewall is turned on.',
+        ),
       ]
         .filter(Boolean)
         .join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Установить',
+          text: tr('Установить', 'Install'),
           onPress: async () => {
             setBusy(true);
             setError(null);
@@ -104,7 +116,7 @@ export function FirewallInstall({
               const r = await runShell(server, ufwInstallCommand(allow), { root: true });
               if (r.exitCode !== 0) {
                 const msg = (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
-                throw new Error(msg || `Код выхода ${r.exitCode}`);
+                throw new Error(msg || tr(`Код выхода ${r.exitCode}`, `Exit code ${r.exitCode}`));
               }
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e));
@@ -121,8 +133,10 @@ export function FirewallInstall({
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
       <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-        Файрвол ufw закрывает всё, что не разрешено явно. Отметьте порты, которые должны быть
-        доступны из интернета: те, что сейчас слушают, уже отмечены.
+        {tr(
+          'Файрвол ufw закрывает всё, что не разрешено явно. Отметьте порты, которые должны быть доступны из интернета: те, что сейчас слушают, уже отмечены.',
+          'The ufw firewall blocks everything not explicitly allowed. Select the ports that should be reachable from the internet: those listening now are already selected.',
+        )}
       </ThemedText>
       <View style={styles.chips}>
         {options.map((o) => {
@@ -179,12 +193,14 @@ export function FirewallInstall({
         {busy ? (
           <ActivityIndicator color="#fff" />
         ) : (
-          <ThemedText style={styles.primaryText}>Установить и включить</ThemedText>
+          <ThemedText style={styles.primaryText}>
+            {tr('Установить и включить', 'Install and Turn On')}
+          </ThemedText>
         )}
       </Pressable>
       {busy && (
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Устанавливаю ufw… обычно до минуты
+          {tr('Устанавливаю ufw… обычно до минуты', 'Installing ufw… usually under a minute')}
         </ThemedText>
       )}
     </View>

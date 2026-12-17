@@ -22,6 +22,7 @@ import {
   type DnsView,
   type Registration,
 } from '@/lib/domains';
+import { locale, tr } from '@/lib/i18n';
 import { useNow } from '@/lib/maintenance';
 import { runShell } from '@/lib/agent';
 import { getServer } from '@/lib/servers';
@@ -33,7 +34,7 @@ const web = (r: { stdout: string }) => parseWeb(r.stdout);
 const text = (r: { stdout: string }) => r.stdout;
 
 const dateText = (ms: number) =>
-  new Date(ms).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+  new Date(ms).toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' });
 
 type RegState = Registration | 'loading' | 'unknown';
 
@@ -138,7 +139,10 @@ export default function DomainsScreen() {
       .replace(/^https?:\/\//, '')
       .replace(/[/:].*$/, '');
     if (!validDomain(d)) {
-      Alert.alert('Некорректный домен', 'Например: example.com');
+      Alert.alert(
+        tr('Некорректный домен', 'Invalid domain'),
+        tr('Например: example.com', 'For example: example.com'),
+      );
       return;
     }
     const list = [...(extra ?? []), d];
@@ -161,7 +165,7 @@ export default function DomainsScreen() {
       await installWhois(s, w.data?.pm ?? null);
       setRound((n) => n + 1);
     } catch (e) {
-      Alert.alert('Не установлен', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
     }
@@ -184,8 +188,11 @@ export default function DomainsScreen() {
   return (
     <Screen refreshing={w.loading} onRefresh={refresh}>
       <ListSection
-        header="Регистрация"
-        footer="Срок — по данным регистратуры (RDAP через rdap.org, с телефона). Для зон без RDAP, например .ru и .рф, — через whois с сервера. Продлевать — у вашего регистратора.">
+        header={tr('Регистрация', 'Registration')}
+        footer={tr(
+          'Срок — по данным регистратуры (RDAP через rdap.org, с телефона). Для зон без RDAP, например .ru и .рф, — через whois с сервера. Продлевать — у вашего регистратора.',
+          'Expiry comes from the registry (RDAP via rdap.org, from the phone). For zones without RDAP, such as .ru, whois runs on the server. Renew with your registrar.',
+        )}>
         {zones.length ? (
           zones.map((z) => {
             const r = reg[z];
@@ -206,14 +213,17 @@ export default function DomainsScreen() {
                 title={z}
                 subtitle={
                   r === 'loading' || !r
-                    ? 'узнаю…'
+                    ? tr('узнаю…', 'looking up…')
                     : r === 'unknown'
                       ? noWhois
-                        ? 'нет RDAP — нужен whois на сервере'
-                        : 'срок не узнать'
+                        ? tr(
+                            'нет RDAP — нужен whois на сервере',
+                            'no RDAP — whois needed on the server',
+                          )
+                        : tr('срок не узнать', 'expiry unknown')
                       : r.expires
-                        ? `${days != null && days < 0 ? 'истекла' : `до ${dateText(r.expires)} · ${days} дн.`}${r.registrar ? ` · ${r.registrar}` : ''}`
-                        : 'срок не указан'
+                        ? `${days != null && days < 0 ? tr('истекла', 'expired') : tr(`до ${dateText(r.expires)} · ${days} дн.`, `until ${dateText(r.expires)} · ${days} d`)}${r.registrar ? ` · ${r.registrar}` : ''}`
+                        : tr('срок не указан', 'no expiry date')
                 }
                 right={r === 'loading' ? <ActivityIndicator /> : undefined}
               />
@@ -223,14 +233,14 @@ export default function DomainsScreen() {
           <ListRow
             icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
             iconColor="#8E8E93"
-            title="Доменов не найдено"
-            subtitle="Добавьте свой ниже"
+            title={tr('Доменов не найдено', 'No domains found')}
+            subtitle={tr('Добавьте свой ниже', 'Add yours below')}
           />
         )}
         {noWhois && (
           <View style={styles.pad}>
             <Button
-              title="Установить whois"
+              title={tr('Установить whois', 'Install whois')}
               variant="secondary"
               loading={installing}
               disabled={installing}
@@ -243,7 +253,10 @@ export default function DomainsScreen() {
       {hosts.length > 0 && (
         <ListSection
           header="DNS"
-          footer="Проверяю с телефона через DNS-over-HTTPS (Cloudflare). «Этот сервер» — адрес совпадает с адресом сервера; за Cloudflare-прокси или балансировщиком будет «другой адрес», это нормально.">
+          footer={tr(
+            'Проверяю с телефона через DNS-over-HTTPS (Cloudflare). «Этот сервер» — адрес совпадает с адресом сервера; за Cloudflare-прокси или балансировщиком будет «другой адрес», это нормально.',
+            'Checked from the phone via DNS-over-HTTPS (Cloudflare). “This server” means the address matches the server’s; behind a Cloudflare proxy or load balancer you’ll see “other address”, which is normal.',
+          )}>
           {hosts.map((h) => {
             const v = dnsMap[h];
             const addrs = v ? [...v.a, ...v.aaaa] : [];
@@ -266,17 +279,20 @@ export default function DomainsScreen() {
                 title={h}
                 subtitle={
                   !v
-                    ? 'проверяю…'
+                    ? tr('проверяю…', 'checking…')
                     : v.failed
-                      ? 'DNS не ответил'
+                      ? tr('DNS не ответил', 'DNS didn’t respond')
                       : !addrs.length
-                        ? 'нет записи — домен никуда не смотрит'
-                        : `${v.here ? 'этот сервер' : v.here === false ? 'другой адрес' : ''}${v.here != null ? ' · ' : ''}${addrs.slice(0, 2).join(', ')}${v.cname.length ? ` · CNAME ${v.cname[0]}` : ''}`
+                        ? tr(
+                            'нет записи — домен никуда не смотрит',
+                            'no record — the domain points nowhere',
+                          )
+                        : `${v.here ? tr('этот сервер', 'this server') : v.here === false ? tr('другой адрес', 'other address') : ''}${v.here != null ? ' · ' : ''}${addrs.slice(0, 2).join(', ')}${v.cname.length ? ` · CNAME ${v.cname[0]}` : ''}`
                 }
                 onPress={() =>
                   showSheet(h, undefined, [
                     {
-                      text: 'Выпустить сертификат',
+                      text: tr('Выпустить сертификат', 'Issue certificate'),
                       run: () =>
                         router.push({
                           pathname: '/server/[id]/ssl-issue',
@@ -284,7 +300,13 @@ export default function DomainsScreen() {
                         }),
                     },
                     ...(mine
-                      ? [{ text: 'Убрать из списка', destructive: true, run: () => remove(h) }]
+                      ? [
+                          {
+                            text: tr('Убрать из списка', 'Remove from list'),
+                            destructive: true,
+                            run: () => remove(h),
+                          },
+                        ]
                       : []),
                   ])
                 }
@@ -294,13 +316,17 @@ export default function DomainsScreen() {
         </ListSection>
       )}
 
-      <ListSection footer="Домены из конфигов nginx, Apache и Caddy подхватываются сами. Добавленные вручную хранятся на телефоне.">
+      <ListSection
+        footer={tr(
+          'Домены из конфигов nginx, Apache и Caddy подхватываются сами. Добавленные вручную хранятся на телефоне.',
+          'Domains from nginx, Apache and Caddy configs are picked up automatically. Ones you add are stored on the phone.',
+        )}>
         <View style={[styles.pad, styles.addRow]}>
           <View style={styles.flex}>
             <Input
               value={input}
               onChangeText={setInput}
-              placeholder="Добавить домен"
+              placeholder={tr('Добавить домен', 'Add domain')}
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
@@ -308,7 +334,12 @@ export default function DomainsScreen() {
               returnKeyType="done"
             />
           </View>
-          <Button title="Добавить" variant="secondary" disabled={!input.trim()} onPress={add} />
+          <Button
+            title={tr('Добавить', 'Add')}
+            variant="secondary"
+            disabled={!input.trim()}
+            onPress={add}
+          />
         </View>
       </ListSection>
     </Screen>

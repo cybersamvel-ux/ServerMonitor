@@ -60,6 +60,8 @@ import {
   type AlertRule,
   type ContainerMetric,
   type ServerMetric,
+  eventMessage,
+  ruleLabel,
 } from '@/lib/alerts';
 import {
   backgroundAvailable,
@@ -68,7 +70,6 @@ import {
   setBackgroundChecks,
   triggerBackgroundForTesting,
 } from '@/lib/background';
-import { plural } from '@/lib/format';
 import {
   getPushToken,
   requestNotificationPermission,
@@ -82,64 +83,71 @@ import {
   shortService,
   type Service,
 } from '@/lib/services';
+import { locale, pl, tr } from '@/lib/i18n';
 
 type Icon = SymbolViewProps['name'];
 
 const PERCENT_PRESETS = [70, 80, 90, 95];
 const LOAD_PRESETS = [1, 2, 4, 8];
 const DURATION_PRESETS: [number, string][] = [
-  [0, 'сразу'],
-  [60, '1 мин'],
-  [300, '5 мин'],
-  [900, '15 мин'],
+  [0, tr('сразу', 'now')],
+  [60, tr('1 мин', '1 min')],
+  [300, tr('5 мин', '5 min')],
+  [900, tr('15 мин', '15 min')],
 ];
 
 const MBIT_PRESETS = [100, 300, 500, 900];
 const SSL_PRESETS = [7, 14, 21, 30];
 
 const NET_NOTE: Partial<Record<ServerMetric, string>> = {
-  net_usage: 'нужна скорость порта на экране «Трафик»',
-  traffic_quota: 'нужен лимит тарифа на экране «Трафик»',
+  net_usage: tr(
+    'нужна скорость порта на экране «Трафик»',
+    'set the port speed on the Traffic screen',
+  ),
+  traffic_quota: tr(
+    'нужен лимит тарифа на экране «Трафик»',
+    'set the plan quota on the Traffic screen',
+  ),
 };
 
 const SERVER_META: Record<ServerMetric, { title: string; icon: Icon; color: string }> = {
   ssl_days: {
-    title: 'Истекает SSL-сертификат',
+    title: tr('Истекает SSL-сертификат', 'SSL certificate expiring'),
     icon: { ios: 'lock.fill', android: 'lock', web: 'lock' },
     color: '#30B0C7',
   },
   net_in: {
-    title: 'Входящий трафик',
+    title: tr('Входящий трафик', 'Inbound traffic'),
     icon: { ios: 'arrow.down.circle', android: 'download', web: 'download' },
     color: '#34C759',
   },
   net_out: {
-    title: 'Исходящий трафик',
+    title: tr('Исходящий трафик', 'Outbound traffic'),
     icon: { ios: 'arrow.up.circle', android: 'upload', web: 'upload' },
     color: '#007AFF',
   },
   net_usage: {
-    title: 'Канал забит',
+    title: tr('Канал забит', 'Link saturated'),
     icon: { ios: 'gauge.with.dots.needle.100percent', android: 'speed', web: 'speed' },
     color: '#FF3B30',
   },
   traffic_quota: {
-    title: 'Заканчивается трафик',
+    title: tr('Заканчивается трафик', 'Traffic running out'),
     icon: { ios: 'chart.pie.fill', android: 'data_usage', web: 'data_usage' },
     color: '#FF9500',
   },
   cpu: {
-    title: 'Процессор',
+    title: tr('Процессор', 'CPU'),
     icon: { ios: 'cpu', android: 'memory', web: 'memory' },
     color: '#007AFF',
   },
   memory: {
-    title: 'Память',
+    title: tr('Память', 'Memory'),
     icon: { ios: 'memorychip', android: 'memory', web: 'memory' },
     color: '#34C759',
   },
   disk: {
-    title: 'Диск',
+    title: tr('Диск', 'Disk'),
     icon: { ios: 'internaldrive', android: 'storage', web: 'storage' },
     color: '#FF9500',
   },
@@ -149,7 +157,7 @@ const SERVER_META: Record<ServerMetric, { title: string; icon: Icon; color: stri
     color: '#AF52DE',
   },
   load1: {
-    title: 'Средняя нагрузка',
+    title: tr('Средняя нагрузка', 'Load average'),
     icon: { ios: 'gauge.with.dots.needle.67percent', android: 'speed', web: 'speed' },
     color: '#5856D6',
   },
@@ -166,17 +174,19 @@ function supportsDocker(v: string | undefined) {
 }
 
 function durationText(sec: number) {
-  if (!sec) return 'сразу';
-  return sec < 60 ? `${sec} с` : `${Math.round(sec / 60)} мин`;
+  if (!sec) return tr('сразу', 'now');
+  return sec < 60
+    ? tr(`${sec} с`, `${sec} s`)
+    : tr(`${Math.round(sec / 60)} мин`, `${Math.round(sec / 60)} min`);
 }
 
 function ago(ts: number) {
   const min = Math.round((Date.now() - ts) / 60_000);
-  if (min < 1) return 'только что';
-  if (min < 60) return `${min} мин назад`;
+  if (min < 1) return tr('только что', 'just now');
+  if (min < 60) return tr(`${min} мин назад`, `${min} min ago`);
   const h = Math.round(min / 60);
-  if (h < 24) return `${h} ${plural(h, 'час', 'часа', 'часов')} назад`;
-  return new Date(ts).toLocaleString('ru-RU', {
+  if (h < 24) return tr(`${h} ${pl(h, 'час', 'часа', 'часов', '', '')} назад`, `${h} h ago`);
+  return new Date(ts).toLocaleString(locale, {
     day: 'numeric',
     month: 'short',
     hour: '2-digit',
@@ -255,8 +265,11 @@ export default function AlertsScreen() {
     const token = await getPushToken();
     if (!token) {
       notify(
-        'Push пока недоступен',
-        'Для push нужна сборка приложения, связанная с EAS-проектом. Пока работает фоновая проверка.',
+        tr('Push пока недоступен', 'Push not available yet'),
+        tr(
+          'Для push нужна сборка приложения, связанная с EAS-проектом. Пока работает фоновая проверка.',
+          'Push requires an app build linked to an EAS project. Background checks work in the meantime.',
+        ),
       );
       return;
     }
@@ -273,19 +286,31 @@ export default function AlertsScreen() {
 
   const testLocal = async () => {
     if (!(await requestNotificationPermission())) {
-      notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
+      notify(
+        tr('Нет разрешения', 'No permission'),
+        tr(
+          'Разрешите уведомления для приложения в настройках телефона.',
+          'Allow notifications for the app in your phone settings.',
+        ),
+      );
       return;
     }
     await showLocalNotification(
-      '🔔 Проверка уведомлений',
-      'Если вы это видите, уведомления работают.',
+      tr('🔔 Проверка уведомлений', '🔔 Notification test'),
+      tr('Если вы это видите, уведомления работают.', 'If you see this, notifications work.'),
       { serverId: id },
     );
   };
 
   const toggleBackground = async (enabled: boolean) => {
     if (enabled && !(await requestNotificationPermission())) {
-      notify('Нет разрешения', 'Разрешите уведомления в настройках телефона.');
+      notify(
+        tr('Нет разрешения', 'No permission'),
+        tr(
+          'Разрешите уведомления в настройках телефона.',
+          'Allow notifications in your phone settings.',
+        ),
+      );
       return;
     }
     await setBackgroundChecks(enabled);
@@ -400,7 +425,7 @@ export default function AlertsScreen() {
             headerRight: () => (
               <Pressable
                 hitSlop={8}
-                accessibilityLabel="История срабатываний"
+                accessibilityLabel={tr('История срабатываний', 'Alert history')}
                 onPress={() => router.push({ pathname: '/server/[id]/history', params: { id } })}
                 style={styles.headerButton}>
                 <SymbolView
@@ -441,18 +466,20 @@ export default function AlertsScreen() {
             <View style={styles.flex}>
               <ThemedText style={styles.cardTitle}>
                 {daemonDown
-                  ? 'Агент не следит'
+                  ? tr('Агент не следит', 'Agent is not watching')
                   : firing.length
-                    ? `Срабатывает: ${firing.length}`
+                    ? tr(`Срабатывает: ${firing.length}`, `Firing: ${firing.length}`)
                     : muted
-                      ? 'Уведомления выключены'
-                      : 'Всё спокойно'}
+                      ? tr('Уведомления выключены', 'Notifications off')
+                      : tr('Всё спокойно', 'All quiet')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {evs[0] && !firing.length ? `последнее событие ${ago(evs[0].ts)} · ` : ''}
+                {evs[0] && !firing.length
+                  ? tr(`последнее событие ${ago(evs[0].ts)} · `, `last event ${ago(evs[0].ts)} · `)
+                  : ''}
                 {q.data
-                  ? `${enabledCount} ${plural(enabledCount, 'правило включено', 'правила включено', 'правил включено')}${q.data.default && !dirty ? ' · по умолчанию' : ''}`
-                  : 'загрузка правил…'}
+                  ? `${enabledCount} ${pl(enabledCount, 'правило включено', 'правила включено', 'правил включено', 'rule on', 'rules on')}${q.data.default && !dirty ? tr(' · по умолчанию', ' · default') : ''}`
+                  : tr('загрузка правил…', 'loading rules…')}
               </ThemedText>
             </View>
           </View>
@@ -460,7 +487,7 @@ export default function AlertsScreen() {
             <View key={e.id} style={[styles.firing, { backgroundColor: `${theme.danger}14` }]}>
               <View style={[styles.dot, { backgroundColor: theme.danger }]} />
               <ThemedText style={[styles.flex, styles.sub]} numberOfLines={2}>
-                {e.message}
+                {eventMessage(e)}
               </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                 {ago(e.ts)}
@@ -470,9 +497,13 @@ export default function AlertsScreen() {
           <View style={[styles.divider, { backgroundColor: theme.border }]} />
           <View style={styles.cardRow}>
             <View style={styles.flex}>
-              <ThemedText style={styles.title}>Уведомления с этого сервера</ThemedText>
+              <ThemedText style={styles.title}>
+                {tr('Уведомления с этого сервера', 'Notifications from this server')}
+              </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {muted ? 'не приходят, события только записываются' : 'приходят на этот телефон'}
+                {muted
+                  ? tr('не приходят, события только записываются', 'off, events are only recorded')
+                  : tr('приходят на этот телефон', 'delivered to this phone')}
               </ThemedText>
             </View>
             <Switch value={!muted} onValueChange={(on) => toggleMute(!on)} />
@@ -480,20 +511,29 @@ export default function AlertsScreen() {
         </View>
 
         {daemonDown && (
-          <Notice title="Демон агента не запущен" tone={theme.danger}>
-            Правила никто не проверяет. Запустите сервис smagent в разделе «Сервисы» или
-            переустановите агент на экране сервера.
+          <Notice
+            title={tr('Демон агента не запущен', 'Agent daemon not running')}
+            tone={theme.danger}>
+            {tr(
+              'Правила никто не проверяет. Запустите сервис smagent в разделе «Сервисы» или переустановите агент на экране сервера.',
+              'Nothing is checking the rules. Start the smagent service under Services or reinstall the agent on the server screen.',
+            )}
           </Notice>
         )}
         {version.data && !dockerOk && (
-          <Notice title="Обновите агент" tone={theme.warning}>
-            Алерты по контейнерам и правила по умолчанию есть в агенте 0.2.0 и новее.
+          <Notice title={tr('Обновите агент', 'Update the agent')} tone={theme.warning}>
+            {tr(
+              'Алерты по контейнерам и правила по умолчанию есть в агенте 0.2.0 и новее.',
+              'Container alerts and default rules require agent 0.2.0 or later.',
+            )}
           </Notice>
         )}
         {q.data?.default && !dirty && (
-          <Notice title="Работают правила по умолчанию">
-            Агент следит за процессором, памятью, диском и падениями контейнеров. Измените
-            что-нибудь ниже и сохраните, чтобы настроить под себя.
+          <Notice title={tr('Работают правила по умолчанию', 'Default rules are active')}>
+            {tr(
+              'Агент следит за процессором, памятью, диском и падениями контейнеров. Измените что-нибудь ниже и сохраните, чтобы настроить под себя.',
+              'The agent watches CPU, memory, disk and container crashes. Change anything below and save to customize.',
+            )}
           </Notice>
         )}
         <ErrorText error={q.error} />
@@ -503,8 +543,11 @@ export default function AlertsScreen() {
           <>
             {/* Server metrics */}
             <Group
-              header="Сервер"
-              footer="Нажмите на включённое правило, чтобы выбрать порог и сколько он должен держаться.">
+              header={tr('Сервер', 'Server')}
+              footer={tr(
+                'Нажмите на включённое правило, чтобы выбрать порог и сколько он должен держаться.',
+                'Tap an enabled rule to set the threshold and how long it must last.',
+              )}>
               {SERVER_METRICS.map((m) => {
                 const r = serverRule(rules, m);
                 const on = !!r?.enabled;
@@ -519,8 +562,11 @@ export default function AlertsScreen() {
                     title={meta.title}
                     subtitle={
                       on && r
-                        ? `выше ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`
-                        : 'не следим'
+                        ? tr(
+                            `выше ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`,
+                            `above ${r.threshold}${unit}${r.forSeconds ? ` for over ${durationText(r.forSeconds)}` : ''}`,
+                          )
+                        : tr('не следим', 'off')
                     }
                     on={on}
                     onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
@@ -543,15 +589,21 @@ export default function AlertsScreen() {
             {/* Network */}
             {netOk ? (
               <Group
-                header="Сеть и трафик"
-                footer="Скорость — среднее за 15 секунд на основном интерфейсе. «Канал забит» и «Заканчивается трафик» работают, когда на экране «Трафик» указаны скорость порта и лимит тарифа.">
+                header={tr('Сеть и трафик', 'Network & traffic')}
+                footer={tr(
+                  'Скорость — среднее за 15 секунд на основном интерфейсе. «Канал забит» и «Заканчивается трафик» работают, когда на экране «Трафик» указаны скорость порта и лимит тарифа.',
+                  'Speed is a 15-second average on the main interface. "Link saturated" and "Traffic running out" work once the port speed and plan quota are set on the Traffic screen.',
+                )}>
                 {NET_METRICS.map((m) => {
                   const r = serverRule(rules, m);
                   const on = !!r?.enabled;
                   const key = `n:${m}`;
                   const unit = metricUnit(m);
                   const meta = SERVER_META[m];
-                  const word = m === 'traffic_quota' ? 'израсходовано больше' : 'выше';
+                  const word =
+                    m === 'traffic_quota'
+                      ? tr('израсходовано больше', 'used over')
+                      : tr('выше', 'above');
                   return (
                     <ToggleRow
                       key={m}
@@ -560,8 +612,8 @@ export default function AlertsScreen() {
                       title={meta.title}
                       subtitle={
                         on && r
-                          ? `${word} ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`
-                          : (NET_NOTE[m] ?? 'не следим')
+                          ? `${word} ${r.threshold}${unit}${r.forSeconds ? tr(` дольше ${durationText(r.forSeconds)}`, ` for over ${durationText(r.forSeconds)}`) : ''}`
+                          : (NET_NOTE[m] ?? tr('не следим', 'off'))
                       }
                       on={on}
                       onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
@@ -585,9 +637,11 @@ export default function AlertsScreen() {
               </Group>
             ) : (
               version.data && (
-                <Notice title="Алерты по трафику">
-                  Чтобы следить за скоростью сети и лимитом трафика, обновите агент до 0.2.4 или
-                  новее.
+                <Notice title={tr('Алерты по трафику', 'Traffic alerts')}>
+                  {tr(
+                    'Чтобы следить за скоростью сети и лимитом трафика, обновите агент до 0.2.4 или новее.',
+                    'To watch network speed and traffic quota, update the agent to 0.2.4 or later.',
+                  )}
                 </Notice>
               )
             )}
@@ -595,11 +649,17 @@ export default function AlertsScreen() {
             {/* Certificates */}
             {sslOk ? (
               <Group
-                header="Сайты"
+                header={tr('Сайты', 'Sites')}
                 footer={
                   sitesOk
-                    ? 'Сертификаты агент проверяет раз в час, самоподписанные не учитываются. Сайты — раз в минуту; список сайтов — на экране «Сайты».'
-                    : 'Агент раз в час проверяет сертификаты Let’s Encrypt, nginx, Apache и Caddy и следит за тем, что истекает раньше всех. Самоподписанные не учитываются.'
+                    ? tr(
+                        'Сертификаты агент проверяет раз в час, самоподписанные не учитываются. Сайты — раз в минуту; список сайтов — на экране «Сайты».',
+                        'The agent checks certificates hourly; self-signed ones are ignored. Sites are checked every minute; the site list is on the Sites screen.',
+                      )
+                    : tr(
+                        'Агент раз в час проверяет сертификаты Let’s Encrypt, nginx, Apache и Caddy и следит за тем, что истекает раньше всех. Самоподписанные не учитываются.',
+                        'Every hour the agent checks Let’s Encrypt, nginx, Apache and Caddy certificates and tracks the one that expires first. Self-signed ones are ignored.',
+                      )
                 }>
                 {SSL_METRICS.map((m) => {
                   const r = serverRule(rules, m);
@@ -612,7 +672,14 @@ export default function AlertsScreen() {
                       icon={meta.icon}
                       iconColor={meta.color}
                       title={meta.title}
-                      subtitle={on && r ? `меньше чем за ${r.threshold} дн. до конца` : 'не следим'}
+                      subtitle={
+                        on && r
+                          ? tr(
+                              `меньше чем за ${r.threshold} дн. до конца`,
+                              `under ${r.threshold} d before expiry`,
+                            )
+                          : tr('не следим', 'off')
+                      }
                       on={on}
                       onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
                       expanded={open === key && on}
@@ -620,8 +687,11 @@ export default function AlertsScreen() {
                       {r && (
                         <ThresholdEditor
                           presets={SSL_PRESETS}
-                          unit=" дн."
-                          label="Уведомить, когда до конца осталось меньше, дн."
+                          unit={tr(' дн.', ' d')}
+                          label={tr(
+                            'Уведомить, когда до конца осталось меньше, дн.',
+                            'Notify when fewer days are left, d',
+                          )}
                           threshold={r.threshold}
                           forSeconds={r.forSeconds}
                           hideDuration
@@ -635,11 +705,14 @@ export default function AlertsScreen() {
                   <ToggleRow
                     icon={{ ios: 'globe', android: 'public', web: 'public' }}
                     iconColor="#34C759"
-                    title="Сайт не отвечает"
+                    title={tr('Сайт не отвечает', 'Site down')}
                     subtitle={
                       sr?.enabled
-                        ? `любой сайт из списка${sr.forSeconds ? `, дольше ${Math.round(sr.forSeconds / 60)} мин` : ''}`
-                        : 'не следим'
+                        ? tr(
+                            `любой сайт из списка${sr.forSeconds ? `, дольше ${Math.round(sr.forSeconds / 60)} мин` : ''}`,
+                            `any site in the list${sr.forSeconds ? `, for over ${Math.round(sr.forSeconds / 60)} min` : ''}`,
+                          )
+                        : tr('не следим', 'off')
                     }
                     on={!!sr?.enabled}
                     onToggle={(v) => setDraft(setSiteRule(rules, { enabled: v }))}
@@ -649,9 +722,11 @@ export default function AlertsScreen() {
               </Group>
             ) : (
               version.data && (
-                <Notice title="Алерт по SSL-сертификатам">
-                  Чтобы получать уведомление до истечения сертификата, обновите агент до 0.2.5 или
-                  новее.
+                <Notice title={tr('Алерт по SSL-сертификатам', 'SSL certificate alert')}>
+                  {tr(
+                    'Чтобы получать уведомление до истечения сертификата, обновите агент до 0.2.5 или новее.',
+                    'To get notified before a certificate expires, update the agent to 0.2.5 or later.',
+                  )}
                 </Notice>
               )
             )}
@@ -659,8 +734,11 @@ export default function AlertsScreen() {
             {/* Disk */}
             {loginsOk && (
               <Group
-                header="Диск и бэкапы"
-                footer="Прогноз — по истории, которую агент записывает раз в час. Диски — SMART, RAID (mdadm) и ZFS раз в 30 минут.">
+                header={tr('Диск и бэкапы', 'Disk & backups')}
+                footer={tr(
+                  'Прогноз — по истории, которую агент записывает раз в час. Диски — SMART, RAID (mdadm) и ZFS раз в 30 минут.',
+                  'The forecast uses history the agent records hourly. Disks: SMART, RAID (mdadm) and ZFS every 30 minutes.',
+                )}>
                 <ToggleRow
                   icon={{
                     ios: 'chart.line.uptrend.xyaxis',
@@ -668,8 +746,12 @@ export default function AlertsScreen() {
                     web: 'trending_up',
                   }}
                   iconColor="#FF9500"
-                  title="Диск скоро заполнится"
-                  subtitle={dr?.enabled ? `быстрее чем за ${dr.threshold} дн.` : 'не следим'}
+                  title={tr('Диск скоро заполнится', 'Disk filling up soon')}
+                  subtitle={
+                    dr?.enabled
+                      ? tr(`быстрее чем за ${dr.threshold} дн.`, `in under ${dr.threshold} d`)
+                      : tr('не следим', 'off')
+                  }
                   on={!!dr?.enabled}
                   onToggle={(on) => setDraft(setSingleRule(rules, 'disk_days', { enabled: on }))}
                   expanded={open === 'diskdays' && !!dr?.enabled}
@@ -678,7 +760,10 @@ export default function AlertsScreen() {
                     <View style={styles.loginEditor}>
                       <SegmentedControl<number>
                         value={dr.threshold}
-                        options={[3, 7, 14, 30].map((d) => ({ value: d, label: `${d} дн.` }))}
+                        options={[3, 7, 14, 30].map((d) => ({
+                          value: d,
+                          label: tr(`${d} дн.`, `${d} d`),
+                        }))}
                         onChange={(v) =>
                           setDraft(setSingleRule(rules, 'disk_days', { threshold: v }))
                         }
@@ -689,8 +774,12 @@ export default function AlertsScreen() {
                 <ToggleRow
                   icon={{ ios: 'doc.on.doc', android: 'file_copy', web: 'file_copy' }}
                   iconColor="#8E8E93"
-                  title="Заканчиваются inode"
-                  subtitle={ir?.enabled ? `больше ${ir.threshold}%` : 'не следим'}
+                  title={tr('Заканчиваются inode', 'Running out of inodes')}
+                  subtitle={
+                    ir?.enabled
+                      ? tr(`больше ${ir.threshold}%`, `over ${ir.threshold}%`)
+                      : tr('не следим', 'off')
+                  }
                   on={!!ir?.enabled}
                   onToggle={(on) => setDraft(setSingleRule(rules, 'inodes', { enabled: on }))}
                   expanded={open === 'inodes' && !!ir?.enabled}
@@ -703,7 +792,10 @@ export default function AlertsScreen() {
                         onChange={(v) => setDraft(setSingleRule(rules, 'inodes', { threshold: v }))}
                       />
                       <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                        Когда inode кончаются, новые файлы не создаются даже при свободном месте.
+                        {tr(
+                          'Когда inode кончаются, новые файлы не создаются даже при свободном месте.',
+                          'When inodes run out, new files cannot be created even with free space.',
+                        )}
                       </ThemedText>
                     </View>
                   )}
@@ -711,8 +803,8 @@ export default function AlertsScreen() {
                 <ToggleRow
                   icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
                   iconColor="#FF3B30"
-                  title="Проблема с дисками"
-                  subtitle={hr?.enabled ? 'SMART, RAID, ZFS' : 'не следим'}
+                  title={tr('Проблема с дисками', 'Disk problem')}
+                  subtitle={hr?.enabled ? 'SMART, RAID, ZFS' : tr('не следим', 'off')}
                   on={!!hr?.enabled}
                   onToggle={(on) => setDraft(setSingleRule(rules, 'disk_health', { enabled: on }))}
                 />
@@ -723,11 +815,14 @@ export default function AlertsScreen() {
                     web: 'backup',
                   }}
                   iconColor="#5856D6"
-                  title="Бэкапы"
+                  title={tr('Бэкапы', 'Backups')}
                   subtitle={
                     backups.length
-                      ? `${backups.filter((b) => b.enabled).length} из ${backups.length} под присмотром`
-                      : 'настроить на экране «Бэкапы»'
+                      ? tr(
+                          `${backups.filter((b) => b.enabled).length} из ${backups.length} под присмотром`,
+                          `${backups.filter((b) => b.enabled).length} of ${backups.length} watched`,
+                        )
+                      : tr('настроить на экране «Бэкапы»', 'set up on the Backups screen')
                   }
                   onPress={() => router.push(`/server/${id}/backups`)}
                 />
@@ -737,8 +832,24 @@ export default function AlertsScreen() {
             {/* Logins */}
             {loginsOk ? (
               <Group
-                header="Безопасность"
-                footer={`Обновления: агент раз в 6 часов смотрит список ожидающих обновлений безопасности (сам ничего не ставит) и напомнит, если они висят дольше выбранного срока. Вход: агент следит за успешными входами по SSH и сообщит о входе с адреса, которого раньше не было. Первые 30 дней истории он запоминает молча.${phoneExcluded ? ' Входы самого приложения (ключом этого телефона) не считаются.' : server?.authType === 'password' ? ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.' : ''}`}>
+                header={tr('Безопасность', 'Security')}
+                footer={
+                  tr(
+                    'Обновления: агент раз в 6 часов смотрит список ожидающих обновлений безопасности (сам ничего не ставит) и напомнит, если они висят дольше выбранного срока. Вход: агент следит за успешными входами по SSH и сообщит о входе с адреса, которого раньше не было. Первые 30 дней истории он запоминает молча.',
+                    "Updates: every 6 hours the agent checks pending security updates (it installs nothing itself) and reminds you if they stay pending longer than the chosen period. Login: the agent watches successful SSH logins and reports a login from an address it hasn't seen before. It learns silently for the first 30 days.",
+                  ) +
+                  (phoneExcluded
+                    ? tr(
+                        ' Входы самого приложения (ключом этого телефона) не считаются.',
+                        " The app's own logins (with this phone's key) don't count.",
+                      )
+                    : server?.authType === 'password'
+                      ? tr(
+                          ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.',
+                          ' The app signs in with a password, so its logins from new mobile network addresses will alert too; switch to key login to avoid this.',
+                        )
+                      : '')
+                }>
                 <ToggleRow
                   icon={{
                     ios: 'shield.lefthalf.filled',
@@ -746,8 +857,12 @@ export default function AlertsScreen() {
                     web: 'security_update_good',
                   }}
                   iconColor="#FF3B30"
-                  title="Обновления безопасности висят"
-                  subtitle={ur?.enabled ? `дольше ${ur.threshold} дн.` : 'не следим'}
+                  title={tr('Обновления безопасности висят', 'Security updates pending')}
+                  subtitle={
+                    ur?.enabled
+                      ? tr(`дольше ${ur.threshold} дн.`, `for over ${ur.threshold} d`)
+                      : tr('не следим', 'off')
+                  }
                   on={!!ur?.enabled}
                   onToggle={(on) => setDraft(setSecUpdatesRule(rules, { enabled: on }))}
                   expanded={open === 'secupd' && !!ur?.enabled}
@@ -756,7 +871,10 @@ export default function AlertsScreen() {
                     <View style={styles.loginEditor}>
                       <SegmentedControl<number>
                         value={ur.threshold}
-                        options={[3, 7, 14, 30].map((d) => ({ value: d, label: `${d} дн.` }))}
+                        options={[3, 7, 14, 30].map((d) => ({
+                          value: d,
+                          label: tr(`${d} дн.`, `${d} d`),
+                        }))}
                         onChange={(v) => setDraft(setSecUpdatesRule(rules, { threshold: v }))}
                       />
                     </View>
@@ -765,13 +883,13 @@ export default function AlertsScreen() {
                 <ToggleRow
                   icon={{ ios: 'person.badge.key.fill', android: 'key', web: 'key' }}
                   iconColor="#AF52DE"
-                  title="Вход с нового адреса"
+                  title={tr('Вход с нового адреса', 'Login from a new address')}
                   subtitle={
                     lr?.enabled
                       ? lr.threshold >= 1
-                        ? 'новая подсеть (/24)'
-                        : 'каждый новый IP'
-                      : 'не следим'
+                        ? tr('новая подсеть (/24)', 'new subnet (/24)')
+                        : tr('каждый новый IP', 'every new IP')
+                      : tr('не следим', 'off')
                   }
                   on={!!lr?.enabled}
                   onToggle={toggleLogin}
@@ -782,14 +900,16 @@ export default function AlertsScreen() {
                       <SegmentedControl<number>
                         value={lr.threshold >= 1 ? 1 : 0}
                         options={[
-                          { value: 1, label: 'Новая подсеть' },
-                          { value: 0, label: 'Каждый новый IP' },
+                          { value: 1, label: tr('Новая подсеть', 'New subnet') },
+                          { value: 0, label: tr('Каждый новый IP', 'Every new IP') },
                         ]}
                         onChange={(v) => setDraft(setLoginRule(rules, { threshold: v }))}
                       />
                       <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                        «Подсеть» не тревожит, когда у домашнего или рабочего интернета меняется
-                        последняя цифра IP.
+                        {tr(
+                          '«Подсеть» не тревожит, когда у домашнего или рабочего интернета меняется последняя цифра IP.',
+                          '"Subnet" stays quiet when the last number of your home or office IP changes.',
+                        )}
                       </ThemedText>
                     </View>
                   )}
@@ -798,9 +918,11 @@ export default function AlertsScreen() {
             ) : (
               version.data &&
               sitesOk && (
-                <Notice title="Вход с нового адреса">
-                  Чтобы получать уведомление о входе по SSH с незнакомого адреса, обновите агент до{' '}
-                  {LOGINS_MIN_AGENT}.
+                <Notice title={tr('Вход с нового адреса', 'Login from a new address')}>
+                  {tr(
+                    `Чтобы получать уведомление о входе по SSH с незнакомого адреса, обновите агент до ${LOGINS_MIN_AGENT}.`,
+                    `To get notified about SSH logins from unknown addresses, update the agent to ${LOGINS_MIN_AGENT}.`,
+                  )}
                 </Notice>
               )
             )}
@@ -809,8 +931,11 @@ export default function AlertsScreen() {
             {dockerOk && (docker.data?.length ?? 0) > 0 && (
               <>
                 <Group
-                  header="Все контейнеры Docker"
-                  footer="Действует на каждый контейнер, в том числе новые. «Упал» — ошибка, нехватка памяти или перезапуски по кругу. Остановку вручную и разовые задачи, завершившиеся успешно, агент тревогой не считает. Чтобы задача точно не тревожила, добавьте ей метку monitor.oneshot=true в docker-compose.">
+                  header={tr('Все контейнеры Docker', 'All Docker containers')}
+                  footer={tr(
+                    'Действует на каждый контейнер, в том числе новые. «Упал» — ошибка, нехватка памяти или перезапуски по кругу. Остановку вручную и разовые задачи, завершившиеся успешно, агент тревогой не считает. Чтобы задача точно не тревожила, добавьте ей метку monitor.oneshot=true в docker-compose.',
+                    'Applies to every container, including new ones. "Down" means an error, out of memory or a restart loop. Manual stops and one-off tasks that finished successfully are not alerts. To keep a task quiet for sure, add the label monitor.oneshot=true in docker-compose.',
+                  )}>
                   {(['container_down', 'container_unhealthy'] as const).map((m) => {
                     const r = anyRule(rules, m);
                     const ex = r?.exclude?.length ?? 0;
@@ -819,13 +944,20 @@ export default function AlertsScreen() {
                         key={m}
                         icon={ICON_BOX}
                         iconColor={m === 'container_down' ? '#FF3B30' : '#FF9500'}
-                        title={m === 'container_down' ? 'Контейнер упал' : 'Контейнер нездоров'}
+                        title={
+                          m === 'container_down'
+                            ? tr('Контейнер упал', 'Container down')
+                            : tr('Контейнер нездоров', 'Container unhealthy')
+                        }
                         subtitle={
                           r?.enabled
                             ? ex
-                              ? `для всех, кроме ${ex} ${plural(ex, 'контейнера', 'контейнеров', 'контейнеров')}`
-                              : 'для всех контейнеров'
-                            : 'не следим'
+                              ? tr(
+                                  `для всех, кроме ${ex} ${pl(ex, 'контейнера', 'контейнеров', 'контейнеров', '', '')}`,
+                                  `all except ${ex} ${pl(ex, '', '', '', 'container', 'containers')}`,
+                                )
+                              : tr('для всех контейнеров', 'all containers')
+                            : tr('не следим', 'off')
                         }
                         on={!!r?.enabled}
                         onToggle={(v) => setDraft(setAnyRule(rules, m, v))}
@@ -835,8 +967,11 @@ export default function AlertsScreen() {
                 </Group>
 
                 <Group
-                  header="Отдельные контейнеры"
-                  footer="Нажмите на контейнер, чтобы выбрать, о чём уведомлять: падение, проверка здоровья, процессор, память.">
+                  header={tr('Отдельные контейнеры', 'Individual containers')}
+                  footer={tr(
+                    'Нажмите на контейнер, чтобы выбрать, о чём уведомлять: падение, проверка здоровья, процессор, память.',
+                    'Tap a container to choose what to notify about: crash, health check, CPU, memory.',
+                  )}>
                   {containerNames.map((n) => {
                     const key = `c:${n}`;
                     const states = CONTAINER_METRICS.map((m) => ({
@@ -858,7 +993,7 @@ export default function AlertsScreen() {
                                     : SHORT_LABELS[s.m].toLowerCase(),
                                 )
                                 .join(' · ')
-                            : 'без алертов'
+                            : tr('без алертов', 'no alerts')
                         }
                         expanded={open === key}
                         onPress={() => toggleOpen(key)}>
@@ -883,8 +1018,11 @@ export default function AlertsScreen() {
 
             {/* Services */}
             <Group
-              header="Сервисы"
-              footer="Сервисы — программы, которые постоянно работают на сервере: веб-сервер (nginx), база данных, бот, сам Docker. Выберите важные: агент раз в минуту проверяет их, и если сервис остановился или упал, придёт уведомление. Когда он снова заработает — ещё одно.">
+              header={tr('Сервисы', 'Services')}
+              footer={tr(
+                'Сервисы — программы, которые постоянно работают на сервере: веб-сервер (nginx), база данных, бот, сам Docker. Выберите важные: агент раз в минуту проверяет их, и если сервис остановился или упал, придёт уведомление. Когда он снова заработает — ещё одно.',
+                'Services are programs that run on the server all the time: a web server (nginx), a database, a bot, Docker itself. Pick the important ones: the agent checks them every minute and notifies you if a service stops or crashes, and again when it recovers.',
+              )}>
               {watched.map((r) => {
                 const unit = normalizeUnit(r.target ?? '');
                 const svc = svcByName.get(unit);
@@ -905,12 +1043,18 @@ export default function AlertsScreen() {
                       svc
                         ? svc.description
                         : systemd.data
-                          ? 'такого сервиса сейчас нет на сервере'
+                          ? tr(
+                              'такого сервиса сейчас нет на сервере',
+                              'no such service on the server now',
+                            )
                           : undefined
                     }
                     badge={
                       kind
-                        ? { text: `сейчас ${SERVICE_STATE[kind]}`, color: stateColor }
+                        ? {
+                            text: tr(`сейчас ${SERVICE_STATE[kind]}`, `now ${SERVICE_STATE[kind]}`),
+                            color: stateColor,
+                          }
                         : undefined
                     }
                     on={r.enabled}
@@ -934,7 +1078,9 @@ export default function AlertsScreen() {
                     tintColor={theme.accent}
                   />
                   <ThemedText style={[styles.title, { color: theme.accent }]}>
-                    {watched.length ? 'Следить за ещё одним сервисом' : 'Выбрать сервис'}
+                    {watched.length
+                      ? tr('Следить за ещё одним сервисом', 'Watch another service')
+                      : tr('Выбрать сервис', 'Choose a service')}
                   </ThemedText>
                 </Pressable>
               ) : (
@@ -949,7 +1095,7 @@ export default function AlertsScreen() {
                       <TextInput
                         value={search}
                         onChangeText={setSearch}
-                        placeholder="Найти: nginx, postgres…"
+                        placeholder={tr('Найти: nginx, postgres…', 'Search: nginx, postgres…')}
                         placeholderTextColor={theme.textSecondary}
                         autoCapitalize="none"
                         autoCorrect={false}
@@ -963,13 +1109,13 @@ export default function AlertsScreen() {
                       }}
                       hitSlop={8}>
                       <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
-                        Готово
+                        {tr('Готово', 'Done')}
                       </ThemedText>
                     </Pressable>
                   </View>
                   <ThemedText
                     style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
-                    Нажмите на сервис, чтобы следить за ним
+                    {tr('Нажмите на сервис, чтобы следить за ним', 'Tap a service to watch it')}
                   </ThemedText>
                   {systemd.loading && !systemd.data && <ActivityIndicator />}
                   <ErrorText error={systemd.error} />
@@ -1019,20 +1165,26 @@ export default function AlertsScreen() {
                       onPress={() => watchService(typedUnit)}
                       style={({ pressed }) => [styles.pickRow, pressed && { opacity: 0.6 }]}>
                       <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                        Следить за «{shortService(typedUnit)}», даже если его пока нет
+                        {tr(
+                          `Следить за «${shortService(typedUnit)}», даже если его пока нет`,
+                          `Watch "${shortService(typedUnit)}" even if it doesn't exist yet`,
+                        )}
                       </ThemedText>
                     </Pressable>
                   )}
                   {systemd.data && candidates.length === 0 && !canAddTyped && (
                     <ThemedText
                       style={[styles.sub, styles.pickNote, { color: theme.textSecondary }]}>
-                      Ничего не найдено
+                      {tr('Ничего не найдено', 'Nothing found')}
                     </ThemedText>
                   )}
                   {!needle && systemd.data && (
                     <ThemedText
                       style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
-                      Системные сервисы скрыты — найдите их поиском.
+                      {tr(
+                        'Системные сервисы скрыты — найдите их поиском.',
+                        'System services are hidden — use search to find them.',
+                      )}
                     </ThemedText>
                   )}
                 </View>
@@ -1041,12 +1193,15 @@ export default function AlertsScreen() {
 
             {other.length > 0 && (
               <Group
-                header="Другие правила"
-                footer="Созданы вручную или для контейнеров, которых больше нет.">
+                header={tr('Другие правила', 'Other rules')}
+                footer={tr(
+                  'Созданы вручную или для контейнеров, которых больше нет.',
+                  'Created manually or for containers that no longer exist.',
+                )}>
                 {other.map((r) => (
                   <ToggleRow
                     key={r.id}
-                    title={r.name || describeRule(r)}
+                    title={ruleLabel(r) || describeRule(r)}
                     subtitle={describeRule(r)}
                     on={r.enabled}
                     onToggle={(v) =>
@@ -1069,14 +1224,26 @@ export default function AlertsScreen() {
                     const have = new Set(rules.map((r) => r.id));
                     const missing = d.rules.filter((r) => !have.has(r.id));
                     if (missing.length === 0)
-                      notify('Уже есть', 'Все правила по умолчанию уже в списке.');
+                      notify(
+                        tr('Уже есть', 'Already there'),
+                        tr(
+                          'Все правила по умолчанию уже в списке.',
+                          'All default rules are already in the list.',
+                        ),
+                      );
                     else setDraft([...rules, ...missing]);
                   } catch {
-                    notify('Обновите агент', 'Правила по умолчанию есть в агенте 0.2.0 и новее.');
+                    notify(
+                      tr('Обновите агент', 'Update the agent'),
+                      tr(
+                        'Правила по умолчанию есть в агенте 0.2.0 и новее.',
+                        'Default rules require agent 0.2.0 or later.',
+                      ),
+                    );
                   }
                 }}>
                 <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                  Вернуть правила по умолчанию
+                  {tr('Вернуть правила по умолчанию', 'Restore default rules')}
                 </ThemedText>
               </Pressable>
             )}
@@ -1087,17 +1254,29 @@ export default function AlertsScreen() {
 
         {/* Phone */}
         <Group
-          header="Как уведомления попадают на телефон"
-          footer="Push приходит сразу: агент сам отправляет его на телефон. Фоновая проверка — запасной путь: телефон сам заходит на серверы примерно раз в 15 минут, когда разрешит система.">
+          header={tr('Как уведомления попадают на телефон', 'How notifications reach the phone')}
+          footer={tr(
+            'Push приходит сразу: агент сам отправляет его на телефон. Фоновая проверка — запасной путь: телефон сам заходит на серверы примерно раз в 15 минут, когда разрешит система.',
+            'Push arrives instantly: the agent sends it to the phone itself. Background checks are a fallback: the phone checks the servers about every 15 minutes, when the system allows.',
+          )}>
           <View style={styles.row}>
             <IconBox icon={{ ios: 'bolt.fill', android: 'bolt', web: 'bolt' }} color="#FF9500" />
             <View style={styles.flex}>
-              <ThemedText style={styles.title}>Push от сервера</ThemedText>
+              <ThemedText style={styles.title}>
+                {tr('Push от сервера', 'Push from server')}
+              </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                мгновенно, даже когда приложение закрыто
+                {tr(
+                  'мгновенно, даже когда приложение закрыто',
+                  'instant, even when the app is closed',
+                )}
               </ThemedText>
             </View>
-            <SmallButton label="Подключить" disabled={!!busy || muted} onPress={enablePush} />
+            <SmallButton
+              label={tr('Подключить', 'Connect')}
+              disabled={!!busy || muted}
+              onPress={enablePush}
+            />
           </View>
           <View style={styles.row}>
             <IconBox
@@ -1105,11 +1284,16 @@ export default function AlertsScreen() {
               color="#34C759"
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.title}>Фоновая проверка</ThemedText>
+              <ThemedText style={styles.title}>
+                {tr('Фоновая проверка', 'Background check')}
+              </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {bg && !bg.available && Platform.OS !== 'web'
-                  ? 'запрещена системой (энергосбережение)'
-                  : 'все серверы, примерно раз в 15 мин'}
+                  ? tr(
+                      'запрещена системой (энергосбережение)',
+                      'blocked by the system (power saving)',
+                    )
+                  : tr('все серверы, примерно раз в 15 мин', 'all servers, about every 15 min')}
               </ThemedText>
             </View>
             {bg ? (
@@ -1128,32 +1312,39 @@ export default function AlertsScreen() {
               color="#FF3B30"
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.title}>Проверка</ThemedText>
+              <ThemedText style={styles.title}>{tr('Проверка', 'Test')}</ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                приходят ли уведомления
+                {tr('приходят ли уведомления', 'whether notifications arrive')}
               </ThemedText>
             </View>
-            <SmallButton label="Тест" onPress={testLocal} />
+            <SmallButton label={tr('Тест', 'Test')} onPress={testLocal} />
             <SmallButton
-              label="Опросить"
+              label={tr('Опросить', 'Check now')}
               onPress={async () => {
                 const n = await checkAlertsNow();
-                notify('Готово', n ? `Новых алертов: ${n}` : 'Новых алертов нет');
+                notify(
+                  tr('Готово', 'Done'),
+                  n
+                    ? tr(`Новых алертов: ${n}`, `New alerts: ${n}`)
+                    : tr('Новых алертов нет', 'No new alerts'),
+                );
               }}
             />
           </View>
           {__DEV__ && Platform.OS !== 'web' && (
             <View style={styles.row}>
               <ThemedText style={[styles.flex, styles.sub, { color: theme.textSecondary }]}>
-                Разработка: запустить фоновую задачу
+                {tr('Разработка: запустить фоновую задачу', 'Dev: run the background task')}
               </ThemedText>
               <SmallButton
-                label="Фон"
+                label={tr('Фон', 'Background')}
                 onPress={async () => {
                   const ok = await triggerBackgroundForTesting();
                   notify(
-                    'Фоновая задача',
-                    ok ? 'Запущена — смотрите уведомления' : 'Не удалось запустить',
+                    tr('Фоновая задача', 'Background task'),
+                    ok
+                      ? tr('Запущена — смотрите уведомления', 'Started — watch for notifications')
+                      : tr('Не удалось запустить', "Couldn't start"),
                   );
                 }}
               />
@@ -1172,13 +1363,23 @@ export default function AlertsScreen() {
             { backgroundColor: theme.backgroundElement, bottom: insets.bottom + 10 },
           ]}>
           <View style={styles.flex}>
-            <ThemedText style={[styles.title, styles.bold]}>Есть изменения</ThemedText>
+            <ThemedText style={[styles.title, styles.bold]}>
+              {tr('Есть изменения', 'Unsaved changes')}
+            </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              заработают после сохранения
+              {tr('заработают после сохранения', 'take effect after saving')}
             </ThemedText>
           </View>
-          <SmallButton label="Отменить" onPress={() => setDraft(null)} disabled={!!busy} />
-          <Button title="Сохранить" onPress={save} loading={busy?.startsWith('alerts set')} />
+          <SmallButton
+            label={tr('Отменить', 'Discard')}
+            onPress={() => setDraft(null)}
+            disabled={!!busy}
+          />
+          <Button
+            title={tr('Сохранить', 'Save')}
+            onPress={save}
+            loading={busy?.startsWith('alerts set')}
+          />
         </View>
       )}
     </View>
@@ -1408,7 +1609,11 @@ function ThresholdEditor({
   return (
     <View style={styles.editor}>
       <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>
-        {label ?? `Уведомить, если выше${unit.startsWith(' ') ? `, ${unit.trim()}` : ''}`}
+        {label ??
+          tr(
+            `Уведомить, если выше${unit.startsWith(' ') ? `, ${unit.trim()}` : ''}`,
+            `Notify if above${unit.startsWith(' ') ? `, ${unit.trim()}` : ''}`,
+          )}
       </ThemedText>
       <View style={styles.choices}>
         {presets.map((p) => (
@@ -1423,7 +1628,7 @@ function ThresholdEditor({
       {!hideDuration && (
         <>
           <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>
-            И держится не меньше
+            {tr('И держится не меньше', 'And lasts at least')}
           </ThemedText>
           <View style={styles.choices}>
             {DURATION_PRESETS.map(([sec, label]) => (
@@ -1458,12 +1663,12 @@ function ContainerToggle({
   const withThreshold = metric === 'container_cpu' || metric === 'container_memory';
   const title =
     metric === 'container_down'
-      ? 'Упал или перезапускается'
+      ? tr('Упал или перезапускается', 'Down or restarting')
       : metric === 'container_unhealthy'
-        ? 'Не проходит проверку здоровья'
+        ? tr('Не проходит проверку здоровья', 'Failing health check')
         : metric === 'container_cpu'
-          ? 'Нагружает процессор'
-          : 'Занимает много памяти';
+          ? tr('Нагружает процессор', 'High CPU')
+          : tr('Занимает много памяти', 'High memory');
   return (
     <View style={[styles.subRow, { borderTopColor: theme.border }]}>
       <View style={styles.subRowHead}>
@@ -1471,11 +1676,14 @@ function ContainerToggle({
           <ThemedText style={styles.sub2}>{title}</ThemedText>
           {on && viaAny ? (
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              по общему правилу для всех контейнеров
+              {tr('по общему правилу для всех контейнеров', 'via the rule for all containers')}
             </ThemedText>
           ) : on && withThreshold && rule ? (
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              выше {rule.threshold}% дольше {durationText(rule.forSeconds)}
+              {tr(
+                `выше ${rule.threshold}% дольше ${durationText(rule.forSeconds)}`,
+                `above ${rule.threshold}% for over ${durationText(rule.forSeconds)}`,
+              )}
             </ThemedText>
           ) : null}
         </View>

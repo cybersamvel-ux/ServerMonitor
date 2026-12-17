@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
@@ -61,7 +62,11 @@ export default function SnippetsScreen() {
   const start = (s: Pick<Snippet, 'name' | 'command' | 'root'>, list: Server[]) => {
     const results: Record<string, RunResult> = {};
     for (const t of list) results[t.id] = { status: 'running', output: '' };
-    setRun({ title: s.name || 'Команда', command: s.command, results: { ...results } });
+    setRun({
+      title: s.name || tr('Команда', 'Command'),
+      command: s.command,
+      results: { ...results },
+    });
     let left = list.length;
     for (const t of list) {
       runOn(getServer(t.id) ?? t, s).then((r) => {
@@ -75,18 +80,26 @@ export default function SnippetsScreen() {
 
   const ask = (s: Pick<Snippet, 'name' | 'command' | 'root' | 'confirm'>) => {
     if (!targets.length) {
-      Alert.alert('Выберите серверы', 'Отметьте вверху, на каких серверах выполнить команду.');
+      Alert.alert(
+        tr('Выберите серверы', 'Choose servers'),
+        tr(
+          'Отметьте вверху, на каких серверах выполнить команду.',
+          'Select the servers to run the command on above.',
+        ),
+      );
       return;
     }
     const list = targets;
     if (!s.confirm && list.length === 1) return start(s, list);
     Alert.alert(
-      `Выполнить на ${list.length === 1 ? list[0].name : `${list.length} серверах`}?`,
-      `${s.command}${s.root ? '\n\nС правами root (sudo).' : ''}`,
+      list.length === 1
+        ? tr(`Выполнить на ${list[0].name}?`, `Run on ${list[0].name}?`)
+        : tr(`Выполнить на ${list.length} серверах?`, `Run on ${list.length} servers?`),
+      `${s.command}${s.root ? '\n\n' + tr('С правами root (sudo).', 'As root (sudo).') : ''}`,
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Выполнить',
+          text: tr('Выполнить', 'Run'),
           style: s.confirm ? 'destructive' : 'default',
           onPress: () => start(s, list),
         },
@@ -98,28 +111,38 @@ export default function SnippetsScreen() {
     const total = snippets?.length ?? 0;
     Alert.alert(s.name, s.command, [
       {
-        text: targets.length ? `Выполнить (${targets.length})` : 'Выполнить',
+        text: targets.length
+          ? tr(`Выполнить (${targets.length})`, `Run (${targets.length})`)
+          : tr('Выполнить', 'Run'),
         onPress: () => ask(s),
       },
-      { text: 'Изменить', onPress: () => setDraft({ ...s, confirm: !!s.confirm }) },
-      ...(index > 0 ? [{ text: 'Выше', onPress: () => moveSnippet(s.id, -1) }] : []),
-      ...(index < total - 1 ? [{ text: 'Ниже', onPress: () => moveSnippet(s.id, 1) }] : []),
+      { text: tr('Изменить', 'Edit'), onPress: () => setDraft({ ...s, confirm: !!s.confirm }) },
+      ...(index > 0 ? [{ text: tr('Выше', 'Move up'), onPress: () => moveSnippet(s.id, -1) }] : []),
+      ...(index < total - 1
+        ? [{ text: tr('Ниже', 'Move down'), onPress: () => moveSnippet(s.id, 1) }]
+        : []),
       {
-        text: 'Удалить',
+        text: tr('Удалить', 'Delete'),
         style: 'destructive' as const,
         onPress: () => deleteSnippet(s.id),
       },
-      { text: 'Отмена', style: 'cancel' as const },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
     ]);
   };
 
   return (
     <Screen>
       <ListSection
-        header={`Где выполнить · ${targets.length} из ${servers.length}`}
+        header={tr(
+          `Где выполнить · ${targets.length} из ${servers.length}`,
+          `Run on · ${targets.length} of ${servers.length}`,
+        )}
         footer={
           servers.length > 1
-            ? 'Команда запускается на всех отмеченных серверах одновременно.'
+            ? tr(
+                'Команда запускается на всех отмеченных серверах одновременно.',
+                'The command runs on all selected servers at once.',
+              )
             : undefined
         }>
         {servers.map((s) => (
@@ -151,7 +174,11 @@ export default function SnippetsScreen() {
           <ListRow
             icon={{ ios: 'checklist', android: 'checklist', web: 'checklist' }}
             iconColor="#8E8E93"
-            title={targets.length === servers.length ? 'Снять все' : 'Выбрать все'}
+            title={
+              targets.length === servers.length
+                ? tr('Снять все', 'Deselect all')
+                : tr('Выбрать все', 'Select all')
+            }
             titleColor={theme.accent}
             onPress={() =>
               setChosen(
@@ -163,8 +190,11 @@ export default function SnippetsScreen() {
       </ListSection>
 
       <ListSection
-        header="Команды"
-        footer={`Хранятся на телефоне. Выполняются через SSH, не дольше ${RUN_TIMEOUT_SEC / 60} мин; без интерактивного ввода.`}>
+        header={tr('Команды', 'Commands')}
+        footer={tr(
+          `Хранятся на телефоне. Выполняются через SSH, не дольше ${RUN_TIMEOUT_SEC / 60} мин; без интерактивного ввода.`,
+          `Stored on the phone. Run over SSH for up to ${RUN_TIMEOUT_SEC / 60} min; no interactive input.`,
+        )}>
         {!snippets && <ActivityIndicator style={styles.loader} />}
         {snippets?.map((s, i) => (
           <ListRow
@@ -179,7 +209,7 @@ export default function SnippetsScreen() {
         <ListRow
           icon={{ ios: 'plus', android: 'add', web: 'add' }}
           iconColor="#34C759"
-          title="Новая команда"
+          title={tr('Новая команда', 'New command')}
           titleColor={theme.accent}
           onPress={() => setDraft(EMPTY)}
         />
@@ -228,21 +258,23 @@ function EditModal({
         keyboardShouldPersistTaps="handled">
         <View style={styles.sheetHead}>
           <ThemedText style={[styles.title, styles.flex]}>
-            {draft?.id ? 'Команда' : 'Новая команда'}
+            {draft?.id ? tr('Команда', 'Command') : tr('Новая команда', 'New command')}
           </ThemedText>
           <Pressable onPress={onClose} hitSlop={10}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>Отмена</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.accent }]}>
+              {tr('Отмена', 'Cancel')}
+            </ThemedText>
           </Pressable>
         </View>
-        <ThemedText style={styles.label}>Название</ThemedText>
+        <ThemedText style={styles.label}>{tr('Название', 'Name')}</ThemedText>
         <TextInput
           value={d.name}
           onChangeText={(name) => setD((x) => ({ ...x, name }))}
-          placeholder="Например: Бэкап базы"
+          placeholder={tr('Например: Бэкап базы', 'E.g. Database backup')}
           placeholderTextColor={theme.textSecondary}
           style={input}
         />
-        <ThemedText style={styles.label}>Команда</ThemedText>
+        <ThemedText style={styles.label}>{tr('Команда', 'Command')}</ThemedText>
         <TextInput
           value={d.command}
           onChangeText={(command) => setD((x) => ({ ...x, command }))}
@@ -255,28 +287,36 @@ function EditModal({
           style={[...input, styles.mono, styles.cmd]}
         />
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Можно несколько строк — выполнятся как скрипт sh.
+          {tr(
+            'Можно несколько строк — выполнятся как скрипт sh.',
+            'Multiple lines are fine — they run as an sh script.',
+          )}
         </ThemedText>
         <View style={styles.switchRow}>
           <View style={styles.flex}>
-            <ThemedText style={styles.body}>С правами root</ThemedText>
+            <ThemedText style={styles.body}>{tr('С правами root', 'Run as root')}</ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              через sudo, если вход не под root
+              {tr('через sudo, если вход не под root', 'via sudo if not logged in as root')}
             </ThemedText>
           </View>
           <Switch value={d.root} onValueChange={(root) => setD((x) => ({ ...x, root }))} />
         </View>
         <View style={styles.switchRow}>
           <View style={styles.flex}>
-            <ThemedText style={styles.body}>Спрашивать перед запуском</ThemedText>
+            <ThemedText style={styles.body}>
+              {tr('Спрашивать перед запуском', 'Ask before running')}
+            </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              для команд, которые что-то останавливают или удаляют
+              {tr(
+                'для команд, которые что-то останавливают или удаляют',
+                'for commands that stop or delete something',
+              )}
             </ThemedText>
           </View>
           <Switch value={d.confirm} onValueChange={(confirm) => setD((x) => ({ ...x, confirm }))} />
         </View>
         <Button
-          title="Сохранить"
+          title={tr('Сохранить', 'Save')}
           disabled={!ok}
           onPress={async () => {
             await saveSnippet(d);
@@ -284,7 +324,11 @@ function EditModal({
           }}
         />
         <Button
-          title={canRun ? 'Выполнить, не сохраняя' : 'Выполнить (сначала выберите серверы)'}
+          title={
+            canRun
+              ? tr('Выполнить, не сохраняя', 'Run without saving')
+              : tr('Выполнить (сначала выберите серверы)', 'Run (choose servers first)')
+          }
           variant="secondary"
           disabled={!ok || !canRun}
           onPress={() => onRun({ ...d, command: d.command.trim() })}
@@ -313,14 +357,27 @@ function ResultsModal({ run, onClose }: { run: Run | null; onClose: () => void }
             </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {running
-                ? `Выполняется… ${entries.length - running} из ${entries.length}`
+                ? tr(
+                    `Выполняется… ${entries.length - running} из ${entries.length}`,
+                    `Running… ${entries.length - running} of ${entries.length}`,
+                  )
                 : failed
-                  ? `Готово · с ошибкой: ${failed} из ${entries.length}`
-                  : `Готово · успешно на ${entries.length === 1 ? 'сервере' : `всех ${entries.length}`}`}
+                  ? tr(
+                      `Готово · с ошибкой: ${failed} из ${entries.length}`,
+                      `Done · failed: ${failed} of ${entries.length}`,
+                    )
+                  : entries.length === 1
+                    ? tr('Готово · успешно на сервере', 'Done · succeeded on the server')
+                    : tr(
+                        `Готово · успешно на всех ${entries.length}`,
+                        `Done · succeeded on all ${entries.length}`,
+                      )}
             </ThemedText>
           </View>
           <Pressable onPress={onClose} hitSlop={10}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>Готово</ThemedText>
+            <ThemedText style={[styles.link, { color: theme.accent }]}>
+              {tr('Готово', 'Done')}
+            </ThemedText>
           </Pressable>
         </View>
         <ScrollView contentContainerStyle={[styles.pad, styles.results]}>
@@ -359,8 +416,8 @@ function ResultsModal({ run, onClose }: { run: Run | null; onClose: () => void }
                     {r.status === 'running'
                       ? ''
                       : r.status === 'error'
-                        ? 'не выполнена'
-                        : `${r.code === 0 ? 'OK' : `код ${r.code}`} · ${((r.ms ?? 0) / 1000).toFixed(1)} с`}
+                        ? tr('не выполнена', 'not run')
+                        : `${r.code === 0 ? 'OK' : tr(`код ${r.code}`, `code ${r.code}`)} · ${((r.ms ?? 0) / 1000).toFixed(1)} ${tr('с', 's')}`}
                   </ThemedText>
                   {r.status !== 'running' && !!r.output && (
                     <Pressable
@@ -382,7 +439,7 @@ function ResultsModal({ run, onClose }: { run: Run | null; onClose: () => void }
                     <ThemedText
                       style={[styles.mono, r.status === 'error' && { color: theme.danger }]}
                       selectable>
-                      {r.output || '(пустой вывод)'}
+                      {r.output || tr('(пустой вывод)', '(no output)')}
                     </ThemedText>
                   </ScrollView>
                 )}

@@ -1,4 +1,4 @@
-import { plural } from './format';
+import { pl, tr } from './i18n';
 
 export type ContainerKind =
   'running' | 'unhealthy' | 'paused' | 'restarting' | 'failed' | 'stopped' | 'created';
@@ -6,9 +6,9 @@ export type ContainerKind =
 /** "About an hour", "3 days", "Less than a second" → Russian. */
 function duration(en: string) {
   const s = en.trim().toLowerCase();
-  if (s.startsWith('less than')) return 'меньше секунды';
-  if (s === 'about a minute') return 'около минуты';
-  if (s === 'about an hour') return 'около часа';
+  if (s.startsWith('less than')) return tr('меньше секунды', 'less than a second');
+  if (s === 'about a minute') return tr('около минуты', 'about a minute');
+  if (s === 'about an hour') return tr('около часа', 'about an hour');
   const m = s.match(/^(\d+)\s+(second|minute|hour|day|week|month|year)s?$/);
   if (!m) return en;
   const n = Number(m[1]);
@@ -22,7 +22,7 @@ function duration(en: string) {
     year: ['год', 'года', 'лет'],
   };
   const [one, few, many] = forms[m[2]];
-  return `${n} ${plural(n, one, few, many)}`;
+  return `${n} ${pl(n, one, few, many, m[2], `${m[2]}s`)}`;
 }
 
 /** Docker's state + status ("Up 10 days (healthy)", "Exited (1) 2 hours ago") → kind and Russian text. */
@@ -33,47 +33,67 @@ export function describeContainer(
   const st = status.trim();
   const up = st.match(/^Up (.+?)(?: \((healthy|unhealthy|health: starting|Paused)\))?$/i);
   if (state === 'paused' || /\(Paused\)/i.test(st)) {
-    return { kind: 'paused', label: 'пауза', detail: up ? `запущен ${duration(up[1])} назад` : '' };
+    return {
+      kind: 'paused',
+      label: tr('пауза', 'paused'),
+      detail: up ? tr(`запущен ${duration(up[1])} назад`, `started ${duration(up[1])} ago`) : '',
+    };
   }
   if (state === 'running' && up) {
     const health = up[2]?.toLowerCase();
     if (health === 'unhealthy') {
       return {
         kind: 'unhealthy',
-        label: 'нездоров',
-        detail: `работает ${duration(up[1])}, проверка не проходит`,
+        label: tr('нездоров', 'unhealthy'),
+        detail: tr(
+          `работает ${duration(up[1])}, проверка не проходит`,
+          `up ${duration(up[1])}, health check failing`,
+        ),
       };
     }
     return {
       kind: 'running',
-      label: 'работает',
-      detail: `работает ${duration(up[1])}${health === 'healthy' ? ' · проверка ОК' : health ? ' · проверка идёт' : ''}`,
+      label: tr('работает', 'running'),
+      detail: `${tr(`работает ${duration(up[1])}`, `up ${duration(up[1])}`)}${health === 'healthy' ? tr(' · проверка ОК', ' · health OK') : health ? tr(' · проверка идёт', ' · health check running') : ''}`,
     };
   }
   if (state === 'restarting' || /^Restarting/i.test(st)) {
     const r = st.match(/^Restarting \((-?\d+)\)/i);
     return {
       kind: 'restarting',
-      label: 'перезапуск',
-      detail: r ? `падает с кодом ${r[1]} и перезапускается` : 'перезапускается',
+      label: tr('перезапуск', 'restarting'),
+      detail: r
+        ? tr(`падает с кодом ${r[1]} и перезапускается`, `crashes with code ${r[1]} and restarts`)
+        : tr('перезапускается', 'restarting'),
     };
   }
   const ex = st.match(/^Exited \((-?\d+)\) (.+) ago$/i);
   if (ex) {
     const code = Number(ex[1]);
     return code === 0 || code === 143 || code === 137
-      ? { kind: 'stopped', label: 'остановлен', detail: `остановлен ${duration(ex[2])} назад` }
+      ? {
+          kind: 'stopped',
+          label: tr('остановлен', 'stopped'),
+          detail: tr(`остановлен ${duration(ex[2])} назад`, `stopped ${duration(ex[2])} ago`),
+        }
       : {
           kind: 'failed',
-          label: 'упал',
-          detail: `упал ${duration(ex[2])} назад · код выхода ${code}`,
+          label: tr('упал', 'crashed'),
+          detail: tr(
+            `упал ${duration(ex[2])} назад · код выхода ${code}`,
+            `crashed ${duration(ex[2])} ago · exit code ${code}`,
+          ),
         };
   }
   if (state === 'created' || /^Created/i.test(st)) {
-    return { kind: 'created', label: 'создан', detail: 'ещё не запускался' };
+    return {
+      kind: 'created',
+      label: tr('создан', 'created'),
+      detail: tr('ещё не запускался', 'never started'),
+    };
   }
-  if (state === 'running') return { kind: 'running', label: 'работает', detail: st };
-  return { kind: 'stopped', label: 'остановлен', detail: st };
+  if (state === 'running') return { kind: 'running', label: tr('работает', 'running'), detail: st };
+  return { kind: 'stopped', label: tr('остановлен', 'stopped'), detail: st };
 }
 
 export type PortMapping = {

@@ -21,6 +21,7 @@ import {
   type IssuePlugin,
 } from '@/lib/ssl';
 import { parseWeb, WEB_COMMAND } from '@/lib/webserver';
+import { tr } from '@/lib/i18n';
 
 const pre = (r: { stdout: string }) => parsePrecheck(r.stdout);
 const web = (r: { stdout: string }) => parseWeb(r.stdout);
@@ -29,7 +30,7 @@ const text = (r: { stdout: string }) => r.stdout;
 const PLUGIN_TEXT: Record<IssuePlugin, string> = {
   nginx: 'nginx',
   apache: 'Apache',
-  standalone: 'Отдельно',
+  standalone: tr('Отдельно', 'Standalone'),
 };
 
 export default function SslIssueScreen() {
@@ -106,7 +107,7 @@ export default function SslIssueScreen() {
       await installCertbot(s, pc.pm, chosen);
       p.refresh();
     } catch (e) {
-      Alert.alert('Не установлен', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -119,12 +120,15 @@ export default function SslIssueScreen() {
     try {
       await issueCert(s, { domains, email, plugin: chosen, redirect });
       Alert.alert(
-        'Сертификат выпущен',
-        `${domains.join(', ')}\nДействует 90 дней, certbot продлит его сам.`,
+        tr('Сертификат выпущен', 'Certificate issued'),
+        tr(
+          `${domains.join(', ')}\nДействует 90 дней, certbot продлит его сам.`,
+          `${domains.join(', ')}\nValid for 90 days; certbot will renew it automatically.`,
+        ),
         [{ text: 'OK', onPress: () => router.back() }],
       );
     } catch (e) {
-      Alert.alert('Не выпущен', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не выпущен', 'Not issued'), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -143,8 +147,11 @@ export default function SslIssueScreen() {
   return (
     <Screen>
       <ListSection
-        header="Домены"
-        footer="Бесплатный сертификат Let’s Encrypt на 90 дней с автопродлением. Домен должен уже смотреть на этот сервер (A-запись), а порт 80 — быть открыт.">
+        header={tr('Домены', 'Domains')}
+        footer={tr(
+          'Бесплатный сертификат Let’s Encrypt на 90 дней с автопродлением. Домен должен уже смотреть на этот сервер (A-запись), а порт 80 — быть открыт.',
+          'A free 90-day Let’s Encrypt certificate with auto-renewal. The domain must already point to this server (A record), and port 80 must be open.',
+        )}>
         <View style={styles.pad}>
           <Input
             value={input}
@@ -175,17 +182,26 @@ export default function SslIssueScreen() {
               title={d}
               subtitle={
                 !validDomain(d)
-                  ? 'некорректное имя'
+                  ? tr('некорректное имя', 'invalid name')
                   : !v
-                    ? 'проверяю DNS…'
+                    ? tr('проверяю DNS…', 'checking DNS…')
                     : v.failed
-                      ? 'DNS не проверить'
+                      ? tr('DNS не проверить', 'couldn’t check DNS')
                       : !v.a.length && !v.aaaa.length
-                        ? 'нет A-записи — Let’s Encrypt не найдёт сервер'
+                        ? tr(
+                            'нет A-записи — Let’s Encrypt не найдёт сервер',
+                            'no A record — Let’s Encrypt won’t find the server',
+                          )
                         : v.here
-                          ? `смотрит на этот сервер (${[...v.a, ...v.aaaa][0]})`
+                          ? tr(
+                              `смотрит на этот сервер (${[...v.a, ...v.aaaa][0]})`,
+                              `points to this server (${[...v.a, ...v.aaaa][0]})`,
+                            )
                           : v.here === false
-                            ? `смотрит на ${[...v.a, ...v.aaaa].join(', ')} — не на этот сервер`
+                            ? tr(
+                                `смотрит на ${[...v.a, ...v.aaaa].join(', ')} — не на этот сервер`,
+                                `points to ${[...v.a, ...v.aaaa].join(', ')} — not this server`,
+                              )
                             : [...v.a, ...v.aaaa].join(', ')
               }
             />
@@ -194,7 +210,7 @@ export default function SslIssueScreen() {
       </ListSection>
 
       {suggest.length > 0 && (
-        <ListSection header="Сайты без HTTPS">
+        <ListSection header={tr('Сайты без HTTPS', 'Sites without HTTPS')}>
           {suggest.slice(0, 15).map((d) => (
             <ListRow
               key={d}
@@ -210,13 +226,22 @@ export default function SslIssueScreen() {
       )}
 
       <ListSection
-        header="Как подключить"
+        header={tr('Как подключить', 'How to install')}
         footer={
           chosen === 'standalone'
             ? pc.port80
-              ? 'Порт 80 занят другой программой — отдельный режим не сработает. Настройте сайт в nginx или Apache.'
-              : 'certbot сам ненадолго займёт порт 80. Сертификат появится в /etc/letsencrypt/live — подключите его к своей программе.'
-            : `certbot сам пропишет сертификат в конфиг ${PLUGIN_TEXT[chosen]} и перезагрузит его.`
+              ? tr(
+                  'Порт 80 занят другой программой — отдельный режим не сработает. Настройте сайт в nginx или Apache.',
+                  'Port 80 is used by another program — standalone mode won’t work. Set up the site in nginx or Apache.',
+                )
+              : tr(
+                  'certbot сам ненадолго займёт порт 80. Сертификат появится в /etc/letsencrypt/live — подключите его к своей программе.',
+                  'certbot will briefly take over port 80. The certificate will appear in /etc/letsencrypt/live — point your program at it.',
+                )
+            : tr(
+                `certbot сам пропишет сертификат в конфиг ${PLUGIN_TEXT[chosen]} и перезагрузит его.`,
+                `certbot will add the certificate to the ${PLUGIN_TEXT[chosen]} config and reload it.`,
+              )
         }>
         <View style={styles.pad}>
           <SegmentedControl<IssuePlugin>
@@ -227,16 +252,22 @@ export default function SslIssueScreen() {
         </View>
         {chosen !== 'standalone' && (
           <View style={[styles.pad, styles.switchRow]}>
-            <ThemedText style={styles.flex}>Перенаправлять http на https</ThemedText>
+            <ThemedText style={styles.flex}>
+              {tr('Перенаправлять http на https', 'Redirect http to https')}
+            </ThemedText>
             <Switch value={redirect} onValueChange={setRedirect} />
           </View>
         )}
       </ListSection>
 
       {!pc.account && (
-        <ListSection footer="Let’s Encrypt пришлёт письмо, если продление сломается. Можно оставить пустым.">
+        <ListSection
+          footer={tr(
+            'Let’s Encrypt пришлёт письмо, если продление сломается. Можно оставить пустым.',
+            'Let’s Encrypt will email you if renewal breaks. Can be left empty.',
+          )}>
           <View style={styles.pad}>
-            <Field label="Email для уведомлений">
+            <Field label={tr('Email для уведомлений', 'Email for notices')}>
               <Input
                 value={email}
                 onChangeText={setEmail}
@@ -255,11 +286,18 @@ export default function SslIssueScreen() {
           <>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
               {pc.certbot
-                ? `У certbot нет модуля для ${PLUGIN_TEXT[chosen]}.`
-                : 'certbot не установлен.'}
+                ? tr(
+                    `У certbot нет модуля для ${PLUGIN_TEXT[chosen]}.`,
+                    `certbot has no plugin for ${PLUGIN_TEXT[chosen]}.`,
+                  )
+                : tr('certbot не установлен.', 'certbot isn’t installed.')}
             </ThemedText>
             <Button
-              title={pc.certbot ? 'Установить модуль' : 'Установить certbot'}
+              title={
+                pc.certbot
+                  ? tr('Установить модуль', 'Install plugin')
+                  : tr('Установить certbot', 'Install certbot')
+              }
               loading={busy === 'install'}
               disabled={!!busy || !pc.pm}
               onPress={install}
@@ -269,18 +307,23 @@ export default function SslIssueScreen() {
           <>
             {notHere.length > 0 && (
               <ThemedText style={[styles.small, { color: theme.warning }]}>
-                {`${notHere.join(', ')} не смотрит на этот сервер — выпуск, скорее всего, не пройдёт.`}
+                {tr(
+                  `${notHere.join(', ')} не смотрит на этот сервер — выпуск, скорее всего, не пройдёт.`,
+                  `${notHere.join(', ')} doesn’t point to this server — issuing will most likely fail.`,
+                )}
               </ThemedText>
             )}
             <Button
-              title="Выпустить сертификат"
+              title={tr('Выпустить сертификат', 'Issue certificate')}
               loading={busy === 'issue'}
               disabled={!!busy || !domains.length || bad.length > 0}
               onPress={issue}
             />
             <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-              Нажимая, вы принимаете условия Let’s Encrypt (Subscriber Agreement). Выпуск занимает
-              до минуты.
+              {tr(
+                'Нажимая, вы принимаете условия Let’s Encrypt (Subscriber Agreement). Выпуск занимает до минуты.',
+                'By tapping, you accept the Let’s Encrypt Subscriber Agreement. Issuing takes up to a minute.',
+              )}
             </ThemedText>
           </>
         )}

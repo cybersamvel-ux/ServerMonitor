@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
+import { tr } from '@/lib/i18n';
 
 /** "New agent version" strip with an update button. */
 export function AgentUpdateBanner({
@@ -42,7 +43,7 @@ export function AgentUpdateBanner({
             styles.btn,
             { backgroundColor: theme.accent, opacity: pressed ? 0.8 : 1 },
           ]}>
-          <ThemedText style={styles.btnText}>Обновить</ThemedText>
+          <ThemedText style={styles.btnText}>{tr('Обновить', 'Update')}</ThemedText>
         </Pressable>
       )}
     </View>

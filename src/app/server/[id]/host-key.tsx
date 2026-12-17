@@ -13,6 +13,7 @@ import { logAction } from '@/lib/action-log';
 import { refreshServer } from '@/lib/monitor';
 import { updateServer, useServer } from '@/lib/servers';
 import { closeServer } from '@/lib/ssh/connection-manager';
+import { locale, tr } from '@/lib/i18n';
 
 /** ssh-ed25519 → ed25519; the file name part of /etc/ssh/ssh_host_<x>_key.pub. */
 function keyFile(algorithm: string) {
@@ -58,9 +59,15 @@ export default function HostKeyScreen() {
               tintColor={theme.success}
             />
             <View style={styles.flex}>
-              <ThemedText style={styles.title}>Ключ сервера в порядке</ThemedText>
+              <ThemedText style={styles.title}>
+                {tr('Ключ сервера в порядке', 'Host key is OK')}
+              </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {server?.hostKeyFingerprint ?? 'Приложение запомнит ключ при первом подключении.'}
+                {server?.hostKeyFingerprint ??
+                  tr(
+                    'Приложение запомнит ключ при первом подключении.',
+                    'The app will remember the key on first connection.',
+                  )}
               </ThemedText>
             </View>
           </View>
@@ -91,18 +98,24 @@ export default function HostKeyScreen() {
 
   const trust = () => {
     Alert.alert(
-      'Доверять новому ключу?',
+      tr('Доверять новому ключу?', 'Trust the new key?'),
       verdict === 'match'
-        ? 'Отпечаток совпал с тем, что показывает сам сервер. Приложение запомнит новый ключ и снова подключится.'
-        : 'Вы не сверили отпечаток. Делайте это, только если точно знаете, что сервер переустанавливали или меняли его SSH-ключи. Если это подмена, вы передадите ей пароль или доступ к серверу.',
+        ? tr(
+            'Отпечаток совпал с тем, что показывает сам сервер. Приложение запомнит новый ключ и снова подключится.',
+            'The fingerprint matches what the server itself shows. The app will remember the new key and reconnect.',
+          )
+        : tr(
+            'Вы не сверили отпечаток. Делайте это, только если точно знаете, что сервер переустанавливали или меняли его SSH-ключи. Если это подмена, вы передадите ей пароль или доступ к серверу.',
+            'You haven’t verified the fingerprint. Do this only if you’re sure the server was reinstalled or its SSH keys were changed. If it’s an impostor, you’ll hand it your password or server access.',
+          ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Доверять',
+          text: tr('Доверять', 'Trust'),
           style: verdict === 'match' ? 'default' : 'destructive',
           onPress: () => {
-            logAction(server, 'Принят новый ключ сервера', {
-              detail: `${server.hostKeyFingerprint ?? '—'} → ${mismatch.fingerprint}${verdict === 'match' ? ' (сверен)' : ' (без сверки)'}`,
+            logAction(server, tr('Принят новый ключ сервера', 'New host key accepted'), {
+              detail: `${server.hostKeyFingerprint ?? '—'} → ${mismatch.fingerprint}${verdict === 'match' ? tr(' (сверен)', ' (verified)') : tr(' (без сверки)', ' (not verified)')}`,
             });
             updateServer(server.id, {
               hostKeyFingerprint: mismatch.fingerprint,
@@ -131,31 +144,37 @@ export default function HostKeyScreen() {
             tintColor={theme.danger}
           />
           <View style={styles.flex}>
-            <ThemedText style={styles.title}>Ключ сервера изменился</ThemedText>
+            <ThemedText style={styles.title}>
+              {tr('Ключ сервера изменился', 'Host key changed')}
+            </ThemedText>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {`${server.name} · замечено ${new Date(mismatch.seenAt).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`}
+              {`${server.name} · ${tr('замечено', 'seen')} ${new Date(mismatch.seenAt).toLocaleString(locale, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`}
             </ThemedText>
           </View>
         </View>
         <ThemedText style={styles.body}>
-          Сервер по адресу {server.host} представился другим ключом, чем раньше. Приложение не
-          подключается к нему и не отправляет ни пароль, ни ключ.
+          {tr(
+            `Сервер по адресу ${server.host} представился другим ключом, чем раньше. Приложение не подключается к нему и не отправляет ни пароль, ни ключ.`,
+            `The server at ${server.host} presented a different key than before. The app doesn’t connect to it and sends neither a password nor a key.`,
+          )}
         </ThemedText>
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Так бывает после переустановки системы, смены сервера за тем же адресом или IP у
-          провайдера. Реже — это подмена (атака «человек посередине»).
+          {tr(
+            'Так бывает после переустановки системы, смены сервера за тем же адресом или IP у провайдера. Реже — это подмена (атака «человек посередине»).',
+            'This happens after an OS reinstall, or when the provider puts another server behind the same address or IP. Less often, it’s an impostor (a man-in-the-middle attack).',
+          )}
         </ThemedText>
       </View>
 
       {/* Old vs new */}
       <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
         <FpRow
-          label={`Был${server.hostKeyAlgorithm ? ` · ${keyLabel(server.hostKeyAlgorithm)}` : ''}`}
+          label={`${tr('Был', 'Before')}${server.hostKeyAlgorithm ? ` · ${keyLabel(server.hostKeyAlgorithm)}` : ''}`}
           value={server.hostKeyFingerprint ?? '—'}
           onCopy={() => server.hostKeyFingerprint && copy(server.hostKeyFingerprint)}
         />
         <FpRow
-          label={`Сейчас · ${keyLabel(mismatch.algorithm)}`}
+          label={`${tr('Сейчас', 'Now')} · ${keyLabel(mismatch.algorithm)}`}
           value={mismatch.fingerprint}
           tone={theme.danger}
           onCopy={() => copy(mismatch.fingerprint)}
@@ -164,17 +183,21 @@ export default function HostKeyScreen() {
       </View>
       {!sameType && (
         <ThemedText style={[styles.small, styles.pad, { color: theme.textSecondary }]}>
-          Сменился и тип ключа ({keyLabel(server.hostKeyAlgorithm)} → {keyLabel(mismatch.algorithm)}
-          ). Так бывает после обновления OpenSSH — но сверить всё равно стоит.
+          {tr(
+            `Сменился и тип ключа (${keyLabel(server.hostKeyAlgorithm)} → ${keyLabel(mismatch.algorithm)}). Так бывает после обновления OpenSSH — но сверить всё равно стоит.`,
+            `The key type changed too (${keyLabel(server.hostKeyAlgorithm)} → ${keyLabel(mismatch.algorithm)}). This happens after an OpenSSH update — but it’s still worth checking.`,
+          )}
         </ThemedText>
       )}
 
       {/* How to check */}
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-        <ThemedText style={styles.label}>Как проверить</ThemedText>
+        <ThemedText style={styles.label}>{tr('Как проверить', 'How to check')}</ThemedText>
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Откройте консоль сервера в панели хостинга (VNC / Web-консоль — она не зависит от SSH) и
-          выполните:
+          {tr(
+            'Откройте консоль сервера в панели хостинга (VNC / Web-консоль — она не зависит от SSH) и выполните:',
+            'Open the server console in your hosting panel (VNC / web console — it doesn’t depend on SSH) and run:',
+          )}
         </ThemedText>
         <Pressable
           onPress={() => copy(command)}
@@ -193,7 +216,10 @@ export default function HostKeyScreen() {
           />
         </Pressable>
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          Вставьте сюда то, что она выведет, — приложение сравнит само:
+          {tr(
+            'Вставьте сюда то, что она выведет, — приложение сравнит само:',
+            'Paste what it prints here — the app will compare it:',
+          )}
         </ThemedText>
         <TextInput
           value={pasted}
@@ -223,26 +249,49 @@ export default function HostKeyScreen() {
                 { color: verdict === 'match' ? theme.success : theme.danger },
               ]}>
               {verdict === 'match'
-                ? 'Совпадает — это действительно ваш сервер, ключ сменился законно.'
+                ? tr(
+                    'Совпадает — это действительно ваш сервер, ключ сменился законно.',
+                    'It matches — this really is your server, and the key changed legitimately.',
+                  )
                 : verdict === 'bad-format'
-                  ? 'Не вижу отпечатка SHA256:… в тексте.'
+                  ? tr(
+                      'Не вижу отпечатка SHA256:… в тексте.',
+                      'No SHA256:… fingerprint found in the text.',
+                    )
                   : verdict === 'old'
-                    ? 'Сервер показывает старый ключ, а по сети отвечает другой. Похоже на подмену — не подключайтесь и проверьте адрес.'
-                    : 'Не совпадает. Если тип ключа тот же, похоже на подмену — не подключайтесь.'}
+                    ? tr(
+                        'Сервер показывает старый ключ, а по сети отвечает другой. Похоже на подмену — не подключайтесь и проверьте адрес.',
+                        'The server shows the old key, but a different one answers over the network. Looks like an impostor — don’t connect, and check the address.',
+                      )
+                    : tr(
+                        'Не совпадает. Если тип ключа тот же, похоже на подмену — не подключайтесь.',
+                        'It doesn’t match. If the key type is the same, it looks like an impostor — don’t connect.',
+                      )}
             </ThemedText>
           </View>
         )}
       </View>
 
       <Button
-        title={verdict === 'match' ? 'Доверять новому ключу' : 'Доверять без проверки…'}
+        title={
+          verdict === 'match'
+            ? tr('Доверять новому ключу', 'Trust New Key')
+            : tr('Доверять без проверки…', 'Trust Without Checking…')
+        }
         variant={verdict === 'match' ? 'primary' : 'danger'}
         disabled={verdict === 'old' || verdict === 'differs'}
         onPress={trust}
       />
-      <Button title="Не подключаться" variant="secondary" onPress={() => router.back()} />
+      <Button
+        title={tr('Не подключаться', 'Don’t Connect')}
+        variant="secondary"
+        onPress={() => router.back()}
+      />
       <ThemedText style={[styles.small, styles.pad, styles.center, { color: theme.textSecondary }]}>
-        Пока вы не решите, приложение не подключается к этому серверу и не отправляет ему данные.
+        {tr(
+          'Пока вы не решите, приложение не подключается к этому серверу и не отправляет ему данные.',
+          'Until you decide, the app won’t connect to this server or send it any data.',
+        )}
       </ThemedText>
     </Screen>
   );

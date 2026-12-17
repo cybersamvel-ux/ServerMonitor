@@ -1,4 +1,8 @@
 /** Network traffic from /proc/net/dev and established connections from `ss`. */
+import { isEn, tr } from './i18n';
+
+/** Decimal comma in Russian, point in English. */
+const dec = (s: string) => (isEn ? s : s.replace('.', ','));
 
 export type Iface = { name: string; rx: number; tx: number };
 export type Conn = { local: string; localPort: number; peer: string; peerIp: string };
@@ -93,19 +97,19 @@ export const isPrivateIp = (ip: string) =>
 
 /** "12,5 МБ/с" style speed. */
 export function formatRate(bytesPerSec: number) {
-  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} Б/с`;
-  const units = ['КБ/с', 'МБ/с', 'ГБ/с'];
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} ${tr('Б/с', 'B/s')}`;
+  const units = isEn ? ['KB/s', 'MB/s', 'GB/s'] : ['КБ/с', 'МБ/с', 'ГБ/с'];
   let v = bytesPerSec / 1024;
   let i = 0;
   while (v >= 1024 && i < units.length - 1) {
     v /= 1024;
     i++;
   }
-  return `${v.toFixed(v < 10 ? 1 : 0).replace('.', ',')} ${units[i]}`;
+  return `${dec(v.toFixed(v < 10 ? 1 : 0))} ${units[i]}`;
 }
 
 /** Megabits, the unit hosting plans use. */
 export function formatMbit(bytesPerSec: number) {
   const mbit = (bytesPerSec * 8) / 1_000_000;
-  return `${mbit < 10 ? mbit.toFixed(1).replace('.', ',') : Math.round(mbit)} Мбит/с`;
+  return `${mbit < 10 ? dec(mbit.toFixed(1)) : Math.round(mbit)} ${tr('Мбит/с', 'Mbit/s')}`;
 }

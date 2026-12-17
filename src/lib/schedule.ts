@@ -6,6 +6,7 @@
  */
 import { base64Encode, runShell, shq } from './agent';
 import { logged } from './action-log';
+import { isEn, tr } from './i18n';
 import type { Server } from './servers';
 
 // ---------- reading ----------
@@ -102,7 +103,8 @@ function splitCron(line: string, withUser: boolean) {
 }
 
 export function parseSchedule(stdout: string): Schedule {
-  if (!stdout.includes('__SCHED_OK__')) throw new Error('Сервер не вернул расписание');
+  if (!stdout.includes('__SCHED_OK__'))
+    throw new Error(tr('Сервер не вернул расписание', 'The server did not return the schedule'));
   const head = stdout.match(/^me=(\S*) now=(\d+) tz=(\S*)/m);
   const cron: CronJob[] = [];
   const runs: { ts: number; user: string; cmd: string }[] = [];
@@ -216,7 +218,11 @@ export function parseSchedule(stdout: string): Schedule {
 
 // ---------- in words ----------
 
-const DOW = ['воскресенье', 'понедельник', 'вторник', 'среду', 'четверг', 'пятницу', 'субботу'];
+const DOW = isEn
+  ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  : ['воскресенье', 'понедельник', 'вторник', 'среду', 'четверг', 'пятницу', 'субботу'];
+/** Joins times: «03:00 и 15:00». */
+const AND = tr(' и ', ' and ');
 const DOW_ALIASES: Record<string, string> = {
   sun: '0',
   mon: '1',
@@ -231,24 +237,26 @@ const pad = (n: string) => n.padStart(2, '0');
 
 function dowList(s: string) {
   const norm = s.toLowerCase().replace(/[a-z]{3}/g, (x) => DOW_ALIASES[x] ?? x);
-  if (norm === '1-5') return 'по будням';
-  if (norm === '0,6' || norm === '6,0' || norm === '6-7' || norm === '6,7') return 'по выходным';
+  if (norm === '1-5') return tr('по будням', 'on weekdays');
+  if (norm === '0,6' || norm === '6,0' || norm === '6-7' || norm === '6,7')
+    return tr('по выходным', 'on weekends');
   if (!/^[0-7](,[0-7])*$/.test(norm)) return null;
   const days = norm.split(',').map((d) => DOW[Number(DOW_ALIASES[d] ?? d)]);
+  if (isEn) return `on ${days.join(', ')}`;
   return `в ${days.join(', ')}`.replace('в вторник', 'во вторник');
 }
 
 /** "30 3 * * *" → «каждый день в 03:30»; anything unusual is shown as is. */
 export function cronText(schedule: string): string {
   const special: Record<string, string> = {
-    '@reboot': 'при загрузке сервера',
-    '@yearly': 'раз в год',
-    '@annually': 'раз в год',
-    '@monthly': 'раз в месяц',
-    '@weekly': 'раз в неделю',
-    '@daily': 'раз в день',
-    '@midnight': 'раз в день, в полночь',
-    '@hourly': 'раз в час',
+    '@reboot': tr('при загрузке сервера', 'at server boot'),
+    '@yearly': tr('раз в год', 'yearly'),
+    '@annually': tr('раз в год', 'yearly'),
+    '@monthly': tr('раз в месяц', 'monthly'),
+    '@weekly': tr('раз в неделю', 'weekly'),
+    '@daily': tr('раз в день', 'daily'),
+    '@midnight': tr('раз в день, в полночь', 'daily at midnight'),
+    '@hourly': tr('раз в час', 'hourly'),
   };
   if (special[schedule]) return special[schedule];
   const f = schedule.split(/\s+/);
@@ -256,24 +264,31 @@ export function cronText(schedule: string): string {
   const [mi, h, dom, mon, dow] = f;
   const num = /^\d+$/;
   if (mon !== '*') return schedule;
-  if (mi === '*' && h === '*' && dom === '*' && dow === '*') return 'каждую минуту';
+  if (mi === '*' && h === '*' && dom === '*' && dow === '*')
+    return tr('каждую минуту', 'every minute');
   const step = mi.match(/^\*\/(\d+)$/);
-  if (step && h === '*' && dom === '*' && dow === '*') return `каждые ${step[1]} мин`;
-  if (num.test(mi) && h === '*' && dom === '*' && dow === '*') return `каждый час в :${pad(mi)}`;
+  if (step && h === '*' && dom === '*' && dow === '*')
+    return tr(`каждые ${step[1]} мин`, `every ${step[1]} min`);
+  if (num.test(mi) && h === '*' && dom === '*' && dow === '*')
+    return tr(`каждый час в :${pad(mi)}`, `every hour at :${pad(mi)}`);
   const hstep = h.match(/^\*\/(\d+)$/);
   if (num.test(mi) && hstep && dom === '*' && dow === '*')
-    return `каждые ${hstep[1]} ч в :${pad(mi)}`;
+    return tr(`каждые ${hstep[1]} ч в :${pad(mi)}`, `every ${hstep[1]} h at :${pad(mi)}`);
   if (num.test(mi) && /^\d+(,\d+)*$/.test(h)) {
     const times = h
       .split(',')
       .map((x) => `${pad(x)}:${pad(mi)}`)
-      .join(' и ');
-    if (dom === '*' && dow === '*') return `каждый день в ${times}`;
+      .join(AND);
+    if (dom === '*' && dow === '*') return tr(`каждый день в ${times}`, `every day at ${times}`);
     if (dom === '*') {
       const d = dowList(dow);
-      if (d) return `${d} в ${times}`;
+      if (d) return tr(`${d} в ${times}`, `${d} at ${times}`);
     }
-    if (num.test(dom) && dow === '*') return `${dom}-го числа каждого месяца в ${times}`;
+    if (num.test(dom) && dow === '*')
+      return tr(
+        `${dom}-го числа каждого месяца в ${times}`,
+        `on day ${dom} of every month at ${times}`,
+      );
   }
   return schedule;
 }
@@ -287,31 +302,31 @@ export function timerText(schedule: string): string {
     .split(' | ')
     .map((s) => {
       const simple: Record<string, string> = {
-        daily: 'раз в день',
-        weekly: 'раз в неделю',
-        monthly: 'раз в месяц',
-        hourly: 'раз в час',
-        yearly: 'раз в год',
-        '*-*-* 00:00:00': 'каждый день в 00:00',
+        daily: tr('раз в день', 'daily'),
+        weekly: tr('раз в неделю', 'weekly'),
+        monthly: tr('раз в месяц', 'monthly'),
+        hourly: tr('раз в час', 'hourly'),
+        yearly: tr('раз в год', 'yearly'),
+        '*-*-* 00:00:00': tr('каждый день в 00:00', 'every day at 00:00'),
       };
       if (simple[s]) return simple[s];
       const d = s.match(CAL_DAILY);
       if (d)
-        return `каждый день в ${d[2]
+        return `${tr('каждый день в', 'every day at')} ${d[2]
           .split(',')
           .map((h) => `${pad(h)}:${d[3]}`)
-          .join(' и ')}`;
+          .join(AND)}`;
       const mono = s.match(/^On(UnitActive|UnitInactive|Boot|Startup|Active)Sec=(.+)$/);
       if (mono) {
         const v = mono[2]
-          .replace(/(\d+)\s*(min|m)\b/g, '$1 мин')
-          .replace(/(\d+)\s*h\b/g, '$1 ч')
-          .replace(/(\d+)\s*d\b/g, '$1 д')
-          .replace(/(\d+)\s*(w)\b/g, '$1 нед')
-          .replace(/(\d+)\s*s\b/g, '$1 с');
+          .replace(/(\d+)\s*(min|m)\b/g, tr('$1 мин', '$1 min'))
+          .replace(/(\d+)\s*h\b/g, tr('$1 ч', '$1 h'))
+          .replace(/(\d+)\s*d\b/g, tr('$1 д', '$1 d'))
+          .replace(/(\d+)\s*(w)\b/g, tr('$1 нед', '$1 wk'))
+          .replace(/(\d+)\s*s\b/g, tr('$1 с', '$1 s'));
         return mono[1] === 'Boot' || mono[1] === 'Startup'
-          ? `через ${v} после загрузки`
-          : `каждые ${v}`;
+          ? tr(`через ${v} после загрузки`, `${v} after boot`)
+          : tr(`каждые ${v}`, `every ${v}`);
       }
       return s;
     })
@@ -324,13 +339,13 @@ export function relTime(sec: number, now: number) {
   const a = Math.abs(d);
   const v =
     a < 60
-      ? 'меньше минуты'
+      ? tr('меньше минуты', 'less than a minute')
       : a < 3600
-        ? `${Math.round(a / 60)} мин`
+        ? `${Math.round(a / 60)} ${tr('мин', 'min')}`
         : a < 172800
-          ? `${Math.round(a / 3600)} ч`
-          : `${Math.round(a / 86400)} д`;
-  return d >= 0 ? `через ${v}` : `${v} назад`;
+          ? `${Math.round(a / 3600)} ${tr('ч', 'h')}`
+          : `${Math.round(a / 86400)} ${tr('д', 'd')}`;
+  return d >= 0 ? tr(`через ${v}`, `in ${v}`) : tr(`${v} назад`, `${v} ago`);
 }
 
 // ---------- changing users' crontabs ----------
@@ -339,12 +354,13 @@ const USER_RE = /^[a-z_][a-z0-9_.-]*\$?$/i;
 
 /** Rewrites a user's crontab with `edit` applied to its lines; keeps a backup. */
 async function editCrontab(server: Server, user: string, edit: (lines: string[]) => string[]) {
-  if (!USER_RE.test(user)) throw new Error('Некорректный пользователь');
+  if (!USER_RE.test(user)) throw new Error(tr('Некорректный пользователь', 'Invalid user'));
   const u = shq(user);
   const cur = await runShell(server, `crontab -l -u ${u} 2>/dev/null; echo __END__`, {
     root: true,
   });
-  if (!cur.stdout.includes('__END__')) throw new Error('Не удалось прочитать crontab');
+  if (!cur.stdout.includes('__END__'))
+    throw new Error(tr('Не удалось прочитать crontab', 'Could not read the crontab'));
   const text = cur.stdout.slice(0, cur.stdout.lastIndexOf('__END__'));
   const lines = text.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
@@ -363,7 +379,7 @@ async function editCrontab(server: Server, user: string, edit: (lines: string[])
   if (!r.stdout.includes('__OK__'))
     throw new Error(
       (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') ||
-        'crontab не принял изменения',
+        tr('crontab не принял изменения', 'crontab rejected the changes'),
     );
 }
 
@@ -375,11 +391,12 @@ export function validCronSchedule(s: string) {
 
 export function addCronJob(server: Server, user: string, schedule: string, command: string) {
   const line = `${schedule.trim()} ${command.trim()}`;
-  if (!validCronSchedule(schedule)) throw new Error('Неверное расписание');
-  if (!command.trim() || /\n/.test(command)) throw new Error('Команда должна быть в одну строку');
+  if (!validCronSchedule(schedule)) throw new Error(tr('Неверное расписание', 'Invalid schedule'));
+  if (!command.trim() || /\n/.test(command))
+    throw new Error(tr('Команда должна быть в одну строку', 'The command must be a single line'));
   return logged(
     server,
-    `Cron: добавлена задача (${user})`,
+    tr(`Cron: добавлена задача (${user})`, `Cron: job added (${user})`),
     () => editCrontab(server, user, (lines) => [...lines, line]),
     line,
   );
@@ -388,11 +405,17 @@ export function addCronJob(server: Server, user: string, schedule: string, comma
 export function removeCronJob(server: Server, job: CronJob) {
   return logged(
     server,
-    `Cron: удалена задача (${job.user})`,
+    tr(`Cron: удалена задача (${job.user})`, `Cron: job deleted (${job.user})`),
     () =>
       editCrontab(server, job.user, (lines) => {
         const i = lines.findIndex((l) => l.trim() === job.raw.trim());
-        if (i < 0) throw new Error('Задача уже изменена — обновите список');
+        if (i < 0)
+          throw new Error(
+            tr(
+              'Задача уже изменена — обновите список',
+              'The job has already changed — refresh the list',
+            ),
+          );
         return lines.filter((_, k) => k !== i);
       }),
     job.raw,
@@ -402,11 +425,19 @@ export function removeCronJob(server: Server, job: CronJob) {
 export function toggleCronJob(server: Server, job: CronJob, on: boolean) {
   return logged(
     server,
-    `Cron: задача ${on ? 'включена' : 'выключена'} (${job.user})`,
+    on
+      ? tr(`Cron: задача включена (${job.user})`, `Cron: job enabled (${job.user})`)
+      : tr(`Cron: задача выключена (${job.user})`, `Cron: job disabled (${job.user})`),
     () =>
       editCrontab(server, job.user, (lines) => {
         const i = lines.findIndex((l) => l.trim() === job.raw.trim());
-        if (i < 0) throw new Error('Задача уже изменена — обновите список');
+        if (i < 0)
+          throw new Error(
+            tr(
+              'Задача уже изменена — обновите список',
+              'The job has already changed — refresh the list',
+            ),
+          );
         const plain = job.raw.startsWith(OFF) ? job.raw.slice(OFF.length) : job.raw;
         return lines.map((l, k) => (k === i ? (on ? plain : OFF + plain) : l));
       }),
@@ -416,7 +447,7 @@ export function toggleCronJob(server: Server, job: CronJob, on: boolean) {
 
 /** Runs a job's command now as its user (max 2 min): output and exit code. */
 export function runCronNow(server: Server, job: CronJob) {
-  if (!USER_RE.test(job.user)) throw new Error('Некорректный пользователь');
+  if (!USER_RE.test(job.user)) throw new Error(tr('Некорректный пользователь', 'Invalid user'));
   // cron treats an unescaped % as the start of stdin; a literal % is \%.
   const cmd =
     job.kind === 'dir'
@@ -428,7 +459,7 @@ export function runCronNow(server: Server, job: CronJob) {
   const u = shq(job.user);
   return logged(
     server,
-    `Cron: запуск вручную (${job.user})`,
+    tr(`Cron: запуск вручную (${job.user})`, `Cron: manual run (${job.user})`),
     async () => {
       const r = await runShell(
         server,
@@ -436,7 +467,7 @@ export function runCronNow(server: Server, job: CronJob) {
         { root: true },
       );
       const m = r.stdout.match(/__RC__ (\d+)\s*$/);
-      if (!m) throw new Error(r.stderr.trim() || 'Не удалось запустить');
+      if (!m) throw new Error(r.stderr.trim() || tr('Не удалось запустить', 'Could not start'));
       return { output: r.stdout.slice(0, m.index).trim(), code: Number(m[1]) };
     },
     cmd.slice(0, 200),
@@ -448,23 +479,35 @@ export function runCronNow(server: Server, job: CronJob) {
 const UNIT_RE = /^[\w@.:-]+\.(timer|service)$/;
 
 export function runTimerNow(server: Server, t: Timer) {
-  if (!UNIT_RE.test(t.unit)) throw new Error('Некорректный сервис');
-  return logged(server, `Таймер ${t.id}: запуск вручную`, async () => {
-    const r = await runShell(server, `systemctl start --no-block ${t.unit} 2>&1 && echo __OK__`, {
-      root: true,
-    });
-    if (!r.stdout.includes('__OK__')) throw new Error(r.stdout.trim() || 'Не удалось запустить');
-  });
+  if (!UNIT_RE.test(t.unit)) throw new Error(tr('Некорректный сервис', 'Invalid service'));
+  return logged(
+    server,
+    tr(`Таймер ${t.id}: запуск вручную`, `Timer ${t.id}: manual run`),
+    async () => {
+      const r = await runShell(server, `systemctl start --no-block ${t.unit} 2>&1 && echo __OK__`, {
+        root: true,
+      });
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(r.stdout.trim() || tr('Не удалось запустить', 'Could not start'));
+    },
+  );
 }
 
 export function setTimerEnabled(server: Server, t: Timer, on: boolean) {
-  if (!UNIT_RE.test(t.id)) throw new Error('Некорректный таймер');
-  return logged(server, `Таймер ${t.id} ${on ? 'включён' : 'выключен'}`, async () => {
-    const r = await runShell(
-      server,
-      `systemctl ${on ? 'enable' : 'disable'} --now ${t.id} 2>&1 && echo __OK__`,
-      { root: true },
-    );
-    if (!r.stdout.includes('__OK__')) throw new Error(r.stdout.trim() || 'Не получилось');
-  });
+  if (!UNIT_RE.test(t.id)) throw new Error(tr('Некорректный таймер', 'Invalid timer'));
+  return logged(
+    server,
+    on
+      ? tr(`Таймер ${t.id} включён`, `Timer ${t.id} enabled`)
+      : tr(`Таймер ${t.id} выключен`, `Timer ${t.id} disabled`),
+    async () => {
+      const r = await runShell(
+        server,
+        `systemctl ${on ? 'enable' : 'disable'} --now ${t.id} 2>&1 && echo __OK__`,
+        { root: true },
+      );
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(r.stdout.trim() || tr('Не получилось', 'Failed'));
+    },
+  );
 }

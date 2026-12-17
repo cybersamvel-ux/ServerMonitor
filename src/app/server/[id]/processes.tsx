@@ -20,6 +20,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
+import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import {
   PROC_COMMAND,
@@ -77,25 +78,39 @@ export default function ProcessesScreen() {
     if (!s) return;
     const risky = riskyReason(p);
     Alert.alert(
-      force ? `Убить «${p.name}» принудительно?` : `Завершить «${p.name}»?`,
+      force
+        ? tr(`Убить «${p.name}» принудительно?`, `Force kill “${p.name}”?`)
+        : tr(`Завершить «${p.name}»?`, `End “${p.name}”?`),
       [
         force
-          ? 'Процесс будет остановлен сразу (KILL), без возможности сохранить данные.'
-          : 'Процессу отправится просьба завершиться (TERM) — обычно он успевает сохранить данные. Если через 5 секунд он ещё работает, можно будет убить принудительно.',
+          ? tr(
+              'Процесс будет остановлен сразу (KILL), без возможности сохранить данные.',
+              'The process will be stopped immediately (KILL) with no chance to save data.',
+            )
+          : tr(
+              'Процессу отправится просьба завершиться (TERM) — обычно он успевает сохранить данные. Если через 5 секунд он ещё работает, можно будет убить принудительно.',
+              'The process will be asked to exit (TERM) — it usually has time to save data. If it is still running after 5 seconds, you can force kill it.',
+            ),
         p.unit
-          ? `Он принадлежит сервису ${p.unit} — systemd может сразу запустить его заново. Чтобы остановить насовсем, используйте экран «Сервисы».`
+          ? tr(
+              `Он принадлежит сервису ${p.unit} — systemd может сразу запустить его заново. Чтобы остановить насовсем, используйте экран «Сервисы».`,
+              `It belongs to the service ${p.unit} — systemd may start it again right away. To stop it for good, use the Services screen.`,
+            )
           : '',
         p.container
-          ? `Это процесс контейнера «${p.container}» — контейнер может остановиться.`
+          ? tr(
+              `Это процесс контейнера «${p.container}» — контейнер может остановиться.`,
+              `This is a process of container “${p.container}” — the container may stop.`,
+            )
           : '',
         risky ?? '',
       ]
         .filter(Boolean)
         .join('\n\n'),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: force ? 'Убить' : 'Завершить',
+          text: force ? tr('Убить', 'Kill') : tr('Завершить', 'End'),
           style: 'destructive',
           onPress: async () => {
             setBusy(p.pid);
@@ -104,20 +119,33 @@ export default function ProcessesScreen() {
               if (res === 'gone') ok();
               else if (!force)
                 Alert.alert(
-                  'Процесс ещё работает',
-                  `«${p.name}» не завершился за 5 секунд. Убить принудительно?`,
+                  tr('Процесс ещё работает', 'Process still running'),
+                  tr(
+                    `«${p.name}» не завершился за 5 секунд. Убить принудительно?`,
+                    `“${p.name}” did not exit within 5 seconds. Force kill it?`,
+                  ),
                   [
-                    { text: 'Не надо', style: 'cancel' },
-                    { text: 'Убить', style: 'destructive', onPress: () => kill(p, true) },
+                    { text: tr('Не надо', 'Don’t'), style: 'cancel' },
+                    {
+                      text: tr('Убить', 'Kill'),
+                      style: 'destructive',
+                      onPress: () => kill(p, true),
+                    },
                   ],
                 );
               else
                 Alert.alert(
-                  'Не получилось',
-                  'Процесс не завершается — возможно, он завис в ядре (состояние D).',
+                  tr('Не получилось', 'Failed'),
+                  tr(
+                    'Процесс не завершается — возможно, он завис в ядре (состояние D).',
+                    'The process will not exit — it may be stuck in the kernel (state D).',
+                  ),
                 );
             } catch (e) {
-              Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не получилось', 'Failed'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setBusy(null);
               q.refresh();
@@ -132,50 +160,75 @@ export default function ProcessesScreen() {
     const s = getServer(id);
     if (!s || !p.unit) return;
     const unit = p.unit;
-    Alert.alert(`Перезапустить ${unit}?`, 'Сервис остановится и запустится снова.', [
-      { text: 'Отмена', style: 'cancel' },
-      {
-        text: 'Перезапустить',
-        onPress: async () => {
-          setBusy(p.pid);
-          try {
-            await restartUnit(s, unit);
-            ok();
-          } catch (e) {
-            Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
-          } finally {
-            setBusy(null);
-            q.refresh();
-          }
+    Alert.alert(
+      tr(`Перезапустить ${unit}?`, `Restart ${unit}?`),
+      tr('Сервис остановится и запустится снова.', 'The service will stop and start again.'),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Перезапустить', 'Restart'),
+          onPress: async () => {
+            setBusy(p.pid);
+            try {
+              await restartUnit(s, unit);
+              ok();
+            } catch (e) {
+              Alert.alert(
+                tr('Не получилось', 'Failed'),
+                e instanceof Error ? e.message : String(e),
+              );
+            } finally {
+              setBusy(null);
+              q.refresh();
+            }
+          },
         },
-      },
-    ]);
+      ],
+    );
   };
 
   const actions = (p: Proc) => {
     const items: { label: string; run: () => void; destructive?: boolean }[] = [];
     const blocked = protectedReason(p);
-    if (p.unit) items.push({ label: `Перезапустить ${p.unit}`, run: () => restart(p) });
-    if (p.container)
-      items.push({ label: 'Открыть Docker', run: () => router.push(`/server/${id}/docker`) });
-    if (!blocked) {
-      items.push({ label: 'Завершить (TERM)', run: () => kill(p, false), destructive: true });
+    if (p.unit)
       items.push({
-        label: 'Убить принудительно (KILL)',
+        label: tr(`Перезапустить ${p.unit}`, `Restart ${p.unit}`),
+        run: () => restart(p),
+      });
+    if (p.container)
+      items.push({
+        label: tr('Открыть Docker', 'Open Docker'),
+        run: () => router.push(`/server/${id}/docker`),
+      });
+    if (!blocked) {
+      items.push({
+        label: tr('Завершить (TERM)', 'End (TERM)'),
+        run: () => kill(p, false),
+        destructive: true,
+      });
+      items.push({
+        label: tr('Убить принудительно (KILL)', 'Force kill (KILL)'),
         run: () => kill(p, true),
         destructive: true,
       });
     }
     items.push({
-      label: 'Скопировать команду',
+      label: tr('Скопировать команду', 'Copy command'),
       run: () => {
         Clipboard.setStringAsync(p.args).then(ok);
       },
     });
     const message = [
-      `PID ${p.pid} · родитель ${p.ppid} · ${p.user}`,
-      `CPU ${p.cpu.toFixed(1)}% · память ${formatBytes(p.rss)} · работает ${ageText(p.age)}`,
-      p.unit ? `Сервис: ${p.unit}` : p.container ? `Контейнер: ${p.container}` : '',
+      `PID ${p.pid} · ${tr('родитель', 'parent')} ${p.ppid} · ${p.user}`,
+      tr(
+        `CPU ${p.cpu.toFixed(1)}% · память ${formatBytes(p.rss)} · работает ${ageText(p.age)}`,
+        `CPU ${p.cpu.toFixed(1)}% · memory ${formatBytes(p.rss)} · up ${ageText(p.age)}`,
+      ),
+      p.unit
+        ? tr(`Сервис: ${p.unit}`, `Service: ${p.unit}`)
+        : p.container
+          ? tr(`Контейнер: ${p.container}`, `Container: ${p.container}`)
+          : '',
       p.args.length > 200 ? `${p.args.slice(0, 200)}…` : p.args,
       blocked ?? '',
     ]
@@ -187,7 +240,7 @@ export default function ProcessesScreen() {
         {
           title: p.name,
           message,
-          options: [...items.map((x) => x.label), 'Отмена'],
+          options: [...items.map((x) => x.label), tr('Отмена', 'Cancel')],
           cancelButtonIndex: items.length,
           destructiveButtonIndex: destructive >= 0 ? destructive : undefined,
         },
@@ -196,7 +249,7 @@ export default function ProcessesScreen() {
     } else {
       Alert.alert(p.name, message, [
         ...items.map((x) => ({ text: x.label, onPress: x.run })),
-        { text: 'Отмена', style: 'cancel' as const },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
       ]);
     }
   };
@@ -209,14 +262,21 @@ export default function ProcessesScreen() {
       {/* Summary */}
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
         <View style={styles.stats}>
-          <Stat label="CPU всего" value={d ? `${Math.round(d.cpuTotal)}%` : '—'} />
           <Stat
-            label="память процессов"
-            value={d ? formatBytes(memUsed) : '—'}
-            sub={d?.memTotal ? `из ${formatBytes(d.memTotal)}` : undefined}
+            label={tr('CPU всего', 'total CPU')}
+            value={d ? `${Math.round(d.cpuTotal)}%` : '—'}
           />
           <Stat
-            label="процессов"
+            label={tr('память процессов', 'process memory')}
+            value={d ? formatBytes(memUsed) : '—'}
+            sub={
+              d?.memTotal
+                ? tr(`из ${formatBytes(d.memTotal)}`, `of ${formatBytes(d.memTotal)}`)
+                : undefined
+            }
+          />
+          <Stat
+            label={tr('процессов', 'processes')}
             value={d ? String(d.procs.filter((p) => !p.kernel).length) : '—'}
           />
         </View>
@@ -229,7 +289,9 @@ export default function ProcessesScreen() {
             />
           )}
           <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
-            {live ? 'Обновляется каждые 4 секунды' : 'Обновление на паузе — потяните вниз'}
+            {live
+              ? tr('Обновляется каждые 4 секунды', 'Updates every 4 seconds')
+              : tr('Обновление на паузе — потяните вниз', 'Updates paused — pull down to refresh')}
           </ThemedText>
           <Switch value={live} onValueChange={setLive} />
         </View>
@@ -244,7 +306,7 @@ export default function ProcessesScreen() {
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="Имя, команда, пользователь, PID"
+          placeholder={tr('Имя, команда, пользователь, PID', 'Name, command, user, PID')}
           placeholderTextColor={theme.textSecondary}
           autoCapitalize="none"
           autoCorrect={false}
@@ -255,8 +317,8 @@ export default function ProcessesScreen() {
       <SegmentedControl<Sort>
         value={sort}
         options={[
-          { value: 'cpu', label: 'По CPU' },
-          { value: 'mem', label: 'По памяти' },
+          { value: 'cpu', label: tr('По CPU', 'By CPU') },
+          { value: 'mem', label: tr('По памяти', 'By memory') },
         ]}
         onChange={setSort}
       />
@@ -268,7 +330,7 @@ export default function ProcessesScreen() {
         <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
           {shown.length === 0 ? (
             <ThemedText style={[styles.small, styles.empty, { color: theme.textSecondary }]}>
-              Ничего не найдено
+              {tr('Ничего не найдено', 'Nothing found')}
             </ThemedText>
           ) : (
             shown.map((p, n) => (
@@ -337,15 +399,23 @@ export default function ProcessesScreen() {
         <View style={styles.footerRow}>
           <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
             {list.length > SHOWN
-              ? `Показаны ${SHOWN} из ${list.length}. CPU — % одного ядра за последнюю секунду, как в top.`
-              : 'CPU — % одного ядра за последнюю секунду, как в top.'}
+              ? tr(
+                  `Показаны ${SHOWN} из ${list.length}. CPU — % одного ядра за последнюю секунду, как в top.`,
+                  `Showing ${SHOWN} of ${list.length}. CPU is % of one core over the last second, as in top.`,
+                )
+              : tr(
+                  'CPU — % одного ядра за последнюю секунду, как в top.',
+                  'CPU is % of one core over the last second, as in top.',
+                )}
           </ThemedText>
         </View>
       )}
       {d && (
         <Pressable onPress={() => setShowKernel((v) => !v)} hitSlop={8}>
           <ThemedText style={[styles.link, { color: theme.accent }]}>
-            {showKernel ? 'Скрыть потоки ядра' : 'Показать потоки ядра'}
+            {showKernel
+              ? tr('Скрыть потоки ядра', 'Hide kernel threads')
+              : tr('Показать потоки ядра', 'Show kernel threads')}
           </ThemedText>
         </Pressable>
       )}

@@ -6,6 +6,7 @@
  */
 import { logAction } from './action-log';
 import { base64Encode, runShell } from './agent';
+import { tr } from './i18n';
 import type { Server } from './servers';
 
 const DIR = '/var/log/servermonitor';
@@ -30,12 +31,15 @@ export async function startJob(server: Server, script: string) {
     { root: true },
   );
   if (!r.stdout.includes('__STARTED__'))
-    throw new Error(r.stderr.trim() || 'Не удалось запустить задачу на сервере');
+    throw new Error(
+      r.stderr.trim() ||
+        tr('Не удалось запустить задачу на сервере', 'Could not start the task on the server'),
+    );
   return id;
 }
 
 export async function jobProgress(server: Server, id: string, lines = 40): Promise<JobProgress> {
-  if (!/^job-[\w-]+$/.test(id)) throw new Error('Некорректная задача');
+  if (!/^job-[\w-]+$/.test(id)) throw new Error(tr('Некорректная задача', 'Invalid task'));
   const r = await runShell(server, `tail -n ${lines} ${DIR}/${id}.log 2>/dev/null; echo __TAIL__`, {
     root: true,
   });
@@ -74,17 +78,33 @@ export async function runJob(
       if (last.done) break;
     } catch {
       if (++misses > 30)
-        throw new Error('Связь с сервером пропала — задача продолжается на сервере');
+        throw new Error(
+          tr(
+            'Связь с сервером пропала — задача продолжается на сервере',
+            'Lost connection to the server. The task keeps running there',
+          ),
+        );
     }
   }
   const ok = last.done && last.rc === 0;
   logAction(server, title, {
     ok,
     detail: last.lines.slice(-3).join('\n'),
-    error: ok ? undefined : last.lines.slice(-3).join('\n') || 'Задача не завершилась',
+    error: ok
+      ? undefined
+      : last.lines.slice(-3).join('\n') || tr('Задача не завершилась', 'The task did not finish'),
   });
-  if (!last.done) throw new Error('Задача ещё идёт на сервере — проверьте позже');
+  if (!last.done)
+    throw new Error(
+      tr(
+        'Задача ещё идёт на сервере — проверьте позже',
+        'The task is still running on the server. Check back later',
+      ),
+    );
   if (last.rc !== 0)
-    throw new Error(last.lines.slice(-6).join('\n') || `Завершилась с кодом ${last.rc}`);
+    throw new Error(
+      last.lines.slice(-6).join('\n') ||
+        tr(`Завершилась с кодом ${last.rc}`, `Exited with code ${last.rc}`),
+    );
   return last;
 }

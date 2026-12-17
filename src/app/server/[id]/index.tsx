@@ -1,3 +1,4 @@
+import { tr, locale } from '@/lib/i18n';
 import { router, Stack, useLocalSearchParams, type Href } from 'expo-router';
 import { type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
@@ -51,127 +52,133 @@ const BASIC_TOOLS: {
 }[] = [
   {
     path: 'notes',
-    title: 'Заметки и группы',
-    hint: 'Провайдер, тариф, день оплаты',
+    title: tr('Заметки и группы', 'Notes & groups'),
+    hint: tr('Провайдер, тариф, день оплаты', 'Provider, plan, billing day'),
     color: '#FFCC00',
     icon: { ios: 'note.text', android: 'sticky_note_2', web: 'sticky_note_2' },
   },
   {
     path: 'syslog',
-    title: 'Логи сервера',
-    hint: 'Журнал системы, входы, ядро',
+    title: tr('Логи сервера', 'Server logs'),
+    hint: tr('Журнал системы, входы, ядро', 'System journal, logins, kernel'),
     color: '#34C759',
     icon: { ios: 'doc.text.magnifyingglass', android: 'article', web: 'article' },
   },
   {
     path: 'traffic',
-    title: 'Трафик',
-    hint: 'Скорость сети, соединения',
+    title: tr('Трафик', 'Traffic'),
+    hint: tr('Скорость сети, соединения', 'Network speed, connections'),
     color: '#5AC8FA',
     icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
   },
   {
     path: 'sites',
-    title: 'Сайты',
-    hint: 'Открываются ли, раз в минуту',
+    title: tr('Сайты', 'Sites'),
+    hint: tr('Открываются ли, раз в минуту', 'Are they up, checked every minute'),
     color: '#34C759',
     icon: { ios: 'globe', android: 'public', web: 'public' },
   },
   {
     path: 'processes',
-    title: 'Процессы',
-    hint: 'Кто грузит CPU и память',
+    title: tr('Процессы', 'Processes'),
+    hint: tr('Кто грузит CPU и память', 'What uses CPU and memory'),
     color: '#FF2D55',
     icon: { ios: 'cpu.fill', android: 'memory', web: 'memory' },
   },
   {
     path: 'files',
-    title: 'Файлы и конфиги',
-    hint: 'Папки, скачать, загрузить, правка конфигов',
+    title: tr('Файлы и конфиги', 'Files & configs'),
+    hint: tr(
+      'Папки, скачать, загрузить, правка конфигов',
+      'Folders, download, upload, edit configs',
+    ),
     color: '#007AFF',
     icon: { ios: 'folder.fill', android: 'folder', web: 'folder' },
   },
   {
     path: 'snippets',
-    title: 'Команды',
-    hint: 'Сохранённые команды, запуск на серверах',
+    title: tr('Команды', 'Commands'),
+    hint: tr('Сохранённые команды, запуск на серверах', 'Saved commands, run on servers'),
     color: '#34C759',
     icon: { ios: 'terminal.fill', android: 'terminal', web: 'terminal' },
   },
   {
     path: 'schedule',
-    title: 'Расписание',
-    hint: 'Cron и таймеры systemd',
+    title: tr('Расписание', 'Schedule'),
+    hint: tr('Cron и таймеры systemd', 'Cron and systemd timers'),
     color: '#5856D6',
     icon: { ios: 'calendar.badge.clock', android: 'event_repeat', web: 'event_repeat' },
   },
   {
     path: 'disk',
-    title: 'Диск',
-    hint: 'Что занимает место, очистка',
+    title: tr('Диск', 'Disk'),
+    hint: tr('Что занимает место, очистка', 'Disk usage, cleanup'),
     color: '#FF9500',
     icon: { ios: 'internaldrive.fill', android: 'storage', web: 'storage' },
   },
   {
     path: 'updates',
-    title: 'Обновления',
-    hint: 'Пакеты, обновления безопасности',
+    title: tr('Обновления', 'Updates'),
+    hint: tr('Пакеты, обновления безопасности', 'Packages, security updates'),
     color: '#007AFF',
     icon: { ios: 'arrow.down.app.fill', android: 'system_update_alt', web: 'system_update_alt' },
   },
   {
     path: 'ssl',
-    title: 'SSL-сертификаты',
-    hint: 'Срок действия, автопродление',
+    title: tr('SSL-сертификаты', 'SSL certificates'),
+    hint: tr('Срок действия, автопродление', 'Expiry, auto-renewal'),
     color: '#30B0C7',
     icon: { ios: 'lock.fill', android: 'lock', web: 'lock' },
   },
   {
     path: 'webserver',
-    title: 'Веб-сервер',
-    hint: 'nginx, Apache, Caddy: сайты, конфиг, ошибки',
+    title: tr('Веб-сервер', 'Web server'),
+    hint: tr(
+      'nginx, Apache, Caddy: сайты, конфиг, ошибки',
+      'nginx, Apache, Caddy: sites, config, errors',
+    ),
     color: '#34C759',
     icon: { ios: 'server.rack', android: 'dns', web: 'dns' },
   },
   {
     path: 'domains',
-    title: 'Домены',
-    hint: 'DNS и срок регистрации',
+    title: tr('Домены', 'Domains'),
+    hint: tr('DNS и срок регистрации', 'DNS and registration expiry'),
     color: '#5856D6',
     icon: { ios: 'network', android: 'language', web: 'language' },
   },
   {
     path: 'databases',
-    title: 'Базы данных',
+    title: tr('Базы данных', 'Databases'),
     hint: 'PostgreSQL, MySQL, Redis',
     color: '#FF9500',
     icon: { ios: 'cylinder.split.1x2.fill', android: 'database', web: 'database' },
   },
   {
     path: 'tunnel',
-    title: 'Туннель',
-    hint: 'Открыть веб-панель без публичного порта',
+    title: tr('Туннель', 'Tunnel'),
+    hint: tr('Открыть веб-панель без публичного порта', 'Open a web panel without a public port'),
     color: '#5856D6',
     icon: { ios: 'arrow.left.arrow.right.circle.fill', android: 'swap_horiz', web: 'swap_horiz' },
   },
   {
     path: 'security',
-    title: 'Безопасность',
-    hint: 'Аудит SSH, обновлений, учётных записей',
+    title: tr('Безопасность', 'Security'),
+    hint: tr('Аудит SSH, обновлений, учётных записей', 'Audit of SSH, updates, accounts'),
     color: '#34C759',
     icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
   },
   {
     path: 'users',
-    title: 'Пользователи',
-    hint: 'Учётные записи, sudo, ключи',
+    title: tr('Пользователи', 'Users'),
+    hint: tr('Учётные записи, sudo, ключи', 'Accounts, sudo, keys'),
     color: '#AF52DE',
     icon: { ios: 'person.2.fill', android: 'group', web: 'group' },
   },
   {
     path: 'logins',
-    title: 'Кто заходил',
-    hint: 'Сессии, входы, попытки взлома',
+    title: tr('Кто заходил', 'Logins'),
+    hint: tr('Сессии, входы, попытки взлома', 'Sessions, logins, break-in attempts'),
     color: '#5856D6',
     icon: { ios: 'person.badge.key.fill', android: 'manage_accounts', web: 'manage_accounts' },
   },
@@ -187,20 +194,20 @@ const TOOLS: {
   {
     path: 'docker',
     title: 'Docker',
-    hint: 'Контейнеры и логи',
+    hint: tr('Контейнеры и логи', 'Containers and logs'),
     color: '#0A84FF',
     icon: { ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' },
   },
   {
     path: 'network',
-    title: 'Порты и файрвол',
-    hint: 'Открытые порты, правила ufw',
+    title: tr('Порты и файрвол', 'Ports & firewall'),
+    hint: tr('Открытые порты, правила ufw', 'Open ports, ufw rules'),
     color: '#FF9500',
     icon: { ios: 'network.badge.shield.half.filled', android: 'shield', web: 'shield' },
   },
   {
     path: 'services',
-    title: 'Сервисы',
+    title: tr('Сервисы', 'Services'),
     hint: 'systemd',
     color: '#8E8E93',
     icon: { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' },
@@ -208,21 +215,21 @@ const TOOLS: {
   {
     path: 'swap',
     title: 'Swap',
-    hint: 'Файл подкачки, swappiness',
+    hint: tr('Файл подкачки, swappiness', 'Swap file, swappiness'),
     color: '#AF52DE',
     icon: { ios: 'memorychip.fill', android: 'memory', web: 'memory' },
   },
   {
     path: 'report',
-    title: 'История и отчёт',
-    hint: 'Графики за месяц, аптайм, пики',
+    title: tr('История и отчёт', 'History & report'),
+    hint: tr('Графики за месяц, аптайм, пики', 'Monthly charts, uptime, peaks'),
     color: '#30B0C7',
     icon: { ios: 'chart.xyaxis.line', android: 'monitoring', web: 'monitoring' },
   },
   {
     path: 'alerts',
-    title: 'Алерты',
-    hint: 'Правила и уведомления',
+    title: tr('Алерты', 'Alerts'),
+    hint: tr('Правила и уведомления', 'Rules and notifications'),
     color: '#FF3B30',
     icon: { ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' },
   },
@@ -251,8 +258,8 @@ export default function ServerDashboard() {
   if (!server) {
     return (
       <ThemedView style={styles.missing}>
-        <Stack.Screen options={{ title: 'Не найден' }} />
-        <ThemedText>Сервер не найден</ThemedText>
+        <Stack.Screen options={{ title: tr('Не найден', 'Not found') }} />
+        <ThemedText>{tr('Сервер не найден', 'Server not found')}</ThemedText>
       </ThemedView>
     );
   }
@@ -266,12 +273,12 @@ export default function ServerDashboard() {
   const historyMinutes = Math.round((HISTORY * POLL_MS) / 60_000);
 
   const statusText = rebooting
-    ? 'Перезагрузка…'
+    ? tr('Перезагрузка…', 'Rebooting…')
     : status === 'online'
-      ? `Онлайн${latency != null ? ` · ${latency} мс` : ''}`
+      ? tr('Онлайн', 'Online') + (latency != null ? ` · ${latency} ${tr('мс', 'ms')}` : '')
       : status === 'offline'
-        ? 'Нет связи'
-        : 'Подключение…';
+        ? tr('Нет связи', 'No connection')
+        : tr('Подключение…', 'Connecting…');
   const statusColor = rebooting
     ? theme.warning
     : status === 'online'
@@ -283,9 +290,12 @@ export default function ServerDashboard() {
   const onDelete = async () => {
     if (
       !(await confirmAction(
-        'Удалить сервер?',
-        `«${server.name}» и его пароль или ключ будут удалены с телефона. Агент на сервере останется.`,
-        'Удалить',
+        tr('Удалить сервер?', 'Delete server?'),
+        tr(
+          `«${server.name}» и его пароль или ключ будут удалены с телефона. Агент на сервере останется.`,
+          `“${server.name}” and its password or key will be removed from the phone. The agent on the server stays.`,
+        ),
+        tr('Удалить', 'Delete'),
       ))
     )
       return;
@@ -312,7 +322,7 @@ export default function ServerDashboard() {
               hitSlop={8}
               onPress={() => router.push({ pathname: '/add-server', params: { id: server.id } })}>
               <ThemedText style={[styles.headerAction, { color: theme.accent }]}>
-                Изменить
+                {tr('Изменить', 'Edit')}
               </ThemedText>
             </Pressable>
           ),
@@ -324,14 +334,18 @@ export default function ServerDashboard() {
         latestAgent,
       ) && (
         <AgentUpdateBanner
-          title={`Доступен агент ${latestAgent}`}
-          subtitle={`На сервере ${agent?.installed ? agent.version : state.metrics?.agentVersion}. Обновление займёт несколько секунд.`}
-          busy={updatingAgent ? 'Обновляю агент…' : null}
+          title={tr(`Доступен агент ${latestAgent}`, `Agent ${latestAgent} available`)}
+          subtitle={tr(
+            `На сервере ${agent?.installed ? agent.version : state.metrics?.agentVersion}. Обновление займёт несколько секунд.`,
+            `The server has ${agent?.installed ? agent.version : state.metrics?.agentVersion}. The update takes a few seconds.`,
+          )}
+          busy={updatingAgent ? tr('Обновляю агент…', 'Updating agent…') : null}
           onPress={async () => {
             setUpdatingAgent(true);
             const [r] = await updateAgents([server]);
             setUpdatingAgent(false);
-            if (r?.outcome.kind === 'error') Alert.alert('Не удалось обновить', r.outcome.message);
+            if (r?.outcome.kind === 'error')
+              Alert.alert(tr('Не удалось обновить', "Couldn't update"), r.outcome.message);
           }}
         />
       )}
@@ -348,7 +362,9 @@ export default function ServerDashboard() {
           </View>
           {agent && (
             <ThemedText type="small" themeColor="textSecondary" style={styles.agentTag}>
-              {agent.installed ? `агент v${agent.version}` : 'без агента'}
+              {agent.installed
+                ? tr(`агент v${agent.version}`, `agent v${agent.version}`)
+                : tr('без агента', 'no agent')}
             </ThemedText>
           )}
         </View>
@@ -357,7 +373,7 @@ export default function ServerDashboard() {
         </ThemedText>
         {m && (
           <ThemedText type="small" themeColor="textSecondary">
-            {m.platform} · без перезагрузки {formatUptime(m.uptime)}
+            {m.platform} · {tr('без перезагрузки', 'up')} {formatUptime(m.uptime)}
           </ThemedText>
         )}
         {!rebooting && activity && (
@@ -369,7 +385,7 @@ export default function ServerDashboard() {
         {!rebooting && outcome && (
           <OutcomeLine
             outcome={outcome}
-            action={outcome.kind === 'reboot' ? 'Перезагрузить' : undefined}
+            action={outcome.kind === 'reboot' ? tr('Перезагрузить', 'Reboot') : undefined}
             onPress={
               outcome.kind === 'reboot'
                 ? reboot
@@ -385,7 +401,10 @@ export default function ServerDashboard() {
               {rebooting}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              Экран обновится сам, когда сервер вернётся.
+              {tr(
+                'Экран обновится сам, когда сервер вернётся.',
+                'The screen will refresh when the server is back.',
+              )}
             </ThemedText>
           </View>
         ) : server.hostKeyMismatch ? (
@@ -397,22 +416,26 @@ export default function ServerDashboard() {
               pressed && { opacity: 0.7 },
             ]}>
             <ThemedText type="smallBold" style={{ color: theme.danger }}>
-              Ключ сервера изменился
+              {tr('Ключ сервера изменился', 'Host key changed')}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
-              Приложение не подключается к серверу, пока вы не сверите ключ. Нажмите, чтобы
-              разобраться.
+              {tr(
+                'Приложение не подключается к серверу, пока вы не сверите ключ. Нажмите, чтобы разобраться.',
+                "The app won't connect to the server until you verify the key. Tap to sort it out.",
+              )}
             </ThemedText>
           </Pressable>
         ) : (
           status === 'offline' && (
             <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
               <ThemedText type="small" style={{ color: theme.danger }}>
-                {error ? privacy.text(error) : 'Нет связи'}
+                {error ? privacy.text(error) : tr('Нет связи', 'No connection')}
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary">
-                {m ? 'Показаны последние полученные данные. ' : ''}Переподключение идёт
-                автоматически.
+                {m
+                  ? tr('Показаны последние полученные данные. ', 'Showing the last received data. ')
+                  : ''}
+                {tr('Переподключение идёт автоматически.', 'Reconnecting automatically.')}
               </ThemedText>
             </View>
           )
@@ -429,7 +452,7 @@ export default function ServerDashboard() {
             detail={m ? `${formatBytes(m.memory.used)} / ${formatBytes(m.memory.total)}` : ' '}
           />
           <Gauge
-            label="Диск"
+            label={tr('Диск', 'Disk')}
             value={disk}
             detail={m?.disk ? `${formatBytes(m.disk.used)} / ${formatBytes(m.disk.total)}` : ' '}
           />
@@ -445,8 +468,11 @@ export default function ServerDashboard() {
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary" style={styles.swapText}>
                 {m.swap.total > 0
-                  ? `занято ${formatBytes(m.swap.used)} из ${formatBytes(m.swap.total)}`
-                  : 'не настроен'}
+                  ? tr(
+                      `занято ${formatBytes(m.swap.used)} из ${formatBytes(m.swap.total)}`,
+                      `${formatBytes(m.swap.used)} of ${formatBytes(m.swap.total)} used`,
+                    )
+                  : tr('не настроен', 'not configured')}
               </ThemedText>
             </View>
             {m.swap.total > 0 && (
@@ -476,17 +502,24 @@ export default function ServerDashboard() {
         minutes={historyMinutes}
       />
       <ChartCard
-        title="Память"
+        title={tr('Память', 'Memory')}
         value={ram}
         values={memHistory}
         color={levelColor(ram ?? 0)}
-        caption={m ? `${formatBytes(m.memory.used)} из ${formatBytes(m.memory.total)}` : undefined}
+        caption={
+          m
+            ? tr(
+                `${formatBytes(m.memory.used)} из ${formatBytes(m.memory.total)}`,
+                `${formatBytes(m.memory.used)} of ${formatBytes(m.memory.total)}`,
+              )
+            : undefined
+        }
         fullScale
         minutes={historyMinutes}
       />
 
       {/* Management: shell tools always, agent tools once it's installed */}
-      <ListSection header="Управление">
+      <ListSection header={tr('Управление', 'Management')}>
         {[...BASIC_TOOLS, ...(agent?.installed ? TOOLS : [])].map((t) => (
           <ListRow
             key={t.path}
@@ -498,14 +531,22 @@ export default function ServerDashboard() {
                 ? [
                     server?.tags?.join(', '),
                     server?.notes?.provider,
-                    server?.notes?.payDay ? `оплата ${server.notes.payDay}-го` : '',
+                    server?.notes?.payDay
+                      ? tr(
+                          `оплата ${server.notes.payDay}-го`,
+                          `billing on day ${server.notes.payDay}`,
+                        )
+                      : '',
                   ]
                     .filter(Boolean)
                     .join(' · ')
                 : t.path === 'updates' && m?.rebootRequired
-                  ? 'Нужна перезагрузка'
+                  ? tr('Нужна перезагрузка', 'Reboot required')
                   : t.path === 'disk' && disk != null && disk >= 85
-                    ? `Занято ${Math.round(disk)}% — пора почистить`
+                    ? tr(
+                        `Занято ${Math.round(disk)}% — пора почистить`,
+                        `${Math.round(disk)}% used — time to clean up`,
+                      )
                     : t.hint
             }
             chevron
@@ -526,13 +567,21 @@ export default function ServerDashboard() {
       <RebootSection server={server} />
 
       {m && (
-        <ListSection header="Система" plain>
-          <InfoRow label="Хост" value={privacy.host(m.hostname)} />
-          <InfoRow label="ОС" value={m.platform} />
-          <InfoRow label="Процессор" value={m.cpu.model || '—'} />
-          <InfoRow label="Без перезагрузки" value={formatUptime(m.uptime)} />
-          <InfoRow label="Источник данных" value={m.viaAgent ? 'агент smagent' : 'файлы /proc'} />
-          <InfoRow label="Обновлено" value={new Date(m.timestamp).toLocaleTimeString('ru-RU')} />
+        <ListSection header={tr('Система', 'System')} plain>
+          <InfoRow label={tr('Хост', 'Host')} value={privacy.host(m.hostname)} />
+          <InfoRow label={tr('ОС', 'OS')} value={m.platform} />
+          <InfoRow label={tr('Процессор', 'CPU')} value={m.cpu.model || '—'} />
+          <InfoRow label={tr('Без перезагрузки', 'Uptime')} value={formatUptime(m.uptime)} />
+          <InfoRow
+            label={tr('Источник данных', 'Data source')}
+            value={
+              m.viaAgent ? tr('агент smagent', 'smagent agent') : tr('файлы /proc', '/proc files')
+            }
+          />
+          <InfoRow
+            label={tr('Обновлено', 'Updated')}
+            value={new Date(m.timestamp).toLocaleTimeString(locale)}
+          />
         </ListSection>
       )}
 
@@ -540,7 +589,7 @@ export default function ServerDashboard() {
         <ListRow
           icon={{ ios: 'trash.fill', android: 'delete', web: 'delete' }}
           iconColor={theme.danger}
-          title="Удалить сервер"
+          title={tr('Удалить сервер', 'Delete server')}
           titleColor={theme.danger}
           onPress={onDelete}
         />
@@ -576,37 +625,41 @@ function LoadBlock({ load, cores }: { load: [number, number, number]; cores: num
   const now = perCore(load[0]);
   const summary =
     now >= 100
-      ? 'перегрузка: процессы ждут в очереди'
+      ? tr('перегрузка: процессы ждут в очереди', 'overloaded: processes are queued')
       : now >= 75
-        ? 'высокая нагрузка'
+        ? tr('высокая нагрузка', 'high load')
         : now >= 30
-          ? 'умеренная нагрузка'
-          : 'процессор почти свободен';
+          ? tr('умеренная нагрузка', 'moderate load')
+          : tr('процессор почти свободен', 'CPU almost idle');
   return (
     <View style={styles.loadBlock}>
       <View style={styles.swapRow}>
         <ThemedText type="smallBold" style={styles.blockTitle}>
-          Средняя нагрузка
+          {tr('Средняя нагрузка', 'Load average')}
         </ThemedText>
         <ThemedText type="small" style={[styles.swapText, { color: levelColor(now) }]}>
           {summary}
         </ThemedText>
       </View>
       <View style={styles.loadCols}>
-        {(['за 1 мин', 'за 5 мин', 'за 15 мин'] as const).map((label, i) => (
-          <View key={label} style={styles.loadCol}>
-            <ThemedText style={[styles.loadValue, { color: levelColor(perCore(load[i])) }]}>
-              {formatNumber(load[i], 2)}
-            </ThemedText>
-            <ThemedText type="small" themeColor="textSecondary" style={styles.loadLabel}>
-              {label}
-            </ThemedText>
-          </View>
-        ))}
+        {[tr('за 1 мин', '1 min'), tr('за 5 мин', '5 min'), tr('за 15 мин', '15 min')].map(
+          (label, i) => (
+            <View key={label} style={styles.loadCol}>
+              <ThemedText style={[styles.loadValue, { color: levelColor(perCore(load[i])) }]}>
+                {formatNumber(load[i], 2)}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.loadLabel}>
+                {label}
+              </ThemedText>
+            </View>
+          ),
+        )}
       </View>
       <ThemedText type="small" themeColor="textSecondary" style={styles.loadHint}>
-        Среднее число процессов, которые выполнялись или ждали процессор. У сервера{' '}
-        {formatCores(cores)}: значение до {cores} — норма, выше — процессы встают в очередь.
+        {tr(
+          `Среднее число процессов, которые выполнялись или ждали процессор. У сервера ${formatCores(cores)}: значение до ${cores} — норма, выше — процессы встают в очередь.`,
+          `Average number of processes running or waiting for the CPU. The server has ${formatCores(cores)}: up to ${cores} is normal, above that processes queue up.`,
+        )}
       </ThemedText>
     </View>
   );
@@ -638,7 +691,7 @@ function ChartCard({
             {title}
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary" style={styles.chartSub}>
-            последние {minutes} мин
+            {tr(`последние ${minutes} мин`, `last ${minutes} min`)}
           </ThemedText>
         </View>
         <ThemedText style={[styles.chartValue, { color }]}>

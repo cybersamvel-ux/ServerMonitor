@@ -1,10 +1,15 @@
+import { tr } from '@/lib/i18n';
 import { View } from 'react-native';
 
 import type { ConnectionStatus } from '@/lib/monitor';
 import { useTheme } from '@/hooks/use-theme';
 
 export function statusLabel(status: ConnectionStatus) {
-  return status === 'online' ? 'Онлайн' : status === 'offline' ? 'Офлайн' : 'Подключение…';
+  return status === 'online'
+    ? tr('Онлайн', 'Online')
+    : status === 'offline'
+      ? tr('Офлайн', 'Offline')
+      : tr('Подключение…', 'Connecting…');
 }
 
 export function StatusDot({ status, size = 10 }: { status: ConnectionStatus; size?: number }) {

@@ -16,6 +16,7 @@ import { useShellQuery } from '@/lib/shell-query';
 import { openTunnel } from '@/lib/ssh/connection-manager';
 import type { LocalForward } from '@/lib/ssh/types';
 import { parsePorts, PORTS_COMMAND } from '@/lib/tunnel';
+import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parsePorts(r.stdout);
 
@@ -73,7 +74,10 @@ export default function TunnelScreen() {
       return true;
     } catch (e) {
       if (attempt === 0 && !open)
-        Alert.alert('Туннель не открыт', e instanceof Error ? e.message : String(e));
+        Alert.alert(
+          tr('Туннель не открыт', 'Tunnel not opened'),
+          e instanceof Error ? e.message : String(e),
+        );
       return false;
     }
   };
@@ -92,7 +96,7 @@ export default function TunnelScreen() {
     wanted.current = null;
     setReconnecting(false);
     setOpen(null);
-    setClosed(reason ?? 'соединение пропало');
+    setClosed(reason ?? tr('соединение пропало', 'connection lost'));
   };
 
   const start = async (p: number, secure: boolean, title: string) => {
@@ -105,7 +109,8 @@ export default function TunnelScreen() {
     current.current = null;
     await prev?.close().catch(() => {});
     wanted.current = { port: p, https: secure, title };
-    if (await connect(0)) logAction(s, `Туннель к порту ${p}`, { detail: title, ok: true });
+    if (await connect(0))
+      logAction(s, tr(`Туннель к порту ${p}`, `Tunnel to port ${p}`), { detail: title, ok: true });
     else wanted.current = null;
     setConnecting(null);
   };
@@ -130,11 +135,13 @@ export default function TunnelScreen() {
             headerRight: () => (
               <View style={styles.headerButtons}>
                 <Pressable onPress={() => setReload((n) => n + 1)} hitSlop={10}>
-                  <ThemedText style={{ color: theme.accent }}>Обновить</ThemedText>
+                  <ThemedText style={{ color: theme.accent }}>
+                    {tr('Обновить', 'Reload')}
+                  </ThemedText>
                 </Pressable>
                 <Pressable onPress={stop} hitSlop={10}>
                   <ThemedText style={{ color: theme.accent, fontWeight: '600' }}>
-                    Закрыть
+                    {tr('Закрыть', 'Close')}
                   </ThemedText>
                 </Pressable>
               </View>
@@ -145,7 +152,10 @@ export default function TunnelScreen() {
           <View style={[styles.banner, { backgroundColor: theme.warning }]}>
             <ActivityIndicator color="#fff" />
             <ThemedText style={styles.bannerText}>
-              Сеть сменилась — переподключаю туннель…
+              {tr(
+                'Сеть сменилась — переподключаю туннель…',
+                'Network changed — reconnecting the tunnel…',
+              )}
             </ThemedText>
           </View>
         )}
@@ -160,13 +170,25 @@ export default function TunnelScreen() {
           allowsBackForwardNavigationGestures
           renderError={(_d: string | undefined, _c: number, desc: string) => (
             <View style={styles.webError}>
-              <ThemedText style={styles.center}>{`Панель не открылась: ${desc}`}</ThemedText>
+              <ThemedText style={styles.center}>
+                {tr(`Панель не открылась: ${desc}`, `The panel didn’t open: ${desc}`)}
+              </ThemedText>
               <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
                 {open.https
-                  ? 'Если панель отдаёт самоподписанный сертификат, встроенный браузер его не примет — попробуйте http.'
-                  : 'Возможно, панель работает по https — откройте заново с переключателем https.'}
+                  ? tr(
+                      'Если панель отдаёт самоподписанный сертификат, встроенный браузер его не примет — попробуйте http.',
+                      'If the panel uses a self-signed certificate, the built-in browser won’t accept it — try http.',
+                    )
+                  : tr(
+                      'Возможно, панель работает по https — откройте заново с переключателем https.',
+                      'The panel may use https — open it again with the https switch.',
+                    )}
               </ThemedText>
-              <Button title="Закрыть туннель" variant="secondary" onPress={stop} />
+              <Button
+                title={tr('Закрыть туннель', 'Close tunnel')}
+                variant="secondary"
+                onPress={stop}
+              />
             </View>
           )}
         />
@@ -184,9 +206,11 @@ export default function TunnelScreen() {
       icon={{ ios: 'arrow.left.arrow.right.circle.fill', android: 'swap_horiz', web: 'swap_horiz' }}
       iconColor={p.local ? '#5856D6' : '#8E8E93'}
       title={`${p.port}${p.hint ? ` · ${p.hint.name}` : ''}`}
-      subtitle={`${p.process || 'процесс неизвестен'}${p.hint?.https ? ' · https' : ''}`}
+      subtitle={`${p.process || tr('процесс неизвестен', 'unknown process')}${p.hint?.https ? ' · https' : ''}`}
       right={connecting === p.port ? <ActivityIndicator /> : undefined}
-      onPress={() => start(p.port, !!p.hint?.https, p.hint?.name ?? p.process ?? 'Порт')}
+      onPress={() =>
+        start(p.port, !!p.hint?.https, p.hint?.name ?? p.process ?? tr('Порт', 'Port'))
+      }
     />
   );
 
@@ -194,7 +218,7 @@ export default function TunnelScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       {closed && (
         <ThemedText style={[styles.small, { color: theme.warning }]}>
-          {`Туннель закрылся: ${closed}`}
+          {tr(`Туннель закрылся: ${closed}`, `Tunnel closed: ${closed}`)}
         </ThemedText>
       )}
       <ErrorText error={q.error} />
@@ -202,35 +226,41 @@ export default function TunnelScreen() {
       {q.data && (
         <>
           <ListSection
-            header="Только для сервера"
-            footer="Эти программы слушают только 127.0.0.1 — снаружи их не открыть. Туннель проводит их через то же SSH-соединение прямо в приложение: порт в интернет не открывается.">
+            header={tr('Только для сервера', 'Server-only')}
+            footer={tr(
+              'Эти программы слушают только 127.0.0.1 — снаружи их не открыть. Туннель проводит их через то же SSH-соединение прямо в приложение: порт в интернет не открывается.',
+              'These programs listen on 127.0.0.1 only, so they can’t be reached from outside. The tunnel brings them into the app over the same SSH connection; no port is opened to the internet.',
+            )}>
             {local.length ? (
               local.map(row)
             ) : (
               <ListRow
                 icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
                 iconColor="#8E8E93"
-                title="Таких портов нет"
+                title={tr('Таких портов нет', 'No such ports')}
               />
             )}
           </ListSection>
           {pub.length > 0 && (
             <ListSection
-              header="Открытые наружу"
-              footer="Их можно открыть и через туннель — трафик пойдёт зашифрованным внутри SSH.">
+              header={tr('Открытые наружу', 'Publicly open')}
+              footer={tr(
+                'Их можно открыть и через туннель — трафик пойдёт зашифрованным внутри SSH.',
+                'You can open these through the tunnel too — traffic goes encrypted inside SSH.',
+              )}>
               {pub.map(row)}
             </ListSection>
           )}
         </>
       )}
-      <ListSection header="Другой порт">
+      <ListSection header={tr('Другой порт', 'Other port')}>
         <View style={styles.pad}>
           <View style={styles.portRow}>
             <View style={styles.flex}>
               <Input
                 value={port}
                 onChangeText={(v) => setPort(v.replace(/\D/g, '').slice(0, 5))}
-                placeholder="Например, 8080"
+                placeholder={tr('Например, 8080', 'For example, 8080')}
                 keyboardType="number-pad"
               />
             </View>
@@ -246,16 +276,18 @@ export default function TunnelScreen() {
             </View>
           </View>
           <Button
-            title="Открыть"
+            title={tr('Открыть', 'Open')}
             loading={connecting === Number(port)}
             disabled={!port || Number(port) < 1 || Number(port) > 65535 || connecting != null}
-            onPress={() => start(Number(port), https, 'Порт')}
+            onPress={() => start(Number(port), https, tr('Порт', 'Port'))}
           />
         </View>
       </ListSection>
       <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-        Туннель живёт, пока открыт этот экран и приложение на переднем плане. При смене сети (Wi-Fi
-        ↔ мобильная) он переподключится сам.
+        {tr(
+          'Туннель живёт, пока открыт этот экран и приложение на переднем плане. При смене сети (Wi-Fi ↔ мобильная) он переподключится сам.',
+          'The tunnel stays open while this screen is open and the app is in the foreground. It reconnects on its own when the network changes (Wi-Fi ↔ cellular).',
+        )}
       </ThemedText>
     </Screen>
   );

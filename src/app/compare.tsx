@@ -11,6 +11,7 @@ import { AgentError, runAgent } from '@/lib/agent';
 import { HISTORY_MIN_AGENT, PERIODS, uptimeColor, type History } from '@/lib/history';
 import { formatBytes } from '@/lib/metrics';
 import { useServers, type Server } from '@/lib/servers';
+import { isEn, tr } from '@/lib/i18n';
 
 type PeriodKey = (typeof PERIODS)[number]['key'];
 type Sort = 'cpu' | 'mem' | 'disk' | 'uptime';
@@ -45,7 +46,9 @@ export default function CompareScreen() {
           return {
             server,
             h: null,
-            error: old ? `нужен агент ${HISTORY_MIN_AGENT}+` : 'не ответил',
+            error: old
+              ? tr(`нужен агент ${HISTORY_MIN_AGENT}+`, `requires agent ${HISTORY_MIN_AGENT}+`)
+              : tr('не ответил', 'no response'),
           };
         }
       }),
@@ -84,14 +87,18 @@ export default function CompareScreen() {
         onChange={setSort}
         options={[
           { value: 'cpu', label: 'CPU' },
-          { value: 'mem', label: 'Память' },
-          { value: 'disk', label: 'Диск' },
-          { value: 'uptime', label: 'Простои' },
+          { value: 'mem', label: tr('Память', 'Memory') },
+          { value: 'disk', label: tr('Диск', 'Disk') },
+          { value: 'uptime', label: tr('Простои', 'Downtime') },
         ]}
       />
       {!rows && <ActivityIndicator style={styles.loader} />}
       {rows && (
-        <ListSection footer="Средние значения за период из истории агента (точка раз в 5 минут). Нажмите на сервер, чтобы открыть его отчёт.">
+        <ListSection
+          footer={tr(
+            'Средние значения за период из истории агента (точка раз в 5 минут). Нажмите на сервер, чтобы открыть его отчёт.',
+            'Period averages from the agent history (one point every 5 minutes). Tap a server to open its report.',
+          )}>
           {sorted.map((r) => {
             const s = r.h?.summary;
             const has = !!s?.from;
@@ -107,7 +114,7 @@ export default function CompareScreen() {
                   </ThemedText>
                   {has && s && (
                     <ThemedText style={[styles.small, { color: uptimeColor(s.uptimePct) }]}>
-                      {`${s.uptimePct.toFixed(2).replace('.', ',')}%`}
+                      {`${s.uptimePct.toFixed(2).replace('.', isEn ? '.' : ',')}%`}
                     </ThemedText>
                   )}
                 </View>
@@ -128,15 +135,18 @@ export default function CompareScreen() {
                       </View>
                     )}
                     <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                      {`CPU ${s.cpuAvg}% (пик ${s.cpuPeak.v}%) · RAM ${s.memAvg}% · диск ${s.diskTo}% · нагрузка до ${s.loadPeak.v}`}
+                      {tr(
+                        `CPU ${s.cpuAvg}% (пик ${s.cpuPeak.v}%) · RAM ${s.memAvg}% · диск ${s.diskTo}% · нагрузка до ${s.loadPeak.v}`,
+                        `CPU ${s.cpuAvg}% (peak ${s.cpuPeak.v}%) · RAM ${s.memAvg}% · disk ${s.diskTo}% · load up to ${s.loadPeak.v}`,
+                      )}
                     </ThemedText>
                     <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                      {`${s.downtimes.length ? `простоев ${s.downtimes.length}` : 'без простоев'} · трафик ↓${formatBytes(s.rxBytes)} ↑${formatBytes(s.txBytes)}`}
+                      {`${s.downtimes.length ? tr(`простоев ${s.downtimes.length}`, `${s.downtimes.length} downtime ${s.downtimes.length === 1 ? 'event' : 'events'}`) : tr('без простоев', 'no downtime')} · ${tr('трафик', 'traffic')} ↓${formatBytes(s.rxBytes)} ↑${formatBytes(s.txBytes)}`}
                     </ThemedText>
                   </>
                 ) : (
                   <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                    {r.error ?? 'истории пока нет'}
+                    {r.error ?? tr('истории пока нет', 'no history yet')}
                   </ThemedText>
                 )}
               </Pressable>

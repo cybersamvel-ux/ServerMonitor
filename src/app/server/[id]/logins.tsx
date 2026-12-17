@@ -18,7 +18,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useDeviceKey } from '@/lib/device-key';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import {
   LOGINS_COMMAND,
   METHOD_LABEL,
@@ -36,27 +36,35 @@ import { useShellQuery } from '@/lib/shell-query';
 const parse = (r: { stdout: string }) => parseLogins(r.stdout);
 
 const BLOCK_TEXT: Record<BlockMethod, string> = {
-  fail2ban: 'Адрес заблокирован через fail2ban на время бана из его настроек.',
-  ufw: 'Добавлено правило ufw «deny from …» — блокировка постоянная, снять можно на экране «Порты и файрвол».',
-  firewalld: 'Добавлено постоянное правило firewalld.',
-  iptables:
+  fail2ban: tr(
+    'Адрес заблокирован через fail2ban на время бана из его настроек.',
+    'The address is banned via fail2ban for the ban time from its settings.',
+  ),
+  ufw: tr(
+    'Добавлено правило ufw «deny from …» — блокировка постоянная, снять можно на экране «Порты и файрвол».',
+    'Added a ufw “deny from …” rule — the block is permanent; you can remove it on the Ports & firewall screen.',
+  ),
+  firewalld: tr('Добавлено постоянное правило firewalld.', 'Added a permanent firewalld rule.'),
+  iptables: tr(
     'Добавлено правило iptables. Файрвола нет, поэтому после перезагрузки сервера правило пропадёт.',
+    'Added an iptables rule. There’s no firewall, so the rule will be gone after the server reboots.',
+  ),
 };
 
 function ago(ms: number, now: number) {
-  if (!ms) return 'время неизвестно';
+  if (!ms) return tr('время неизвестно', 'time unknown');
   const s = Math.max(0, Math.round((now - ms) / 1000));
-  if (s < 60) return 'только что';
+  if (s < 60) return tr('только что', 'just now');
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} мин назад`;
+  if (m < 60) return tr(`${m} мин назад`, `${m} min ago`);
   const h = Math.round(m / 60);
-  if (h < 24) return `${h} ${plural(h, 'час', 'часа', 'часов')} назад`;
+  if (h < 24) return `${h} ${pl(h, 'час', 'часа', 'часов', 'hour', 'hours')} ${tr('назад', 'ago')}`;
   const d = Math.round(h / 24);
-  return `${d} ${plural(d, 'день', 'дня', 'дней')} назад`;
+  return `${d} ${pl(d, 'день', 'дня', 'дней', 'day', 'days')} ${tr('назад', 'ago')}`;
 }
 
 function times(n: number) {
-  return `${n} ${plural(n, 'раз', 'раза', 'раз')}`;
+  return `${n} ${pl(n, 'раз', 'раза', 'раз', 'time', 'times')}`;
 }
 
 function sheet(
@@ -70,7 +78,7 @@ function sheet(
       {
         title,
         message,
-        options: [...items.map((x) => x.label), 'Отмена'],
+        options: [...items.map((x) => x.label), tr('Отмена', 'Cancel')],
         cancelButtonIndex: items.length,
         destructiveButtonIndex: destructive >= 0 ? destructive : undefined,
       },
@@ -83,7 +91,7 @@ function sheet(
         onPress: x.run,
         style: x.destructive ? ('destructive' as const) : undefined,
       })),
-      { text: 'Отмена', style: 'cancel' as const },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
     ]);
   }
 }
@@ -107,8 +115,9 @@ export default function LoginsScreen() {
 
   const whoLabel = (l: Login) => {
     if (l.fingerprint && deviceKey && l.fingerprint === deviceKey.fingerprint)
-      return 'ключ этого телефона';
-    if (l.method === 'publickey') return l.keyName ? `ключ «${l.keyName}»` : 'ключ';
+      return tr('ключ этого телефона', 'this phone’s key');
+    if (l.method === 'publickey')
+      return l.keyName ? tr(`ключ «${l.keyName}»`, `key “${l.keyName}”`) : tr('ключ', 'key');
     return METHOD_LABEL[l.method] ?? l.method;
   };
 
@@ -116,24 +125,33 @@ export default function LoginsScreen() {
     const s = getServer(id);
     if (!s || !d) return;
     const warn = a.loggedIn
-      ? '\n\nВнимание: с этого адреса были и успешные входы — возможно, это вы или ваш коллега.'
+      ? tr(
+          '\n\nВнимание: с этого адреса были и успешные входы — возможно, это вы или ваш коллега.',
+          '\n\nNote: there were also successful logins from this address — it may be you or a colleague.',
+        )
       : '';
     Alert.alert(
-      `Заблокировать ${a.ip}?`,
-      `С этого адреса больше не получится подключиться к серверу.${warn}`,
+      tr(`Заблокировать ${a.ip}?`, `Block ${a.ip}?`),
+      tr(
+        `С этого адреса больше не получится подключиться к серверу.${warn}`,
+        `This address won’t be able to connect to the server anymore.${warn}`,
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
-          text: 'Заблокировать',
+          text: tr('Заблокировать', 'Block'),
           style: 'destructive',
           onPress: async () => {
             setBusy(a.ip);
             try {
               const how = await blockIp(s, a.ip, d.me);
               ok();
-              Alert.alert('Заблокировано', BLOCK_TEXT[how]);
+              Alert.alert(tr('Заблокировано', 'Blocked'), BLOCK_TEXT[how]);
             } catch (e) {
-              Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+              Alert.alert(
+                tr('Не получилось', 'That didn’t work'),
+                e instanceof Error ? e.message : String(e),
+              );
             } finally {
               setBusy(null);
             }
@@ -146,11 +164,15 @@ export default function LoginsScreen() {
   const attackerActions = (a: Attacker) => {
     const items: { label: string; run: () => void; destructive?: boolean }[] = [];
     if (a.ip !== d?.me)
-      items.push({ label: 'Заблокировать адрес', run: () => block(a), destructive: true });
-    items.push({ label: 'Скопировать адрес', run: () => copy(a.ip) });
+      items.push({
+        label: tr('Заблокировать адрес', 'Block address'),
+        run: () => block(a),
+        destructive: true,
+      });
+    items.push({ label: tr('Скопировать адрес', 'Copy address'), run: () => copy(a.ip) });
     sheet(
       a.ip,
-      `${a.attempts} ${plural(a.attempts, 'попытка', 'попытки', 'попыток')} за неделю${a.users.length ? `\nПробовал: ${a.users.join(', ')}` : ''}`,
+      `${a.attempts} ${pl(a.attempts, 'попытка', 'попытки', 'попыток', 'attempt', 'attempts')} ${tr('за неделю', 'this week')}${a.users.length ? `\n${tr('Пробовал', 'Tried')}: ${a.users.join(', ')}` : ''}`,
       items,
     );
   };
@@ -158,37 +180,49 @@ export default function LoginsScreen() {
   const sessionActions = (x: Session) => {
     const s = getServer(id);
     if (!s) return;
-    sheet(`${x.user} · ${x.tty}`, `${x.from || 'локально'} · с ${x.since}`, [
-      {
-        label: 'Завершить сессию',
-        destructive: true,
-        run: () =>
-          Alert.alert(
-            'Завершить сессию?',
-            `Пользователь ${x.user} будет отключён (${x.tty}). Несохранённая работа в его терминале пропадёт.`,
-            [
-              { text: 'Отмена', style: 'cancel' },
-              {
-                text: 'Завершить',
-                style: 'destructive',
-                onPress: async () => {
-                  setBusy(x.tty);
-                  try {
-                    await endSession(s, x.tty);
-                    ok();
-                  } catch (e) {
-                    Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
-                  } finally {
-                    setBusy(null);
-                    q.refresh();
-                  }
+    sheet(
+      `${x.user} · ${x.tty}`,
+      `${x.from || tr('локально', 'local')} · ${tr('с', 'since')} ${x.since}`,
+      [
+        {
+          label: tr('Завершить сессию', 'End session'),
+          destructive: true,
+          run: () =>
+            Alert.alert(
+              tr('Завершить сессию?', 'End session?'),
+              tr(
+                `Пользователь ${x.user} будет отключён (${x.tty}). Несохранённая работа в его терминале пропадёт.`,
+                `${x.user} will be disconnected (${x.tty}). Unsaved work in their terminal will be lost.`,
+              ),
+              [
+                { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+                {
+                  text: tr('Завершить', 'End'),
+                  style: 'destructive',
+                  onPress: async () => {
+                    setBusy(x.tty);
+                    try {
+                      await endSession(s, x.tty);
+                      ok();
+                    } catch (e) {
+                      Alert.alert(
+                        tr('Не получилось', 'That didn’t work'),
+                        e instanceof Error ? e.message : String(e),
+                      );
+                    } finally {
+                      setBusy(null);
+                      q.refresh();
+                    }
+                  },
                 },
-              },
-            ],
-          ),
-      },
-      ...(x.from ? [{ label: 'Скопировать адрес', run: () => copy(x.from) }] : []),
-    ]);
+              ],
+            ),
+        },
+        ...(x.from
+          ? [{ label: tr('Скопировать адрес', 'Copy address'), run: () => copy(x.from) }]
+          : []),
+      ],
+    );
   };
 
   const attackers = d ? (showAll ? d.attackers : d.attackers.slice(0, 10)) : [];
@@ -204,22 +238,34 @@ export default function LoginsScreen() {
           {/* Summary */}
           <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
             <View style={styles.stats}>
-              <Stat value={d.sessions.length} label="сейчас на сервере" />
-              <Stat value={d.logins.reduce((s, l) => s + l.count, 0)} label="входов за неделю" />
+              <Stat
+                value={d.sessions.length}
+                label={tr('сейчас на сервере', 'on the server now')}
+              />
+              <Stat
+                value={d.logins.reduce((s, l) => s + l.count, 0)}
+                label={tr('входов за неделю', 'logins this week')}
+              />
               <Stat
                 value={d.failed24}
-                label="попыток взлома за сутки"
+                label={tr('попыток взлома за сутки', 'break-in attempts today')}
                 color={d.failed24 > 0 ? theme.warning : undefined}
               />
             </View>
             {d.source === 'none' && (
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                Журнал входов не найден: ни journald, ни /var/log/auth.log, ни /var/log/secure.
+                {tr(
+                  'Журнал входов не найден: ни journald, ни /var/log/auth.log, ни /var/log/secure.',
+                  'No login log found: no journald, /var/log/auth.log or /var/log/secure.',
+                )}
               </ThemedText>
             )}
             {d.source === 'file' && (
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                Данные из /var/log/auth.log — без точного времени.
+                {tr(
+                  'Данные из /var/log/auth.log — без точного времени.',
+                  'Data from /var/log/auth.log — no exact times.',
+                )}
               </ThemedText>
             )}
           </View>
@@ -242,9 +288,14 @@ export default function LoginsScreen() {
                 tintColor={theme.warning}
               />
               <View style={styles.flex}>
-                <ThemedText style={styles.rowTitle}>Вход по паролю включён</ThemedText>
+                <ThemedText style={styles.rowTitle}>
+                  {tr('Вход по паролю включён', 'Password login is on')}
+                </ThemedText>
                 <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                  {`Пароль пытались подобрать ${d.failed7} ${plural(d.failed7, 'раз', 'раза', 'раз')} за неделю. Надёжнее входить только по ключу — отключить на экране «Безопасность».`}
+                  {tr(
+                    `Пароль пытались подобрать ${times(d.failed7)} за неделю. Надёжнее входить только по ключу — отключить на экране «Безопасность».`,
+                    `Someone tried to guess the password ${times(d.failed7)} this week. Key-only login is safer — turn passwords off on the Security screen.`,
+                  )}
                 </ThemedText>
               </View>
             </Pressable>
@@ -252,7 +303,7 @@ export default function LoginsScreen() {
 
           {/* Current sessions */}
           {d.sessions.length > 0 && (
-            <Section title="СЕЙЧАС НА СЕРВЕРЕ">
+            <Section title={tr('СЕЙЧАС НА СЕРВЕРЕ', 'ON THE SERVER NOW')}>
               {d.sessions.map((x, n) => (
                 <Row
                   key={`${x.tty}-${n}`}
@@ -261,7 +312,7 @@ export default function LoginsScreen() {
                   icon={{ ios: 'person.fill', android: 'person', web: 'person' }}
                   iconColor={theme.success}
                   title={`${x.user} · ${x.tty}`}
-                  subtitle={`${x.from || 'локально'}${x.from === d.me ? ' (вы)' : ''} · с ${x.since}`}
+                  subtitle={`${x.from || tr('локально', 'local')}${x.from === d.me ? tr(' (вы)', ' (you)') : ''} · ${tr('с', 'since')} ${x.since}`}
                   busy={busy === x.tty}
                 />
               ))}
@@ -270,11 +321,14 @@ export default function LoginsScreen() {
 
           {/* Successful logins */}
           <Section
-            title="ВХОДЫ ЗА НЕДЕЛЮ"
-            footer="Приложение тоже входит по SSH, когда обновляет данные, — такие входы помечены «вы».">
+            title={tr('ВХОДЫ ЗА НЕДЕЛЮ', 'LOGINS THIS WEEK')}
+            footer={tr(
+              'Приложение тоже входит по SSH, когда обновляет данные, — такие входы помечены «вы».',
+              'The app also logs in over SSH when it refreshes data — those logins are marked “you”.',
+            )}>
             {d.logins.length === 0 ? (
               <ThemedText style={[styles.small, styles.empty, { color: theme.textSecondary }]}>
-                Успешных входов не найдено
+                {tr('Успешных входов не найдено', 'No successful logins found')}
               </ThemedText>
             ) : (
               d.logins.map((l, n) => {
@@ -290,8 +344,8 @@ export default function LoginsScreen() {
                         : { ios: 'textformat.abc', android: 'password', web: 'password' }
                     }
                     iconColor={l.method === 'publickey' ? theme.accent : theme.warning}
-                    title={`${l.user} с ${l.ip}${mine ? ' (вы)' : ''}`}
-                    subtitle={`${whoLabel(l)} · ${times(l.count)} · последний ${ago(l.last, now)}`}
+                    title={`${l.user} ${tr('с', 'from')} ${l.ip}${mine ? tr(' (вы)', ' (you)') : ''}`}
+                    subtitle={`${whoLabel(l)} · ${times(l.count)} · ${tr('последний', 'last')} ${ago(l.last, now)}`}
                   />
                 );
               })
@@ -300,15 +354,15 @@ export default function LoginsScreen() {
 
           {/* Failed attempts */}
           <Section
-            title="НЕУДАЧНЫЕ ПОПЫТКИ"
+            title={tr('НЕУДАЧНЫЕ ПОПЫТКИ', 'FAILED ATTEMPTS')}
             footer={
               d.failed7
-                ? `${d.failed7} ${plural(d.failed7, 'попытка', 'попытки', 'попыток')} за неделю с ${d.attackerCount} ${plural(d.attackerCount, 'адреса', 'адресов', 'адресов')}. ${d.fail2ban ? 'fail2ban работает и блокирует подбор сам.' : 'fail2ban не установлен — его можно включить на экране «Порты и файрвол», он будет блокировать подбор сам.'}`
+                ? `${d.failed7} ${pl(d.failed7, 'попытка', 'попытки', 'попыток', 'attempt', 'attempts')} ${tr('за неделю с', 'this week from')} ${d.attackerCount} ${pl(d.attackerCount, 'адреса', 'адресов', 'адресов', 'address', 'addresses')}. ${d.fail2ban ? tr('fail2ban работает и блокирует подбор сам.', 'fail2ban is running and blocks guessing on its own.') : tr('fail2ban не установлен — его можно включить на экране «Порты и файрвол», он будет блокировать подбор сам.', 'fail2ban isn’t installed — you can turn it on on the Ports & firewall screen, and it will block guessing on its own.')}`
                 : undefined
             }>
             {attackers.length === 0 ? (
               <ThemedText style={[styles.small, styles.empty, { color: theme.textSecondary }]}>
-                Никто не пытался войти
+                {tr('Никто не пытался войти', 'Nobody tried to log in')}
               </ThemedText>
             ) : (
               attackers.map((a, n) => (
@@ -318,8 +372,8 @@ export default function LoginsScreen() {
                   onPress={() => attackerActions(a)}
                   icon={{ ios: 'xmark.shield.fill', android: 'block', web: 'block' }}
                   iconColor={a.loggedIn ? theme.warning : theme.danger}
-                  title={a.ip + (a.ip === d.me ? ' (вы)' : '')}
-                  subtitle={`${a.users.length ? `${a.users.slice(0, 3).join(', ')} · ` : ''}${ago(a.last, now)}${a.loggedIn ? ' · были и успешные входы' : ''}`}
+                  title={a.ip + (a.ip === d.me ? tr(' (вы)', ' (you)') : '')}
+                  subtitle={`${a.users.length ? `${a.users.slice(0, 3).join(', ')} · ` : ''}${ago(a.last, now)}${a.loggedIn ? tr(' · были и успешные входы', ' · also had successful logins') : ''}`}
                   right={`${a.attempts}`}
                   busy={busy === a.ip}
                 />
@@ -329,7 +383,7 @@ export default function LoginsScreen() {
           {d.attackers.length > 10 && !showAll && (
             <Pressable onPress={() => setShowAll(true)} hitSlop={8}>
               <ThemedText style={[styles.more, { color: theme.accent }]}>
-                {`Показать все (${d.attackers.length})`}
+                {tr(`Показать все (${d.attackers.length})`, `Show all (${d.attackers.length})`)}
               </ThemedText>
             </Pressable>
           )}

@@ -7,6 +7,7 @@
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
+import { tr } from './i18n';
 
 const PG_SQL = `select 'version|'||current_setting('server_version');
 select 'conn|'||count(*) from pg_stat_activity where backend_type='client backend';
@@ -41,7 +42,7 @@ export const DB_COMMAND = [
   '    M=$(command -v mariadb || command -v mysql)',
   '    if timeout 8 $M -NB -e "select 1" >/dev/null 2>&1; then timeout 15 $M -NB < /tmp/sm-my.$$ 2>&1',
   '    elif [ -r /etc/mysql/debian.cnf ] && timeout 8 $M --defaults-file=/etc/mysql/debian.cnf -NB -e "select 1" >/dev/null 2>&1; then timeout 15 $M --defaults-file=/etc/mysql/debian.cnf -NB < /tmp/sm-my.$$ 2>&1',
-  '    else echo "error|нет доступа: root по сокету не пускает"; fi | head -n 80',
+  `    else echo "error|${tr('нет доступа: root по сокету не пускает', 'access denied: root login via socket is refused')}"; fi | head -n 80`,
   '  fi',
   'fi',
   // Redis / Valkey on the host
@@ -99,7 +100,10 @@ export type Db = {
 const SYSTEM_SCHEMAS = new Set(['information_schema', 'performance_schema', 'sys', 'mysql']);
 
 export function parseDatabases(stdout: string): Db[] {
-  if (!stdout.includes('__DB_OK__')) throw new Error('Сервер не вернул данные о базах');
+  if (!stdout.includes('__DB_OK__'))
+    throw new Error(
+      tr('Сервер не вернул данные о базах', 'The server didn’t return database info'),
+    );
   const out: Db[] = [];
   let cur: Db | null = null;
   for (const raw of stdout.split('\n')) {
@@ -120,8 +124,12 @@ export function parseDatabases(stdout: string): Db[] {
     if (cur.kind === 'redis') {
       const [k, v = ''] = line.split(/:(.*)/s);
       if (/NOAUTH|WRONGPASS/.test(line))
-        cur.error = 'нужен пароль — его нет в redis.conf или REDIS_PASSWORD';
-      else if (/refused/i.test(line)) cur.error = 'не принимает подключения';
+        cur.error = tr(
+          'нужен пароль — его нет в redis.conf или REDIS_PASSWORD',
+          'password required — not found in redis.conf or REDIS_PASSWORD',
+        );
+      else if (/refused/i.test(line))
+        cur.error = tr('не принимает подключения', 'refuses connections');
       else if (k === 'redis_version' || k === 'valkey_version') cur.version = v;
       else if (k === 'connected_clients') cur.conns = Number(v);
       else if (k === 'maxclients') cur.maxConns = Number(v);
@@ -157,16 +165,21 @@ export const DB_NAMES: Record<DbKind, string> = {
 };
 
 export function restartDb(server: Server, db: Db) {
-  if (!/^[\w@.:-]+$/.test(db.name)) throw new Error('Некорректное имя');
+  if (!/^[\w@.:-]+$/.test(db.name)) throw new Error(tr('Некорректное имя', 'Invalid name'));
   const cmd =
     db.where === 'docker'
       ? `docker restart ${shq(db.name)} >/dev/null 2>&1 && echo __OK__`
       : `systemctl restart ${shq(db.name)} 2>&1 && echo __OK__`;
-  return logged(server, `Перезапуск ${DB_NAMES[db.kind]} (${db.name})`, async () => {
-    const r = await runShell(server, cmd, { root: true });
-    if (!r.stdout.includes('__OK__'))
-      throw new Error(
-        (r.stdout + r.stderr).trim().split('\n').slice(-3).join('\n') || 'Не перезапущен',
-      );
-  });
+  return logged(
+    server,
+    tr(`Перезапуск ${DB_NAMES[db.kind]} (${db.name})`, `Restart ${DB_NAMES[db.kind]} (${db.name})`),
+    async () => {
+      const r = await runShell(server, cmd, { root: true });
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(
+          (r.stdout + r.stderr).trim().split('\n').slice(-3).join('\n') ||
+            tr('Не перезапущен', 'Not restarted'),
+        );
+    },
+  );
 }

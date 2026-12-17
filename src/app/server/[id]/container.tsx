@@ -10,16 +10,17 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { execInContainer, inspectCommand, parseInspect } from '@/lib/docker-tools';
+import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
 const parse = (r: { stdout: string }) => parseInspect(r.stdout);
 
 const RESTART: Record<string, string> = {
-  no: 'не перезапускать',
-  always: 'всегда',
-  'unless-stopped': 'всегда, кроме ручной остановки',
-  'on-failure': 'при сбое',
+  no: tr('не перезапускать', 'never'),
+  always: tr('всегда', 'always'),
+  'unless-stopped': tr('всегда, кроме ручной остановки', 'always, unless stopped manually'),
+  'on-failure': tr('при сбое', 'on failure'),
 };
 
 const QUICK = ['env', 'df -h', 'ps aux', 'cat /etc/os-release', 'ls -la'];
@@ -43,7 +44,7 @@ export default function ContainerScreen() {
       const r = await execInContainer(s, d.id, command.trim());
       setOut({ cmd: command.trim(), rc: r.rc, text: r.out.trim() });
     } catch (e) {
-      Alert.alert('Не выполнено', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не выполнено', 'Command failed'), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -59,7 +60,7 @@ export default function ContainerScreen() {
 
   return (
     <Screen refreshing={q.loading && !!d} onRefresh={q.refresh}>
-      <Stack.Screen options={{ title: d?.name ?? 'Контейнер' }} />
+      <Stack.Screen options={{ title: d?.name ?? tr('Контейнер', 'Container') }} />
       <ErrorText error={q.error} />
       {q.loading && !d && <ActivityIndicator style={styles.loader} />}
       {d && (
@@ -69,32 +70,35 @@ export default function ContainerScreen() {
               icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
               iconColor="#0A84FF"
               title={d.image}
-              subtitle={`id ${d.id}${d.project ? ` · Compose: ${d.project}/${d.service}` : ''}${d.health ? ` · здоровье: ${d.health}` : ''}`}
+              subtitle={`id ${d.id}${d.project ? ` · Compose: ${d.project}/${d.service}` : ''}${d.health ? ` · ${tr('здоровье', 'health')}: ${d.health}` : ''}`}
             />
             <ListRow
               icon={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
               iconColor="#8E8E93"
-              title="Перезапуск при падении"
+              title={tr('Перезапуск при падении', 'Restart policy')}
               subtitle={RESTART[d.restart] ?? d.restart}
             />
             {!!d.cmd && (
               <ListRow
                 icon={{ ios: 'terminal', android: 'terminal', web: 'terminal' }}
                 iconColor="#8E8E93"
-                title="Команда запуска"
+                title={tr('Команда запуска', 'Start command')}
                 subtitle={d.cmd}
               />
             )}
           </ListSection>
 
           <ListSection
-            header="Выполнить внутри"
-            footer="Одна команда через sh -c, до 60 секунд. Интерактивные программы (vim, top) здесь не работают.">
+            header={tr('Выполнить внутри', 'Run inside')}
+            footer={tr(
+              'Одна команда через sh -c, до 60 секунд. Интерактивные программы (vim, top) здесь не работают.',
+              'One command via sh -c, up to 60 seconds. Interactive programs (vim, top) don’t work here.',
+            )}>
             <View style={styles.pad}>
               <Input
                 value={cmd}
                 onChangeText={setCmd}
-                placeholder="Например: ls /app"
+                placeholder={tr('Например: ls /app', 'For example: ls /app')}
                 autoCapitalize="none"
                 autoCorrect={false}
                 onSubmitEditing={() => run()}
@@ -117,7 +121,7 @@ export default function ContainerScreen() {
                 ))}
               </View>
               <Button
-                title="Выполнить"
+                title={tr('Выполнить', 'Run')}
                 loading={busy}
                 disabled={busy || !cmd.trim()}
                 onPress={() => run()}
@@ -126,10 +130,10 @@ export default function ContainerScreen() {
                 <Pressable onLongPress={() => Clipboard.setStringAsync(out.text)}>
                   <ThemedText
                     style={[styles.small, { color: out.rc ? theme.danger : theme.textSecondary }]}>
-                    {`$ ${out.cmd}${out.rc ? ` — код ${out.rc}` : ''}`}
+                    {`$ ${out.cmd}${out.rc ? ` — ${tr('код', 'code')} ${out.rc}` : ''}`}
                   </ThemedText>
                   <ThemedText type="code" style={styles.mono} selectable>
-                    {out.text || '(пусто)'}
+                    {out.text || tr('(пусто)', '(empty)')}
                   </ThemedText>
                 </Pressable>
               )}
@@ -137,8 +141,11 @@ export default function ContainerScreen() {
           </ListSection>
 
           <ListSection
-            header={`Переменные окружения · ${d.env.length}`}
-            footer="Пароли, токены и ключи скрыты — нажмите, чтобы показать. Долгое нажатие — скопировать.">
+            header={`${tr('Переменные окружения', 'Environment variables')} · ${d.env.length}`}
+            footer={tr(
+              'Пароли, токены и ключи скрыты — нажмите, чтобы показать. Долгое нажатие — скопировать.',
+              'Passwords, tokens and keys are hidden. Tap to show, long-press to copy.',
+            )}>
             {d.env.map((e) => (
               <Pressable
                 key={e.key}
@@ -152,7 +159,9 @@ export default function ContainerScreen() {
                   type="code"
                   style={[styles.envVal, { color: theme.textSecondary }]}
                   numberOfLines={shown.has(e.key) ? undefined : 2}>
-                  {e.secret && !shown.has(e.key) ? '•••••••• (нажмите)' : e.value || '—'}
+                  {e.secret && !shown.has(e.key)
+                    ? tr('•••••••• (нажмите)', '•••••••• (tap)')
+                    : e.value || '—'}
                 </ThemedText>
               </Pressable>
             ))}
@@ -160,8 +169,11 @@ export default function ContainerScreen() {
 
           {d.mounts.length > 0 && (
             <ListSection
-              header="Тома и папки"
-              footer="Нажмите, чтобы открыть папку на сервере в «Файлах».">
+              header={tr('Тома и папки', 'Volumes and folders')}
+              footer={tr(
+                'Нажмите, чтобы открыть папку на сервере в «Файлах».',
+                'Tap to open the folder on the server in Files.',
+              )}>
               {d.mounts.map((m) => (
                 <ListRow
                   key={m.target}
@@ -172,7 +184,7 @@ export default function ContainerScreen() {
                   }
                   iconColor={m.type === 'volume' ? '#5856D6' : '#FF9500'}
                   title={m.target}
-                  subtitle={`${m.type === 'volume' ? `том ${m.name ?? ''}` : m.type === 'bind' ? 'папка' : m.type} · ${m.source}${m.rw ? '' : ' · только чтение'}`}
+                  subtitle={`${m.type === 'volume' ? `${tr('том', 'volume')} ${m.name ?? ''}` : m.type === 'bind' ? tr('папка', 'folder') : m.type} · ${m.source}${m.rw ? '' : tr(' · только чтение', ' · read-only')}`}
                   onPress={
                     m.source.startsWith('/')
                       ? () =>
@@ -188,7 +200,7 @@ export default function ContainerScreen() {
           )}
 
           {d.ports.length > 0 && (
-            <ListSection header="Порты">
+            <ListSection header={tr('Порты', 'Ports')}>
               {d.ports.map((p) => (
                 <ListRow
                   key={p.container + p.host}
@@ -199,10 +211,10 @@ export default function ContainerScreen() {
                   title={p.host ? `${p.host} → ${p.container}` : p.container}
                   subtitle={
                     !p.host
-                      ? 'только внутри сети Docker'
+                      ? tr('только внутри сети Docker', 'only inside the Docker network')
                       : p.host.startsWith('127.')
-                        ? 'только для самого сервера'
-                        : 'открыт наружу — в обход ufw'
+                        ? tr('только для самого сервера', 'only for the server itself')
+                        : tr('открыт наружу — в обход ufw', 'open to the internet, bypassing ufw')
                   }
                 />
               ))}
@@ -210,7 +222,7 @@ export default function ContainerScreen() {
           )}
 
           {d.networks.length > 0 && (
-            <ListSection header="Сети">
+            <ListSection header={tr('Сети', 'Networks')}>
               {d.networks.map((n) => (
                 <ListRow
                   key={n.name}
@@ -221,7 +233,7 @@ export default function ContainerScreen() {
                   }}
                   iconColor="#30B0C7"
                   title={n.name}
-                  subtitle={n.ip || 'без адреса'}
+                  subtitle={n.ip || tr('без адреса', 'no address')}
                 />
               ))}
             </ListSection>

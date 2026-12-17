@@ -4,6 +4,7 @@
  */
 import { shq } from './agent';
 import { sha256 } from './sha256';
+import { tr } from './i18n';
 
 export type AuthorizedKey = {
   /** The whole line as it is in the file. */
@@ -28,8 +29,8 @@ export const TYPE_LABEL: Record<string, string> = {
   'ecdsa-sha2-nistp256': 'ECDSA',
   'ecdsa-sha2-nistp384': 'ECDSA',
   'ecdsa-sha2-nistp521': 'ECDSA',
-  'sk-ssh-ed25519@openssh.com': 'Ed25519 (ключ-брелок)',
-  'sk-ecdsa-sha2-nistp256@openssh.com': 'ECDSA (ключ-брелок)',
+  'sk-ssh-ed25519@openssh.com': tr('Ed25519 (ключ-брелок)', 'Ed25519 (security key)'),
+  'sk-ecdsa-sha2-nistp256@openssh.com': tr('ECDSA (ключ-брелок)', 'ECDSA (security key)'),
 };
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -135,7 +136,7 @@ export function appendKeyCommand(publicKey: string) {
  * owner, mode and SELinux label stay.
  */
 export function revokeKeyCommand(blob: string) {
-  if (!/^[A-Za-z0-9+/]+={0,3}$/.test(blob)) throw new Error('Некорректный ключ');
+  if (!/^[A-Za-z0-9+/]+={0,3}$/.test(blob)) throw new Error(tr('Некорректный ключ', 'Invalid key'));
   const needle = shq(` ${blob}`);
   return [
     'set -e',
@@ -147,7 +148,7 @@ export function revokeKeyCommand(blob: string) {
     `grep -vF -- ${needle} "$f" > "$t" || true`,
     'cat "$t" > "$f"',
     'rm -f "$t"',
-    `if grep -qF -- ${needle} "$f"; then echo "Ключ остался в файле" >&2; exit 1; fi`,
+    `if grep -qF -- ${needle} "$f"; then echo "${tr('Ключ остался в файле', 'The key is still in the file')}" >&2; exit 1; fi`,
     'echo __KEY_OK__',
   ].join('\n');
 }

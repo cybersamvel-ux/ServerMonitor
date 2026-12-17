@@ -41,7 +41,8 @@ type siteResult struct {
 	Status    int    `json:"status,omitempty"`
 	Ms        int    `json:"ms"`
 	Error     string `json:"error,omitempty"`
-	CheckedAt int64  `json:"checkedAt"` // ms
+	ErrorEn   string `json:"errorEn,omitempty"` // English Error (agent 0.3.2+)
+	CheckedAt int64  `json:"checkedAt"`         // ms
 	// Since when the site is in its current state (ms).
 	Since int64 `json:"since"`
 	// Response times of the last 24 h, one per check; -1 = failed.
@@ -74,7 +75,7 @@ func loadSites() ([]Site, error) {
 	}
 	var f sitesFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("повреждён %s: %v", sitesPath(), err)
+		return nil, fmt.Errorf(T("повреждён %s: %v", "%s is corrupted: %v"), sitesPath(), err)
 	}
 	if f.Sites == nil {
 		f.Sites = []Site{}
@@ -95,20 +96,20 @@ func loadSitesState() sitesState {
 
 func validateSites(sites []Site) error {
 	if len(sites) > maxSites {
-		return badArgs("Слишком много сайтов (максимум %d)", maxSites)
+		return badArgs(T("Слишком много сайтов (максимум %d)", "Too many sites (maximum %d)"), maxSites)
 	}
 	ids := map[string]bool{}
 	for i, s := range sites {
-		where := fmt.Sprintf("Сайт #%d", i+1)
+		where := fmt.Sprintf(T("Сайт #%d", "Site #%d"), i+1)
 		if !reSiteID.MatchString(s.ID) || ids[s.ID] {
-			return badArgs("%s: некорректный или повторяющийся id", where)
+			return badArgs(T("%s: некорректный или повторяющийся id", "%s: invalid or duplicate id"), where)
 		}
 		ids[s.ID] = true
 		if err := validSiteURL(s.URL); err != nil {
 			return badArgs("%s: %v", where, err)
 		}
 		if len([]rune(s.Keyword)) > 200 {
-			return badArgs("%s: слово для поиска длиннее 200 символов", where)
+			return badArgs(T("%s: слово для поиска длиннее 200 символов", "%s: search keyword is longer than 200 characters"), where)
 		}
 	}
 	return nil
@@ -116,11 +117,11 @@ func validateSites(sites []Site) error {
 
 func validSiteURL(raw string) error {
 	if len(raw) > 2048 {
-		return errors.New("слишком длинный адрес")
+		return errors.New(T("слишком длинный адрес", "address is too long"))
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("адрес должен начинаться с http:// или https://")
+		return errors.New(T("адрес должен начинаться с http:// или https://", "address must start with http:// or https://"))
 	}
 	return nil
 }
@@ -140,11 +141,14 @@ func siteName(s Site) string {
 
 // ---------- checking ----------
 
+// errTooManyRedirects is matched by describeFetchError.
+const errTooManyRedirects = "too many redirects"
+
 var siteClient = &http.Client{
 	Timeout: siteTimeout,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
-			return errors.New("слишком много перенаправлений")
+			return errors.New(errTooManyRedirects)
 		}
 		return nil
 	},
@@ -166,14 +170,14 @@ func checkOnce(s Site) siteResult {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
 	if err != nil {
-		res.Error = "некорректный адрес"
+		res.Error, res.ErrorEn = "некорректный адрес", "invalid address"
 		return res
 	}
 	req.Header.Set("User-Agent", "smagent/"+version+" (ServerMonitor site check)")
 	resp, err := siteClient.Do(req)
 	if err != nil {
 		res.Ms = int(time.Since(start).Milliseconds())
-		res.Error = describeFetchError(err)
+		res.Error, res.ErrorEn = describeFetchError(err, langRU), describeFetchError(err, langEN)
 		return res
 	}
 	defer resp.Body.Close()
@@ -188,15 +192,18 @@ func checkOnce(s Site) siteResult {
 	switch {
 	case resp.StatusCode >= 400:
 		res.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		res.ErrorEn = res.Error
 	case s.Keyword != "" && !strings.Contains(strings.ToLower(string(body)), strings.ToLower(s.Keyword)):
 		res.Error = fmt.Sprintf("на странице нет «%s»", s.Keyword)
+		res.ErrorEn = fmt.Sprintf("“%s” is not on the page", s.Keyword)
 	default:
 		res.OK = true
 	}
 	return res
 }
 
-func describeFetchError(err error) string {
+func describeFetchError(err error, lg lang) string {
+	t := func(ru, en string) string { return TL(lg, ru, en) }
 	var dnsErr *net.DNSError
 	var certErr *tls.CertificateVerificationError
 	var unknownAuth x509.UnknownAuthorityError
@@ -206,25 +213,25 @@ func describeFetchError(err error) string {
 	low := strings.ToLower(err.Error())
 	switch {
 	case errors.As(err, &dnsErr):
-		return "домен не найден"
+		return t("домен не найден", "domain not found")
 	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
-		return "сертификат истёк"
+		return t("сертификат истёк", "certificate expired")
 	case errors.As(err, &hostErr):
-		return "сертификат выдан на другой домен"
+		return t("сертификат выдан на другой домен", "certificate is for another domain")
 	case errors.As(err, &unknownAuth), errors.As(err, &certErr), errors.As(err, &invalid):
-		return "ошибка сертификата"
+		return t("ошибка сертификата", "certificate error")
 	case errors.Is(err, syscall.ECONNREFUSED), strings.Contains(low, "connection refused"), strings.Contains(low, "actively refused"):
-		return "соединение отклонено"
-	case strings.Contains(low, "перенаправлений"):
-		return "слишком много перенаправлений"
+		return t("соединение отклонено", "connection refused")
+	case strings.Contains(low, errTooManyRedirects):
+		return t("слишком много перенаправлений", "too many redirects")
 	case errors.As(err, &netErr) && netErr.Timeout():
-		return fmt.Sprintf("нет ответа за %d с", int(siteTimeout.Seconds()))
+		return fmt.Sprintf(t("нет ответа за %d с", "no response in %d s"), int(siteTimeout.Seconds()))
 	case strings.Contains(low, "connection reset"):
-		return "соединение сброшено"
+		return t("соединение сброшено", "connection reset")
 	case strings.Contains(low, "no route") || strings.Contains(low, "unreachable"):
-		return "сервер недоступен"
+		return t("сервер недоступен", "server unreachable")
 	}
-	return "ошибка соединения"
+	return t("ошибка соединения", "connection error")
 }
 
 // checkSite retries a failure once after a pause, so a single dropped
@@ -378,6 +385,7 @@ func cmdSites(sub string, args []string) (any, error) {
 		for _, s := range sites {
 			v := siteView{Site: s, Name: siteName(s)}
 			if r, ok := st.Results[s.ID]; ok {
+				r = r.localized()
 				v.Result = &r
 			}
 			out = append(out, v)
@@ -387,14 +395,14 @@ func cmdSites(sub string, args []string) (any, error) {
 		}{out}, nil
 	case "set":
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent sites set <base64(JSON)>")
+			return nil, badArgs("%s", usageText("smagent sites set <base64(JSON)>"))
 		}
 		var f sitesFile
 		if err := decodeB64JSON(args[0], &f); err != nil {
 			return nil, err
 		}
 		if f.Sites == nil {
-			return nil, badArgs("В JSON нет поля sites")
+			return nil, badArgs("%s", T("В JSON нет поля sites", "The JSON has no sites field"))
 		}
 		if err := validateSites(f.Sites); err != nil {
 			return nil, err
@@ -403,16 +411,16 @@ func cmdSites(sub string, args []string) (any, error) {
 			return nil, err
 		}
 		if err := ensureConfigDir(); err != nil {
-			return nil, failed("Не удалось создать %s: %v", configDir, err)
+			return nil, failed(T("Не удалось создать %s: %v", "Failed to create %s: %v"), configDir, err)
 		}
 		if err := writeJSONAtomic(sitesPath(), f, 0o600); err != nil {
-			return nil, failed("Не удалось записать %s: %v", sitesPath(), err)
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), sitesPath(), err)
 		}
 		return empty{}, nil
 	case "check":
 		// smagent sites check <base64({url, keyword})>: one check now, nothing saved.
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent sites check <base64(JSON)>")
+			return nil, badArgs("%s", usageText("smagent sites check <base64(JSON)>"))
 		}
 		var s Site
 		if err := decodeB64JSON(args[0], &s); err != nil {
@@ -422,9 +430,17 @@ func cmdSites(sub string, args []string) (any, error) {
 			return nil, badArgs("%v", err)
 		}
 		r := checkOnce(s)
-		return r, nil
+		return r.localized(), nil
 	}
-	return nil, badArgs("Неизвестная команда sites %q", sub)
+	return nil, badArgs(T("Неизвестная команда sites %q", "Unknown sites command %q"), sub)
+}
+
+// localized puts the English error into Error for an English CLI.
+func (r siteResult) localized() siteResult {
+	if cliLang == langEN && r.ErrorEn != "" {
+		r.Error = r.ErrorEn
+	}
+	return r
 }
 
 func decodeB64JSON(arg string, v any) error {
@@ -437,10 +453,10 @@ func decodeB64JSON(arg string, v any) error {
 		}
 	}
 	if err != nil {
-		return badArgs("Аргумент должен быть base64(JSON)")
+		return badArgs("%s", T("Аргумент должен быть base64(JSON)", "The argument must be base64(JSON)"))
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		return badArgs("Некорректный JSON: %v", err)
+		return badArgs(T("Некорректный JSON: %v", "Invalid JSON: %v"), err)
 	}
 	return nil
 }

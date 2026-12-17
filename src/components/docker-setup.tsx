@@ -13,6 +13,7 @@ import {
   startDocker,
   STATE_COMMAND,
 } from '@/lib/docker-tools';
+import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -55,7 +56,10 @@ export function DockerSetup({
       q.refresh();
       onReady();
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setRunning(null);
     }
@@ -63,11 +67,14 @@ export function DockerSetup({
 
   const confirmInstall = () =>
     Alert.alert(
-      'Установить Docker?',
-      `Как в официальной инструкции Docker: подключу их репозиторий${st?.os ? ` для ${st.os}` : ''}, поставлю Docker Engine, containerd, Buildx и Compose, включу автозапуск. Конфликтующие пакеты из системы (docker.io, podman-docker) будут удалены. Займёт 1–5 минут.`,
+      tr('Установить Docker?', 'Install Docker?'),
+      tr(
+        `Как в официальной инструкции Docker: подключу их репозиторий${st?.os ? ` для ${st.os}` : ''}, поставлю Docker Engine, containerd, Buildx и Compose, включу автозапуск. Конфликтующие пакеты из системы (docker.io, podman-docker) будут удалены. Займёт 1–5 минут.`,
+        `Following Docker’s official guide: adds their repository${st?.os ? ` for ${st.os}` : ''}, installs Docker Engine, containerd, Buildx and Compose, and enables autostart. Conflicting system packages (docker.io, podman-docker) will be removed. Takes 1–5 minutes.`,
+      ),
       [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Установить', onPress: () => go('install') },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Установить', 'Install'), onPress: () => go('install') },
       ],
     );
 
@@ -76,17 +83,29 @@ export function DockerSetup({
   if (st.installed && st.running && st.compose && !running) return null;
 
   const title = !st.installed
-    ? 'Docker не установлен'
+    ? tr('Docker не установлен', 'Docker is not installed')
     : !st.running
-      ? 'Docker не запущен'
-      : 'Нет Docker Compose';
+      ? tr('Docker не запущен', 'Docker is not running')
+      : tr('Нет Docker Compose', 'No Docker Compose');
   const text = !st.installed
-    ? 'Поставлю из официального репозитория Docker — свежие версии и обновления вместе с системой.'
+    ? tr(
+        'Поставлю из официального репозитория Docker — свежие версии и обновления вместе с системой.',
+        'Installs from Docker’s official repository: current versions, updated along with the system.',
+      )
     : !st.running
-      ? 'Служба Docker остановлена — контейнеры не работают.'
+      ? tr(
+          'Служба Docker остановлена — контейнеры не работают.',
+          'The Docker service is stopped, so containers are not running.',
+        )
       : st.composeV1
-        ? 'Есть только старый docker-compose (v1) — он больше не поддерживается. Поставлю плагин docker compose.'
-        : 'Без плагина compose не работают проекты docker-compose.yml.';
+        ? tr(
+            'Есть только старый docker-compose (v1) — он больше не поддерживается. Поставлю плагин docker compose.',
+            'Only the old docker-compose (v1) is installed, and it is no longer supported. Installs the docker compose plugin.',
+          )
+        : tr(
+            'Без плагина compose не работают проекты docker-compose.yml.',
+            'docker-compose.yml projects need the compose plugin.',
+          );
 
   return (
     <View style={styles.wrap}>
@@ -108,10 +127,10 @@ export function DockerSetup({
           <Button
             title={
               !st.installed
-                ? 'Установить Docker'
+                ? tr('Установить Docker', 'Install Docker')
                 : !st.running
-                  ? 'Запустить Docker'
-                  : 'Установить Compose'
+                  ? tr('Запустить Docker', 'Start Docker')
+                  : tr('Установить Compose', 'Install Compose')
             }
             onPress={() =>
               !st.installed ? confirmInstall() : !st.running ? go('start') : go('compose')
@@ -119,14 +138,21 @@ export function DockerSetup({
           />
           {st.installed && st.distroPackage && (
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Docker стоит из пакета системы (docker.io) — он обычно старее официального.
+              {tr(
+                'Docker стоит из пакета системы (docker.io) — он обычно старее официального.',
+                'Docker comes from the system package (docker.io), which is usually older than the official one.',
+              )}
             </ThemedText>
           )}
         </View>
       )}
       {running && running !== 'start' && (
         <JobLog
-          title={running === 'install' ? 'Устанавливаю Docker…' : 'Устанавливаю Docker Compose…'}
+          title={
+            running === 'install'
+              ? tr('Устанавливаю Docker…', 'Installing Docker…')
+              : tr('Устанавливаю Docker Compose…', 'Installing Docker Compose…')
+          }
           job={job}
           running
         />

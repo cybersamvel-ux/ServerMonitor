@@ -17,6 +17,7 @@ import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import { CheckError, applyFile, checkerFor, fileStamp, saveFile } from '@/lib/config-edit';
 import { readText } from '@/lib/files';
+import { tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
 
 type Loaded = { text: string; stamp: string };
@@ -65,17 +66,21 @@ export default function EditFileScreen() {
 
   // Unsaved changes: ask before leaving.
   usePreventRemove(dirty && !leaving, ({ repeat }) =>
-    Alert.alert('Изменения не сохранены', 'Выйти без сохранения?', [
-      { text: 'Остаться', style: 'cancel' },
-      {
-        text: 'Выйти',
-        style: 'destructive',
-        onPress: () => {
-          setLeaving(true);
-          repeat();
+    Alert.alert(
+      tr('Изменения не сохранены', 'Unsaved changes'),
+      tr('Выйти без сохранения?', 'Leave without saving?'),
+      [
+        { text: tr('Остаться', 'Stay'), style: 'cancel' },
+        {
+          text: tr('Выйти', 'Leave'),
+          style: 'destructive',
+          onPress: () => {
+            setLeaving(true);
+            repeat();
+          },
         },
-      },
-    ]),
+      ],
+    ),
   );
 
   const apply = async (backup: string | null) => {
@@ -86,9 +91,9 @@ export default function EditFileScreen() {
       const out = await applyFile(s, path, checker, backup);
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      Alert.alert('Применено', out || checker.reloadLabel);
+      Alert.alert(tr('Применено', 'Applied'), out || checker.reloadLabel);
     } catch (e) {
-      Alert.alert('Не применилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не применилось', 'Not applied'), e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
@@ -104,25 +109,41 @@ export default function EditFileScreen() {
       setLoaded({ text, stamp });
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      const where = r.backup ? `\n\nКопия прежней версии: ${r.backup}` : '';
-      const check = checker?.check ? `\nПроверка ${checker.label} пройдена.` : '';
+      const where = r.backup
+        ? tr(`\n\nКопия прежней версии: ${r.backup}`, `\n\nPrevious version saved as: ${r.backup}`)
+        : '';
+      const check = checker?.check
+        ? tr(`\nПроверка ${checker.label} пройдена.`, `\n${checker.label} check passed.`)
+        : '';
       setSaving(false);
       if (checker?.reload)
         Alert.alert(
-          'Сохранено',
-          `Файл записан.${check}${where}\n\nИзменения вступят в силу после перезагрузки.`,
+          tr('Сохранено', 'Saved'),
+          tr(
+            `Файл записан.${check}${where}\n\nИзменения вступят в силу после перезагрузки.`,
+            `File written.${check}${where}\n\nChanges take effect after a reload.`,
+          ),
           [
-            { text: 'Позже', style: 'cancel' },
-            { text: checker.reloadLabel ?? 'Применить', onPress: () => apply(r.backup) },
+            { text: tr('Позже', 'Later'), style: 'cancel' },
+            {
+              text: checker.reloadLabel ?? tr('Применить', 'Apply'),
+              onPress: () => apply(r.backup),
+            },
           ],
         );
-      else Alert.alert('Сохранено', `Файл записан.${check}${where}`);
+      else
+        Alert.alert(
+          tr('Сохранено', 'Saved'),
+          tr(`Файл записан.${check}${where}`, `File written.${check}${where}`),
+        );
     } catch (e) {
       setSaving(false);
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       Alert.alert(
-        e instanceof CheckError ? 'Ошибка в файле' : 'Не сохранено',
+        e instanceof CheckError
+          ? tr('Ошибка в файле', 'Error in file')
+          : tr('Не сохранено', 'Not saved'),
         e instanceof Error ? e.message : String(e),
       );
     }
@@ -137,7 +158,7 @@ export default function EditFileScreen() {
       keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}>
       <Stack.Screen
         options={{
-          title: path.split('/').pop() || 'Файл',
+          title: path.split('/').pop() || tr('Файл', 'File'),
           headerRight: () =>
             saving ? (
               <ActivityIndicator />
@@ -145,7 +166,7 @@ export default function EditFileScreen() {
               <Pressable onPress={save} disabled={!dirty} hitSlop={10}>
                 <ThemedText
                   style={[styles.save, { color: dirty ? theme.accent : theme.textSecondary }]}>
-                  Сохранить
+                  {tr('Сохранить', 'Save')}
                 </ThemedText>
               </Pressable>
             ),
@@ -159,12 +180,12 @@ export default function EditFileScreen() {
         <View style={styles.infoRow}>
           <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
             {loaded
-              ? `${lines} ${lines === 1 ? 'строка' : 'строк'}${checker?.check || checker?.precheck ? ` · проверка: ${checker.label}` : ''}${root ? ' · root' : ''}`
+              ? `${lines} ${lines === 1 ? tr('строка', 'line') : tr('строк', 'lines')}${checker?.check || checker?.precheck ? tr(` · проверка: ${checker.label}`, ` · check: ${checker.label}`) : ''}${root ? ' · root' : ''}`
               : ' '}
           </ThemedText>
           <Pressable onPress={() => setWrap((w) => !w)} hitSlop={8}>
             <ThemedText style={[styles.small, { color: theme.accent }]}>
-              {wrap ? 'Без переноса' : 'С переносом'}
+              {wrap ? tr('Без переноса', 'No wrap') : tr('С переносом', 'Wrap')}
             </ThemedText>
           </Pressable>
         </View>
@@ -175,7 +196,10 @@ export default function EditFileScreen() {
         )}
         {loaded?.stamp === 'none' && (
           <ThemedText style={[styles.small, { color: theme.warning }]}>
-            Файла ещё нет — он будет создан при сохранении.
+            {tr(
+              'Файла ещё нет — он будет создан при сохранении.',
+              'The file doesn’t exist yet — it will be created when you save.',
+            )}
           </ThemedText>
         )}
       </View>
@@ -184,7 +208,9 @@ export default function EditFileScreen() {
         <View style={styles.center}>
           <ThemedText style={[styles.body, { color: theme.danger }]}>{error}</ThemedText>
           <Pressable onPress={load} hitSlop={8}>
-            <ThemedText style={[styles.body, { color: theme.accent }]}>Повторить</ThemedText>
+            <ThemedText style={[styles.body, { color: theme.accent }]}>
+              {tr('Повторить', 'Retry')}
+            </ThemedText>
           </Pressable>
         </View>
       ) : !loaded ? (

@@ -1,3 +1,4 @@
+import { tr } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
@@ -14,7 +15,7 @@ const ICON_KEY = { ios: 'key.fill', android: 'key', web: 'key' } as const;
 const ask = (title: string, message: string, ok: string) =>
   new Promise<boolean>((resolve) =>
     Alert.alert(title, message, [
-      { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel', onPress: () => resolve(false) },
       { text: ok, onPress: () => resolve(true) },
     ]),
   );
@@ -42,21 +43,27 @@ export function KeyLoginSection({ server }: { server: Server }) {
   if (server.host === 'demo' || usesPhoneKey == null) return null;
 
   const switchNow = async () => {
-    setBusy('Проверяю вход по ключу…');
+    setBusy(tr('Проверяю вход по ключу…', 'Checking key login…'));
     try {
       await switchToDeviceKey(server);
       setUsesPhoneKey(true);
       done();
       Alert.alert(
-        'Готово',
+        tr('Готово', 'Done'),
         server.username === 'root'
-          ? 'Приложение входит на сервер по ключу этого телефона.'
-          : 'Приложение входит на сервер по ключу этого телефона. Пароль остался сохранённым — он нужен для sudo.',
+          ? tr(
+              'Приложение входит на сервер по ключу этого телефона.',
+              "The app logs in to the server with this phone's key.",
+            )
+          : tr(
+              'Приложение входит на сервер по ключу этого телефона. Пароль остался сохранённым — он нужен для sudo.',
+              "The app logs in to the server with this phone's key. The password stays saved — it's needed for sudo.",
+            ),
       );
     } catch (e) {
       Alert.alert(
-        'Не переключено',
-        `${e instanceof Error ? e.message : String(e)}\n\nВход по паролю остался как был.`,
+        tr('Не переключено', 'Not switched'),
+        `${e instanceof Error ? e.message : String(e)}\n\n${tr('Вход по паролю остался как был.', 'Password login is unchanged.')}`,
       );
     } finally {
       setBusy(null);
@@ -65,24 +72,30 @@ export function KeyLoginSection({ server }: { server: Server }) {
 
   const install = async () => {
     const ok = await ask(
-      'Добавить ключ на сервер?',
-      `${key ? '' : 'Приложение создаст SSH-ключ этого телефона (Ed25519). '}Публичная часть ключа запишется в ~/.ssh/authorized_keys пользователя ${server.username}, затем приложение проверит вход с ним. Пароль продолжит работать, на сервере больше ничего не меняется.`,
-      'Добавить',
+      tr('Добавить ключ на сервер?', 'Add a key to the server?'),
+      tr(
+        `${key ? '' : 'Приложение создаст SSH-ключ этого телефона (Ed25519). '}Публичная часть ключа запишется в ~/.ssh/authorized_keys пользователя ${server.username}, затем приложение проверит вход с ним. Пароль продолжит работать, на сервере больше ничего не меняется.`,
+        `${key ? '' : "The app will create this phone's SSH key (Ed25519). "}The public part of the key will be added to ~/.ssh/authorized_keys of user ${server.username}, then the app will test logging in with it. The password keeps working; nothing else changes on the server.`,
+      ),
+      tr('Добавить', 'Add'),
     );
     if (!ok) return;
-    setBusy('Добавляю ключ и проверяю вход…');
+    setBusy(tr('Добавляю ключ и проверяю вход…', 'Adding the key and checking login…'));
     try {
       await installDeviceKey(server);
       done();
       setBusy(null);
       const now = await ask(
-        'Ключ добавлен',
-        'Вход по ключу проверен. Перейти на него сейчас? Это можно сделать и позже: «Изменить» → Вход → SSH-ключ.',
-        'Перейти',
+        tr('Ключ добавлен', 'Key added'),
+        tr(
+          'Вход по ключу проверен. Перейти на него сейчас? Это можно сделать и позже: «Изменить» → Вход → SSH-ключ.',
+          'Key login works. Switch to it now? You can also do it later: Edit → Login → SSH key.',
+        ),
+        tr('Перейти', 'Switch'),
       );
       if (now) await switchNow();
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -92,35 +105,44 @@ export function KeyLoginSection({ server }: { server: Server }) {
   let subtitle: string;
   let onPress: (() => void) | undefined;
   if (server.authType === 'key' && !usesPhoneKey) {
-    title = 'Вход по своему SSH-ключу';
-    subtitle = 'ключ указан в настройках сервера';
+    title = tr('Вход по своему SSH-ключу', 'Login with your own SSH key');
+    subtitle = tr('ключ указан в настройках сервера', 'key set in server settings');
   } else if (server.authType === 'key') {
-    title = 'Вход по ключу этого телефона';
+    title = tr('Вход по ключу этого телефона', "Login with this phone's key");
     subtitle = key ? `Ed25519 · ${key.fingerprint.replace(/^SHA256:/, '').slice(0, 12)}…` : '';
   } else if (server.deviceKeyInstalled) {
-    title = 'Перейти на вход по ключу';
-    subtitle = 'ключ уже на сервере, вход с ним проверен';
+    title = tr('Перейти на вход по ключу', 'Switch to key login');
+    subtitle = tr('ключ уже на сервере, вход с ним проверен', 'key is on the server, login tested');
     onPress = () =>
       ask(
-        'Перейти на вход по ключу?',
-        'Приложение ещё раз проверит вход с ключом и только потом переключится. Пароль останется сохранённым.',
-        'Перейти',
+        tr('Перейти на вход по ключу?', 'Switch to key login?'),
+        tr(
+          'Приложение ещё раз проверит вход с ключом и только потом переключится. Пароль останется сохранённым.',
+          'The app will test key login once more before switching. The password stays saved.',
+        ),
+        tr('Перейти', 'Switch'),
       ).then((ok) => {
         if (ok) void switchNow();
       });
   } else {
-    title = 'Добавить SSH-ключ на сервер';
-    subtitle = 'надёжнее пароля; пароль продолжит работать';
+    title = tr('Добавить SSH-ключ на сервер', 'Add an SSH key to the server');
+    subtitle = tr(
+      'надёжнее пароля; пароль продолжит работать',
+      'safer than a password; the password keeps working',
+    );
     onPress = install;
   }
 
   return (
     <ListSection
-      header="Вход"
+      header={tr('Вход', 'Login')}
       footer={
         server.authType === 'key'
           ? undefined
-          : 'Приватная часть ключа хранится только на этом телефоне, в защищённом хранилище.'
+          : tr(
+              'Приватная часть ключа хранится только на этом телефоне, в защищённом хранилище.',
+              'The private part of the key is stored only on this phone, in secure storage.',
+            )
       }>
       <ListRow
         icon={ICON_KEY}
@@ -134,8 +156,8 @@ export function KeyLoginSection({ server }: { server: Server }) {
       <ListRow
         icon={{ ios: 'list.bullet.rectangle', android: 'list', web: 'list' }}
         iconColor="#8E8E93"
-        title="SSH-ключи на сервере"
-        subtitle="кто может входить: добавить или отозвать"
+        title={tr('SSH-ключи на сервере', 'SSH keys on the server')}
+        subtitle={tr('кто может входить: добавить или отозвать', 'who can log in: add or revoke')}
         chevron
         onPress={() => router.push(`/server/${server.id}/ssh-keys`)}
       />

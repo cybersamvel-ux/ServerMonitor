@@ -30,20 +30,24 @@ import {
   type BackupStatus,
   type Candidate,
 } from '@/lib/backups';
+import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
 const PERIODS = [
-  { value: 26, label: 'сутки' },
-  { value: 7 * 24 + 2, label: 'неделя' },
-  { value: 31 * 24, label: 'месяц' },
+  { value: 26, label: tr('сутки', 'Day') },
+  { value: 7 * 24 + 2, label: tr('неделя', 'Week') },
+  { value: 31 * 24, label: tr('месяц', 'Month') },
 ];
 
 const periodText = (h: number) =>
-  PERIODS.find((p) => p.value === h)?.label ?? (h % 24 ? `${h} ч` : `${h / 24} дн.`);
+  PERIODS.find((p) => p.value === h)?.label ??
+  (h % 24 ? tr(`${h} ч`, `${h} h`) : tr(`${h / 24} дн.`, `${h / 24} d`));
 
 const targetText = (t: string) =>
-  t.startsWith('unit:') ? `сервис ${t.slice(5)}` : t.replace(/^file:/, '');
+  t.startsWith('unit:')
+    ? tr(`сервис ${t.slice(5)}`, `service ${t.slice(5)}`)
+    : t.replace(/^file:/, '');
 
 export default function BackupsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -92,7 +96,10 @@ export default function BackupsScreen() {
       await fn();
       await load();
     } catch (e) {
-      Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setBusy(null);
     }
@@ -103,19 +110,21 @@ export default function BackupsScreen() {
     if (!s) return;
     Alert.alert(b.name, targetText(b.target), [
       ...PERIODS.filter((p) => p.value !== b.hours).map((p) => ({
-        text: `Ожидать раз в ${p.label}`,
+        text: tr(`Ожидать раз в ${p.label}`, `Expect every ${p.label.toLowerCase()}`),
         onPress: () => act(b.id, () => changeBackup(s, b.id, { threshold: p.value })),
       })),
       {
-        text: b.enabled ? 'Не присылать уведомления' : 'Присылать уведомления',
+        text: b.enabled
+          ? tr('Не присылать уведомления', 'Turn off notifications')
+          : tr('Присылать уведомления', 'Turn on notifications'),
         onPress: () => act(b.id, () => changeBackup(s, b.id, { enabled: !b.enabled })),
       },
       {
-        text: 'Убрать из списка',
+        text: tr('Убрать из списка', 'Remove from list'),
         style: 'destructive',
         onPress: () => act(b.id, () => removeBackup(s, b.id)),
       },
-      { text: 'Отмена', style: 'cancel' },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' },
     ]);
   };
 
@@ -143,11 +152,14 @@ export default function BackupsScreen() {
       <Screen>
         <ErrorText error={version.error} />
         <ListSection
-          footer={`Следить за бэкапами умеет агент версии ${LOGINS_MIN_AGENT} и новее — обновите его на экране сервера.`}>
+          footer={tr(
+            `Следить за бэкапами умеет агент версии ${LOGINS_MIN_AGENT} и новее — обновите его на экране сервера.`,
+            `Backup monitoring needs agent ${LOGINS_MIN_AGENT} or newer — update it on the server screen.`,
+          )}>
           <ListRow
             icon={{ ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' }}
             iconColor="#8E8E93"
-            title="Нужен новый агент"
+            title={tr('Нужен новый агент', 'Newer agent required')}
           />
         </ListSection>
       </Screen>
@@ -164,8 +176,11 @@ export default function BackupsScreen() {
       }}>
       <ErrorText error={error} />
       <ListSection
-        header="Под присмотром"
-        footer="Агент проверяет каждую минуту, даже когда приложение закрыто, и пришлёт уведомление, если свежего бэкапа нет дольше заданного срока. Папка — по самому новому файлу в ней; сервис — по последнему успешному запуску. Нажмите, чтобы изменить срок.">
+        header={tr('Под присмотром', 'Watched')}
+        footer={tr(
+          'Агент проверяет каждую минуту, даже когда приложение закрыто, и пришлёт уведомление, если свежего бэкапа нет дольше заданного срока. Папка — по самому новому файлу в ней; сервис — по последнему успешному запуску. Нажмите, чтобы изменить срок.',
+          'The agent checks every minute, even when the app is closed, and notifies you if there’s no fresh backup for longer than the set period. A folder is judged by its newest file; a service by its last successful run. Tap to change the period.',
+        )}>
         {!status && loading ? (
           <ActivityIndicator style={styles.inner} />
         ) : list.length ? (
@@ -181,11 +196,14 @@ export default function BackupsScreen() {
                 titleColor={b.enabled && late ? theme.danger : undefined}
                 subtitle={[
                   age == null
-                    ? (b.detail ?? 'ещё не было успешного')
-                    : `последний ${ageText(age)} назад`,
+                    ? (b.detail ?? tr('ещё не было успешного', 'no successful run yet'))
+                    : tr(`последний ${ageText(age)} назад`, `last ${ageText(age)} ago`),
                   age != null && b.detail ? b.detail : null,
-                  `ожидается раз в ${periodText(b.hours)}`,
-                  b.enabled ? null : 'без уведомлений',
+                  tr(
+                    `ожидается раз в ${periodText(b.hours)}`,
+                    `expected every ${periodText(b.hours).toLowerCase()}`,
+                  ),
+                  b.enabled ? null : tr('без уведомлений', 'notifications off'),
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -198,15 +216,21 @@ export default function BackupsScreen() {
           <ListRow
             icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
             iconColor="#8E8E93"
-            title="Пока ничего"
-            subtitle="Добавьте найденное ниже или свою папку"
+            title={tr('Пока ничего', 'Nothing yet')}
+            subtitle={tr(
+              'Добавьте найденное ниже или свою папку',
+              'Add something found below or your own folder',
+            )}
           />
         )}
       </ListSection>
 
       <ListSection
-        header="Найдено на сервере"
-        footer="Ищу сервисы systemd с backup, restic, borg и т. п. в имени, репозитории restic и Borg, типовые папки бэкапов. Для своего скрипта: пусть он в конце делает touch /var/backups/.done — и следите за этим файлом.">
+        header={tr('Найдено на сервере', 'Found on the server')}
+        footer={tr(
+          'Ищу сервисы systemd с backup, restic, borg и т. п. в имени, репозитории restic и Borg, типовые папки бэкапов. Для своего скрипта: пусть он в конце делает touch /var/backups/.done — и следите за этим файлом.',
+          'Looks for systemd services with backup, restic, borg etc. in the name, restic and Borg repositories, and common backup folders. For your own script: have it run touch /var/backups/.done at the end, and watch that file.',
+        )}>
         {detect.loading && !cand ? (
           <ActivityIndicator style={styles.inner} />
         ) : cand && cand.found.length ? (
@@ -227,14 +251,17 @@ export default function BackupsScreen() {
           <ListRow
             icon={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
             iconColor="#8E8E93"
-            title="Ничего нового не нашлось"
+            title={tr('Ничего нового не нашлось', 'Nothing new found')}
           />
         )}
         <ListRow
           icon={{ ios: 'square.and.pencil', android: 'edit', web: 'edit' }}
           iconColor="#007AFF"
-          title="Добавить вручную"
-          subtitle="Папка, файл-метка или сервис systemd"
+          title={tr('Добавить вручную', 'Add manually')}
+          subtitle={tr(
+            'Папка, файл-метка или сервис systemd',
+            'A folder, marker file or systemd service',
+          )}
           onPress={() => {
             setHours(26);
             setAdding({ target: '', name: '', why: '' });
@@ -244,8 +271,11 @@ export default function BackupsScreen() {
 
       {cand && cand.cron.length > 0 && (
         <ListSection
-          header="Бэкапы в cron"
-          footer="За cron-задачей напрямую не уследить: добавьте в её конец «&& touch /путь/.backup-ok» и следите за этим файлом.">
+          header={tr('Бэкапы в cron', 'Backups in cron')}
+          footer={tr(
+            'За cron-задачей напрямую не уследить: добавьте в её конец «&& touch /путь/.backup-ok» и следите за этим файлом.',
+            'A cron job can’t be watched directly: append “&& touch /path/.backup-ok” to it and watch that file.',
+          )}>
           {cand.cron.map((line, i) => (
             <ListRow
               key={i}
@@ -269,43 +299,53 @@ export default function BackupsScreen() {
           keyboardShouldPersistTaps="handled">
           <View style={styles.sheetHead}>
             <Pressable onPress={() => setAdding(null)} hitSlop={10}>
-              <ThemedText style={{ color: theme.accent }}>Отмена</ThemedText>
+              <ThemedText style={{ color: theme.accent }}>{tr('Отмена', 'Cancel')}</ThemedText>
             </Pressable>
-            <ThemedText style={styles.sheetTitle}>Бэкап</ThemedText>
+            <ThemedText style={styles.sheetTitle}>{tr('Бэкап', 'Backup')}</ThemedText>
             <Pressable onPress={save} hitSlop={10} disabled={!adding?.target.trim()}>
               <ThemedText
                 style={{
                   color: adding?.target.trim() ? theme.accent : theme.textSecondary,
                   fontWeight: '600',
                 }}>
-                Готово
+                {tr('Готово', 'Done')}
               </ThemedText>
             </Pressable>
           </View>
           {adding && (
             <>
-              <Field label="Название">
+              <Field label={tr('Название', 'Name')}>
                 <Input
                   value={adding.name}
                   onChangeText={(name) => setAdding({ ...adding, name })}
-                  placeholder="Например, База каждую ночь"
+                  placeholder={tr('Например, База каждую ночь', 'For example, Nightly database')}
                 />
               </Field>
               <Field
-                label="Что проверять"
-                hint="Путь к папке или файлу (/backup/db) — смотрю на самый новый файл. Или имя сервиса systemd (restic-backup.service) — смотрю на последний успешный запуск.">
+                label={tr('Что проверять', 'What to check')}
+                hint={tr(
+                  'Путь к папке или файлу (/backup/db) — смотрю на самый новый файл. Или имя сервиса systemd (restic-backup.service) — смотрю на последний успешный запуск.',
+                  'A folder or file path (/backup/db) — the newest file is checked. Or a systemd service name (restic-backup.service) — its last successful run is checked.',
+                )}>
                 <Input
                   value={adding.target.replace(/^file:/, '').replace(/^unit:/, '')}
                   onChangeText={(t) => setAdding({ ...adding, target: t })}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  placeholder="/backup или restic-backup.service"
+                  placeholder={tr(
+                    '/backup или restic-backup.service',
+                    '/backup or restic-backup.service',
+                  )}
                 />
               </Field>
-              <Field label="Как часто должен появляться">
+              <Field label={tr('Как часто должен появляться', 'How often it should appear')}>
                 <SegmentedControl<number> value={hours} options={PERIODS} onChange={setHours} />
               </Field>
-              <Button title="Следить" disabled={!adding.target.trim()} onPress={save} />
+              <Button
+                title={tr('Следить', 'Watch')}
+                disabled={!adding.target.trim()}
+                onPress={save}
+              />
             </>
           )}
         </ScrollView>

@@ -4,6 +4,7 @@
  * ~/.ssh/authorized_keys, and a login with the key is checked before the
  * app ever switches a server to it.
  */
+import { tr } from '@/lib/i18n';
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
@@ -43,7 +44,13 @@ async function storeDeviceKey(key: DeviceKey | null) {
 }
 
 async function generateKey(): Promise<DeviceKey> {
-  if (Platform.OS === 'web') throw new Error('Ключ можно создать только в мобильном приложении');
+  if (Platform.OS === 'web')
+    throw new Error(
+      tr(
+        'Ключ можно создать только в мобильном приложении',
+        'A key can only be created in the mobile app',
+      ),
+    );
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const ssh = require('@osuki-dev/react-native-ssh') as {
     generateKeyPair(o: { type?: 'ed25519'; comment?: string }): Promise<{
@@ -93,7 +100,9 @@ export async function verifyDeviceKeyLogin(server: Server, privateKey?: string) 
   try {
     const r = await conn.exec('echo __LOGIN_OK__');
     if (!r.stdout.includes('__LOGIN_OK__'))
-      throw new Error('Сервер не ответил после входа по ключу');
+      throw new Error(
+        tr('Сервер не ответил после входа по ключу', "The server didn't respond after key login"),
+      );
   } finally {
     await conn.disconnect().catch(() => {});
   }
@@ -108,13 +117,22 @@ async function installDeviceKeyRaw(server: Server) {
   const r = await runShell(server, appendKeyCommand(key.publicKey));
   if (!r.stdout.includes('__KEY_OK__')) {
     const msg = (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n');
-    throw new Error(msg || 'Не удалось записать ключ в ~/.ssh/authorized_keys');
+    throw new Error(
+      msg ||
+        tr(
+          'Не удалось записать ключ в ~/.ssh/authorized_keys',
+          "Couldn't write the key to ~/.ssh/authorized_keys",
+        ),
+    );
   }
   try {
     await verifyDeviceKeyLogin(server);
   } catch (e) {
     throw new Error(
-      `Ключ записан, но войти с ним не получилось: ${e instanceof Error ? e.message : String(e)}. Возможно, на сервере выключен вход по ключам (PubkeyAuthentication). Вход по паролю продолжает работать.`,
+      tr(
+        `Ключ записан, но войти с ним не получилось: ${e instanceof Error ? e.message : String(e)}. Возможно, на сервере выключен вход по ключам (PubkeyAuthentication). Вход по паролю продолжает работать.`,
+        `The key was added, but logging in with it failed: ${e instanceof Error ? e.message : String(e)}. Key login may be disabled on the server (PubkeyAuthentication). Password login still works.`,
+      ),
     );
   }
   updateServer(server.id, { deviceKeyInstalled: Date.now() });
@@ -207,18 +225,23 @@ export async function rotateDeviceKey(
   opts: { revokeOld: boolean; onProgress?: (text: string) => void },
 ): Promise<KeyResult[]> {
   const old = await loadDeviceKey();
-  if (!old) throw new Error('Ключа ещё нет');
+  if (!old) throw new Error(tr('Ключа ещё нет', 'There is no key yet'));
   const fresh = await generateKey();
   const { login, installed } = await phoneKeyUsage(servers);
   const loginIds = new Set(login.map((s) => s.id));
   const results: KeyResult[] = [];
 
-  opts.onProgress?.(`Добавляю новый ключ: 0 из ${installed.length}`);
+  opts.onProgress?.(
+    tr(`Добавляю новый ключ: 0 из ${installed.length}`, `Adding new key: 0 of ${installed.length}`),
+  );
   await eachLimited(installed, async (server) => {
     try {
       const r = await runShell(server, appendKeyCommand(fresh.publicKey));
       if (!r.stdout.includes('__KEY_OK__')) {
-        throw new Error((r.stderr || r.stdout).trim().split('\n').pop() || 'ключ не записан');
+        throw new Error(
+          (r.stderr || r.stdout).trim().split('\n').pop() ||
+            tr('ключ не записан', 'key not written'),
+        );
       }
       await verifyDeviceKeyLogin(server, fresh.privateKey);
       results.push({ server, ok: true });
@@ -233,7 +256,12 @@ export async function rotateDeviceKey(
       }
       results.push({ server, ok: false, message: errText(e) });
     }
-    opts.onProgress?.(`Добавляю новый ключ: ${results.length} из ${installed.length}`);
+    opts.onProgress?.(
+      tr(
+        `Добавляю новый ключ: ${results.length} из ${installed.length}`,
+        `Adding new key: ${results.length} of ${installed.length}`,
+      ),
+    );
   });
 
   await storeDeviceKey(fresh);
@@ -245,14 +273,24 @@ export async function rotateDeviceKey(
     const oldBlob = blobOf(old.publicKey);
     const ok = results.filter((r) => r.ok);
     let n = 0;
-    opts.onProgress?.(`Отзываю старый ключ: 0 из ${ok.length}`);
+    opts.onProgress?.(
+      tr(`Отзываю старый ключ: 0 из ${ok.length}`, `Revoking old key: 0 of ${ok.length}`),
+    );
     await eachLimited(ok, async (r) => {
       try {
         if (oldBlob) await runShell(r.server, revokeKeyCommand(oldBlob));
       } catch (e) {
-        r.message = `старый ключ не отозван: ${errText(e)}`;
+        r.message = tr(
+          `старый ключ не отозван: ${errText(e)}`,
+          `old key not revoked: ${errText(e)}`,
+        );
       }
-      opts.onProgress?.(`Отзываю старый ключ: ${++n} из ${ok.length}`);
+      opts.onProgress?.(
+        tr(
+          `Отзываю старый ключ: ${++n} из ${ok.length}`,
+          `Revoking old key: ${++n} of ${ok.length}`,
+        ),
+      );
     });
   }
   return results;
@@ -271,7 +309,10 @@ export async function deleteDeviceKey(
   const { login, installed } = await phoneKeyUsage(servers);
   if (login.length) {
     throw new Error(
-      `Этим ключом приложение входит на ${login.map((s) => s.name).join(', ')}. Сначала переключите вход или замените ключ.`,
+      tr(
+        `Этим ключом приложение входит на ${login.map((s) => s.name).join(', ')}. Сначала переключите вход или замените ключ.`,
+        `The app uses this key to log in to ${login.map((s) => s.name).join(', ')}. Switch the login method or replace the key first.`,
+      ),
     );
   }
   const results: KeyResult[] = [];
@@ -280,7 +321,8 @@ export async function deleteDeviceKey(
     await eachLimited(installed, async (server) => {
       try {
         const r = await runShell(server, revokeKeyCommand(blob));
-        if (!r.stdout.includes('__KEY_OK__')) throw new Error(r.stderr.trim() || 'не отозван');
+        if (!r.stdout.includes('__KEY_OK__'))
+          throw new Error(r.stderr.trim() || tr('не отозван', 'not revoked'));
         results.push({ server, ok: true });
       } catch (e) {
         results.push({ server, ok: false, message: errText(e) });
@@ -296,8 +338,11 @@ export async function deleteDeviceKey(
 export function describeKeyResults(results: KeyResult[]) {
   const ok = results.filter((r) => r.ok).length;
   const bad = results.filter((r) => !r.ok);
-  const lines = [`Готово на ${ok} из ${results.length}.`];
-  for (const r of bad.slice(0, 5)) lines.push(`${r.server.name}: ${r.message ?? 'ошибка'}`);
+  const lines = [
+    tr(`Готово на ${ok} из ${results.length}.`, `Done on ${ok} of ${results.length}.`),
+  ];
+  for (const r of bad.slice(0, 5))
+    lines.push(`${r.server.name}: ${r.message ?? tr('ошибка', 'error')}`);
   for (const r of results.filter((x) => x.ok && x.message).slice(0, 3))
     lines.push(`${r.server.name}: ${r.message}`);
   return lines.join('\n');
@@ -306,11 +351,17 @@ export function describeKeyResults(results: KeyResult[]) {
 // ---------- journalled entry points ----------
 
 export function installDeviceKey(server: Server) {
-  return logged(server, 'Ключ телефона добавлен на сервер', () => installDeviceKeyRaw(server));
+  return logged(
+    server,
+    tr('Ключ телефона добавлен на сервер', "Phone's key added to the server"),
+    () => installDeviceKeyRaw(server),
+  );
 }
 
 export function switchToDeviceKey(server: Server) {
-  return logged(server, 'Вход по ключу телефона', () => switchToDeviceKeyRaw(server));
+  return logged(server, tr('Вход по ключу телефона', "Login with the phone's key"), () =>
+    switchToDeviceKeyRaw(server),
+  );
 }
 
 /** Import from another phone: only when this phone has no key of its own yet. */

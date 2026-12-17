@@ -16,8 +16,9 @@ import {
   useServers,
   type ServerNotes,
 } from '@/lib/servers';
+import { isEn, tr } from '@/lib/i18n';
 
-const SUGGESTED = ['прод', 'тест', 'личное'];
+const SUGGESTED = isEn ? ['prod', 'test', 'personal'] : ['прод', 'тест', 'личное'];
 
 /** Groups and notes: provider, plan, billing day, who is responsible. */
 export default function NotesScreen() {
@@ -69,7 +70,13 @@ export default function NotesScreen() {
     updateServer(id, { notes: next });
     const s = getServer(id);
     if (s && !(await syncPayReminder(s)))
-      notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
+      notify(
+        tr('Нет разрешения', 'No permission'),
+        tr(
+          'Разрешите уведомления для приложения в настройках телефона.',
+          'Allow notifications for the app in your phone settings.',
+        ),
+      );
   };
 
   if (!server) return null;
@@ -77,8 +84,11 @@ export default function NotesScreen() {
   return (
     <Screen>
       <ListSection
-        header="Группы"
-        footer="По группам фильтруются серверы на главном экране; «Выбрать все» в отфильтрованном списке — массовые действия для всей группы.">
+        header={tr('Группы', 'Groups')}
+        footer={tr(
+          'По группам фильтруются серверы на главном экране; «Выбрать все» в отфильтрованном списке — массовые действия для всей группы.',
+          'Groups filter servers on the home screen; "Select all" in a filtered list gives bulk actions for the whole group.',
+        )}>
         <View style={styles.pad}>
           <View style={styles.chips}>
             {tags.map((t) => (
@@ -96,7 +106,10 @@ export default function NotesScreen() {
           <Input
             value={newTag}
             onChangeText={setNewTag}
-            placeholder="Новая группа, например «клиент Альфа»"
+            placeholder={tr(
+              'Новая группа, например «клиент Альфа»',
+              'New group, e.g. "client Alpha"',
+            )}
             autoCapitalize="sentences"
             onSubmitEditing={() => addTag(newTag)}
             returnKeyType="done"
@@ -104,17 +117,20 @@ export default function NotesScreen() {
         </View>
       </ListSection>
 
-      <ListSection header="Заметки">
+      <ListSection header={tr('Заметки', 'Notes')}>
         <View style={styles.pad}>
-          {field('provider', 'Провайдер', 'Hetzner, Timeweb, Selectel…')}
-          {field('plan', 'Тариф', 'CX22, 2 vCPU / 4 ГБ')}
-          {field('price', 'Стоимость', '5 € в месяц')}
-          {field('owner', 'Кто отвечает', 'Имя, контакт')}
-          <Field label="Заметка">
+          {field('provider', tr('Провайдер', 'Provider'), 'Hetzner, Timeweb, Selectel…')}
+          {field('plan', tr('Тариф', 'Plan'), tr('CX22, 2 vCPU / 4 ГБ', 'CX22, 2 vCPU / 4 GB'))}
+          {field('price', tr('Стоимость', 'Price'), tr('5 € в месяц', '€5 per month'))}
+          {field('owner', tr('Кто отвечает', 'Owner'), tr('Имя, контакт', 'Name, contact'))}
+          <Field label={tr('Заметка', 'Note')}>
             <Input
               value={n.text ?? ''}
               onChangeText={(v) => setN((c) => ({ ...c, text: v || undefined }))}
-              placeholder="Что здесь работает, доступы к панели провайдера (без паролей)…"
+              placeholder={tr(
+                'Что здесь работает, доступы к панели провайдера (без паролей)…',
+                'What runs here, provider panel access (no passwords)…',
+              )}
               multiline
               autoCapitalize="sentences"
               style={styles.multi}
@@ -124,16 +140,25 @@ export default function NotesScreen() {
       </ListSection>
 
       <ListSection
-        header="Оплата"
+        header={tr('Оплата', 'Billing')}
         footer={
           n.payDay
             ? n.payReminder
-              ? `Напомню ${reminderDay(n.payDay)}-го числа каждого месяца в 10:00.`
-              : 'Включите напоминание, чтобы не пропустить оплату.'
-            : 'Укажите число месяца, когда списывается оплата.'
+              ? tr(
+                  `Напомню ${reminderDay(n.payDay)}-го числа каждого месяца в 10:00.`,
+                  `I'll remind you on day ${reminderDay(n.payDay)} of each month at 10:00.`,
+                )
+              : tr(
+                  'Включите напоминание, чтобы не пропустить оплату.',
+                  'Turn on the reminder so you never miss a payment.',
+                )
+            : tr(
+                'Укажите число месяца, когда списывается оплата.',
+                'Enter the day of the month when payment is charged.',
+              )
         }>
         <View style={styles.pad}>
-          <Field label="День оплаты">
+          <Field label={tr('День оплаты', 'Billing day')}>
             <Input
               value={n.payDay ? String(n.payDay) : ''}
               onChangeText={(v) => {
@@ -150,7 +175,7 @@ export default function NotesScreen() {
           <ListRow
             icon={{ ios: 'creditcard.fill', android: 'payments', web: 'payments' }}
             iconColor="#34C759"
-            title="Напоминать накануне"
+            title={tr('Напоминать накануне', 'Remind the day before')}
             right={
               <Switch
                 value={!!n.payReminder}
@@ -162,7 +187,10 @@ export default function NotesScreen() {
       </ListSection>
 
       <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-        Заметки хранятся только на этом телефоне и попадают в файл экспорта.
+        {tr(
+          'Заметки хранятся только на этом телефоне и попадают в файл экспорта.',
+          'Notes are stored only on this phone and are included in the export file.',
+        )}
       </ThemedText>
     </Screen>
   );

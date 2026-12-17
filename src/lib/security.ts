@@ -10,6 +10,7 @@ import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
 import { connectTo } from './ssh/connection-manager';
 import { logged } from './action-log';
+import { tr } from './i18n';
 
 // ---------- the audit ----------
 
@@ -140,7 +141,10 @@ const one = (raw: Raw, k: string) => raw[k]?.[0] ?? '';
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
 
 export function parseAudit(stdout: string): Audit {
-  if (!stdout.includes('__AUDIT_OK__')) throw new Error('Сервер не вернул результат проверки');
+  if (!stdout.includes('__AUDIT_OK__'))
+    throw new Error(
+      tr('Сервер не вернул результат проверки', 'The server returned no audit result'),
+    );
   const raw = parseRaw(stdout);
   const checks: Check[] = [];
   const sshdOk = !raw.sshd_error && !!raw.sshd_permitrootlogin;
@@ -151,28 +155,33 @@ export function parseAudit(stdout: string): Audit {
     !sshdOk
       ? {
           id: 'root',
-          title: 'Вход под root',
+          title: tr('Вход под root', 'Root login'),
           status: 'unknown',
           severity: 'critical',
-          detail: 'Не удалось прочитать настройки sshd',
+          detail: tr('Не удалось прочитать настройки sshd', 'Couldn’t read sshd settings'),
         }
       : root === 'yes'
         ? {
             id: 'root',
-            title: 'Вход под root по паролю разрешён',
+            title: tr('Вход под root по паролю разрешён', 'Root can log in with a password'),
             status: 'bad',
             severity: 'critical',
-            detail: 'Подобрать пароль root — главная цель ботов',
-            advice:
+            detail: tr(
+              'Подобрать пароль root — главная цель ботов',
+              'Guessing the root password is bots’ main goal',
+            ),
+            advice: tr(
               'Исправление: root сможет входить только по SSH-ключу (PermitRootLogin prohibit-password). Обычные пользователи не затрагиваются.',
+              'Fix: root will only be able to log in with an SSH key (PermitRootLogin prohibit-password). Regular users aren’t affected.',
+            ),
             fix: 'root-login',
           }
         : {
             id: 'root',
-            title: 'Вход под root',
+            title: tr('Вход под root', 'Root login'),
             status: 'ok',
             severity: 'critical',
-            detail: root === 'no' ? 'запрещён' : 'только по ключу',
+            detail: root === 'no' ? tr('запрещён', 'disabled') : tr('только по ключу', 'key only'),
           },
   );
 
@@ -187,46 +196,57 @@ export function parseAudit(stdout: string): Audit {
     !sshdOk
       ? {
           id: 'password',
-          title: 'Вход по паролю',
+          title: tr('Вход по паролю', 'Password login'),
           status: 'unknown',
           severity: 'warning',
-          detail: 'Не удалось прочитать настройки sshd',
+          detail: tr('Не удалось прочитать настройки sshd', 'Couldn’t read sshd settings'),
         }
       : pwd && raw.tfa && one(raw, 'sshd_passwordauthentication') !== 'yes'
         ? {
             id: 'password',
-            title: 'Вход по паролю',
+            title: tr('Вход по паролю', 'Password login'),
             status: 'ok',
             severity: 'warning',
-            detail: 'с кодом двухфакторной защиты (у кого он настроен)',
+            detail: tr(
+              'с кодом двухфакторной защиты (у кого он настроен)',
+              'with a two-factor code (for users who set it up)',
+            ),
           }
         : pwd
           ? {
               id: 'password',
-              title: 'Вход по паролю включён',
+              title: tr('Вход по паролю включён', 'Password login is on'),
               status: 'bad',
               severity: 'warning',
-              detail: 'Пароль можно подбирать; ключ подобрать нельзя',
-              advice:
+              detail: tr(
+                'Пароль можно подбирать; ключ подобрать нельзя',
+                'Passwords can be guessed; keys can’t',
+              ),
+              advice: tr(
                 'Исправление выключит вход по паролю для всех пользователей SSH. Доступно, когда приложение само входит на сервер по ключу. sudo продолжит работать с паролем.',
+                'The fix turns off password login for all SSH users. Available once the app itself logs in with a key. sudo will still work with a password.',
+              ),
               fix: 'password-login',
             }
           : {
               id: 'password',
-              title: 'Вход по паролю',
+              title: tr('Вход по паролю', 'Password login'),
               status: 'ok',
               severity: 'warning',
-              detail: 'выключен, только по ключам',
+              detail: tr('выключен, только по ключам', 'off, keys only'),
             },
   );
   if (one(raw, 'sshd_permitemptypasswords') === 'yes') {
     checks.push({
       id: 'empty-ssh',
-      title: 'SSH пускает с пустым паролем',
+      title: tr('SSH пускает с пустым паролем', 'SSH allows empty passwords'),
       status: 'bad',
       severity: 'critical',
       detail: 'PermitEmptyPasswords yes',
-      advice: 'Исправляется вместе с выключением входа по паролю.',
+      advice: tr(
+        'Исправляется вместе с выключением входа по паролю.',
+        'Fixed together with turning off password login.',
+      ),
       fix: 'password-login',
     });
   }
@@ -246,19 +266,24 @@ export function parseAudit(stdout: string): Audit {
     fw
       ? {
           id: 'firewall',
-          title: 'Файрвол',
+          title: tr('Файрвол', 'Firewall'),
           status: 'ok',
           severity: 'warning',
-          detail: `включён (${fw})`,
+          detail: tr(`включён (${fw})`, `on (${fw})`),
         }
       : {
           id: 'firewall',
-          title: 'Файрвол не включён',
+          title: tr('Файрвол не включён', 'Firewall is off'),
           status: 'bad',
           severity: 'warning',
-          detail: 'Наружу доступен любой порт, который кто-то слушает',
-          advice:
+          detail: tr(
+            'Наружу доступен любой порт, который кто-то слушает',
+            'Any listening port is reachable from the internet',
+          ),
+          advice: tr(
             'Установить и включить ufw можно на экране «Порты и файрвол» — SSH останется открытым.',
+            'You can install and turn on ufw on the Ports & firewall screen — SSH stays open.',
+          ),
           fix: 'open-network',
         },
   );
@@ -269,24 +294,32 @@ export function parseAudit(stdout: string): Audit {
     f2b
       ? {
           id: 'fail2ban',
-          title: 'Защита от подбора (fail2ban)',
+          title: tr('Защита от подбора (fail2ban)', 'Brute-force protection (fail2ban)'),
           status: 'ok',
           severity: 'info',
-          detail: 'работает',
+          detail: tr('работает', 'running'),
         }
       : {
           id: 'fail2ban',
           title: raw.f2b_installed
-            ? 'fail2ban установлен, но не запущен'
-            : 'Нет защиты от подбора паролей',
+            ? tr('fail2ban установлен, но не запущен', 'fail2ban is installed but not running')
+            : tr('Нет защиты от подбора паролей', 'No brute-force protection'),
           status: sshdOk && !pwd ? 'ok' : 'bad',
           severity: sshdOk && !pwd ? 'info' : 'warning',
           detail:
             sshdOk && !pwd
-              ? 'fail2ban нет, но вход по паролю выключен — подбирать нечего'
-              : 'Боты могут бесконечно перебирать пароли',
-          advice:
+              ? tr(
+                  'fail2ban нет, но вход по паролю выключен — подбирать нечего',
+                  'No fail2ban, but password login is off — nothing to guess',
+                )
+              : tr(
+                  'Боты могут бесконечно перебирать пароли',
+                  'Bots can keep guessing passwords forever',
+                ),
+          advice: tr(
             'fail2ban блокирует IP после нескольких неудачных входов. Настраивается на экране «Порты и файрвол».',
+            'fail2ban bans an IP after several failed logins. Set it up on the Ports & firewall screen.',
+          ),
           fix: sshdOk && !pwd ? undefined : 'open-network',
         },
   );
@@ -303,30 +336,44 @@ export function parseAudit(stdout: string): Audit {
     autoOn == null
       ? {
           id: 'updates',
-          title: 'Автообновления безопасности',
+          title: tr('Автообновления безопасности', 'Automatic security updates'),
           status: 'unknown',
           severity: 'warning',
-          detail: 'Неизвестный менеджер пакетов',
+          detail: tr('Неизвестный менеджер пакетов', 'Unknown package manager'),
         }
       : autoOn
         ? {
             id: 'updates',
-            title: 'Автообновления безопасности',
+            title: tr('Автообновления безопасности', 'Automatic security updates'),
             status: 'ok',
             severity: 'warning',
             detail:
-              pm === 'apt' ? 'включены (unattended-upgrades)' : `включены (${one(raw, 'dnfauto')})`,
+              pm === 'apt'
+                ? tr('включены (unattended-upgrades)', 'on (unattended-upgrades)')
+                : tr(`включены (${one(raw, 'dnfauto')})`, `on (${one(raw, 'dnfauto')})`),
           }
         : {
             id: 'updates',
-            title: 'Автообновления безопасности выключены',
+            title: tr(
+              'Автообновления безопасности выключены',
+              'Automatic security updates are off',
+            ),
             status: 'bad',
             severity: 'warning',
-            detail: 'Исправления уязвимостей ставятся только вручную',
+            detail: tr(
+              'Исправления уязвимостей ставятся только вручную',
+              'Security fixes are installed only by hand',
+            ),
             advice:
               pm === 'apt'
-                ? 'Исправление установит unattended-upgrades: раз в день он сам ставит только обновления безопасности.'
-                : 'Исправление установит dnf-automatic и включит ежедневную установку только обновлений безопасности.',
+                ? tr(
+                    'Исправление установит unattended-upgrades: раз в день он сам ставит только обновления безопасности.',
+                    'The fix installs unattended-upgrades: once a day it installs security updates only.',
+                  )
+                : tr(
+                    'Исправление установит dnf-automatic и включит ежедневную установку только обновлений безопасности.',
+                    'The fix installs dnf-automatic and turns on daily installation of security updates only.',
+                  ),
             fix: 'auto-updates',
           },
   );
@@ -339,33 +386,37 @@ export function parseAudit(stdout: string): Audit {
       empty.length
         ? {
             id: 'empty-pw',
-            title: 'Пользователи без пароля',
+            title: tr('Пользователи без пароля', 'Users without a password'),
             status: 'bad',
             severity: 'critical',
             detail: empty.join(', '),
-            advice:
+            advice: tr(
               'Исправление заблокирует пароль этих пользователей (passwd -l). Их SSH-ключи продолжат работать.',
+              'The fix locks these users’ passwords (passwd -l). Their SSH keys will keep working.',
+            ),
             fix: 'lock-empty',
             users: empty,
           }
         : {
             id: 'empty-pw',
-            title: 'Пустые пароли',
+            title: tr('Пустые пароли', 'Empty passwords'),
             status: 'ok',
             severity: 'critical',
-            detail: 'нет',
+            detail: tr('нет', 'none'),
           },
     );
   }
   if (uid0.length) {
     checks.push({
       id: 'uid0',
-      title: 'Ещё пользователи с правами root (UID 0)',
+      title: tr('Ещё пользователи с правами root (UID 0)', 'Other users with root rights (UID 0)'),
       status: 'bad',
       severity: 'critical',
       detail: uid0.join(', '),
-      advice:
+      advice: tr(
         'Обычно так бывает только у root. Если вы их не создавали — это признак взлома. Проверьте /etc/passwd вручную.',
+        'Normally only root has this. If you didn’t create them, it’s a sign of a break-in. Check /etc/passwd by hand.',
+      ),
     });
   }
 
@@ -383,7 +434,7 @@ export function parseAudit(stdout: string): Audit {
       support.state === 'ok'
         ? {
             id: 'eol',
-            title: 'Версия ОС на поддержке',
+            title: tr('Версия ОС на поддержке', 'OS version is supported'),
             status: 'ok',
             severity: 'warning',
             detail: `${support.name}: ${supportText(support).toLowerCase()}`,
@@ -392,12 +443,21 @@ export function parseAudit(stdout: string): Audit {
             id: 'eol',
             title:
               support.state === 'ended'
-                ? `${support.name} больше не поддерживается`
-                : `Поддержка ${support.name} скоро закончится`,
+                ? tr(
+                    `${support.name} больше не поддерживается`,
+                    `${support.name} is no longer supported`,
+                  )
+                : tr(
+                    `Поддержка ${support.name} скоро закончится`,
+                    `${support.name} support ends soon`,
+                  ),
             status: 'bad',
             severity: support.state === 'ended' ? 'critical' : 'warning',
             detail: `${supportText(support)}${support.note ? ` (${support.note})` : ''}`,
-            advice: `Без поддержки новые уязвимости не исправляются.${support.next ? ` Обновитесь до ${support.next}` : ' Обновитесь до новой версии'} — лучше на новом сервере с переносом данных.`,
+            advice: tr(
+              `Без поддержки новые уязвимости не исправляются.${support.next ? ` Обновитесь до ${support.next}` : ' Обновитесь до новой версии'} — лучше на новом сервере с переносом данных.`,
+              `Without support, new vulnerabilities don’t get fixed.${support.next ? ` Upgrade to ${support.next}` : ' Upgrade to a newer version'} — ideally on a new server, moving your data over.`,
+            ),
           },
     );
 
@@ -406,18 +466,24 @@ export function parseAudit(stdout: string): Audit {
     raw.reboot
       ? {
           id: 'reboot',
-          title: 'Нужна перезагрузка',
+          title: tr('Нужна перезагрузка', 'Reboot required'),
           status: 'bad',
           severity: 'info',
-          detail: 'Обновлённое ядро или библиотеки ещё не используются',
-          advice: 'Пока сервер не перезагружен, исправления части уязвимостей не действуют.',
+          detail: tr(
+            'Обновлённое ядро или библиотеки ещё не используются',
+            'The updated kernel or libraries aren’t in use yet',
+          ),
+          advice: tr(
+            'Пока сервер не перезагружен, исправления части уязвимостей не действуют.',
+            'Until the server reboots, some security fixes don’t take effect.',
+          ),
         }
       : {
           id: 'reboot',
-          title: 'Перезагрузка',
+          title: tr('Перезагрузка', 'Reboot'),
           status: 'ok',
           severity: 'info',
-          detail: 'не требуется',
+          detail: tr('не требуется', 'not required'),
         },
   );
 
@@ -428,20 +494,24 @@ export function parseAudit(stdout: string): Audit {
       sync === 'yes'
         ? {
             id: 'ntp',
-            title: 'Синхронизация времени',
+            title: tr('Синхронизация времени', 'Time sync'),
             status: 'ok',
             severity: 'info',
-            detail: 'работает',
+            detail: tr('работает', 'working'),
           }
         : {
             id: 'ntp',
-            title: 'Время не синхронизируется',
+            title: tr('Время не синхронизируется', 'Time isn’t synced'),
             status: 'bad',
             severity: 'info',
             detail:
-              one(raw, 'ntp') === 'yes' ? 'NTP включён, но синхронизации нет' : 'NTP выключен',
-            advice:
+              one(raw, 'ntp') === 'yes'
+                ? tr('NTP включён, но синхронизации нет', 'NTP is on but not synced')
+                : tr('NTP выключен', 'NTP is off'),
+            advice: tr(
               'Неверное время ломает сертификаты, логи и коды 2FA. Исправление включит NTP (timedatectl set-ntp true).',
+              'A wrong clock breaks certificates, logs and 2FA codes. The fix turns on NTP (timedatectl set-ntp true).',
+            ),
             fix: one(raw, 'ntp') === 'yes' ? undefined : 'ntp',
           },
     );
@@ -514,33 +584,52 @@ function sudoCheck(raw: Raw): Check {
   const others = users.filter((u) => !u.me);
   const nopass = others.filter((u) => u.nopasswd);
   const list = users
-    .map((u) => `${u.user}${u.me ? ' (вы)' : ''}${u.nopasswd ? ' — без пароля' : ''}`)
+    .map(
+      (u) =>
+        `${u.user}${u.me ? tr(' (вы)', ' (you)') : ''}${u.nopasswd ? tr(' — без пароля', ' — no password') : ''}`,
+    )
     .join(', ');
   if (!others.length)
     return {
       id: 'sudo',
-      title: 'Права sudo',
+      title: tr('Права sudo', 'sudo rights'),
       status: 'ok',
       severity: 'info',
-      detail: users.length ? `только ${users[0].user} (вы)` : 'только root',
+      detail: users.length
+        ? tr(`только ${users[0].user} (вы)`, `only ${users[0].user} (you)`)
+        : tr('только root', 'root only'),
       sudo: users,
     };
   return {
     id: 'sudo',
-    title: `Права sudo ещё у ${others.length} ${others.length === 1 ? 'пользователя' : 'пользователей'}`,
+    title: tr(
+      `Права sudo ещё у ${others.length} ${others.length === 1 ? 'пользователя' : 'пользователей'}`,
+      `${others.length} more ${others.length === 1 ? 'user has' : 'users have'} sudo rights`,
+    ),
     status: 'bad',
     severity: nopass.length ? 'warning' : 'info',
     detail: list,
-    advice: `${nopass.length ? 'Без пароля sudo — значит, кто войдёт под этим пользователем, сразу получит root. ' : ''}Убедитесь, что все они нужны. Лишних можно убрать из sudo — сами пользователи, их файлы и ключи останутся.`,
+    advice: tr(
+      `${nopass.length ? 'Без пароля sudo — значит, кто войдёт под этим пользователем, сразу получит root. ' : ''}Убедитесь, что все они нужны. Лишних можно убрать из sudo — сами пользователи, их файлы и ключи останутся.`,
+      `${nopass.length ? 'Passwordless sudo means whoever logs in as that user gets root right away. ' : ''}Make sure they all need it. You can remove extra ones from sudo — the users, their files and keys stay.`,
+    ),
     fix: 'sudo-review',
     sudo: users,
   };
 }
 
 async function removeFromSudoRaw(server: Server, u: SudoUser) {
-  if (u.me) throw new Error('Нельзя убрать из sudo пользователя, под которым входит приложение');
+  if (u.me)
+    throw new Error(
+      tr(
+        'Нельзя убрать из sudo пользователя, под которым входит приложение',
+        'Can’t remove the user the app logs in as from sudo',
+      ),
+    );
   if (!USER_RE.test(u.user) || !u.groups.length)
-    throw new Error('Этого пользователя нужно убрать вручную');
+    throw new Error(
+      tr('Этого пользователя нужно убрать вручную', 'This user has to be removed by hand'),
+    );
   const groups = u.groups.filter((g) => /^[a-z_][a-z0-9_-]*$/.test(g));
   await runFix(
     server,
@@ -552,7 +641,14 @@ async function removeFromSudoRaw(server: Server, u: SudoUser) {
 
 /** Things that must never face the internet. */
 const RISKY: { ports?: number[]; procs?: RegExp; label: string }[] = [
-  { ports: [2375, 2376], procs: /^dockerd$/, label: 'Docker API — полный root-доступ к серверу' },
+  {
+    ports: [2375, 2376],
+    procs: /^dockerd$/,
+    label: tr(
+      'Docker API — полный root-доступ к серверу',
+      'Docker API — full root access to the server',
+    ),
+  },
   { ports: [3306, 33060], procs: /^(mysqld|mariadbd)$/, label: 'MySQL / MariaDB' },
   { ports: [5432], procs: /^postgres/, label: 'PostgreSQL' },
   { ports: [6379, 6380], procs: /^redis/, label: 'Redis' },
@@ -673,40 +769,46 @@ function portsCheck(raw: Raw, fw: string | null): Check {
   const { open, filtered } = parseOpenPorts(raw, fw);
   const risky = open.filter((p) => p.risk);
   const unknown = open.filter((p) => !p.risk && !p.known);
-  const maybe = fw && !filtered ? ' (если файрвол их не закрывает)' : '';
+  const maybe =
+    fw && !filtered
+      ? tr(' (если файрвол их не закрывает)', ' (unless the firewall blocks them)')
+      : '';
   const dockerNote = open.some((p) => p.docker && (p.risk || !p.known))
-    ? ' Порты Docker ufw не закрывает: уберите публикацию (ports:) или укажите 127.0.0.1:порт:порт.'
+    ? tr(
+        ' Порты Docker ufw не закрывает: уберите публикацию (ports:) или укажите 127.0.0.1:порт:порт.',
+        ' ufw doesn’t block Docker ports: remove the publishing (ports:) or use 127.0.0.1:port:port.',
+      )
     : '';
   if (risky.length)
     return {
       id: 'ports',
-      title: `Открыто в интернет: ${[...new Set(risky.map((p) => p.risk!.split(' — ')[0]))].join(', ')}`,
+      title: `${tr('Открыто в интернет', 'Open to the internet')}: ${[...new Set(risky.map((p) => p.risk!.split(' — ')[0]))].join(', ')}`,
       status: 'bad',
       severity: 'critical',
-      detail: `Порты ${risky.map(portName).join(', ')}${maybe}${unknown.length ? `. Ещё открыты: ${unknown.map(portName).join(', ')}` : ''}`,
-      advice: `${risky.map((p) => p.risk).find((r) => r?.includes(' — ')) ?? 'Такие сервисы часто доступны без пароля или с паролем по умолчанию — их взламывают в первую очередь.'} Закройте порт в файрволе или настройте программу слушать только 127.0.0.1.${dockerNote}`,
+      detail: `${tr('Порты', 'Ports')} ${risky.map(portName).join(', ')}${maybe}${unknown.length ? `. ${tr('Ещё открыты', 'Also open')}: ${unknown.map(portName).join(', ')}` : ''}`,
+      advice: `${risky.map((p) => p.risk).find((r) => r?.includes(' — ')) ?? tr('Такие сервисы часто доступны без пароля или с паролем по умолчанию — их взламывают в первую очередь.', 'Such services often work without a password or with a default one — they get hacked first.')} ${tr('Закройте порт в файрволе или настройте программу слушать только 127.0.0.1.', 'Close the port in the firewall or make the program listen on 127.0.0.1 only.')}${dockerNote}`,
       fix: 'open-network',
       ports: open,
     };
   if (unknown.length)
     return {
       id: 'ports',
-      title: 'Открыты незнакомые порты',
+      title: tr('Открыты незнакомые порты', 'Unfamiliar ports are open'),
       status: 'bad',
       severity: 'info',
       detail: `${unknown.map(portName).join(', ')}${maybe}`,
-      advice: `Убедитесь, что так и задумано. Если программа нужна только самому серверу, закройте порт в файрволе.${dockerNote}`,
+      advice: `${tr('Убедитесь, что так и задумано. Если программа нужна только самому серверу, закройте порт в файрволе.', 'Make sure that’s intended. If only the server itself needs the program, close the port in the firewall.')}${dockerNote}`,
       fix: 'open-network',
       ports: open,
     };
   return {
     id: 'ports',
-    title: 'Открытые порты',
+    title: tr('Открытые порты', 'Open ports'),
     status: 'ok',
     severity: 'warning',
     detail: open.length
-      ? `только известные: ${open.map(portName).join(', ')}`
-      : 'наружу ничего не слушает',
+      ? `${tr('только известные', 'known only')}: ${open.map(portName).join(', ')}`
+      : tr('наружу ничего не слушает', 'nothing listens on the internet'),
     ports: open,
   };
 }
@@ -749,7 +851,7 @@ const SSHD_KEYS = new Set([
 export function sshdApplyCommand(settings: SshdSetting[]) {
   for (const s of settings) {
     if (!SSHD_KEYS.has(s.key) || !/^[a-z-]+$/.test(s.value) || !/^[a-z|-]+$/.test(s.accept))
-      throw new Error('Недопустимая настройка');
+      throw new Error(tr('Недопустимая настройка', 'Invalid setting'));
   }
   const keys = settings.map((s) => s.key).join('|');
   const lines = settings.map((s) => shq(`${s.key} ${s.value}`)).join(' ');
@@ -794,7 +896,8 @@ export async function verifyLogin(server: Server) {
   const conn = await connectTo(server, await loadSecret(server.id));
   try {
     const r = await conn.exec('echo __LOGIN_OK__');
-    if (!r.stdout.includes('__LOGIN_OK__')) throw new Error('Сервер не ответил');
+    if (!r.stdout.includes('__LOGIN_OK__'))
+      throw new Error(tr('Сервер не ответил', 'The server didn’t respond'));
   } finally {
     await conn.disconnect().catch(() => {});
   }
@@ -808,22 +911,38 @@ export async function applySshd(server: Server, settings: SshdSetting[]) {
   const out = r.stdout;
   if (out.includes('__NO_DROPIN__'))
     throw new Error(
-      'Эта версия sshd не читает /etc/ssh/sshd_config.d, поэтому приложение не меняет настройки — исправьте /etc/ssh/sshd_config вручную.',
+      tr(
+        'Эта версия sshd не читает /etc/ssh/sshd_config.d, поэтому приложение не меняет настройки — исправьте /etc/ssh/sshd_config вручную.',
+        'This sshd version doesn’t read /etc/ssh/sshd_config.d, so the app doesn’t change settings — edit /etc/ssh/sshd_config by hand.',
+      ),
     );
   const invalid = out.match(/__INVALID__ (.*)/);
-  if (invalid) throw new Error(`sshd отклонил настройку, всё возвращено как было: ${invalid[1]}`);
+  if (invalid)
+    throw new Error(
+      tr(
+        `sshd отклонил настройку, всё возвращено как было: ${invalid[1]}`,
+        `sshd rejected the setting, everything was rolled back: ${invalid[1]}`,
+      ),
+    );
   const over = out.match(/__OVERRIDDEN__ (\w+)/);
   if (over)
     throw new Error(
-      `${over[1]} задан в другом месте конфигурации (например, в блоке Match), изменение не подействовало. Всё возвращено как было.`,
+      tr(
+        `${over[1]} задан в другом месте конфигурации (например, в блоке Match), изменение не подействовало. Всё возвращено как было.`,
+        `${over[1]} is set elsewhere in the config (for example, in a Match block), so the change had no effect. Everything was rolled back.`,
+      ),
     );
-  if (!out.includes('__APPLIED__')) throw new Error(tail(r) || 'Не удалось применить настройку');
+  if (!out.includes('__APPLIED__'))
+    throw new Error(tail(r) || tr('Не удалось применить настройку', 'Couldn’t apply the setting'));
   try {
     await verifyLogin(getServer(server.id) ?? server);
   } catch (e) {
     await runShell(server, SSHD_ROLLBACK, { root: true }).catch(() => {});
     throw new Error(
-      `После изменения приложение не смогло войти заново (${e instanceof Error ? e.message : String(e)}), поэтому настройки возвращены как было.`,
+      tr(
+        `После изменения приложение не смогло войти заново (${e instanceof Error ? e.message : String(e)}), поэтому настройки возвращены как было.`,
+        `After the change the app couldn’t log in again (${e instanceof Error ? e.message : String(e)}), so the settings were rolled back.`,
+      ),
     );
   }
   await runShell(server, SSHD_CLEANUP, { root: true }).catch(() => {});
@@ -844,7 +963,7 @@ const AUTO_UPDATES_DNF = [
   'set -e',
   'dnf install -y -q dnf-automatic >/dev/null',
   'c=/etc/dnf/automatic.conf',
-  '[ -f "$c" ] || { echo "Нет файла $c" >&2; exit 1; }',
+  `[ -f "$c" ] || { echo "${tr('Нет файла', 'No file')} $c" >&2; exit 1; }`,
   'sed -i -E \'s/^[[:space:]]*upgrade_type[[:space:]]*=.*/upgrade_type = security/; s/^[[:space:]]*apply_updates[[:space:]]*=.*/apply_updates = yes/\' "$c"',
   'systemctl enable --now dnf-automatic.timer >/dev/null',
   'echo __OK__',
@@ -852,22 +971,33 @@ const AUTO_UPDATES_DNF = [
 
 async function runFix(server: Server, command: string) {
   const r = await runShell(server, command, { root: true });
-  if (!r.stdout.includes('__OK__')) throw new Error(tail(r) || 'Команда не выполнилась');
+  if (!r.stdout.includes('__OK__'))
+    throw new Error(tail(r) || tr('Команда не выполнилась', 'The command failed'));
 }
 
 /** Why a fix can't run for this server right now, or null. */
 export function fixBlocker(server: Server, check: Check, audit: Audit): string | null {
   if (check.fix === 'root-login' || check.fix === 'password-login') {
     if (!audit.dropinSupported)
-      return 'Эта версия sshd не читает /etc/ssh/sshd_config.d — настройку нужно менять вручную.';
+      return tr(
+        'Эта версия sshd не читает /etc/ssh/sshd_config.d — настройку нужно менять вручную.',
+        'This sshd version doesn’t read /etc/ssh/sshd_config.d — change the setting by hand.',
+      );
     if (server.authType !== 'key') {
       if (check.fix === 'password-login')
-        return 'Приложение само входит на этот сервер по паролю. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».';
+        return tr(
+          'Приложение само входит на этот сервер по паролю. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».',
+          'The app itself logs in to this server with a password. Switch to SSH key login first: server screen → “Add SSH key to server”.',
+        );
       if (server.username === 'root')
-        return 'Приложение входит под root по паролю. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».';
+        return tr(
+          'Приложение входит под root по паролю. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».',
+          'The app logs in as root with a password. Switch to SSH key login first: server screen → “Add SSH key to server”.',
+        );
     }
   }
-  if (check.fix === 'auto-updates' && !audit.pm) return 'Неизвестный менеджер пакетов.';
+  if (check.fix === 'auto-updates' && !audit.pm)
+    return tr('Неизвестный менеджер пакетов.', 'Unknown package manager.');
   return null;
 }
 
@@ -911,11 +1041,14 @@ async function resetSshdSettingsRaw(server: Server) {
 // ---------- journalled entry points ----------
 
 const FIX_TITLE: Record<string, string> = {
-  'root-login': 'Запрещён вход root по паролю',
-  'password-login': 'Выключен вход по паролю',
-  'auto-updates': 'Включены автообновления безопасности',
-  'lock-empty': 'Заблокированы пустые пароли',
-  ntp: 'Включена синхронизация времени',
+  'root-login': tr('Запрещён вход root по паролю', 'Root password login disabled'),
+  'password-login': tr('Выключен вход по паролю', 'Password login turned off'),
+  'auto-updates': tr(
+    'Включены автообновления безопасности',
+    'Automatic security updates turned on',
+  ),
+  'lock-empty': tr('Заблокированы пустые пароли', 'Empty passwords locked'),
+  ntp: tr('Включена синхронизация времени', 'Time sync turned on'),
 };
 
 export function applyFix(server: Server, check: Check, audit: Audit) {
@@ -925,9 +1058,15 @@ export function applyFix(server: Server, check: Check, audit: Audit) {
 }
 
 export function resetSshdSettings(server: Server) {
-  return logged(server, 'Сброс настроек SSH от приложения', () => resetSshdSettingsRaw(server));
+  return logged(
+    server,
+    tr('Сброс настроек SSH от приложения', 'Reset the app’s SSH settings'),
+    () => resetSshdSettingsRaw(server),
+  );
 }
 
 export function removeFromSudo(server: Server, u: SudoUser) {
-  return logged(server, `${u.user} убран из sudo`, () => removeFromSudoRaw(server, u));
+  return logged(server, tr(`${u.user} убран из sudo`, `${u.user} removed from sudo`), () =>
+    removeFromSudoRaw(server, u),
+  );
 }

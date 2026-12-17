@@ -24,7 +24,7 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
 import { KNOWN_PORTS } from '@/lib/firewall';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { useLevelColor } from '@/lib/levels';
 import { formatBytes } from '@/lib/metrics';
 import { usePrivacy } from '@/lib/privacy';
@@ -63,7 +63,10 @@ function useTrafficLive(serverId: string | undefined) {
       const server = getServer(serverId);
       if (!server) return;
       if (server.host === 'demo') {
-        setLive((l) => ({ ...l, error: new Error('В демо-режиме недоступно') }));
+        setLive((l) => ({
+          ...l,
+          error: new Error(tr('В демо-режиме недоступно', 'Not available in demo mode')),
+        }));
         return;
       }
       if (AppState.currentState === 'active') {
@@ -153,16 +156,20 @@ export default function TrafficScreen() {
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title: privacy.host(ip),
-          options: ['Скопировать адрес', 'Открыть файрвол', 'Отмена'],
+          options: [
+            tr('Скопировать адрес', 'Copy address'),
+            tr('Открыть файрвол', 'Open firewall'),
+            tr('Отмена', 'Cancel'),
+          ],
           cancelButtonIndex: 2,
         },
         (i) => (i === 0 ? copy() : i === 1 ? toFirewall() : undefined),
       );
     } else {
       Alert.alert(privacy.host(ip), undefined, [
-        { text: 'Скопировать адрес', onPress: copy },
-        { text: 'Открыть файрвол', onPress: toFirewall },
-        { text: 'Отмена', style: 'cancel' },
+        { text: tr('Скопировать адрес', 'Copy address'), onPress: copy },
+        { text: tr('Открыть файрвол', 'Open firewall'), onPress: toFirewall },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       ]);
     }
   };
@@ -186,21 +193,33 @@ export default function TrafficScreen() {
                 ]}
               />
               <ThemedText style={[styles.cardTitle, styles.flex]}>
-                {live.error ? 'Нет связи, повторяю…' : 'Сейчас'}
+                {live.error
+                  ? tr('Нет связи, повторяю…', 'No connection, retrying…')
+                  : tr('Сейчас', 'Now')}
               </ThemedText>
               {load != null && (
                 <View style={[styles.pill, { backgroundColor: `${levelColor(load)}22` }]}>
                   <ThemedText style={[styles.pillText, { color: levelColor(load) }]}>
-                    канал {Math.round(load)}%
+                    {tr('канал', 'link')} {Math.round(load)}%
                   </ThemedText>
                 </View>
               )}
             </View>
 
             <View style={styles.speeds}>
-              <Speed label="Входящий" arrow="↓" color={theme.success} value={rxNow} />
+              <Speed
+                label={tr('Входящий', 'Incoming')}
+                arrow="↓"
+                color={theme.success}
+                value={rxNow}
+              />
               <View style={[styles.vsep, { backgroundColor: theme.border }]} />
-              <Speed label="Исходящий" arrow="↑" color={theme.accent} value={txNow} />
+              <Speed
+                label={tr('Исходящий', 'Outgoing')}
+                arrow="↑"
+                color={theme.accent}
+                value={txNow}
+              />
             </View>
 
             <View style={styles.chart}>
@@ -222,32 +241,41 @@ export default function TrafficScreen() {
               </View>
             </View>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {`Пик за 2 мин: ↓ ${formatMbit(peakRx)} · ↑ ${formatMbit(peakTx)}`}
+              {`${tr('Пик за 2 мин', '2-min peak')}: ↓ ${formatMbit(peakRx)} · ↑ ${formatMbit(peakTx)}`}
               {capacity > 0
-                ? ` · порт ${capacity >= 1000 ? `${capacity / 1000} Гбит/с` : `${capacity} Мбит/с`}`
+                ? ` · ${tr('порт', 'port')} ${capacity >= 1000 ? `${capacity / 1000} ${tr('Гбит/с', 'Gbit/s')}` : `${capacity} ${tr('Мбит/с', 'Mbit/s')}`}`
                 : ''}
             </ThemedText>
           </View>
 
           {/* Billing period */}
-          <Section title="ЗА ПЕРИОД">
+          <Section title={tr('ЗА ПЕРИОД', 'THIS PERIOD')}>
             <TrafficQuota serverId={id} status={status} />
           </Section>
 
           {/* Connections */}
           <Section
-            title={`СОЕДИНЕНИЯ · ${conns.length}`}
+            title={`${tr('СОЕДИНЕНИЯ', 'CONNECTIONS')} · ${conns.length}`}
             footer={
               s.conns == null
                 ? undefined
                 : view === 'services'
-                  ? `Входящие TCP-соединения по сервисам сервера${outgoing ? `; ещё ${outgoing} исходящих` : ''}.`
-                  : 'Нажмите на адрес, чтобы скопировать его или открыть файрвол. Сотни соединений с одного адреса — похоже на бота или атаку.'
+                  ? tr(
+                      `Входящие TCP-соединения по сервисам сервера${outgoing ? `; ещё ${outgoing} исходящих` : ''}.`,
+                      `Incoming TCP connections by server service${outgoing ? `; plus ${outgoing} outgoing` : ''}.`,
+                    )
+                  : tr(
+                      'Нажмите на адрес, чтобы скопировать его или открыть файрвол. Сотни соединений с одного адреса — похоже на бота или атаку.',
+                      'Tap an address to copy it or open the firewall. Hundreds of connections from one address look like a bot or an attack.',
+                    )
             }>
             {s.conns == null ? (
               <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
                 <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                  На сервере нет утилиты ss, список соединений недоступен.
+                  {tr(
+                    'На сервере нет утилиты ss, список соединений недоступен.',
+                    'The server has no ss tool, so the connection list is unavailable.',
+                  )}
                 </ThemedText>
               </View>
             ) : (
@@ -257,14 +285,17 @@ export default function TrafficScreen() {
                     value={view}
                     onChange={setView}
                     options={[
-                      { value: 'services', label: `Сервисы · ${ports.length}` },
-                      { value: 'peers', label: `Адреса · ${peers.length}` },
+                      {
+                        value: 'services',
+                        label: `${tr('Сервисы', 'Services')} · ${ports.length}`,
+                      },
+                      { value: 'peers', label: `${tr('Адреса', 'Addresses')} · ${peers.length}` },
                     ]}
                   />
                 </View>
                 {view === 'services' ? (
                   ports.length === 0 ? (
-                    <Empty text="Входящих соединений нет" />
+                    <Empty text={tr('Входящих соединений нет', 'No incoming connections')} />
                   ) : (
                     ports.slice(0, 10).map(([port, count]) => (
                       <Row key={port}>
@@ -275,14 +306,14 @@ export default function TrafficScreen() {
                           </ThemedText>
                         </View>
                         <ThemedText style={[styles.title, styles.flex]} numberOfLines={1}>
-                          {KNOWN_PORTS[port] ?? 'Порт'}
+                          {KNOWN_PORTS[port] ?? tr('Порт', 'Port')}
                         </ThemedText>
                         <Count n={count} max={ports[0][1]} color={theme.accent} />
                       </Row>
                     ))
                   )
                 ) : peers.length === 0 ? (
-                  <Empty text="Никто не подключён" />
+                  <Empty text={tr('Никто не подключён', 'No one is connected')} />
                 ) : (
                   <>
                     {peers.slice(0, showAllPeers ? 50 : 8).map(([ip, p]) => {
@@ -308,8 +339,10 @@ export default function TrafficScreen() {
                                 style={[styles.small, { color: theme.textSecondary }]}
                                 numberOfLines={1}>
                                 {[
-                                  isPrivateIp(ip) ? 'внутренняя сеть' : null,
-                                  services.length ? services.join(', ') : 'исходящее',
+                                  isPrivateIp(ip) ? tr('внутренняя сеть', 'private network') : null,
+                                  services.length
+                                    ? services.join(', ')
+                                    : tr('исходящее', 'outgoing'),
                                 ]
                                   .filter(Boolean)
                                   .join(' · ')}
@@ -329,8 +362,11 @@ export default function TrafficScreen() {
                         <Row>
                           <ThemedText style={[styles.sub, { color: theme.accent }]}>
                             {showAllPeers
-                              ? 'Свернуть'
-                              : `Показать все (${Math.min(peers.length, 50)})`}
+                              ? tr('Свернуть', 'Show less')
+                              : tr(
+                                  `Показать все (${Math.min(peers.length, 50)})`,
+                                  `Show all (${Math.min(peers.length, 50)})`,
+                                )}
                           </ThemedText>
                         </Row>
                       </Pressable>
@@ -342,7 +378,12 @@ export default function TrafficScreen() {
           </Section>
 
           {/* Interfaces */}
-          <Section title="ИНТЕРФЕЙСЫ" footer="Всего — с последней перезагрузки сервера.">
+          <Section
+            title={tr('ИНТЕРФЕЙСЫ', 'INTERFACES')}
+            footer={tr(
+              'Всего — с последней перезагрузки сервера.',
+              'Totals since the last server reboot.',
+            )}>
             <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
               {physical.map((i, n) => (
                 <IfaceRow key={i.name} iface={i} rate={s.rates[i.name]} first={n === 0} />
@@ -351,7 +392,7 @@ export default function TrafficScreen() {
                 <Pressable onPress={() => setShowVirtual((v) => !v)}>
                   <Row>
                     <ThemedText style={[styles.sub, styles.flex, { color: theme.textSecondary }]}>
-                      Docker и виртуальные · {virtual.length}
+                      {tr('Docker и виртуальные', 'Docker and virtual')} · {virtual.length}
                     </ThemedText>
                     <SymbolView
                       name={
@@ -459,7 +500,7 @@ function IfaceRow({
       <View style={styles.flex}>
         <ThemedText style={[styles.title, { fontFamily: MONO }]}>{iface.name}</ThemedText>
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          всего ↓ {formatBytes(iface.rx)} · ↑ {formatBytes(iface.tx)}
+          {tr('всего', 'total')} ↓ {formatBytes(iface.rx)} · ↑ {formatBytes(iface.tx)}
         </ThemedText>
       </View>
       <View style={styles.rates}>
@@ -487,7 +528,7 @@ function Count({ n, max, color }: { n: number; max: number; color: string }) {
         />
       </View>
       <ThemedText style={[styles.countText, { color: theme.textSecondary }]}>
-        {n} {plural(n, 'соединение', 'соединения', 'соединений')}
+        {n} {pl(n, 'соединение', 'соединения', 'соединений', 'connection', 'connections')}
       </ThemedText>
     </View>
   );

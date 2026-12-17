@@ -18,6 +18,7 @@ import {
   useServers,
   type Server,
 } from '@/lib/servers';
+import { tr } from '@/lib/i18n';
 
 const ROW = 60;
 
@@ -59,7 +60,10 @@ export default function ReorderScreen() {
         scrollEnabled={!drag}
         contentInsetAdjustmentBehavior="automatic">
         <ThemedText style={[styles.hint, { color: theme.textSecondary }]}>
-          Перетащите сервер за ≡. Закреплённые всегда сверху и двигаются только между собой.
+          {tr(
+            'Перетащите сервер за ≡. Закреплённые всегда сверху и двигаются только между собой.',
+            'Drag a server by ≡. Pinned servers always stay on top and move only among themselves.',
+          )}
         </ThemedText>
         <View style={[styles.group, { backgroundColor: theme.backgroundElement }]}>
           {list.map((s, i) => {
@@ -149,7 +153,9 @@ function Row({
       <Pressable
         hitSlop={8}
         onPress={() => updateServer(server.id, { pinned: server.pinned ? undefined : true })}
-        accessibilityLabel={server.pinned ? 'Открепить' : 'Закрепить сверху'}>
+        accessibilityLabel={
+          server.pinned ? tr('Открепить', 'Unpin') : tr('Закрепить сверху', 'Pin to top')
+        }>
         <SymbolView
           name={
             server.pinned
@@ -171,7 +177,7 @@ function Row({
         )}
       </View>
       <GestureDetector gesture={pan}>
-        <View style={styles.handle} accessibilityLabel="Перетащить">
+        <View style={styles.handle} accessibilityLabel={tr('Перетащить', 'Drag')}>
           <SymbolView
             name={{ ios: 'line.3.horizontal', android: 'drag_handle', web: 'drag_handle' }}
             size={20}

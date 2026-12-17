@@ -5,6 +5,7 @@
  */
 import { logged } from './action-log';
 import { runShell } from './agent';
+import { tr } from './i18n';
 import type { Server } from './servers';
 
 export const HEALTH_COMMAND = String.raw`export LC_ALL=C
@@ -91,21 +92,42 @@ function parseDrive(dev: string, json: string): Drive | null {
   if (attrs) {
     const raw = (id: number) => attrs.find((a) => a.id === id)?.raw?.value ?? 0;
     d.bad = raw(5) + raw(197) + raw(198);
-    if (raw(5)) d.problems.push(`переназначено секторов: ${raw(5)}`);
-    if (raw(197)) d.problems.push(`нестабильных секторов: ${raw(197)}`);
-    if (raw(198)) d.problems.push(`нечитаемых секторов: ${raw(198)}`);
+    if (raw(5))
+      d.problems.push(tr(`переназначено секторов: ${raw(5)}`, `reallocated sectors: ${raw(5)}`));
+    if (raw(197))
+      d.problems.push(tr(`нестабильных секторов: ${raw(197)}`, `pending sectors: ${raw(197)}`));
+    if (raw(198))
+      d.problems.push(tr(`нечитаемых секторов: ${raw(198)}`, `uncorrectable sectors: ${raw(198)}`));
   }
   const nv = j.nvme_smart_health_information_log;
   if (nv) {
     d.wear = nv.percentage_used;
     d.mediaErrors = nv.media_errors;
     if ((nv.percentage_used ?? 0) >= 90)
-      d.problems.push(`ресурс записи израсходован на ${nv.percentage_used}%`);
-    if (nv.media_errors) d.problems.push(`ошибок носителя: ${nv.media_errors}`);
-    if (nv.critical_warning) d.problems.push('диск сообщает о критическом предупреждении');
+      d.problems.push(
+        tr(
+          `ресурс записи израсходован на ${nv.percentage_used}%`,
+          `${nv.percentage_used}% of rated write endurance used`,
+        ),
+      );
+    if (nv.media_errors)
+      d.problems.push(
+        tr(`ошибок носителя: ${nv.media_errors}`, `media errors: ${nv.media_errors}`),
+      );
+    if (nv.critical_warning)
+      d.problems.push(
+        tr('диск сообщает о критическом предупреждении', 'the drive reports a critical warning'),
+      );
   }
-  if (d.passed === false) d.problems.unshift('не прошёл самопроверку SMART — скоро может отказать');
-  if ((d.temp ?? 0) >= 60) d.problems.push(`перегрев: ${d.temp} °C`);
+  if (d.passed === false)
+    d.problems.unshift(
+      tr(
+        'не прошёл самопроверку SMART — скоро может отказать',
+        'failed the SMART self-test — may fail soon',
+      ),
+    );
+  if ((d.temp ?? 0) >= 60)
+    d.problems.push(tr(`перегрев: ${d.temp} °C`, `overheating: ${d.temp} °C`));
   return d;
 }
 
@@ -125,14 +147,19 @@ export function parseMdstat(text: string): Raid[] {
       level,
       members: members.replace(/\[\d+\]/g, '').trim(),
       degraded: !!st && st[1].includes('_'),
-      sync: sync ? `${sync[1] === 'check' ? 'проверка' : 'восстановление'} ${sync[2]}` : undefined,
+      sync: sync
+        ? `${sync[1] === 'check' ? tr('проверка', 'check') : tr('восстановление', 'recovery')} ${sync[2]}`
+        : undefined,
     });
   }
   return raids;
 }
 
 export function parseHealth(stdout: string): Health {
-  if (!stdout.includes('__HEALTH_OK__')) throw new Error('Сервер не вернул состояние дисков');
+  if (!stdout.includes('__HEALTH_OK__'))
+    throw new Error(
+      tr('Сервер не вернул состояние дисков', 'The server returned no disk health data'),
+    );
   const h: Health = {
     smartctl: /^smartctl=1/m.test(stdout),
     pm: (stdout.match(/^pm=(\w+)/m)?.[1] as Health['pm']) ?? null,
@@ -173,9 +200,12 @@ export function installSmartmontools(server: Server, pm: Health['pm']) {
     pm === 'apt'
       ? 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q smartmontools >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q smartmontools >/dev/null; }'
       : `${pm} install -y -q smartmontools >/dev/null`;
-  return logged(server, 'Установлен smartmontools', async () => {
+  return logged(server, tr('Установлен smartmontools', 'Installed smartmontools'), async () => {
     const r = await runShell(server, `${cmd} && echo __OK__`, { root: true });
     if (!r.stdout.includes('__OK__'))
-      throw new Error(r.stderr.trim().split('\n').slice(-2).join('\n') || 'Не удалось установить');
+      throw new Error(
+        r.stderr.trim().split('\n').slice(-2).join('\n') ||
+          tr('Не удалось установить', 'Couldn’t install'),
+      );
   });
 }

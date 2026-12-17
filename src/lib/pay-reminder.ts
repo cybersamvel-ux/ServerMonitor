@@ -5,6 +5,7 @@ import * as Notifications from 'expo-notifications';
 
 import { requestNotificationPermission } from './notifications';
 import { onServerChange, type Server } from './servers';
+import { tr } from './i18n';
 
 const idFor = (serverId: string) => `pay-${serverId}`;
 
@@ -23,8 +24,11 @@ export async function syncPayReminder(server: Server) {
   await Notifications.scheduleNotificationAsync({
     identifier: id,
     content: {
-      title: `💳 Оплата: ${server.name}`,
-      body: `${n.payDay > 1 ? 'Завтра' : 'Сегодня'} день оплаты сервера${what ? ` (${what})` : ''}.`,
+      title: tr(`💳 Оплата: ${server.name}`, `💳 Payment: ${server.name}`),
+      body: tr(
+        `${n.payDay > 1 ? 'Завтра' : 'Сегодня'} день оплаты сервера${what ? ` (${what})` : ''}.`,
+        `Server payment is due ${n.payDay > 1 ? 'tomorrow' : 'today'}${what ? ` (${what})` : ''}.`,
+      ),
       data: { serverId: server.id },
     },
     trigger: {

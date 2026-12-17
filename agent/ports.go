@@ -219,7 +219,7 @@ func listPorts() ([]listenPort, error) {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(procRoot, "net", "tcp")); err != nil {
-		return nil, newErr(codeNotSupported, "Не удалось получить список портов: нет ss и /proc/net")
+		return nil, newErr(codeNotSupported, T("Не удалось получить список портов: нет ss и /proc/net", "Failed to list ports: neither ss nor /proc/net is available"))
 	}
 	return portsFromProc(), nil
 }

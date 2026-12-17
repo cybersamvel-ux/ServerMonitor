@@ -29,7 +29,7 @@ import {
   type AgentVersion,
 } from '@/lib/agent';
 import { setSiteRule, siteRule, type AlertRule } from '@/lib/alerts';
-import { plural } from '@/lib/format';
+import { pl, tr } from '@/lib/i18n';
 import { useNow } from '@/lib/maintenance';
 import { getServer } from '@/lib/servers';
 import {
@@ -48,10 +48,10 @@ import {
 } from '@/lib/sites';
 
 const DELAYS = [
-  { value: 0, label: 'Сразу' },
-  { value: 120, label: '2 мин' },
-  { value: 300, label: '5 мин' },
-  { value: 900, label: '15 мин' },
+  { value: 0, label: tr('Сразу', 'Instantly') },
+  { value: 120, label: tr('2 мин', '2 min') },
+  { value: 300, label: tr('5 мин', '5 min') },
+  { value: 900, label: tr('15 мин', '15 min') },
 ];
 
 export default function SitesScreen() {
@@ -83,7 +83,10 @@ export default function SitesScreen() {
   };
   const fail = (e: unknown) => {
     haptic(Haptics.NotificationFeedbackType.Error);
-    Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+    Alert.alert(
+      tr('Не получилось', 'Something went wrong'),
+      e instanceof Error ? e.message : String(e),
+    );
   };
 
   const plain = (list: SiteView[]): Site[] =>
@@ -106,14 +109,20 @@ export default function SitesScreen() {
     if (!server) return;
     if (!u) {
       Alert.alert(
-        'Неверный адрес',
-        'Введите адрес сайта, например example.com или https://example.com/health',
+        tr('Неверный адрес', 'Invalid address'),
+        tr(
+          'Введите адрес сайта, например example.com или https://example.com/health',
+          'Enter a site address, e.g. example.com or https://example.com/health',
+        ),
       );
       return;
     }
     const k = keyword.trim();
     if (!editing && sites.some((s) => s.url === u && (s.keyword ?? '') === k)) {
-      Alert.alert('Уже есть', 'Этот сайт уже проверяется.');
+      Alert.alert(
+        tr('Уже есть', 'Already added'),
+        tr('Этот сайт уже проверяется.', 'This site is already being checked.'),
+      );
       return;
     }
     setSaving(true);
@@ -123,11 +132,14 @@ export default function SitesScreen() {
       if (!r.ok) {
         const go = await new Promise<boolean>((resolve) =>
           Alert.alert(
-            'Сайт сейчас не отвечает',
-            `С сервера: ${r.error ?? 'ошибка'}.\n\nВсё равно добавить? Тогда агент будет присылать уведомление, пока сайт не заработает.`,
+            tr('Сайт сейчас не отвечает', 'The site isn’t responding'),
+            tr(
+              `С сервера: ${r.error ?? 'ошибка'}.\n\nВсё равно добавить? Тогда агент будет присылать уведомление, пока сайт не заработает.`,
+              `From the server: ${r.error ?? 'error'}.\n\nAdd it anyway? The agent will keep sending alerts until the site is back up.`,
+            ),
             [
-              { text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
-              { text: 'Добавить', onPress: () => resolve(true) },
+              { text: tr('Отмена', 'Cancel'), style: 'cancel', onPress: () => resolve(false) },
+              { text: tr('Добавить', 'Add'), onPress: () => resolve(true) },
             ],
           ),
         );
@@ -163,30 +175,37 @@ export default function SitesScreen() {
   };
 
   const remove = (s: SiteView) => {
-    Alert.alert(`Удалить ${s.name}?`, 'Агент перестанет его проверять, история пропадёт.', [
-      { text: 'Отмена', style: 'cancel' },
-      {
-        text: 'Удалить',
-        style: 'destructive',
-        onPress: async () => {
-          const server = getServer(id);
-          if (!server) return;
-          setBusy(s.id);
-          try {
-            await saveSites(
-              server,
-              plain(sites).filter((x) => x.id !== s.id),
-            );
-            haptic(Haptics.NotificationFeedbackType.Success);
-            q.refresh();
-          } catch (e) {
-            fail(e);
-          } finally {
-            setBusy(null);
-          }
+    Alert.alert(
+      tr(`Удалить ${s.name}?`, `Delete ${s.name}?`),
+      tr(
+        'Агент перестанет его проверять, история пропадёт.',
+        'The agent will stop checking it and its history will be lost.',
+      ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Удалить', 'Delete'),
+          style: 'destructive',
+          onPress: async () => {
+            const server = getServer(id);
+            if (!server) return;
+            setBusy(s.id);
+            try {
+              await saveSites(
+                server,
+                plain(sites).filter((x) => x.id !== s.id),
+              );
+              haptic(Haptics.NotificationFeedbackType.Success);
+              q.refresh();
+            } catch (e) {
+              fail(e);
+            } finally {
+              setBusy(null);
+            }
+          },
         },
-      },
-    ]);
+      ],
+    );
   };
 
   const checkNow = async (s: SiteView) => {
@@ -215,25 +234,33 @@ export default function SitesScreen() {
 
   const actions = (s: SiteView) => {
     const items = [
-      { label: 'Проверить сейчас', run: () => checkNow(s) },
+      { label: tr('Проверить сейчас', 'Check now'), run: () => checkNow(s) },
       {
-        label: 'Проверить с телефона и из разных стран',
+        label: tr('Проверить с телефона и из разных стран', 'Check from phone and other countries'),
         run: () =>
           router.push({
             pathname: '/site-check',
             params: { url: s.url, keyword: s.keyword ?? '' },
           }),
       },
-      { label: 'Открыть в браузере', run: () => Linking.openURL(s.url).catch(() => {}) },
-      { label: 'Изменить', run: () => edit(s) },
-      { label: 'Удалить', run: () => remove(s), destructive: true },
+      {
+        label: tr('Открыть в браузере', 'Open in browser'),
+        run: () => Linking.openURL(s.url).catch(() => {}),
+      },
+      { label: tr('Изменить', 'Edit'), run: () => edit(s) },
+      { label: tr('Удалить', 'Delete'), run: () => remove(s), destructive: true },
     ];
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title: s.name,
-          message: s.keyword ? `${s.url}\nищем на странице: «${s.keyword}»` : s.url,
-          options: [...items.map((x) => x.label), 'Отмена'],
+          message: s.keyword
+            ? tr(
+                `${s.url}\nищем на странице: «${s.keyword}»`,
+                `${s.url}\nlooking for: “${s.keyword}”`,
+              )
+            : s.url,
+          options: [...items.map((x) => x.label), tr('Отмена', 'Cancel')],
           cancelButtonIndex: items.length,
           destructiveButtonIndex: items.length - 1,
         },
@@ -242,7 +269,7 @@ export default function SitesScreen() {
     } else {
       Alert.alert(s.name, s.url, [
         ...items.map((x) => ({ text: x.label, onPress: x.run })),
-        { text: 'Отмена', style: 'cancel' as const },
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
       ]);
     }
   };
@@ -273,10 +300,14 @@ export default function SitesScreen() {
     return (
       <Screen>
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-          <ThemedText style={styles.title}>Нужен агент {SITES_MIN_AGENT}</ThemedText>
+          <ThemedText style={styles.title}>
+            {tr(`Нужен агент ${SITES_MIN_AGENT}`, `Agent ${SITES_MIN_AGENT} required`)}
+          </ThemedText>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            Сайты проверяет агент на сервере — раз в минуту, даже когда приложение закрыто, и
-            присылает уведомление, если сайт перестал открываться. Обновите агент на экране сервера.
+            {tr(
+              'Сайты проверяет агент на сервере — раз в минуту, даже когда приложение закрыто, и присылает уведомление, если сайт перестал открываться. Обновите агент на экране сервера.',
+              'The agent on the server checks sites once a minute, even when the app is closed, and sends an alert if a site stops opening. Update the agent on the server screen.',
+            )}
           </ThemedText>
         </View>
       </Screen>
@@ -301,21 +332,25 @@ export default function SitesScreen() {
             <View style={styles.flex}>
               <ThemedText style={styles.title}>
                 {down.length
-                  ? `${down.length} ${plural(down.length, 'сайт не отвечает', 'сайта не отвечают', 'сайтов не отвечают')}`
+                  ? `${down.length} ${pl(down.length, 'сайт не отвечает', 'сайта не отвечают', 'сайтов не отвечают', 'site is down', 'sites are down')}`
                   : sites.length === 1
-                    ? 'Сайт работает'
-                    : 'Все сайты работают'}
+                    ? tr('Сайт работает', 'Site is up')
+                    : tr('Все сайты работают', 'All sites are up')}
               </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                Проверка с сервера раз в минуту
+                {tr('Проверка с сервера раз в минуту', 'Checked from the server once a minute')}
               </ThemedText>
             </View>
           </View>
           <View style={[styles.alertRow, { borderTopColor: theme.border }]}>
             <View style={styles.flex}>
-              <ThemedText style={styles.label}>Уведомлять о сбоях</ThemedText>
+              <ThemedText style={styles.label}>
+                {tr('Уведомлять о сбоях', 'Alert on outages')}
+              </ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {alertOn ? 'и когда сайт снова заработает' : 'не уведомляем'}
+                {alertOn
+                  ? tr('и когда сайт снова заработает', 'and when the site is back up')
+                  : tr('не уведомляем', 'alerts off')}
               </ThemedText>
             </View>
             {busy === 'alert' || rulesQ.loading ? (
@@ -327,7 +362,7 @@ export default function SitesScreen() {
           {alertOn && rule && (
             <View style={styles.delay}>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                Если не отвечает дольше
+                {tr('Если не отвечает дольше', 'If down for longer than')}
               </ThemedText>
               <SegmentedControl<number>
                 value={DELAYS.some((d) => d.value === rule.forSeconds) ? rule.forSeconds : 120}
@@ -351,10 +386,14 @@ export default function SitesScreen() {
             size={36}
             tintColor={theme.accent}
           />
-          <ThemedText style={[styles.title, styles.center]}>Следите за сайтами</ThemedText>
+          <ThemedText style={[styles.title, styles.center]}>
+            {tr('Следите за сайтами', 'Monitor your sites')}
+          </ThemedText>
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-            Агент будет раз в минуту открывать сайт с сервера и пришлёт уведомление, если он
-            перестанет открываться, отдаст ошибку или на странице пропадёт нужный текст.
+            {tr(
+              'Агент будет раз в минуту открывать сайт с сервера и пришлёт уведомление, если он перестанет открываться, отдаст ошибку или на странице пропадёт нужный текст.',
+              'Once a minute the agent opens the site from the server and alerts you if it stops opening, returns an error, or the expected text disappears from the page.',
+            )}
           </ThemedText>
         </View>
       )}
@@ -380,11 +419,16 @@ export default function SitesScreen() {
       {q.data &&
         (adding ? (
           <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-            <ThemedText style={styles.label}>{editing ? 'Изменить сайт' : 'Новый сайт'}</ThemedText>
+            <ThemedText style={styles.label}>
+              {editing ? tr('Изменить сайт', 'Edit site') : tr('Новый сайт', 'New site')}
+            </ThemedText>
             <TextInput
               value={url}
               onChangeText={setUrl}
-              placeholder="example.com или https://…/health"
+              placeholder={tr(
+                'example.com или https://…/health',
+                'example.com or https://…/health',
+              )}
               placeholderTextColor={theme.textSecondary}
               autoCapitalize="none"
               autoCorrect={false}
@@ -395,22 +439,29 @@ export default function SitesScreen() {
             <TextInput
               value={keyword}
               onChangeText={setKeyword}
-              placeholder="Текст на странице (необязательно)"
+              placeholder={tr('Текст на странице (необязательно)', 'Text on the page (optional)')}
               placeholderTextColor={theme.textSecondary}
               autoCorrect={false}
               style={[styles.input, { color: theme.text, backgroundColor: theme.background }]}
             />
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Сайт считается рабочим, если отвечает за 10 секунд с кодом меньше 400 и, если задан
-              текст, он есть на странице. Перенаправления учитываются.
+              {tr(
+                'Сайт считается рабочим, если отвечает за 10 секунд с кодом меньше 400 и, если задан текст, он есть на странице. Перенаправления учитываются.',
+                'A site counts as up if it responds within 10 seconds with a code below 400 and, if text is set, the text is on the page. Redirects are followed.',
+              )}
             </ThemedText>
             <View style={styles.buttons}>
               <View style={styles.flex}>
-                <Button title="Отмена" variant="secondary" onPress={resetForm} disabled={saving} />
+                <Button
+                  title={tr('Отмена', 'Cancel')}
+                  variant="secondary"
+                  onPress={resetForm}
+                  disabled={saving}
+                />
               </View>
               <View style={styles.flex}>
                 <Button
-                  title={editing ? 'Сохранить' : 'Добавить'}
+                  title={editing ? tr('Сохранить', 'Save') : tr('Добавить', 'Add')}
                   onPress={submit}
                   loading={saving}
                   disabled={!url.trim()}
@@ -420,7 +471,7 @@ export default function SitesScreen() {
           </View>
         ) : (
           <Button
-            title="Добавить сайт"
+            title={tr('Добавить сайт', 'Add site')}
             variant={sites.length ? 'secondary' : 'primary'}
             onPress={() => setAdding(true)}
           />
@@ -452,10 +503,13 @@ function SiteRow({
   const color = !shown ? theme.textSecondary : shown.ok ? theme.success : theme.danger;
 
   let line: string;
-  if (!shown) line = 'ждём первую проверку…';
+  if (!shown) line = tr('ждём первую проверку…', 'waiting for the first check…');
   else if (!shown.ok)
-    line = `${shown.error ?? 'не отвечает'}${r && !r.ok ? ` · уже ${durationText(now - r.since)}` : ''}`;
-  else line = [shown.status ? `${shown.status}` : '', `${shown.ms} мс`].filter(Boolean).join(' · ');
+    line = `${shown.error ?? tr('не отвечает', 'not responding')}${r && !r.ok ? tr(` · уже ${durationText(now - r.since)}`, ` · for ${durationText(now - r.since)}`) : ''}`;
+  else
+    line = [shown.status ? `${shown.status}` : '', tr(`${shown.ms} мс`, `${shown.ms} ms`)]
+      .filter(Boolean)
+      .join(' · ');
   const stale = r && now - r.checkedAt > 5 * 60_000;
 
   return (
@@ -480,11 +534,14 @@ function SiteRow({
             ]}
             numberOfLines={2}>
             {line}
-            {site.keyword ? ` · «${site.keyword}»` : ''}
+            {site.keyword ? tr(` · «${site.keyword}»`, ` · “${site.keyword}”`) : ''}
           </ThemedText>
           {stale && (
             <ThemedText style={[styles.small, { color: theme.warning }]}>
-              {`Последняя проверка ${durationText(now - r.checkedAt)} назад — демон агента запущен?`}
+              {tr(
+                `Последняя проверка ${durationText(now - r.checkedAt)} назад — демон агента запущен?`,
+                `Last check ${durationText(now - r.checkedAt)} ago — is the agent daemon running?`,
+              )}
             </ThemedText>
           )}
         </View>
@@ -495,7 +552,7 @@ function SiteRow({
             <View style={styles.right}>
               <ThemedText style={[styles.label, styles.num]}>{uptimeText(up)}</ThemedText>
               <ThemedText style={[styles.tiny, { color: theme.textSecondary }]}>
-                {typical != null ? `≈${typical} мс` : 'за сутки'}
+                {typical != null ? tr(`≈${typical} мс`, `≈${typical} ms`) : tr('за сутки', '24 h')}
               </ThemedText>
             </View>
           )

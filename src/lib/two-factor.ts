@@ -12,6 +12,7 @@ import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import { applySshd } from './security';
 import type { Server } from './servers';
+import { tr } from './i18n';
 
 const PAM = '/etc/pam.d/sshd';
 const LINE = 'auth required pam_google_authenticator.so nullok';
@@ -49,7 +50,8 @@ export type TfaStatus = {
 };
 
 export function parseTfaStatus(stdout: string): TfaStatus {
-  if (!stdout.includes('__TFA_OK__')) throw new Error('Сервер не ответил');
+  if (!stdout.includes('__TFA_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server didn’t respond'));
   const get = (k: string) => stdout.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1]?.trim() ?? '';
   const kbdKey = get('sshd_kbdinteractiveauthentication')
     ? 'kbdinteractiveauthentication'
@@ -76,12 +78,22 @@ export function parseTfaStatus(stdout: string): TfaStatus {
 /** Why 2FA can't be turned on here, or null. */
 export function tfaBlocker(server: Server, st: TfaStatus): string | null {
   if (server.authType !== 'key')
-    return 'Приложение само входит на этот сервер по паролю, а с 2FA пароля станет мало. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».';
+    return tr(
+      'Приложение само входит на этот сервер по паролю, а с 2FA пароля станет мало. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».',
+      'The app itself logs in to this server with a password, and with 2FA a password won’t be enough. Switch to SSH key login first: server screen → “Add SSH key to server”.',
+    );
   if (!st.passwordLogin && !st.enabled)
-    return 'Вход по паролю на этом сервере выключен — входят только по ключам, подбирать нечего. Двухфакторная защита нужна, если вы хотите оставить вход по паролю.';
+    return tr(
+      'Вход по паролю на этом сервере выключен — входят только по ключам, подбирать нечего. Двухфакторная защита нужна, если вы хотите оставить вход по паролю.',
+      'Password login is off on this server — only keys work, so there’s nothing to guess. Two-factor protection is for when you want to keep password login.',
+    );
   if (st.customMethods)
-    return 'В sshd задан AuthenticationMethods — настройте 2FA вручную, чтобы не сломать существующую схему входа.';
-  if (!st.pm && !st.moduleInstalled) return 'Неизвестный менеджер пакетов.';
+    return tr(
+      'В sshd задан AuthenticationMethods — настройте 2FA вручную, чтобы не сломать существующую схему входа.',
+      'sshd has AuthenticationMethods set — set up 2FA by hand so you don’t break the existing login scheme.',
+    );
+  if (!st.pm && !st.moduleInstalled)
+    return tr('Неизвестный менеджер пакетов.', 'Unknown package manager.');
   return null;
 }
 
@@ -95,7 +107,8 @@ const INSTALL: Record<'apt' | 'dnf', string> = {
 
 /** Installs the module if needed and makes a new secret, kept aside until activation. */
 export async function prepareSecret(server: Server, st: TfaStatus) {
-  if (!USER_RE.test(st.user)) throw new Error('Некорректное имя пользователя');
+  if (!USER_RE.test(st.user))
+    throw new Error(tr('Некорректное имя пользователя', 'Invalid user name'));
   const u = shq(st.user);
   const cmd = [
     'set -e',
@@ -117,13 +130,21 @@ export async function prepareSecret(server: Server, st: TfaStatus) {
   if (r.stdout.includes('__INSTALL_FAILED__'))
     throw new Error(
       st.pm === 'dnf'
-        ? 'Не удалось установить google-authenticator (на RHEL/Alma/Rocky он в репозитории EPEL).'
-        : 'Не удалось установить libpam-google-authenticator.',
+        ? tr(
+            'Не удалось установить google-authenticator (на RHEL/Alma/Rocky он в репозитории EPEL).',
+            'Couldn’t install google-authenticator (on RHEL/Alma/Rocky it’s in the EPEL repository).',
+          )
+        : tr(
+            'Не удалось установить libpam-google-authenticator.',
+            'Couldn’t install libpam-google-authenticator.',
+          ),
     );
   if (r.stdout.includes('__NO_HOME__'))
-    throw new Error(`У пользователя ${st.user} нет домашней папки`);
+    throw new Error(
+      tr(`У пользователя ${st.user} нет домашней папки`, `User ${st.user} has no home folder`),
+    );
   const secret = r.stdout.match(/__SECRET__ ([A-Z2-7]{16,})/)?.[1];
-  if (!secret) throw new Error(tail(r) || 'Не удалось создать ключ');
+  if (!secret) throw new Error(tail(r) || tr('Не удалось создать ключ', 'Couldn’t create a key'));
   const codes = [...r.stdout.matchAll(/__CODE__ (\d{8})/g)].map((m) => m[1]);
   return { secret, codes };
 }
@@ -156,9 +177,13 @@ async function activate(server: Server, st: TfaStatus) {
   ].join('\n');
   const r = await runShell(server, cmd, { root: true });
   if (r.stdout.includes('__NO_SECRET__'))
-    throw new Error('Ключ не найден — начните настройку заново');
-  if (r.stdout.includes('__PAM_FAILED__')) throw new Error(`Не удалось изменить ${PAM}`);
-  if (!r.stdout.includes('__ACTIVE__')) throw new Error(tail(r) || 'Не удалось включить');
+    throw new Error(
+      tr('Ключ не найден — начните настройку заново', 'Key not found — start the setup again'),
+    );
+  if (r.stdout.includes('__PAM_FAILED__'))
+    throw new Error(tr(`Не удалось изменить ${PAM}`, `Couldn’t change ${PAM}`));
+  if (!r.stdout.includes('__ACTIVE__'))
+    throw new Error(tail(r) || tr('Не удалось включить', 'Couldn’t turn it on'));
   if (st.enabled) return; // only a new secret
   try {
     // Code via keyboard-interactive; plain "password" would skip the code prompt.
@@ -181,7 +206,9 @@ async function activate(server: Server, st: TfaStatus) {
 export function enableTwoFactor(server: Server, st: TfaStatus) {
   return logged(
     server,
-    st.enabled ? `2FA: новый ключ для ${st.user}` : 'Включена двухфакторная защита SSH',
+    st.enabled
+      ? tr(`2FA: новый ключ для ${st.user}`, `2FA: new key for ${st.user}`)
+      : tr('Включена двухфакторная защита SSH', 'SSH two-factor protection turned on'),
     () => activate(server, st),
   );
 }
@@ -197,7 +224,8 @@ async function deactivate(server: Server, st: TfaStatus) {
     ].join('\n'),
     { root: true },
   );
-  if (!r.stdout.includes('__OK__')) throw new Error(tail(r) || `Не удалось изменить ${PAM}`);
+  if (!r.stdout.includes('__OK__'))
+    throw new Error(tail(r) || tr(`Не удалось изменить ${PAM}`, `Couldn’t change ${PAM}`));
   try {
     await applySshd(server, [
       { key: 'PasswordAuthentication', value: 'yes', accept: 'yes' },
@@ -213,7 +241,11 @@ async function deactivate(server: Server, st: TfaStatus) {
 }
 
 export function disableTwoFactor(server: Server, st: TfaStatus) {
-  return logged(server, 'Выключена двухфакторная защита SSH', () => deactivate(server, st));
+  return logged(
+    server,
+    tr('Выключена двухфакторная защита SSH', 'SSH two-factor protection turned off'),
+    () => deactivate(server, st),
+  );
 }
 
 /** Drops a prepared secret the user didn't finish. */

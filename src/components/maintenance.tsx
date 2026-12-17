@@ -4,10 +4,10 @@ import { ActionSheetIOS, ActivityIndicator, Alert, Platform } from 'react-native
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { useTheme } from '@/hooks/use-theme';
-import { plural } from '@/lib/format';
 import { setServerMuted } from '@/lib/agent-update';
 import { nextMorning, setMaintenanceMany, untilText, useNow } from '@/lib/maintenance';
 import { isMuted, useServer, type Server } from '@/lib/servers';
+import { pl, tr } from '@/lib/i18n';
 
 type Choice = { label: string; until: number | 'forever' | null };
 
@@ -20,24 +20,34 @@ export function showMaintenanceSheet(servers: Server[], setBusy: (text: string |
   const now = Date.now();
   const anyMuted = servers.some((s) => isMuted(s, now));
   const choices: Choice[] = [
-    { label: 'На 30 минут', until: now + 30 * 60_000 },
-    { label: 'На 2 часа', until: now + 2 * 3600_000 },
+    { label: tr('На 30 минут', 'For 30 minutes'), until: now + 30 * 60_000 },
+    { label: tr('На 2 часа', 'For 2 hours'), until: now + 2 * 3600_000 },
     {
-      label: `До утра (${untilText(nextMorning(now), now).replace('до ', '')})`,
+      label: tr(
+        `До утра (${untilText(nextMorning(now), now).replace('до ', '')})`,
+        `Until morning (${untilText(nextMorning(now), now).replace('until ', '')})`,
+      ),
       until: nextMorning(now),
     },
-    { label: 'Пока не включу', until: 'forever' },
+    { label: tr('Пока не включу', 'Until I turn it off'), until: 'forever' },
   ];
-  if (anyMuted) choices.push({ label: 'Включить уведомления', until: null });
+  if (anyMuted)
+    choices.push({ label: tr('Включить уведомления', 'Turn notifications on'), until: null });
   const title =
     servers.length === 1
-      ? `Тишина: ${servers[0].name}`
-      : `Тишина: ${servers.length} ${plural(servers.length, 'сервер', 'сервера', 'серверов')}`;
-  const message =
-    'Режим обслуживания: алерты не присылаются, но пишутся в историю. По истечении времени уведомления включатся сами.';
+      ? `${tr('Тишина', 'Mute')}: ${servers[0].name}`
+      : `${tr('Тишина', 'Mute')}: ${servers.length} ${pl(servers.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
+  const message = tr(
+    'Режим обслуживания: алерты не присылаются, но пишутся в историю. По истечении времени уведомления включатся сами.',
+    "Maintenance mode: alerts aren't sent but are still recorded in history. Notifications turn back on when the time is up.",
+  );
 
   const run = async (c: Choice) => {
-    setBusy(c.until === null ? 'Включаю уведомления…' : 'Выключаю уведомления…');
+    setBusy(
+      c.until === null
+        ? tr('Включаю уведомления…', 'Turning notifications on…')
+        : tr('Выключаю уведомления…', 'Turning notifications off…'),
+    );
     let errors: string[] = [];
     try {
       if (c.until === 'forever') {
@@ -49,7 +59,8 @@ export function showMaintenanceSheet(servers: Server[], setBusy: (text: string |
     } finally {
       setBusy(null);
     }
-    if (errors.length) Alert.alert('Не везде получилось', errors.join('\n\n'));
+    if (errors.length)
+      Alert.alert(tr('Не везде получилось', "Didn't work everywhere"), errors.join('\n\n'));
     else if (Platform.OS !== 'web')
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
   };
@@ -59,7 +70,7 @@ export function showMaintenanceSheet(servers: Server[], setBusy: (text: string |
       {
         title,
         message,
-        options: [...choices.map((c) => c.label), 'Отмена'],
+        options: [...choices.map((c) => c.label), tr('Отмена', 'Cancel')],
         cancelButtonIndex: choices.length,
       },
       (i) => choices[i] && run(choices[i]),
@@ -67,7 +78,7 @@ export function showMaintenanceSheet(servers: Server[], setBusy: (text: string |
   } else {
     Alert.alert(title, message, [
       ...choices.map((c) => ({ text: c.label, onPress: () => run(c) })),
-      { text: 'Отмена', style: 'cancel' as const },
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
     ]);
   }
 }
@@ -76,8 +87,12 @@ export function showMaintenanceSheet(servers: Server[], setBusy: (text: string |
 export function useMuteLabel(server: Server | undefined) {
   const now = useNow();
   if (!server) return null;
-  if (server.alertsMuted) return 'уведомления выключены';
-  if ((server.mutedUntil ?? 0) > now) return `тишина ${untilText(server.mutedUntil!, now)}`;
+  if (server.alertsMuted) return tr('уведомления выключены', 'notifications off');
+  if ((server.mutedUntil ?? 0) > now)
+    return tr(
+      `тишина ${untilText(server.mutedUntil!, now)}`,
+      `muted ${untilText(server.mutedUntil!, now)}`,
+    );
   return null;
 }
 
@@ -89,7 +104,7 @@ export function MaintenanceSection({ serverId }: { serverId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   if (!server || server.host === 'demo') return null;
   return (
-    <ListSection header="Уведомления">
+    <ListSection header={tr('Уведомления', 'Notifications')}>
       <ListRow
         icon={
           label
@@ -97,8 +112,15 @@ export function MaintenanceSection({ serverId }: { serverId: string }) {
             : { ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }
         }
         iconColor={label ? theme.warning : '#5856D6'}
-        title="Режим обслуживания"
-        subtitle={busy ?? label ?? 'заглушить алерты на 30 мин, 2 часа или до утра'}
+        title={tr('Режим обслуживания', 'Maintenance mode')}
+        subtitle={
+          busy ??
+          label ??
+          tr(
+            'заглушить алерты на 30 мин, 2 часа или до утра',
+            'mute alerts for 30 min, 2 hours or until morning',
+          )
+        }
         onPress={busy ? undefined : () => showMaintenanceSheet([server], setBusy)}
         right={busy ? <ActivityIndicator /> : undefined}
         chevron

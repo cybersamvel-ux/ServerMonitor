@@ -1,3 +1,4 @@
+import { isEn, tr } from './i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
@@ -57,11 +58,17 @@ export function sudoError(stderr: string): AgentError | null {
   if (/a password is required|incorrect password|Sorry, try again|no tty present/i.test(stderr)) {
     return new AgentError(
       'SUDO',
-      'Нет прав sudo: для входа по ключу нужен NOPASSWD sudo, либо подключайтесь под root',
+      tr(
+        'Нет прав sudo: для входа по ключу нужен NOPASSWD sudo, либо подключайтесь под root',
+        'No sudo rights: key login needs NOPASSWD sudo, or connect as root',
+      ),
     );
   }
   if (/is not in the sudoers file|not allowed to execute/i.test(stderr)) {
-    return new AgentError('SUDO', 'Пользователь не может выполнять sudo');
+    return new AgentError(
+      'SUDO',
+      tr('Пользователь не может выполнять sudo', 'The user cannot run sudo'),
+    );
   }
   return null;
 }
@@ -76,15 +83,27 @@ function parseResponse<T>(stdout: string, stderr: string, exitCode: number): T {
     .find((l) => l.startsWith('{'));
   if (!line) {
     if (exitCode === 127 || /smagent: (command )?not found|No such file/.test(stderr)) {
-      throw new AgentError('NOT_INSTALLED', 'Агент не установлен на сервере');
+      throw new AgentError(
+        'NOT_INSTALLED',
+        tr('Агент не установлен на сервере', 'The agent is not installed on the server'),
+      );
     }
-    throw sudoError(stderr) ?? new AgentError('PARSE', stderr.trim() || 'Пустой ответ агента');
+    throw (
+      sudoError(stderr) ??
+      new AgentError(
+        'PARSE',
+        stderr.trim() || tr('Пустой ответ агента', 'Empty response from the agent'),
+      )
+    );
   }
   let res: AgentResponse<T>;
   try {
     res = JSON.parse(line) as AgentResponse<T>;
   } catch {
-    throw new AgentError('PARSE', 'Не удалось разобрать ответ агента');
+    throw new AgentError(
+      'PARSE',
+      tr('Не удалось разобрать ответ агента', "Couldn't parse the agent's response"),
+    );
   }
   if (!res.ok) throw new AgentError(res.code ?? 'FAILED', res.error);
   return res.data;
@@ -93,7 +112,8 @@ function parseResponse<T>(stdout: string, stderr: string, exitCode: number): T {
 /** Runs `smagent <args>` over the server's shared SSH connection. */
 export async function runAgent<T>(server: Server, args: string[], opts: { root?: boolean } = {}) {
   if (server.host === 'demo') return demoAgent<T>(args);
-  const base = [AGENT_BIN, ...args].map(shq).join(' ');
+  // The agent answers errors in the app's language (agents before 0.3.2 ignore it).
+  const base = (isEn ? 'SMAGENT_LANG=en ' : '') + [AGENT_BIN, ...args].map(shq).join(' ');
   const command = opts.root ? await withSudo(server, base) : base;
   const title = opts.root ? describeAgentArgs(args) : null;
   if (!title) {
@@ -170,7 +190,8 @@ export async function agentStatus(server: Server): Promise<AgentStatus> {
 
 /** Downloads install.sh from the GitHub release and runs it (as root). */
 async function installAgentRaw(server: Server, uninstall = false) {
-  if (server.host === 'demo') return 'demo: агент уже «установлен»';
+  if (server.host === 'demo')
+    return tr('demo: агент уже «установлен»', 'demo: the agent is already “installed”');
   const bin = shq(AGENT_BIN);
   const script = uninstall
     ? [
@@ -188,14 +209,17 @@ async function installAgentRaw(server: Server, uninstall = false) {
       [
         'tmp=$(mktemp)',
         `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
-          `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi || { rm -f "$tmp"; echo "Не удалось скачать install.sh" >&2; exit 1; }`,
+          `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi || { rm -f "$tmp"; echo "${tr('Не удалось скачать install.sh', "Couldn't download install.sh")}" >&2; exit 1; }`,
         `if [ -x ${bin} ]; then cp -p ${bin} ${bin}.prev; fi`,
         'sh "$tmp"; rc=$?; rm -f "$tmp"',
         `if [ $rc -eq 0 ] && ${bin} version >/dev/null 2>&1; then rm -f ${bin}.prev; exit 0; fi`,
-        `if [ -f ${bin}.prev ]; then mv -f ${bin}.prev ${bin}; (systemctl restart smagent 2>/dev/null || true); echo "Новая версия агента не заработала — возвращена прежняя" >&2; fi`,
+        `if [ -f ${bin}.prev ]; then mv -f ${bin}.prev ${bin}; (systemctl restart smagent 2>/dev/null || true); echo "${tr('Новая версия агента не заработала — возвращена прежняя', "The new agent version didn't work, the previous one was restored")}" >&2; fi`,
         'exit 1',
       ].join('\n');
-  setBusy(server.id, uninstall ? 'Удаляю агент…' : 'Обновляю агент…');
+  setBusy(
+    server.id,
+    uninstall ? tr('Удаляю агент…', 'Removing agent…') : tr('Обновляю агент…', 'Updating agent…'),
+  );
   const res = await exec(server, await withSudo(server, script)).finally(() =>
     setBusy(server.id, null),
   );
@@ -377,7 +401,7 @@ const demoDb = {
     },
     {
       id: 'r2',
-      name: 'Диск > 85%',
+      name: tr('Диск > 85%', 'Disk > 85%'),
       enabled: true,
       metric: 'disk',
       op: '>',
@@ -516,7 +540,7 @@ async function demoAgent<T>(args: string[]): Promise<T> {
           rules: [
             {
               id: 'default-cpu',
-              name: 'Высокая нагрузка CPU',
+              name: tr('Высокая нагрузка CPU', 'High CPU load'),
               enabled: true,
               metric: 'cpu',
               op: '>',
@@ -525,7 +549,7 @@ async function demoAgent<T>(args: string[]): Promise<T> {
             },
             {
               id: 'default-memory',
-              name: 'Заканчивается память',
+              name: tr('Заканчивается память', 'Low memory'),
               enabled: true,
               metric: 'memory',
               op: '>',
@@ -534,7 +558,7 @@ async function demoAgent<T>(args: string[]): Promise<T> {
             },
             {
               id: 'default-disk',
-              name: 'Диск почти заполнен',
+              name: tr('Диск почти заполнен', 'Disk almost full'),
               enabled: true,
               metric: 'disk',
               op: '>',
@@ -543,7 +567,7 @@ async function demoAgent<T>(args: string[]): Promise<T> {
             },
             {
               id: 'default-container-down',
-              name: 'Контейнер упал',
+              name: tr('Контейнер упал', 'Container down'),
               enabled: true,
               metric: 'container_down',
               op: '>',
@@ -553,7 +577,7 @@ async function demoAgent<T>(args: string[]): Promise<T> {
             },
             {
               id: 'default-container-unhealthy',
-              name: 'Контейнер нездоров',
+              name: tr('Контейнер нездоров', 'Container unhealthy'),
               enabled: true,
               metric: 'container_unhealthy',
               op: '>',
@@ -590,7 +614,13 @@ async function demoAgent<T>(args: string[]): Promise<T> {
       break;
     }
   }
-  throw new AgentError('NOT_SUPPORTED', `demo: команда ${args.join(' ')} не поддерживается`);
+  throw new AgentError(
+    'NOT_SUPPORTED',
+    tr(
+      `demo: команда ${args.join(' ')} не поддерживается`,
+      `demo: command ${args.join(' ')} is not supported`,
+    ),
+  );
 }
 
 // ---------- base64 for JSON args (UTF-8 safe, no Buffer in RN) ----------
@@ -628,7 +658,11 @@ function base64Decode(b64: string) {
 // ---------- journalled entry points ----------
 
 export function installAgent(server: Server, uninstall = false) {
-  return logged(server, uninstall ? 'Агент удалён' : 'Агент установлен / обновлён', () =>
-    installAgentRaw(server, uninstall),
+  return logged(
+    server,
+    uninstall
+      ? tr('Агент удалён', 'Agent removed')
+      : tr('Агент установлен / обновлён', 'Agent installed / updated'),
+    () => installAgentRaw(server, uninstall),
   );
 }

@@ -10,9 +10,9 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
-import { type AlertEvent } from '@/lib/alerts';
-import { plural } from '@/lib/format';
+import { eventMessage, type AlertEvent } from '@/lib/alerts';
 import { updateServer, useServer } from '@/lib/servers';
+import { isEn, locale, pl, tr } from '@/lib/i18n';
 
 type Filter = 'all' | 'firing' | 'resolved';
 
@@ -21,9 +21,9 @@ function dayLabel(ts: number) {
   const today = new Date();
   const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((start(today) - start(d)) / 86_400_000);
-  if (diff === 0) return 'Сегодня';
-  if (diff === 1) return 'Вчера';
-  return d.toLocaleDateString('ru-RU', {
+  if (diff === 0) return tr('Сегодня', 'Today');
+  if (diff === 1) return tr('Вчера', 'Yesterday');
+  return d.toLocaleDateString(locale, {
     day: 'numeric',
     month: 'long',
     ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
@@ -31,7 +31,7 @@ function dayLabel(ts: number) {
 }
 
 const time = (ts: number) =>
-  new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
 export default function AlertHistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -57,22 +57,29 @@ export default function AlertHistoryScreen() {
   }
 
   const clear = () =>
-    Alert.alert('Очистить историю?', 'Все записи о срабатываниях на этом сервере будут удалены.', [
-      { text: 'Отмена', style: 'cancel' },
-      {
-        text: 'Очистить',
-        style: 'destructive',
-        onPress: async () => {
-          const now = Date.now();
-          // New agents wipe the file; older ones keep it, so hide everything up to now.
-          if (agentAtLeast(version.data?.version, '0.2.2')) {
-            if (!(await run(['alerts', 'events', 'clear']))) return;
-          }
-          updateServer(id, { eventsClearedAt: now });
-          q.refresh();
+    Alert.alert(
+      tr('Очистить историю?', 'Clear history?'),
+      tr(
+        'Все записи о срабатываниях на этом сервере будут удалены.',
+        'All alert records on this server will be deleted.',
+      ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Очистить', 'Clear'),
+          style: 'destructive',
+          onPress: async () => {
+            const now = Date.now();
+            // New agents wipe the file; older ones keep it, so hide everything up to now.
+            if (agentAtLeast(version.data?.version, '0.2.2')) {
+              if (!(await run(['alerts', 'events', 'clear']))) return;
+            }
+            updateServer(id, { eventsClearedAt: now });
+            q.refresh();
+          },
         },
-      },
-    ]);
+      ],
+    );
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
@@ -83,7 +90,7 @@ export default function AlertHistoryScreen() {
               <Pressable
                 hitSlop={8}
                 disabled={!!busy}
-                accessibilityLabel="Очистить историю"
+                accessibilityLabel={tr('Очистить историю', 'Clear history')}
                 onPress={clear}
                 style={styles.headerButton}>
                 {busy ? (
@@ -110,9 +117,12 @@ export default function AlertHistoryScreen() {
             size={44}
             tintColor={theme.textSecondary}
           />
-          <ThemedText style={styles.emptyTitle}>Срабатываний нет</ThemedText>
+          <ThemedText style={styles.emptyTitle}>{tr('Срабатываний нет', 'No alerts')}</ThemedText>
           <ThemedText style={[styles.sub, styles.center, { color: theme.textSecondary }]}>
-            Когда сработает правило — или проблема пройдёт, — запись появится здесь.
+            {tr(
+              'Когда сработает правило — или проблема пройдёт, — запись появится здесь.',
+              'When a rule fires — or the problem clears — a record will appear here.',
+            )}
           </ThemedText>
         </View>
       )}
@@ -123,21 +133,21 @@ export default function AlertHistoryScreen() {
             value={filter}
             onChange={setFilter}
             options={[
-              { value: 'all', label: `Все · ${all.length}` },
-              { value: 'firing', label: `Сработало · ${firingCount}` },
-              { value: 'resolved', label: 'Прошло' },
+              { value: 'all', label: `${tr('Все', 'All')} · ${all.length}` },
+              { value: 'firing', label: `${tr('Сработало', 'Fired')} · ${firingCount}` },
+              { value: 'resolved', label: tr('Прошло', 'Resolved') },
             ]}
           />
           {days.length === 0 && (
             <ThemedText style={[styles.sub, styles.center, { color: theme.textSecondary }]}>
-              Нет записей
+              {tr('Нет записей', 'No records')}
             </ThemedText>
           )}
           {days.map((d) => (
             <View key={d.label} style={styles.group}>
               <ThemedText style={[styles.groupHeader, { color: theme.textSecondary }]}>
                 {d.label.toUpperCase()} · {d.items.length}{' '}
-                {plural(d.items.length, 'событие', 'события', 'событий')}
+                {pl(d.items.length, 'событие', 'события', 'событий', 'event', 'events')}
               </ThemedText>
               <View style={[styles.groupBody, { backgroundColor: theme.backgroundElement }]}>
                 {d.items.map((e, i) => {
@@ -169,12 +179,19 @@ export default function AlertHistoryScreen() {
                           tintColor={info ? theme.accent : firing ? theme.danger : theme.success}
                         />
                         <View style={styles.flex}>
-                          <ThemedText style={styles.title}>{e.message}</ThemedText>
+                          <ThemedText style={styles.title}>{eventMessage(e)}</ThemedText>
                           <ThemedText
                             style={[styles.sub, { color: theme.textSecondary }]}
                             numberOfLines={1}>
-                            {info ? 'событие' : firing ? 'сработало' : 'прошло'}
-                            {e.ruleName ? ` · ${e.ruleName}` : ''}
+                            {info
+                              ? tr('событие', 'event')
+                              : firing
+                                ? tr('сработало', 'fired')
+                                : tr('прошло', 'resolved')}
+                            {/* Default rules have Russian names; the English message says enough. */}
+                            {e.ruleName && !(isEn && e.ruleId.startsWith('default-'))
+                              ? ` · ${e.ruleName}`
+                              : ''}
                           </ThemedText>
                         </View>
                         <ThemedText style={[styles.time, { color: theme.textSecondary }]}>
@@ -188,7 +205,10 @@ export default function AlertHistoryScreen() {
             </View>
           ))}
           <ThemedText style={[styles.footer, { color: theme.textSecondary }]}>
-            Агент хранит последние записи на сервере. Список обновляется сам.
+            {tr(
+              'Агент хранит последние записи на сервере. Список обновляется сам.',
+              'The agent keeps the latest records on the server. The list updates automatically.',
+            )}
           </ThemedText>
         </>
       )}
