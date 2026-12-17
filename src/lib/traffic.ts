@@ -18,6 +18,8 @@ export type TrafficSample = {
   /** Speed per interface, measured over ~1 s inside one command. */
   rates: Record<string, Rate>;
   conns: Conn[] | null;
+  /** Interfaces whose traffic is already counted elsewhere (bridge/bond ports, VLANs). */
+  nested: string[];
 };
 
 /**
@@ -37,6 +39,11 @@ export const TRAFFIC_COMMAND = [
   'sleep 1',
   'echo "__T2__ $(date +%s%N)"',
   'dev',
+  // Ports of a bridge or bond and VLANs on top of an interface carry traffic already
+  // counted on the bridge/bond/parent: summing them would double the speed.
+  'echo __SLAVES__',
+  'for d in /sys/class/net/*; do [ -e "$d/master" ] && echo "${d##*/}"; done 2>/dev/null',
+  "[ -r /proc/net/vlan/config ] && awk -F'|' 'NR > 2 { gsub(/ /, \"\", $1); print $1 }' /proc/net/vlan/config",
   'echo __SS__',
   'conns',
 ].join('\n');
@@ -88,7 +95,13 @@ function stamp(line: string | undefined) {
 }
 
 export function parseTraffic(r: { stdout: string }): TrafficSample {
-  const [devs, ss = ''] = r.stdout.split('__SS__');
+  const [devAll, ss = ''] = r.stdout.split('__SS__');
+  const [devs, slaves = ''] = devAll.split('__SLAVES__');
+  const nested = slaves
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => /^[\w.@-]+$/.test(l));
   const [, first = '', second = ''] = devs.split(/__T[12]__/);
   const t1 = stamp(first.split('\n')[0]);
   const t2 = stamp(second.split('\n')[0]);
@@ -112,7 +125,7 @@ export function parseTraffic(r: { stdout: string }): TrafficSample {
       conns.push({ local: lh, localPort: lp, peer: f[3], peerIp: ph });
     }
   }
-  return { at: Date.now(), ifaces, rates, conns };
+  return { at: Date.now(), ifaces, rates, conns, nested };
 }
 
 /** Interfaces worth showing: no loopback and no per-container veth pairs. */

@@ -31,16 +31,28 @@ export default function NotesScreen() {
   const tags = server?.tags ?? [];
   const known = [...new Set([...allTags(servers), ...SUGGESTED])].filter((t) => !tags.includes(t));
 
-  // Notes are saved as you type (debounced), like the Notes app.
+  // Notes are saved as you type (debounced), like the Notes app; leaving the screen
+  // saves what's still pending.
   const first = useRef(true);
+  const pending = useRef<ServerNotes | null>(null);
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    const t = setTimeout(() => updateServer(id, { notes: n }), 400);
+    pending.current = n;
+    const t = setTimeout(() => {
+      pending.current = null;
+      updateServer(id, { notes: n });
+    }, 400);
     return () => clearTimeout(t);
   }, [id, n]);
+  useEffect(
+    () => () => {
+      if (pending.current) updateServer(id, { notes: pending.current });
+    },
+    [id],
+  );
 
   const setTags = (next: string[]) => updateServer(id, { tags: next.length ? next : undefined });
   const addTag = (raw: string) => {
@@ -67,6 +79,7 @@ export default function NotesScreen() {
   const setPay = async (patch: Partial<ServerNotes>) => {
     const next = { ...n, ...patch };
     setN(next);
+    pending.current = null;
     updateServer(id, { notes: next });
     const s = getServer(id);
     if (s && !(await syncPayReminder(s)))
@@ -188,8 +201,8 @@ export default function NotesScreen() {
 
       <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
         {tr(
-          'Заметки хранятся только на этом телефоне и попадают в файл экспорта.',
-          'Notes are stored only on this phone and are included in the export file.',
+          'Заметки и группы хранятся в приложении, на сервер не отправляются. Они попадают в файл экспорта и, если включена синхронизация, — зашифрованными на ваши другие устройства.',
+          'Notes and groups stay in the app and are never sent to the server. They go into the export file and, with sync on, encrypted to your other devices.',
         )}
       </ThemedText>
     </Screen>

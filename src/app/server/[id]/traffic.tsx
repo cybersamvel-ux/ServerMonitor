@@ -76,7 +76,7 @@ function useTrafficLive(serverId: string | undefined) {
           let rx = 0;
           let tx = 0;
           for (const [name, r] of Object.entries(sample.rates)) {
-            if (isMainIface(name) && !isVirtual(name)) {
+            if (isMainIface(name) && !isVirtual(name) && !sample.nested.includes(name)) {
               rx += r.rx;
               tx += r.tx;
             }

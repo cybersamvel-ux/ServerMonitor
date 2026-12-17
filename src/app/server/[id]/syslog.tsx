@@ -23,16 +23,23 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { locale, pl, tr } from '@/lib/i18n';
+import { logged } from '@/lib/action-log';
+import { runShell } from '@/lib/agent';
 import {
   SOURCES,
+  JOURNAL_MAX,
+  LOG_STATUS_COMMAND,
+  enableLogsCommand,
   journalCommand,
   parseJournal,
+  parseLogStatus,
   type JournalEntry,
   type JournalSource,
+  type LogKeeping,
 } from '@/lib/journal';
-import { useServerPlatform } from '@/lib/platform';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
-import { useServer } from '@/lib/servers';
+import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 
 const RANGES = [
@@ -247,6 +254,11 @@ export default function SystemLogsScreen() {
         </View>
       </View>
 
+      <KeepingBanner
+        serverId={id}
+        skip={isWindows(platform) || server?.host === 'demo'}
+        onEnabled={q.refresh}
+      />
       <ErrorText error={q.error} />
       {!q.data && !q.error ? (
         <ActivityIndicator style={styles.loader} />
@@ -425,7 +437,137 @@ function Pill({
   );
 }
 
+/**
+ * Logs that vanish on reboot (journald in RAM) or aren't written at all (no syslog
+ * daemon): say so and offer to turn keeping on.
+ */
+function KeepingBanner({
+  serverId,
+  skip,
+  onEnabled,
+}: {
+  serverId: string;
+  skip: boolean;
+  onEnabled: () => void;
+}) {
+  const theme = useTheme();
+  const st = useShellQuery(
+    serverId,
+    skip ? null : LOG_STATUS_COMMAND,
+    (r) => parseLogStatus(r.stdout),
+    { root: true },
+  );
+  const [busy, setBusy] = useState(false);
+  const k: LogKeeping | null = st.data;
+  if (!k || (k.kind !== 'volatile' && k.kind !== 'none')) return null;
+  const sinceText =
+    k.kind === 'volatile' && k.since
+      ? new Date(k.since).toLocaleString(locale, {
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
+  const title =
+    k.kind === 'volatile'
+      ? tr('Логи стираются при перезагрузке', 'Logs are wiped on reboot')
+      : tr('Система не ведёт журнал', 'The system keeps no log');
+  const text =
+    k.kind === 'volatile'
+      ? tr(
+          `journald хранит их только в памяти${sinceText ? ` (сейчас есть с ${sinceText})` : ''}. Если сервер упадёт или перезагрузится, причину будет уже не найти.`,
+          `journald keeps them in memory only${sinceText ? ` (available since ${sinceText})` : ''}. If the server crashes or reboots, the cause is gone.`,
+        )
+      : tr(
+          'Не запущен ни journald, ни syslog — ошибки сервисов, входы и сообщения ядра никуда не записываются.',
+          'Neither journald nor syslog runs — service errors, logins and kernel messages aren’t written anywhere.',
+        );
+  const action =
+    k.kind === 'volatile'
+      ? tr(`Сохранять на диске (до ${JOURNAL_MAX}Б)`, `Keep on disk (up to ${JOURNAL_MAX}B)`)
+      : tr('Включить журнал', 'Turn the log on');
+  const enable = () =>
+    Alert.alert(
+      action,
+      k.kind === 'volatile'
+        ? tr(
+            `journald начнёт писать логи в /var/log/journal и хранить их между перезагрузками. Размер ограничится ${JOURNAL_MAX}Б — старые записи будут удаляться сами.`,
+            `journald will write logs to /var/log/journal and keep them across reboots. Size is capped at ${JOURNAL_MAX}B — old entries are removed on their own.`,
+          )
+        : tr(
+            'Запустится системный syslog (на Alpine — встроенный BusyBox syslogd, иначе rsyslog) и будет включён при загрузке. Логи появятся в /var/log/messages.',
+            'The system syslog starts (BusyBox syslogd on Alpine, rsyslog elsewhere) and is enabled at boot. Logs will appear in /var/log/messages.',
+          ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Включить', 'Turn on'),
+          onPress: async () => {
+            const s = getServer(serverId);
+            const cmd = enableLogsCommand(k);
+            if (!s || !cmd) return;
+            setBusy(true);
+            try {
+              await logged(s, action, async () => {
+                const r = await runShell(s, cmd, { root: true });
+                if (!r.stdout.includes('__OK__'))
+                  throw new Error(
+                    (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n') ||
+                      tr('Не получилось включить', 'Couldn’t turn it on'),
+                  );
+              });
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              st.refresh();
+              onEnabled();
+            } catch (e) {
+              Alert.alert(
+                tr('Не получилось', 'That didn’t work'),
+                e instanceof Error ? e.message : String(e),
+              );
+            } finally {
+              setBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  return (
+    <View style={[styles.banner, { backgroundColor: theme.backgroundElement }]}>
+      <SymbolView
+        name={{ ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }}
+        size={20}
+        tintColor={theme.warning}
+      />
+      <View style={styles.bannerBody}>
+        <ThemedText style={styles.bannerTitle}>{title}</ThemedText>
+        <ThemedText style={[styles.bannerText, { color: theme.textSecondary }]}>{text}</ThemedText>
+        <Pressable onPress={busy ? undefined : enable} hitSlop={6}>
+          {busy ? (
+            <ActivityIndicator style={styles.bannerBusy} />
+          ) : (
+            <ThemedText style={[styles.bannerAction, { color: theme.accent }]}>{action}</ThemedText>
+          )}
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  banner: {
+    flexDirection: 'row',
+    gap: 10,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: 12,
+  },
+  bannerBody: { flex: 1, gap: 4 },
+  bannerTitle: { fontSize: 15, fontWeight: '600' },
+  bannerText: { fontSize: 13, lineHeight: 18 },
+  bannerAction: { fontSize: 15, fontWeight: '600', marginTop: 4 },
+  bannerBusy: { alignSelf: 'flex-start', marginTop: 4 },
   screen: { flex: 1 },
   flex: { flex: 1 },
   headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },

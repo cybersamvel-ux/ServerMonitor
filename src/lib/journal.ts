@@ -233,3 +233,89 @@ export function parseJournal(stdout: string): JournalEntry[] {
   }
   return out;
 }
+
+// ---------- is anything being kept? ----------
+
+export type LogKeeping =
+  /** journald that keeps logs on disk across reboots. */
+  | { kind: 'persistent'; usage: string; since: number }
+  /** journald in RAM only: everything is gone after a reboot. */
+  | { kind: 'volatile'; usage: string; since: number }
+  /** No systemd: a syslog daemon writes /var/log files. */
+  | { kind: 'syslog' }
+  /** No systemd and no syslog daemon: nothing is written. */
+  | { kind: 'none'; init: string }
+  | { kind: 'unknown' };
+
+export const LOG_STATUS_COMMAND = String.raw`export LC_ALL=C
+if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  st=$(cat /etc/systemd/journald.conf /etc/systemd/journald.conf.d/*.conf /usr/lib/systemd/journald.conf.d/*.conf 2>/dev/null | sed -n 's/^[[:space:]]*Storage[[:space:]]*=[[:space:]]*//p' | tail -n 1)
+  if [ "$st" = volatile ] || [ "$st" = none ] || { [ "$st" != persistent ] && [ ! -d /var/log/journal ]; }; then echo kind=volatile; else echo kind=persistent; fi
+  echo "usage=$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]?B?' | head -n 1)"
+  echo "since=$(journalctl -q --no-pager -o short-unix 2>/dev/null | head -n 1 | cut -d. -f1)"
+elif [ "$(uname -s)" = FreeBSD ]; then
+  pgrep -x syslogd >/dev/null 2>&1 && echo kind=syslog || echo "kind=none init=bsdrc"
+else
+  if pgrep -x syslogd >/dev/null 2>&1 || pgrep -x rsyslogd >/dev/null 2>&1 || pgrep -x syslog-ng >/dev/null 2>&1 || pgrep -f '^/sbin/syslogd' >/dev/null 2>&1; then echo kind=syslog
+  elif command -v rc-update >/dev/null 2>&1; then echo "kind=none init=openrc"
+  else echo "kind=none init=other"; fi
+fi
+echo __LOGSTAT_OK__`;
+
+export function parseLogStatus(stdout: string): LogKeeping {
+  if (!stdout.includes('__LOGSTAT_OK__')) return { kind: 'unknown' };
+  const kind = stdout.match(/^kind=(\w+)/m)?.[1];
+  if (kind === 'persistent' || kind === 'volatile')
+    return {
+      kind,
+      usage: stdout.match(/^usage=(.*)$/m)?.[1]?.trim() ?? '',
+      since: (Number(stdout.match(/^since=(\d+)/m)?.[1]) || 0) * 1000,
+    };
+  if (kind === 'syslog') return { kind };
+  if (kind === 'none') return { kind, init: stdout.match(/init=(\w+)/)?.[1] ?? 'other' };
+  return { kind: 'unknown' };
+}
+
+/** Max disk the journal may take once it's kept on disk. */
+export const JOURNAL_MAX = '500M';
+
+/**
+ * Turns on keeping logs: journald on disk (with a size cap, so it can't fill the
+ * disk), or the system's syslog daemon (BusyBox syslogd on Alpine, rsyslog elsewhere).
+ */
+export function enableLogsCommand(status: LogKeeping) {
+  if (status.kind === 'volatile')
+    return [
+      'set -e',
+      'mkdir -p /etc/systemd/journald.conf.d /var/log/journal',
+      `printf '%s\\n' '# ServerMonitor: keep logs across reboots' '[Journal]' 'Storage=persistent' 'SystemMaxUse=${JOURNAL_MAX}' > /etc/systemd/journald.conf.d/60-servermonitor.conf`,
+      'systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1 || true',
+      'systemctl restart systemd-journald',
+      // Move what is in RAM now onto the disk.
+      'journalctl --flush >/dev/null 2>&1 || true',
+      '[ -d /var/log/journal ] && echo __OK__',
+    ].join('\n');
+  if (status.kind === 'none' && status.init === 'bsdrc')
+    return 'sysrc syslogd_enable=YES >/dev/null && service syslogd start >/dev/null 2>&1; pgrep -x syslogd >/dev/null && echo __OK__';
+  if (status.kind === 'none' && status.init === 'openrc')
+    return [
+      // Alpine ships BusyBox syslogd as the "syslog" service; otherwise rsyslog.
+      'if [ -e /etc/init.d/syslog ]; then S=syslog; elif [ -e /etc/init.d/rsyslog ]; then S=rsyslog; else apk add -q rsyslog >/dev/null 2>&1 || emerge -q app-admin/rsyslog >/dev/null 2>&1; S=rsyslog; fi',
+      'rc-update add "$S" boot >/dev/null 2>&1 || rc-update add "$S" default >/dev/null 2>&1',
+      'rc-service "$S" start >/dev/null 2>&1 || rc-service "$S" restart >/dev/null 2>&1',
+      // OpenRC sometimes thinks the service is "already starting": start the daemon itself.
+      'sleep 1; { pgrep -x syslogd || pgrep -x rsyslogd; } >/dev/null 2>&1 || { [ "$S" = syslog ] && syslogd; } || rsyslogd',
+      'sleep 1; { pgrep -x syslogd || pgrep -x rsyslogd; } >/dev/null 2>&1 && echo __OK__',
+    ].join('\n');
+  if (status.kind === 'none')
+    return [
+      'if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsyslog >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsyslog >/dev/null 2>&1; }',
+      'elif command -v dnf >/dev/null 2>&1; then dnf install -y -q rsyslog >/dev/null 2>&1',
+      'elif command -v yum >/dev/null 2>&1; then yum install -y -q rsyslog >/dev/null 2>&1; fi',
+      '(service rsyslog start || /etc/init.d/rsyslog start || sv up rsyslog) >/dev/null 2>&1',
+      // No init script for it (rsyslog from a systemd distro): run the daemon itself.
+      'sleep 1; pgrep -x rsyslogd >/dev/null 2>&1 || rsyslogd >/dev/null 2>&1',
+      'sleep 1; pgrep -x rsyslogd >/dev/null 2>&1 && echo __OK__',
+    ].join('\n');
+  return '';
+}
