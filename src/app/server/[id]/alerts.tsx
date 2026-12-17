@@ -29,6 +29,7 @@ import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
   NET_METRICS,
+  SSL_METRICS,
   SERVER_METRICS,
   SHORT_LABELS,
   anyRule,
@@ -79,6 +80,7 @@ const DURATION_PRESETS: [number, string][] = [
 ];
 
 const MBIT_PRESETS = [100, 300, 500, 900];
+const SSL_PRESETS = [7, 14, 21, 30];
 
 const NET_NOTE: Partial<Record<ServerMetric, string>> = {
   net_usage: 'нужна скорость порта на экране «Трафик»',
@@ -86,6 +88,11 @@ const NET_NOTE: Partial<Record<ServerMetric, string>> = {
 };
 
 const SERVER_META: Record<ServerMetric, { title: string; icon: Icon; color: string }> = {
+  ssl_days: {
+    title: 'Истекает SSL-сертификат',
+    icon: { ios: 'lock.fill', android: 'lock', web: 'lock' },
+    color: '#30B0C7',
+  },
   net_in: {
     title: 'Входящий трафик',
     icon: { ios: 'arrow.down.circle', android: 'download', web: 'download' },
@@ -204,6 +211,7 @@ export default function AlertsScreen() {
 
   const dockerOk = supportsDocker(version.data?.version);
   const netOk = agentAtLeast(version.data?.version, '0.2.4');
+  const sslOk = agentAtLeast(version.data?.version, '0.2.5');
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
   const muted = !!server?.alertsMuted;
 
@@ -302,7 +310,7 @@ export default function AlertsScreen() {
 
   // Rules the toggles above don't cover (duplicates, gone containers, custom "*" thresholds).
   const shown = new Set<AlertRule>();
-  for (const m of [...SERVER_METRICS, ...NET_METRICS]) {
+  for (const m of [...SERVER_METRICS, ...NET_METRICS, ...SSL_METRICS]) {
     const r = serverRule(rules, m);
     if (r) shown.add(r);
   }
@@ -536,6 +544,51 @@ export default function AlertsScreen() {
               version.data && (
                 <Notice title="Алерты по трафику">
                   Чтобы следить за скоростью сети и лимитом трафика, обновите агент до 0.2.4 или
+                  новее.
+                </Notice>
+              )
+            )}
+
+            {/* Certificates */}
+            {sslOk ? (
+              <Group
+                header="Сайты"
+                footer="Агент раз в час проверяет сертификаты Let’s Encrypt, nginx, Apache и Caddy и следит за тем, что истекает раньше всех. Самоподписанные не учитываются.">
+                {SSL_METRICS.map((m) => {
+                  const r = serverRule(rules, m);
+                  const on = !!r?.enabled;
+                  const key = `s:${m}`;
+                  const meta = SERVER_META[m];
+                  return (
+                    <ToggleRow
+                      key={m}
+                      icon={meta.icon}
+                      iconColor={meta.color}
+                      title={meta.title}
+                      subtitle={on && r ? `меньше чем за ${r.threshold} дн. до конца` : 'не следим'}
+                      on={on}
+                      onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
+                      expanded={open === key && on}
+                      onPress={on ? () => toggleOpen(key) : undefined}>
+                      {r && (
+                        <ThresholdEditor
+                          presets={SSL_PRESETS}
+                          unit=" дн."
+                          label="Уведомить, когда до конца осталось меньше, дн."
+                          threshold={r.threshold}
+                          forSeconds={r.forSeconds}
+                          hideDuration
+                          onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
+                        />
+                      )}
+                    </ToggleRow>
+                  );
+                })}
+              </Group>
+            ) : (
+              version.data && (
+                <Notice title="Алерт по SSL-сертификатам">
+                  Чтобы получать уведомление до истечения сертификата, обновите агент до 0.2.5 или
                   новее.
                 </Notice>
               )
@@ -1128,6 +1181,7 @@ function ThresholdEditor({
   forSeconds,
   onChange,
   hideDuration,
+  label,
 }: {
   presets: number[];
   unit: string;
@@ -1135,12 +1189,13 @@ function ThresholdEditor({
   forSeconds: number;
   onChange: (patch: { threshold?: number; forSeconds?: number }) => void;
   hideDuration?: boolean;
+  label?: string;
 }) {
   const theme = useTheme();
   return (
     <View style={styles.editor}>
       <ThemedText style={[styles.editorLabel, { color: theme.textSecondary }]}>
-        Уведомить, если выше{unit.startsWith(' ') ? `, ${unit.trim()}` : ''}
+        {label ?? `Уведомить, если выше${unit.startsWith(' ') ? `, ${unit.trim()}` : ''}`}
       </ThemedText>
       <View style={styles.choices}>
         {presets.map((p) => (

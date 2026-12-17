@@ -60,7 +60,9 @@ var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, 
 // netMetrics come from the daemon's traffic accounting (traffic.go).
 var netMetrics = map[string]bool{"net_in": true, "net_out": true, "net_usage": true, "traffic_quota": true}
 
-func isNumericMetric(m string) bool { return percentMetrics[m] || m == "load1" || netMetrics[m] }
+func isNumericMetric(m string) bool {
+	return percentMetrics[m] || m == "load1" || netMetrics[m] || m == "ssl_days"
+}
 
 // Container rules take a container name/id in Target, or "*" for every container.
 var containerMetrics = map[string]bool{
@@ -79,6 +81,7 @@ func defaultRules() []Rule {
 		{ID: "default-container-down", Name: "Контейнер упал", Enabled: true, Metric: "container_down", Target: AnyContainer},
 		{ID: "default-traffic-quota", Name: "Заканчивается трафик", Enabled: true, Metric: "traffic_quota", Op: ">", Threshold: 90},
 		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
+		{ID: "default-ssl", Name: "Истекает SSL-сертификат", Enabled: true, Metric: "ssl_days", Op: "<", Threshold: 14},
 	}
 }
 
@@ -260,6 +263,7 @@ type Snapshot struct {
 	Docker                         []container               // all containers; nil = unknown
 	Usage                          map[string]containerUsage // running containers by name; nil = unknown
 	Net                            *netSnap                  // speeds and quota; nil = unknown
+	SSL                            *sslSnap                  // soonest certificate; nil = none found
 }
 
 func (s Snapshot) findContainer(target string) (container, bool) {
@@ -396,6 +400,11 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 			return evalResult{} // no port speed / limit configured
 		}
 		return evalResult{Known: true, Cond: compare(r.Op, v, r.Threshold), Value: round1(v), Detail: s.Net.Detail}
+	case "ssl_days":
+		if s.SSL == nil {
+			return evalResult{} // no certificates: nothing to alert on
+		}
+		return evalResult{Known: true, Cond: compare(r.Op, s.SSL.Days, r.Threshold), Value: s.SSL.Days, Detail: s.SSL.Domain}
 	case "container_down":
 		if s.Docker != nil {
 			c, ok := s.findContainer(r.Target)
@@ -575,6 +584,7 @@ var metricLabels = map[string]string{
 	"container_cpu": "CPU", "container_memory": "RAM",
 	"net_in": "Входящий трафик", "net_out": "Исходящий трафик", "net_usage": "Канал загружен на",
 	"traffic_quota": "Израсходовано трафика",
+	"ssl_days":      "SSL-сертификат",
 }
 
 func formatDuration(sec int) string {
@@ -602,6 +612,15 @@ func formatValue(metric string, v float64) string {
 // eventMessage builds a human-readable Russian message, e.g. "CPU 93% > 90% уже 2 мин".
 func eventMessage(r Rule, state string, res evalResult) string {
 	switch r.Metric {
+	case "ssl_days":
+		days := int(math.Floor(res.Value))
+		if state == "firing" {
+			if days < 0 {
+				return fmt.Sprintf("SSL-сертификат %s истёк", res.Detail)
+			}
+			return fmt.Sprintf("SSL-сертификат %s истекает через %d дн.", res.Detail, days)
+		}
+		return fmt.Sprintf("SSL-сертификаты в порядке: ближайший (%s) — через %d дн.", res.Detail, days)
 	case "container_down":
 		if state == "firing" {
 			if res.Detail == "not found" {
@@ -737,6 +756,9 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 	}
 	if need["net_in"] || need["net_out"] || need["net_usage"] || need["traffic_quota"] {
 		s.Net = freshNet(time.Now())
+	}
+	if need["ssl_days"] {
+		s.SSL = freshSSL(time.Now())
 	}
 	if need["load1"] {
 		if c, err := readFileString(procPath("loadavg")); err == nil {

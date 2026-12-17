@@ -65,6 +65,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'arrow.down.app.fill', android: 'system_update_alt', web: 'system_update_alt' },
   },
   {
+    path: 'ssl',
+    title: 'SSL-сертификаты',
+    hint: 'Срок действия, автопродление',
+    color: '#30B0C7',
+    icon: { ios: 'lock.fill', android: 'lock', web: 'lock' },
+  },
+  {
     path: 'security',
     title: 'Безопасность',
     hint: 'Аудит SSH, обновлений, учётных записей',

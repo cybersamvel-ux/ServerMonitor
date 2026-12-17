@@ -8,6 +8,7 @@ export type AlertMetric =
   | 'net_out'
   | 'net_usage'
   | 'traffic_quota'
+  | 'ssl_days'
   | 'service_down'
   | 'container_down'
   | 'container_unhealthy'
@@ -52,6 +53,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   net_out: 'Исходящий трафик',
   net_usage: 'Загрузка канала',
   traffic_quota: 'Лимит трафика',
+  ssl_days: 'SSL-сертификат',
   service_down: 'Сервис не активен',
   container_down: 'Контейнер упал',
   container_unhealthy: 'Контейнер нездоров',
@@ -62,6 +64,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
 export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
   { title: 'Сервер', metrics: ['cpu', 'memory', 'disk', 'swap', 'load1'] },
   { title: 'Сеть', metrics: ['net_in', 'net_out', 'net_usage', 'traffic_quota'] },
+  { title: 'Сайты', metrics: ['ssl_days'] },
   {
     title: 'Docker',
     metrics: ['container_down', 'container_unhealthy', 'container_cpu', 'container_memory'],
@@ -74,9 +77,10 @@ export const needsTarget = (m: AlertMetric) => isContainerMetric(m) || m === 'se
 export const hasThreshold = (m: AlertMetric) =>
   !needsTarget(m) || m === 'container_cpu' || m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
-const isPercent = (m: AlertMetric) => m !== 'load1' && !isMbit(m);
+const isPercent = (m: AlertMetric) => m !== 'load1' && m !== 'ssl_days' && !isMbit(m);
 /** Unit shown after a threshold. */
-export const metricUnit = (m: AlertMetric) => (isMbit(m) ? ' Мбит/с' : isPercent(m) ? '%' : '');
+export const metricUnit = (m: AlertMetric) =>
+  m === 'ssl_days' ? ' дн.' : isMbit(m) ? ' Мбит/с' : isPercent(m) ? '%' : '';
 
 function minutes(sec: number) {
   if (!sec) return '';
@@ -98,6 +102,8 @@ export function describeRule(r: AlertRule) {
       return `${r.metric === 'container_cpu' ? 'CPU' : 'Память'} (${who}) ${r.op} ${r.threshold}%${minutes(r.forSeconds)}`;
     case 'service_down':
       return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
+    case 'ssl_days':
+      return `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`;
   }
   const unit = metricUnit(r.metric);
   return `${METRIC_LABELS[r.metric]} ${r.op} ${r.threshold}${unit}${minutes(r.forSeconds)}`;
@@ -113,7 +119,10 @@ export const SERVER_METRICS = ['cpu', 'memory', 'disk', 'swap', 'load1'] as cons
 /** Network rules (agent 0.2.4+), handled like server metrics. */
 export const NET_METRICS = ['net_in', 'net_out', 'net_usage', 'traffic_quota'] as const;
 export type NetMetric = (typeof NET_METRICS)[number];
-export type ServerMetric = (typeof SERVER_METRICS)[number] | NetMetric;
+/** Certificate expiry (agent 0.2.5+). */
+export const SSL_METRICS = ['ssl_days'] as const;
+export type ServerMetric =
+  (typeof SERVER_METRICS)[number] | NetMetric | (typeof SSL_METRICS)[number];
 
 const NEW_RULE: Partial<Record<ServerMetric, Partial<AlertRule>>> = {
   load1: { threshold: 4, forSeconds: 300 },
@@ -121,6 +130,7 @@ const NEW_RULE: Partial<Record<ServerMetric, Partial<AlertRule>>> = {
   net_out: { threshold: 500, forSeconds: 300 },
   net_usage: { threshold: 90, forSeconds: 300 },
   traffic_quota: { threshold: 90, forSeconds: 0 },
+  ssl_days: { op: '<', threshold: 14, forSeconds: 0 },
 };
 export const CONTAINER_METRICS = [
   'container_down',
