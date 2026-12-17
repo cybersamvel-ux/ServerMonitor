@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,52 @@ func TestKubeRules(t *testing.T) {
 	ev = stepRule(tr, ok[2], ws, 1200)
 	if len(ev) != 1 || ev[0].Message != "Deployment default/web: готово реплик 1/2" {
 		t.Fatalf("workload: %+v", ev)
+	}
+}
+
+func TestWordPressCheck(t *testing.T) {
+	s := func(v string) *string { return &v }
+	vul := []wpVuln{{Operator: &struct {
+		MinVersion  *string `json:"min_version"`
+		MinOperator *string `json:"min_operator"`
+		MaxVersion  *string `json:"max_version"`
+		MaxOperator *string `json:"max_operator"`
+	}{MaxVersion: s("5.3.2"), MaxOperator: s("lt")}}}
+	if !affects("5.3", vul) || affects("5.3.2", vul) || affects("5.10", vul) {
+		t.Error("affects")
+	}
+	if compareVersions("5.10", "5.9") != 1 || compareVersions("1.0", "1.0.0") != 0 || compareVersions("6.4", "6.4.1") != -1 {
+		t.Error("compare")
+	}
+	r := Rule{ID: "w1", Name: "blog.example.com", Enabled: true, Metric: "wp_updates", Target: "/var/www/blog"}
+	if err := validateRules([]Rule{r}); err != nil {
+		t.Fatal(err)
+	}
+	if validateRules([]Rule{{ID: "w2", Name: "x", Metric: "wp_updates", Target: "relative/../x"}}) == nil {
+		t.Error("bad path accepted")
+	}
+	tr := NewTracker()
+	snap := Snapshot{WordPress: map[string]wpState{"/var/www/blog": {OK: true, Issues: []string{"ядро 6.7.1 → 6.7.2"}, IssuesEn: []string{"core 6.7.1 → 6.7.2"}}}}
+	ev := stepRule(tr, r, snap, 100)
+	if len(ev) != 1 || ev[0].Message != "WordPress «blog.example.com»: обновления безопасности — ядро 6.7.1 → 6.7.2" ||
+		ev[0].MessageEn != "WordPress “blog.example.com”: security updates — core 6.7.1 → 6.7.2" {
+		t.Fatalf("%+v", ev)
+	}
+	snap.WordPress["/var/www/blog"] = wpState{OK: true}
+	if ev := stepRule(tr, r, snap, 200); len(ev) != 1 || ev[0].State != "resolved" {
+		t.Fatalf("%+v", ev)
+	}
+	// Not checked yet: nothing happens.
+	if ev := stepRule(tr, r, Snapshot{}, 300); ev != nil {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestWpVulnLive(t *testing.T) {
+	if os.Getenv("SM_NET") == "" {
+		t.Skip("network")
+	}
+	if !vulnerable("plugin", "contact-form-7", "5.3") || vulnerable("plugin", "contact-form-7", "99.0") {
+		t.Error("live check")
 	}
 }
