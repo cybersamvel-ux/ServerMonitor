@@ -71,7 +71,15 @@ function durationText(sec: number) {
 }
 
 export default function AlertsScreen() {
-  const { id, container } = useLocalSearchParams<{ id: string; container?: string }>();
+  const {
+    id,
+    container,
+    service: serviceParam,
+  } = useLocalSearchParams<{
+    id: string;
+    container?: string;
+    service?: string;
+  }>();
   const server = useServer(id);
   const theme = useTheme();
   const q = useAgentQuery<{ rules: AlertRule[]; default?: boolean }>(id, ['alerts', 'get'], {
@@ -89,7 +97,7 @@ export default function AlertsScreen() {
   const dirty = draft != null;
   const [open, setOpen] = useState<string | null>(container ? `c:${container}` : null);
   const toggleOpen = (key: string) => setOpen((o) => (o === key ? null : key));
-  const [service, setService] = useState('');
+  const [service, setService] = useState(serviceParam ?? '');
 
   const [bg, setBg] = useState<{ enabled: boolean; available: boolean } | null>(null);
   useEffect(() => {
