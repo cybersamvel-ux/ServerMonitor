@@ -8,7 +8,14 @@ import { Screen } from '@/components/screen';
 import { Chip, ErrorText, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
-import { downloadAsset, parseReleases, releasesCommand, type Release } from '@/lib/git-deploy';
+import {
+  downloadAsset,
+  extractDir,
+  isArchive,
+  parseReleases,
+  releasesCommand,
+  type Release,
+} from '@/lib/git-deploy';
 import type { Forge } from '@/lib/git-forge';
 import { when } from '@/lib/history';
 import { tr } from '@/lib/i18n';
@@ -40,15 +47,17 @@ export default function GitReleasesScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [job, setJob] = useState<JobProgress | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [savedDir, setSavedDir] = useState(false);
 
-  const download = async (rel: Release, asset: string) => {
+  const download = async (rel: Release, asset: string, extract = false) => {
     const s = id ? getServer(id) : undefined;
     if (!s) return;
     setBusy(`${rel.tag}/${asset}`);
     setJob(null);
     setSaved(null);
     try {
-      setSaved(await downloadAsset(s, remote, rel.tag, asset, dir.trim(), setJob));
+      setSavedDir(extract && isArchive(asset));
+      setSaved(await downloadAsset(s, remote, rel.tag, asset, dir.trim(), setJob, { extract }));
     } catch (e) {
       notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
     } finally {
@@ -83,7 +92,10 @@ export default function GitReleasesScreen() {
             onPress={() =>
               router.push({
                 pathname: '/server/[id]/files',
-                params: { id, path: saved.slice(0, saved.lastIndexOf('/')) || '/' },
+                params: {
+                  id,
+                  path: savedDir ? saved : saved.slice(0, saved.lastIndexOf('/')) || '/',
+                },
               })
             }
             chevron
@@ -159,8 +171,19 @@ export default function GitReleasesScreen() {
                             a.name,
                             tr(`Скачать в ${dir.trim()}?`, `Download to ${dir.trim()}?`),
                             [
+                              ...(isArchive(a.name)
+                                ? [
+                                    {
+                                      text: tr(
+                                        `Скачать и распаковать в ${extractDir(dir.trim(), a.name).split('/').pop()}/`,
+                                        `Download and unpack into ${extractDir(dir.trim(), a.name).split('/').pop()}/`,
+                                      ),
+                                      run: () => download(rel, a.name, true),
+                                    },
+                                  ]
+                                : []),
                               {
-                                text: tr('Скачать на сервер', 'Download to the server'),
+                                text: tr('Только скачать', 'Just download'),
                                 run: () => download(rel, a.name),
                               },
                             ],

@@ -139,26 +139,32 @@ if ! command -v ${cli} >/dev/null 2>&1; then
   esac
   OS=$(uname -s | tr 'A-Z' 'a-z')
   T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+  # curl or wget, whichever the server has.
+  get() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
+  save() { if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$1" "$2"; else wget -qO "$1" "$2"; fi; }
+  command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo "${tr('Нет curl и wget — поставьте curl', 'Neither curl nor wget — install curl')}"; exit 1; }
   ${
     forge === 'github'
-      ? String.raw`V=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -n 1 | grep -o '[0-9][0-9.]*')
+      ? String.raw`V=$(get https://api.github.com/repos/cli/cli/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -n 1 | grep -o '[0-9][0-9.]*')
   [ -n "$V" ] || { echo "${tr('Не удалось узнать последнюю версию gh', 'Could not get the latest gh version')}"; exit 1; }
   F=$(printf 'gh_%s_%s_%s.tar.gz' "$V" "$OS" "$A")
   BASE="https://github.com/cli/cli/releases/download/v$V"
   SUMS=$(printf 'gh_%s_checksums.txt' "$V")`
-      : String.raw`V=$(curl -fsSL "https://gitlab.com/api/v4/projects/34675721/releases?per_page=1" | grep -o '"tag_name":"v[^"]*"' | head -n 1 | grep -o '[0-9][0-9.]*')
+      : String.raw`V=$(get "https://gitlab.com/api/v4/projects/34675721/releases?per_page=1" | grep -o '"tag_name":"v[^"]*"' | head -n 1 | grep -o '[0-9][0-9.]*')
   [ -n "$V" ] || { echo "${tr('Не удалось узнать последнюю версию glab', 'Could not get the latest glab version')}"; exit 1; }
   F=$(printf 'glab_%s_%s_%s.tar.gz' "$V" "$OS" "$A")
   BASE="https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/$V"
   SUMS="checksums.txt"`
   }
   echo "${tr('Скачиваю', 'Downloading')} $F"
-  curl -fsSL -o "$T/$F" "$BASE/$F"
-  curl -fsSL -o "$T/sums" "$BASE/$SUMS"
-  W=$(grep " \*\?$F\$" "$T/sums" | awk '{print $1}' | head -n 1)
-  H=$(sha256sum "$T/$F" 2>/dev/null | awk '{print $1}' || sha256 -q "$T/$F")
+  save "$T/$F" "$BASE/$F" || { echo "${tr('Не скачался', 'Could not download')} $F — ${tr('для этой системы может не быть сборки', 'there may be no build for this system')}"; exit 1; }
+  save "$T/sums" "$BASE/$SUMS" || { echo "${tr('Не скачался список контрольных сумм', 'Could not download the checksums')}"; exit 1; }
+  W=$(awk -v f="$F" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1; exit }' "$T/sums")
+  if command -v sha256sum >/dev/null 2>&1; then H=$(sha256sum "$T/$F" | awk '{print $1}')
+  elif command -v sha256 >/dev/null 2>&1; then H=$(sha256 -q "$T/$F")
+  else H=$(openssl dgst -sha256 "$T/$F" | awk '{print $NF}'); fi
   [ -n "$W" ] && [ "$W" = "$H" ] || { echo "${tr('Контрольная сумма не совпала — не ставлю', 'Checksum mismatch — not installing')}"; exit 1; }
-  tar -xzf "$T/$F" -C "$T"
+  tar -xzf "$T/$F" -C "$T" || { echo "${tr('Архив не распаковался', 'The archive did not extract')}"; exit 1; }
   B=$(find "$T" -type f -name ${cli} -path '*bin*' | head -n 1)
   [ -n "$B" ] || { echo "${tr('В архиве нет', 'Not in the archive:')} ${cli}"; exit 1; }
   install -m 0755 "$B" /usr/local/bin/${cli}

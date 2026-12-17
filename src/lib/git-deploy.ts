@@ -342,7 +342,39 @@ export function parseReleases(forge: Forge, stdout: string): Release[] {
   });
 }
 
-/** Downloads one asset of a release into `dir` on the server. */
+const ARCHIVE = /\.(tar\.gz|tgz|tar\.xz|txz|tar\.bz2|tbz2?|tar\.zst|tar|zip)$/i;
+
+/** A release file that can be unpacked. */
+export const isArchive = (name: string) => ARCHIVE.test(name);
+
+/** Folder an archive unpacks into: its name without the extension. */
+export const extractDir = (dir: string, asset: string) =>
+  `${dir.replace(/\/+$/, '')}/${asset.replace(ARCHIVE, '').replace(/^\.+/, '') || 'unpacked'}`;
+
+/**
+ * Unpacks $A into $X: tar for tarballs (GNU, BusyBox and BSD tar strip
+ * leading "/" and refuse "../"), unzip / bsdtar / python3 for zip. One
+ * top-level folder in the archive is lifted up, so X holds the files.
+ */
+const EXTRACT = String.raw`rm -rf "$X.sm-tmp"; mkdir -p "$X.sm-tmp"
+case "$A" in
+  *.zip|*.ZIP)
+    if command -v unzip >/dev/null 2>&1; then unzip -q -o "$A" -d "$X.sm-tmp"
+    elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$A" -C "$X.sm-tmp"
+    elif command -v python3 >/dev/null 2>&1; then python3 -m zipfile -e "$A" "$X.sm-tmp"
+    elif busybox unzip >/dev/null 2>&1; then busybox unzip -q -o "$A" -d "$X.sm-tmp"
+    else echo "NO_UNZIP"; false; fi ;;
+  *.tar.zst) tar --zstd -xf "$A" -C "$X.sm-tmp" ;;
+  *) tar -xf "$A" -C "$X.sm-tmp" ;;
+esac || { rm -rf "$X.sm-tmp"; echo "__NOEXTRACT__"; exit 1; }
+# One folder at the top (app-1.2/…): use its contents.
+n=$(ls -A "$X.sm-tmp" | wc -l)
+if [ "$n" -eq 1 ] && [ -d "$X.sm-tmp/$(ls -A "$X.sm-tmp")" ]; then S="$X.sm-tmp/$(ls -A "$X.sm-tmp")"; else S="$X.sm-tmp"; fi
+rm -rf "$X"; mv "$S" "$X"; rm -rf "$X.sm-tmp"
+echo "==> ${'$'}{X}"
+ls -la "$X" | head -n 20`;
+
+/** Downloads one asset of a release into `dir` on the server (and unpacks it if asked). */
 export async function downloadAsset(
   server: Server,
   r: RemoteRef,
@@ -350,6 +382,7 @@ export async function downloadAsset(
   asset: string,
   dir: string,
   onProgress?: (j: JobProgress) => void,
+  opts: { extract?: boolean } = {},
 ) {
   if (!RE_TAG.test(tag)) throw new Error(tr('Некорректный тег', 'Invalid tag'));
   if (!asset || /[\n'"`$\\/]/.test(asset)) throw new Error(tr('Некорректный файл', 'Invalid file'));
@@ -364,7 +397,15 @@ mkdir -p ${shq(dir)}
 echo "==> ${tr('Скачиваю', 'Downloading')} ${asset.replace(/"/g, '')}"
 ${dl}
 ls -l ${shq(`${dir.replace(/\/+$/, '')}/${asset}`)}
-echo "__SAVED__${dir.replace(/\/+$/, '')}/${asset}"`;
+echo "__SAVED__${dir.replace(/\/+$/, '')}/${asset}"${
+    opts.extract && isArchive(asset)
+      ? `
+set +e
+echo "==> ${tr('Распаковываю', 'Extracting')}"
+A=${shq(`${dir.replace(/\/+$/, '')}/${asset}`)}; X=${shq(extractDir(dir, asset))}
+${EXTRACT}`
+      : ''
+  }`;
   const job = await runJob(
     server,
     tr(`Релиз ${tag}: ${asset}`, `Release ${tag}: ${asset}`),
@@ -374,12 +415,28 @@ echo "__SAVED__${dir.replace(/\/+$/, '')}/${asset}"`;
       maxMinutes: 30,
     },
   );
-  if (job.rc !== 0)
+  if (job.rc !== 0) {
+    const text = job.lines.join('\n');
+    if (text.includes('__NOEXTRACT__'))
+      throw new Error(
+        text.includes('NO_UNZIP')
+          ? tr(
+              'Файл скачан, но распаковать zip нечем: поставьте unzip (apt install unzip).',
+              'Downloaded, but nothing can unpack zip: install unzip (apt install unzip).',
+            )
+          : tr(
+              'Файл скачан, но архив не распаковался — возможно, он повреждён или это не архив.',
+              'Downloaded, but the archive did not extract — it may be damaged or not an archive.',
+            ),
+      );
     throw new Error(
       job.lines
         .filter((l) => !l.startsWith('==> '))
         .slice(-4)
         .join('\n') || tr('Не удалось скачать', 'Download failed'),
     );
-  return `${dir.replace(/\/+$/, '')}/${asset}`;
+  }
+  return opts.extract && isArchive(asset)
+    ? extractDir(dir, asset)
+    : `${dir.replace(/\/+$/, '')}/${asset}`;
 }
