@@ -4,8 +4,10 @@
  * closed app never interrupts apt/dnf halfway; the app only polls the log.
  */
 import { runShell } from './agent';
+import { plural } from './format';
+import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
-import { closeServer } from './ssh/connection-manager';
+import { closeServer, connectTo } from './ssh/connection-manager';
 
 export type Pkg = {
   name: string;
@@ -28,6 +30,8 @@ export type UpdatesInfo = {
   listsAt: number | null;
   reboot: boolean;
   rebootPkgs: string[];
+  /** Latest safe-mode backup, for «Откатить». */
+  backup: { at: number; kind: string; rolledBack: boolean } | null;
 };
 
 export const LIST_COMMAND = [
@@ -45,6 +49,8 @@ export const LIST_COMMAND = [
   '  dnf -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'',
   '  dnf -q updateinfo list --security 2>/dev/null | awk \'NF>=3 {print "S " $2 " " $3}\'',
   'fi',
+  'b=$(ls -1d /var/backups/servermonitor/2* 2>/dev/null | sort | tail -1)',
+  'if [ -n "$b" ]; then echo "backup=$(stat -c %Y "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; fi',
   'echo __UPDATES_OK__',
 ].join('\n');
 
@@ -55,6 +61,7 @@ export function parseUpdates(stdout: string): UpdatesInfo {
   let kernel = '';
   let listsAt: number | null = null;
   let reboot = false;
+  let backup: UpdatesInfo['backup'] = null;
   const rebootPkgs: string[] = [];
   const packages: Pkg[] = [];
   const advisories: { severity: string; nevra: string }[] = [];
@@ -65,7 +72,10 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     else if (line.startsWith('kernel=')) kernel = line.slice(7).trim();
     else if (line.startsWith('lists_at=')) listsAt = Number(line.slice(9)) * 1000 || null;
     else if (line === 'reboot=1') reboot = true;
-    else if (line.startsWith('R ')) rebootPkgs.push(line.slice(2).trim());
+    else if (line.startsWith('backup=')) {
+      const [at, kind, rb] = line.slice(7).trim().split(/\s+/);
+      if (Number(at)) backup = { at: Number(at) * 1000, kind: kind ?? '', rolledBack: rb === 'rb' };
+    } else if (line.startsWith('R ')) rebootPkgs.push(line.slice(2).trim());
     else if (line.startsWith('S ')) {
       const [severity, nevra] = line.slice(2).trim().split(/\s+/);
       if (nevra) advisories.push({ severity: severity.split('/')[0], nevra });
@@ -111,20 +121,31 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     }
   }
   packages.sort((a, b) => Number(b.security) - Number(a.security) || a.name.localeCompare(b.name));
-  return { pm, os, kernel, packages, listsAt, reboot: reboot || rebootPkgs.length > 0, rebootPkgs };
+  return {
+    pm,
+    os,
+    kernel,
+    packages,
+    listsAt,
+    reboot: reboot || rebootPkgs.length > 0,
+    rebootPkgs,
+    backup,
+  };
 }
 
 // ---------- background jobs ----------
 
-export type JobKind = 'refresh' | 'upgrade-security' | 'upgrade-all';
+export type JobKind = 'refresh' | 'upgrade-security' | 'upgrade-all' | 'rollback';
 
 export const JOB_LABEL: Record<JobKind, string> = {
   refresh: 'Проверка обновлений',
   'upgrade-security': 'Установка обновлений безопасности',
   'upgrade-all': 'Обновление всех пакетов',
+  rollback: 'Откат последнего обновления',
 };
 
 const DIR = '/var/lib/servermonitor';
+const BACKUPS = '/var/backups/servermonitor';
 
 const APT_ENV = [
   'export DEBIAN_FRONTEND=noninteractive',
@@ -133,46 +154,155 @@ const APT_ENV = [
   'APT="apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"',
 ].join('\n');
 
-function jobScript(pm: 'apt' | 'dnf', kind: JobKind) {
-  if (pm === 'apt') {
-    switch (kind) {
-      case 'refresh':
-        return [APT_ENV, '$APT update'].join('\n');
-      case 'upgrade-all':
-        return [
-          'set -e',
-          APT_ENV,
-          'dpkg --configure -a',
-          '$APT update',
-          '$APT upgrade --with-new-pkgs',
-          '$APT autoclean',
-        ].join('\n');
-      case 'upgrade-security':
-        return [
-          'set -e',
-          APT_ENV,
-          'dpkg --configure -a',
-          '$APT update',
-          "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
-          'if [ -z "$pk" ]; then echo "Обновлений безопасности нет"; exit 0; fi',
-          'echo "Пакеты: $pk"',
-          '$APT install --only-upgrade $pk',
-        ].join('\n');
-    }
+const SSHD = 'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)';
+
+/** Safe mode, before: refuse to start on a server that is already in trouble. */
+const PREFLIGHT = [
+  'echo "== Проверка перед обновлением"',
+  SSHD,
+  "free=$(df -Pk / | awk 'NR==2{print $4}')",
+  'if [ "${free:-0}" -lt 1048576 ]; then echo "__PREFLIGHT__ На диске меньше 1 ГБ свободного места"; exit 10; fi',
+  'if mountpoint -q /boot 2>/dev/null; then bf=$(df -Pk /boot | awk \'NR==2{print $4}\'); if [ "${bf:-0}" -lt 102400 ]; then echo "__PREFLIGHT__ В /boot меньше 100 МБ — новое ядро может не поместиться"; exit 10; fi; fi',
+  'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then echo "__PREFLIGHT__ В конфиге sshd уже есть ошибка (sshd -t) — сначала исправьте её"; exit 10; fi',
+  'echo "место на диске и конфиг sshd в порядке"',
+].join('\n');
+
+/** Safe mode, before: copy /etc and the list of package versions. */
+function snapshot(pm: 'apt' | 'dnf', kind: JobKind) {
+  return [
+    'echo "== Резервная копия"',
+    `mkdir -p ${BACKUPS}; chmod 700 ${BACKUPS}`,
+    `b=${BACKUPS}/$(date +%Y%m%d-%H%M%S)`,
+    'mkdir -p "$b"',
+    'tar -czf "$b/etc.tar.gz" -C / etc 2>/dev/null || [ -s "$b/etc.tar.gz" ]',
+    pm === 'apt'
+      ? 'dpkg-query -W -f=\'${Package}:${Architecture}=${Version}\\n\' > "$b/packages.txt"'
+      : 'rpm -qa --qf \'%{NAME}.%{ARCH}=%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n\' > "$b/packages.txt"',
+    pm === 'dnf'
+      ? 'dnf -q history list 2>/dev/null | awk \'$1 ~ /^[0-9]+$/ {print $1; exit}\' > "$b/dnf-history-id" || true'
+      : ':',
+    `echo ${kind} > "$b/kind"`,
+    // Keep the three newest copies.
+    `ls -1d ${BACKUPS}/2* 2>/dev/null | sort -r | tail -n +4 | while read -r old; do rm -rf "$old"; done`,
+    'echo "сохранено: $b (/etc и версии пакетов)"',
+  ].join('\n');
+}
+
+/** Restores /etc/ssh from the copy in "$b" if sshd's config got broken. */
+const RESTORE_SSH = [
+  SSHD,
+  'if [ -n "$b" ] && [ -f "$b/etc.tar.gz" ] && [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then',
+  '  echo "конфиг sshd сломан — восстанавливаю /etc/ssh из копии"',
+  '  t=$(mktemp -d)',
+  '  tar -xzf "$b/etc.tar.gz" -C "$t" etc/ssh && cp -a "$t/etc/ssh/." /etc/ssh/',
+  '  rm -rf "$t"',
+  '  "$S" -t && echo "__SSH_RESTORED__"',
+  'fi',
+  'if command -v systemctl >/dev/null 2>&1; then',
+  '  if ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet sshd && ! systemctl is-active --quiet ssh.socket; then',
+  '    systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null || true',
+  '    echo "служба SSH была остановлена — запущена снова"',
+  '  fi',
+  '  systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true',
+  'fi',
+].join('\n');
+
+/** Safe mode, after: SSH must still accept logins. */
+const POSTCHECK = [
+  'echo "== Проверка доступа после обновления"',
+  RESTORE_SSH,
+  'echo "__POSTCHECK_OK__"',
+].join('\n');
+
+const LATEST = `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`;
+
+function upgradeSteps(pm: 'apt' | 'dnf', kind: 'upgrade-security' | 'upgrade-all') {
+  if (pm === 'dnf') return kind === 'upgrade-all' ? 'dnf -y upgrade' : 'dnf -y upgrade --security';
+  return kind === 'upgrade-all'
+    ? ['dpkg --configure -a', '$APT update', '$APT upgrade --with-new-pkgs'].join('\n')
+    : [
+        'dpkg --configure -a',
+        '$APT update',
+        "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
+        'if [ -z "$pk" ]; then echo "Обновлений безопасности нет"; exit 0; fi',
+        'echo "Пакеты: $pk"',
+        '$APT install --only-upgrade $pk',
+      ].join('\n');
+}
+
+function rollbackSteps(pm: 'apt' | 'dnf') {
+  if (pm === 'dnf') {
+    return [
+      'id=$(cat "$b/dnf-history-id" 2>/dev/null)',
+      'if [ -z "$id" ]; then echo "В копии нет номера транзакции dnf"; exit 1; fi',
+      'dnf -y history rollback "$id"',
+    ].join('\n');
   }
-  switch (kind) {
-    case 'refresh':
-      return 'dnf -y makecache --refresh';
-    case 'upgrade-all':
-      return 'dnf -y upgrade';
-    case 'upgrade-security':
-      return 'dnf -y upgrade --security';
+  return [
+    "dpkg-query -W -f='${Package}:${Architecture}=${Version}\\n' > /tmp/sm-now.txt",
+    "changed=$(awk -F= 'NR==FNR {old[$1]=$2; next} ($1 in old) && old[$1] != $2 {print $1 \"=\" old[$1]}' \"$b/packages.txt\" /tmp/sm-now.txt | tr '\\n' ' ')",
+    'rm -f /tmp/sm-now.txt',
+    'if [ -z "$changed" ]; then echo "Версии пакетов не менялись — откатывать нечего"; exit 0; fi',
+    'echo "Возвращаю: $changed"',
+    'if ! $APT install --allow-downgrades $changed; then',
+    '  echo "не все старые версии есть в репозитории — пробую по одному"',
+    '  fail=""',
+    '  for p in $changed; do $APT install --allow-downgrades "$p" >/dev/null 2>&1 || fail="$fail $p"; done',
+    '  [ -n "$fail" ] && echo "__ROLLBACK_PARTIAL__$fail"',
+    'fi',
+  ].join('\n');
+}
+
+function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
+  const env = pm === 'apt' ? APT_ENV : ':';
+  if (kind === 'refresh')
+    return pm === 'apt' ? [APT_ENV, '$APT update'].join('\n') : 'dnf -y makecache --refresh';
+  if (kind === 'rollback') {
+    return [
+      env,
+      LATEST,
+      'if [ -z "$b" ]; then echo "Резервной копии нет"; exit 1; fi',
+      'echo "Откат к состоянию до $(basename "$b")"',
+      '( set -e',
+      rollbackSteps(pm),
+      ')',
+      'rc=$?',
+      'touch "$b/rolled-back"',
+      POSTCHECK,
+      'exit $rc',
+    ].join('\n');
   }
+  if (!safe) return ['set -e', env, upgradeSteps(pm, kind)].join('\n');
+  return [
+    env,
+    // Not `( … ) || …`: set -e is ignored inside a subshell on the left of ||.
+    '( set -e',
+    PREFLIGHT,
+    ')',
+    'rc=$?; if [ $rc -ne 0 ]; then exit $rc; fi',
+    '( set -e',
+    snapshot(pm, kind),
+    ')',
+    'if [ $? -ne 0 ]; then echo "__PREFLIGHT__ Не удалось сделать резервную копию"; exit 10; fi',
+    LATEST,
+    'echo "== Обновление"',
+    '( set -e',
+    upgradeSteps(pm, kind),
+    ')',
+    'rc=$?',
+    POSTCHECK,
+    'exit $rc',
+  ].join('\n');
 }
 
 /** Starts a job unless one is running. Returns false if one already is. */
-export async function startJob(server: Server, pm: 'apt' | 'dnf', kind: JobKind) {
-  const script = jobScript(pm, kind);
+export async function startJob(
+  server: Server,
+  pm: 'apt' | 'dnf',
+  kind: JobKind,
+  opts: { safe?: boolean } = {},
+) {
+  const script = jobScript(pm, kind, opts.safe ?? true);
   const command = [
     'set -e',
     `d=${DIR}`,
@@ -205,6 +335,11 @@ export type JobStatus = {
   exit: number | null;
   log: string;
   reboot: boolean;
+  /** Safe mode refused to start: the reason. */
+  preflight?: string;
+  sshRestored: boolean;
+  /** Rollback: packages whose old version wasn't available. */
+  partial?: string[];
 };
 
 export const STATUS_COMMAND = [
@@ -214,6 +349,7 @@ export const STATUS_COMMAND = [
   'echo "start=$(cat "$d/job.start" 2>/dev/null)"',
   'if [ -f "$d/job.exit" ]; then echo "exit=$(cat "$d/job.exit")"; elif [ -f "$d/job.pid" ] && kill -0 "$(cat "$d/job.pid")" 2>/dev/null; then echo running=1; else sleep 1; if [ -f "$d/job.exit" ]; then echo "exit=$(cat "$d/job.exit")"; elif [ -f "$d/job.pid" ] || [ $(( $(date +%s) - $(cat "$d/job.start" 2>/dev/null || echo 0) )) -gt 15 ]; then echo exit=lost; else echo running=1; fi; fi',
   '[ -f /var/run/reboot-required ] && echo reboot=1',
+  'grep -h "^__PREFLIGHT__\\|^__SSH_RESTORED__\\|^__ROLLBACK_PARTIAL__" "$d/job.log" 2>/dev/null',
   'echo __LOG__',
   'tail -c 6000 "$d/job.log" 2>/dev/null',
 ].join('\n');
@@ -227,6 +363,7 @@ export function parseStatus(stdout: string): JobStatus | null {
   const kind = get('kind') as JobKind | undefined;
   if (!kind || !(kind in JOB_LABEL)) return null;
   const exitRaw = get('exit');
+  const partial = head.match(/^__ROLLBACK_PARTIAL__(.*)$/m)?.[1];
   return {
     kind,
     startedAt: Number(get('start')) * 1000 || 0,
@@ -235,8 +372,13 @@ export function parseStatus(stdout: string): JobStatus | null {
     log: stdout
       .slice(i + 7)
       .replace(/\r/g, '\n')
+      .replace(/^__[A-Z_]+__.*$/gm, '')
+      .replace(/\n{2,}/g, '\n')
       .replace(/^\n/, ''),
     reboot: get('reboot') === '1',
+    preflight: head.match(/^__PREFLIGHT__ (.*)$/m)?.[1]?.trim(),
+    sshRestored: /^__SSH_RESTORED__/m.test(head),
+    partial: partial ? partial.trim().split(/\s+/) : undefined,
   };
 }
 
@@ -245,9 +387,170 @@ export async function jobStatus(server: Server) {
   return parseStatus(r.stdout);
 }
 
+/** Waits for the running job to finish (polling), up to `timeoutMs`. */
+export async function waitForJob(server: Server, timeoutMs = 45 * 60_000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    await sleep(4000);
+    try {
+      const st = await jobStatus(server);
+      if (st && !st.running) return st;
+    } catch {
+      // transient: keep waiting
+    }
+  }
+  return null;
+}
+
+// ---------- access check ----------
+
+/** A brand-new connection with the saved login: proves the app still gets in. */
+export async function verifyLogin(server: Server) {
+  const s = getServer(server.id) ?? server;
+  const conn = await connectTo(s, await loadSecret(s.id));
+  try {
+    const r = await conn.exec('echo __LOGIN_OK__');
+    if (!r.stdout.includes('__LOGIN_OK__')) throw new Error('Сервер не ответил');
+  } finally {
+    await conn.disconnect().catch(() => {});
+  }
+}
+
+/**
+ * After a safe-mode job: log in anew; if that fails, restore /etc/ssh from
+ * the latest copy over the still-open connection and try again.
+ * Returns a note for the user, or throws if access is still broken.
+ */
+export async function ensureAccess(server: Server): Promise<string | null> {
+  try {
+    await verifyLogin(server);
+    return null;
+  } catch {
+    await runShell(server, [LATEST, RESTORE_SSH].join('\n'), { root: true }).catch(() => {});
+    try {
+      await verifyLogin(server);
+      return 'После обновления не удавалось войти по SSH — настройки SSH восстановлены из резервной копии, вход снова работает.';
+    } catch (e) {
+      throw new Error(
+        `После обновления приложение не может войти заново (${e instanceof Error ? e.message : String(e)}). Текущее подключение ещё открыто — не закрывайте приложение и попробуйте «Откатить», либо проверьте сервер через консоль хостинга.`,
+      );
+    }
+  }
+}
+
+// ---------- several servers ----------
+
+export type BulkResult = {
+  server: Server;
+  state: 'ok' | 'skipped' | 'error' | 'running';
+  message: string;
+  reboot?: boolean;
+};
+
+async function eachLimited<T>(items: T[], fn: (item: T) => Promise<void>, limit = 3) {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) await fn(items[next++]);
+    }),
+  );
+}
+
+export async function upgradeMany(
+  servers: Server[],
+  kind: 'upgrade-security' | 'upgrade-all',
+  opts: { safe: boolean; onProgress?: (done: number, total: number) => void },
+): Promise<BulkResult[]> {
+  const list = servers.filter((s) => s.host !== 'demo');
+  const results: BulkResult[] = [];
+  const push = (r: BulkResult) => {
+    results.push(r);
+    opts.onProgress?.(results.length, list.length);
+  };
+  await eachLimited(list, async (server) => {
+    try {
+      const info = parseUpdates((await runShell(server, LIST_COMMAND, { root: true })).stdout);
+      if (!info.pm)
+        return push({ server, state: 'skipped', message: 'неизвестный менеджер пакетов' });
+      const n =
+        kind === 'upgrade-all'
+          ? info.packages.length
+          : info.packages.filter((p) => p.security).length;
+      if (!n)
+        return push({
+          server,
+          state: 'skipped',
+          message: 'нечего обновлять (по последней проверке)',
+          reboot: info.reboot,
+        });
+      if (!(await startJob(server, info.pm, kind, { safe: opts.safe })))
+        return push({ server, state: 'skipped', message: 'там уже идёт операция с пакетами' });
+      const st = await waitForJob(server);
+      if (!st) return push({ server, state: 'running', message: 'всё ещё обновляется на сервере' });
+      if (st.preflight)
+        return push({ server, state: 'skipped', message: `не начато: ${st.preflight}` });
+      const note = opts.safe ? await ensureAccess(server) : null;
+      if (st.exit !== 0)
+        return push({
+          server,
+          state: 'error',
+          message: `ошибка (код ${st.exit})${note ? `. ${note}` : ''}`,
+          reboot: st.reboot,
+        });
+      push({
+        server,
+        state: 'ok',
+        message: `${n} ${plural(n, 'пакет', 'пакета', 'пакетов')}${st.sshRestored || note ? ', SSH восстановлен из копии' : ''}`,
+        reboot: st.reboot,
+      });
+    } catch (e) {
+      push({ server, state: 'error', message: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  return results;
+}
+
+export function describeBulk(results: BulkResult[]) {
+  const icon = { ok: '✅', skipped: '➖', error: '⚠️', running: '⏳' } as const;
+  return results
+    .map(
+      (r) =>
+        `${icon[r.state]} ${r.server.name}: ${r.message}${r.reboot ? ' · нужна перезагрузка' : ''}`,
+    )
+    .join('\n');
+}
+
 // ---------- reboot ----------
 
 const BOOT_ID = 'cat /proc/sys/kernel/random/boot_id';
+
+/** Checks that SSH will come back after a reboot. Returns problems found. */
+export const REBOOT_PREFLIGHT = [
+  SSHD,
+  'p=""',
+  'if [ -x "$S" ] && ! "$S" -t >/dev/null 2>&1; then p="$p|В конфиге sshd ошибка (sshd -t) — после перезагрузки SSH может не запуститься"; fi',
+  'if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
+  '  en=0; for u in ssh.service sshd.service ssh.socket sshd.socket; do [ "$(systemctl is-enabled $u 2>/dev/null)" = enabled ] && en=1; done',
+  '  [ $en = 1 ] || p="$p|Служба SSH не включена в автозапуск — после перезагрузки она не запустится"',
+  'fi',
+  'if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then',
+  '  port=$("$S" -T 2>/dev/null | awk \'$1=="port"{print $2; exit}\'); port=${port:-22}',
+  '  ufw status 2>/dev/null | grep -Eiq "^($port(/tcp)?|OpenSSH)[[:space:]].*ALLOW" || p="$p|Файрвол ufw не разрешает порт SSH $port — после перезагрузки доступа может не быть"',
+  'fi',
+  `if [ -f ${DIR}/job.pid ] && [ ! -f ${DIR}/job.exit ] && kill -0 "$(cat ${DIR}/job.pid)" 2>/dev/null; then p="$p|Сейчас идёт обновление пакетов — перезагрузка его прервёт"; fi`,
+  'if pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || pgrep -x dnf >/dev/null 2>&1; then p="$p|Сейчас работает менеджер пакетов (apt/dpkg/dnf)"; fi',
+  'echo "__RB__$p"',
+].join('\n');
+
+export function parseRebootPreflight(stdout: string) {
+  const line = stdout.split('\n').find((l) => l.startsWith('__RB__'));
+  if (line == null) throw new Error('Не удалось проверить сервер перед перезагрузкой');
+  return line.slice(6).split('|').filter(Boolean);
+}
+
+export async function rebootPreflight(server: Server) {
+  return parseRebootPreflight((await runShell(server, REBOOT_PREFLIGHT, { root: true })).stdout);
+}
 
 /**
  * Reboots the server and waits until it is back (a new boot id). The app's
@@ -261,7 +564,7 @@ export async function rebootAndWait(
   const before = (await runShell(server, BOOT_ID)).stdout.trim();
   const r = await runShell(
     server,
-    "setsid nohup sh -c 'sleep 2; systemctl reboot || reboot' > /dev/null 2>&1 < /dev/null & echo __REBOOTING__",
+    "SS=; command -v setsid >/dev/null 2>&1 && SS=setsid; $SS nohup sh -c 'sleep 2; systemctl reboot || reboot' > /dev/null 2>&1 < /dev/null & echo __REBOOTING__",
     { root: true },
   );
   if (!r.stdout.includes('__REBOOTING__'))

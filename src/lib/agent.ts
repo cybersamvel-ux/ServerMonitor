@@ -161,16 +161,30 @@ export async function agentStatus(server: Server): Promise<AgentStatus> {
 /** Downloads install.sh from the GitHub release and runs it (as root). */
 export async function installAgent(server: Server, uninstall = false) {
   if (server.host === 'demo') return 'demo: агент уже «установлен»';
-  const script = [
-    'set -e',
-    'tmp=$(mktemp)',
-    `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
-      `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi`,
-    `sh "$tmp"${uninstall ? ' --uninstall' : ''}`,
-    'rc=$?',
-    'rm -f "$tmp"',
-    'exit $rc',
-  ].join('; ');
+  const bin = shq(AGENT_BIN);
+  const script = uninstall
+    ? [
+        'set -e',
+        'tmp=$(mktemp)',
+        `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
+          `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi`,
+        'sh "$tmp" --uninstall',
+        'rc=$?',
+        'rm -f "$tmp"',
+        'exit $rc',
+      ].join('; ')
+    : // Update safely: keep the current binary, check the new one answers,
+      // otherwise put the old one back and restart it.
+      [
+        'tmp=$(mktemp)',
+        `if command -v curl >/dev/null 2>&1; then curl -fsSL ${shq(INSTALL_URL)} -o "$tmp"; ` +
+          `else wget -qO "$tmp" ${shq(INSTALL_URL)}; fi || { rm -f "$tmp"; echo "Не удалось скачать install.sh" >&2; exit 1; }`,
+        `if [ -x ${bin} ]; then cp -p ${bin} ${bin}.prev; fi`,
+        'sh "$tmp"; rc=$?; rm -f "$tmp"',
+        `if [ $rc -eq 0 ] && ${bin} version >/dev/null 2>&1; then rm -f ${bin}.prev; exit 0; fi`,
+        `if [ -f ${bin}.prev ]; then mv -f ${bin}.prev ${bin}; (systemctl restart smagent 2>/dev/null || true); echo "Новая версия агента не заработала — возвращена прежняя" >&2; fi`,
+        'exit 1',
+      ].join('\n');
   const res = await exec(server, await withSudo(server, script));
   const output = `${res.stdout}\n${res.stderr}`.trim();
   if (res.exitCode !== 0) {

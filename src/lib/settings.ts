@@ -17,6 +17,8 @@ export type AppSettings = {
   hideAddresses: boolean;
   /** Update smagent on all servers by itself when a new release is out. */
   autoUpdateAgent: boolean;
+  /** Package updates: preflight checks, backup, SSH check afterwards, rollback. */
+  safeUpdates: boolean;
 };
 
 export const REFRESH_OPTIONS = [5, 10, 30, 60] as const;
@@ -29,6 +31,7 @@ const DEFAULTS: AppSettings = {
   biometrics: false,
   hideAddresses: false,
   autoUpdateAgent: false,
+  safeUpdates: true,
 };
 
 let current: AppSettings = DEFAULTS;

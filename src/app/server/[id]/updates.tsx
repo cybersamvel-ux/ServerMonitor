@@ -1,22 +1,32 @@
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Switch,
+  View,
+} from 'react-native';
 
 import { Screen } from '@/components/screen';
+import { useServerReboot } from '@/components/server-reboot';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { plural } from '@/lib/format';
 import { getServer, useServer } from '@/lib/servers';
+import { updateSettings, useSettings } from '@/lib/settings';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   JOB_LABEL,
   LIST_COMMAND,
+  ensureAccess,
   jobStatus,
   parseUpdates,
-  rebootAndWait,
   startJob,
   type JobKind,
   type JobStatus,
@@ -38,7 +48,7 @@ function ago(ms: number) {
 }
 
 /** Polls the server's background job while it runs. */
-function useJob(serverId: string, onFinished: () => void) {
+function useJob(serverId: string, onFinished: (st: JobStatus) => void) {
   const [job, setJob] = useState<(JobStatus & { seenAt: number }) | null>(null);
   const [polling, setPolling] = useState(true);
 
@@ -57,7 +67,7 @@ function useJob(serverId: string, onFinished: () => void) {
         if (st?.running) timer = setTimeout(tick, 2000);
         else {
           setPolling(false);
-          if (st) onFinished();
+          if (st) onFinished(st);
         }
       } catch {
         if (!cancelled) timer = setTimeout(tick, 4000);
@@ -70,7 +80,7 @@ function useJob(serverId: string, onFinished: () => void) {
     };
   }, [serverId, polling, onFinished]);
 
-  return { job, watch: useCallback(() => setPolling(true), []), clear: () => setJob(null) };
+  return { job, watch: useCallback(() => setPolling(true), []) };
 }
 
 export default function UpdatesScreen() {
@@ -78,10 +88,37 @@ export default function UpdatesScreen() {
   const server = useServer(id);
   const theme = useTheme();
   const q = useShellQuery(id, LIST_COMMAND, parse, { root: true });
-  const { job, watch, clear } = useJob(id, q.refresh);
+  const { safeUpdates: safe } = useSettings();
   const [showAll, setShowAll] = useState(false);
   const [showLog, setShowLog] = useState(false);
-  const [rebooting, setRebooting] = useState<string | null>(null);
+  const [access, setAccess] = useState<{ state: 'checking' | 'ok' | 'error'; text: string } | null>(
+    null,
+  );
+  // Set when this screen started a safe-mode job: check SSH once it ends.
+  const checkAfter = useRef(false);
+  const refresh = q.refresh;
+
+  const onFinished = useCallback(
+    (st: JobStatus) => {
+      refresh();
+      if (!checkAfter.current || st.kind === 'refresh' || st.preflight) return;
+      checkAfter.current = false;
+      const s = getServer(id);
+      if (!s) return;
+      setAccess({ state: 'checking', text: 'Проверяю, что вход по SSH работает…' });
+      ensureAccess(s).then(
+        (note) => {
+          if (Platform.OS !== 'web')
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          setAccess({ state: 'ok', text: note ?? 'Вход по SSH после обновления проверен' });
+        },
+        (e: Error) => setAccess({ state: 'error', text: e.message }),
+      );
+    },
+    [id, refresh],
+  );
+  const { job, watch } = useJob(id, onFinished);
+  const { rebooting, reboot: confirmReboot } = useServerReboot(id, refresh);
 
   const info = q.data;
   const pkgs = info?.packages ?? [];
@@ -92,17 +129,16 @@ export default function UpdatesScreen() {
   const recentJob = job && (running || job.seenAt - job.startedAt < 30 * 60_000) ? job : null;
   const reboot = !!info?.reboot || !!job?.reboot;
 
-  const done = () => {
-    if (Platform.OS !== 'web')
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-  };
-
   const start = async (kind: JobKind) => {
     const s = getServer(id);
     if (!s || !info?.pm) return;
     try {
-      const ok = await startJob(s, info.pm, kind);
+      const ok = await startJob(s, info.pm, kind, { safe });
       if (!ok) Alert.alert('Уже идёт', 'На сервере уже выполняется операция с пакетами.');
+      else {
+        checkAfter.current = safe || kind === 'rollback';
+        setAccess(null);
+      }
       setShowLog(kind !== 'refresh');
       watch();
     } catch (e) {
@@ -117,6 +153,9 @@ export default function UpdatesScreen() {
       [
         `Будет обновлено ${n} ${plural(n, 'пакет', 'пакета', 'пакетов')}.`,
         'Обновление идёт на сервере в фоне: его не прервёт ни обрыв связи, ни закрытие приложения.',
+        safe
+          ? 'Безопасный режим: сначала проверка места и конфига SSH, копия /etc и версий пакетов; после — проверка входа по SSH (если сломался — конфиг SSH вернётся из копии). Можно будет откатить.'
+          : 'Безопасный режим выключен: без проверок, резервной копии и отката.',
         info?.pm === 'apt'
           ? 'Изменённые вами конфиги сохраняются, пакеты не удаляются. Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.'
           : 'Службы сами не перезапускаются — для полного эффекта может понадобиться перезагрузка.',
@@ -128,32 +167,15 @@ export default function UpdatesScreen() {
     );
   };
 
-  const confirmReboot = () =>
+  const confirmRollback = () =>
     Alert.alert(
-      `Перезагрузить ${server?.name ?? 'сервер'}?`,
-      'Сервер будет недоступен обычно 30–90 секунд: сайты и контейнеры остановятся и запустятся снова (если включён их автозапуск). Приложение дождётся, пока он вернётся.',
+      'Откатить последнее обновление?',
+      info?.pm === 'dnf'
+        ? 'dnf вернёт пакеты к состоянию до обновления (dnf history rollback).'
+        : 'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.',
       [
         { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Перезагрузить',
-          style: 'destructive',
-          onPress: async () => {
-            const s = getServer(id);
-            if (!s) return;
-            setRebooting('Отправляю команду…');
-            try {
-              const sec = await rebootAndWait(s, setRebooting);
-              done();
-              clear();
-              Alert.alert('Сервер снова в сети', `Перезагрузка заняла ${sec} с.`);
-            } catch (e) {
-              Alert.alert('Перезагрузка', e instanceof Error ? e.message : String(e));
-            } finally {
-              setRebooting(null);
-              q.refresh();
-            }
-          },
-        },
+        { text: 'Откатить', style: 'destructive', onPress: () => start('rollback') },
       ],
     );
 
@@ -242,6 +264,52 @@ export default function UpdatesScreen() {
             />
           </View>
         )}
+
+        {info?.pm && (
+          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
+            <SymbolView
+              name={{
+                ios: 'checkmark.shield.fill',
+                android: 'verified_user',
+                web: 'verified_user',
+              }}
+              size={20}
+              tintColor={safe ? theme.success : theme.textSecondary}
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.safeTitle}>Безопасный режим</ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                проверка до, копия /etc и версий, контроль SSH после, откат
+              </ThemedText>
+            </View>
+            <Switch value={safe} onValueChange={(v) => updateSettings({ safeUpdates: v })} />
+          </View>
+        )}
+
+        {info?.backup && !info.backup.rolledBack && (
+          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
+            <SymbolView
+              name={{
+                ios: 'arrow.uturn.backward.circle',
+                android: 'undo',
+                web: 'undo',
+              }}
+              size={20}
+              tintColor={theme.accent}
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.safeTitle}>Резервная копия</ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {`перед обновлением ${ago(now - info.backup.at)}`}
+              </ThemedText>
+            </View>
+            <Pressable disabled={busy} onPress={confirmRollback} hitSlop={8}>
+              <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>
+                Откатить
+              </ThemedText>
+            </Pressable>
+          </View>
+        )}
       </View>
 
       <ErrorText error={q.error} />
@@ -299,11 +367,13 @@ export default function UpdatesScreen() {
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {recentJob.running
                   ? `идёт ${Math.max(0, Math.round((recentJob.seenAt - recentJob.startedAt) / 1000))} с · можно закрыть приложение`
-                  : recentJob.exit === 0
-                    ? 'готово'
-                    : recentJob.exit === -1
-                      ? 'процесс пропал (сервер перезагружался?)'
-                      : `ошибка, код ${recentJob.exit}`}
+                  : recentJob.preflight
+                    ? `не начато: ${recentJob.preflight}`
+                    : recentJob.exit === 0
+                      ? 'готово'
+                      : recentJob.exit === -1
+                        ? 'процесс пропал (сервер перезагружался?)'
+                        : `ошибка, код ${recentJob.exit}`}
               </ThemedText>
             </View>
             {!!recentJob.log.trim() && (
@@ -314,6 +384,41 @@ export default function UpdatesScreen() {
               </Pressable>
             )}
           </View>
+          {!recentJob.running && recentJob.sshRestored && (
+            <ThemedText style={[styles.sub, { color: theme.warning }]}>
+              Обновление сломало конфиг SSH — он восстановлен из резервной копии.
+            </ThemedText>
+          )}
+          {!recentJob.running && !!recentJob.partial?.length && (
+            <ThemedText style={[styles.sub, { color: theme.warning }]}>
+              {`Старых версий нет в репозитории, эти пакеты остались новыми: ${recentJob.partial.map((p) => p.split(':')[0]).join(', ')}`}
+            </ThemedText>
+          )}
+          {access && (
+            <View style={styles.accessRow}>
+              {access.state === 'checking' ? (
+                <ActivityIndicator size="small" />
+              ) : (
+                <SymbolView
+                  name={
+                    access.state === 'ok'
+                      ? { ios: 'lock.shield.fill', android: 'verified_user', web: 'verified_user' }
+                      : { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+                  }
+                  size={16}
+                  tintColor={access.state === 'ok' ? theme.success : theme.danger}
+                />
+              )}
+              <ThemedText
+                style={[
+                  styles.sub,
+                  styles.flex,
+                  { color: access.state === 'error' ? theme.danger : theme.textSecondary },
+                ]}>
+                {access.text}
+              </ThemedText>
+            </View>
+          )}
           {(showLog || (!recentJob.running && recentJob.exit !== 0)) && !!recentJob.log.trim() && (
             <View style={[styles.log, { backgroundColor: theme.backgroundSelected }]}>
               <ThemedText style={[styles.logText, { color: theme.text }]} selectable>
@@ -438,6 +543,15 @@ const styles = StyleSheet.create({
   },
   buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   log: { borderRadius: 10, padding: 10 },
+  safeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  safeTitle: { fontSize: 15, lineHeight: 20, fontWeight: '500' },
+  accessRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   logText: { fontFamily: MONO, fontSize: 11, lineHeight: 15 },
   group: { gap: 6 },
   groupTitle: { fontSize: 13, lineHeight: 18, marginLeft: 16 },

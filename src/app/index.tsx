@@ -3,6 +3,7 @@ import { router, Stack } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   AppState,
@@ -51,8 +52,9 @@ import {
 } from '@/lib/device-key';
 import { deleteSecret } from '@/lib/secrets';
 import { removeServer, serversReady, useServers, type Server } from '@/lib/servers';
-import { settingsReady, useSettings } from '@/lib/settings';
+import { getSettings, settingsReady, useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
+import { describeBulk, upgradeMany } from '@/lib/updates';
 
 /** Search and the problems filter appear once the list stops fitting on one screen. */
 const TOOLS_FROM = 4;
@@ -198,6 +200,66 @@ export default function ServersScreen() {
     } catch (e) {
       setBulk(null);
       Alert.alert('SSH-ключ', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const bulkPackages = (kind: 'upgrade-security' | 'upgrade-all') => {
+    const safe = getSettings().safeUpdates;
+    Alert.alert(
+      kind === 'upgrade-all'
+        ? `Обновить все пакеты на ${nServers}?`
+        : `Обновления безопасности на ${nServers}?`,
+      [
+        'По 3 сервера одновременно; на каждом обновление идёт в фоне и не прервётся, если закрыть приложение.',
+        safe
+          ? 'Безопасный режим: проверка перед обновлением, копия /etc и версий пакетов, после — проверка входа по SSH (сломанный конфиг SSH вернётся из копии). Откатить можно на экране «Обновления» сервера.'
+          : 'Безопасный режим выключен (его включают на экране «Обновления»).',
+        'Серверы не перезагружаются.',
+      ].join('\n\n'),
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Обновить',
+          onPress: async () => {
+            setBulk(`Пакеты: 0 из ${n}`);
+            const results = await upgradeMany(chosen, kind, {
+              safe,
+              onProgress: (done, total) => setBulk(`Пакеты: ${done} из ${total}`),
+            });
+            setBulk(null);
+            setSelected(null);
+            Alert.alert('Обновление пакетов', describeBulk(results) || 'Готово');
+          },
+        },
+      ],
+    );
+  };
+
+  const bulkUpdateMenu = () => {
+    const pick = (i: number) =>
+      i === 0
+        ? bulkUpdate()
+        : i === 1
+          ? bulkPackages('upgrade-security')
+          : i === 2
+            ? bulkPackages('upgrade-all')
+            : undefined;
+    if (Platform.OS === 'ios') {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          title: `Обновить ${nServers}`,
+          options: ['Агент smagent', 'Пакеты: только безопасность', 'Пакеты: все', 'Отмена'],
+          cancelButtonIndex: 3,
+        },
+        pick,
+      );
+    } else {
+      Alert.alert(`Обновить ${nServers}`, undefined, [
+        { text: 'Агент smagent', onPress: () => pick(0) },
+        { text: 'Пакеты: безопасность', onPress: () => pick(1) },
+        { text: 'Пакеты: все', onPress: () => pick(2) },
+        { text: 'Отмена', style: 'cancel' },
+      ]);
     }
   };
 
@@ -426,7 +488,7 @@ export default function ServersScreen() {
                 icon={{ ios: 'arrow.down.circle', android: 'system_update', web: 'system_update' }}
                 label="Обновить"
                 disabled={!n}
-                onPress={bulkUpdate}
+                onPress={bulkUpdateMenu}
               />
               {Platform.OS !== 'web' && (
                 <BarAction
