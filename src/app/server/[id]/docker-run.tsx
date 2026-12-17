@@ -116,6 +116,20 @@ export default function DockerRunScreen() {
     { root: true },
   );
 
+  // Existing networks to pick from (built-in host/none/bridge aside).
+  const nets = useShellQuery(
+    id,
+    isWindows(platform)
+      ? null
+      : "docker network ls --format '{{.Name}}' 2>/dev/null; echo __NETS_OK__",
+    (r) =>
+      r.stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && l !== '__NETS_OK__' && l !== 'none'),
+    { root: true },
+  );
+
   useEffect(() => {
     if (!cid || !id) return;
     const s = getServer(id);
@@ -697,6 +711,26 @@ export default function DockerRunScreen() {
               'Docker network (empty — default)',
             )}
           />
+          {!!nets.data?.length && (
+            <View style={[styles.row, styles.wrap]}>
+              {nets.data.map((n) => (
+                <Chip
+                  key={n}
+                  label={n}
+                  active={spec.network === n || (!spec.network && n === 'bridge')}
+                  onPress={() => set({ network: n === 'bridge' ? '' : n })}
+                />
+              ))}
+            </View>
+          )}
+          {!!spec.network && spec.network !== 'host' && (
+            <ThemedText style={[styles.hint, { color: theme.textSecondary }]}>
+              {tr(
+                `Другие контейнеры сети ${spec.network} смогут обращаться к этому по имени «${spec.name || 'имя контейнера'}».`,
+                `Other containers on ${spec.network} can reach this one as “${spec.name || 'container name'}”.`,
+              )}
+            </ThemedText>
+          )}
           <Input
             value={spec.command}
             onChangeText={(command) => set({ command })}
@@ -806,6 +840,7 @@ const styles = StyleSheet.create({
   pad: { padding: Spacing.three, gap: Spacing.two },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   wrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  hint: { fontSize: 12, lineHeight: 16 },
   item: { gap: 6, paddingBottom: Spacing.one },
   port: { flex: 1, minWidth: 64 },
   half: { flex: 1 },
