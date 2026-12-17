@@ -113,6 +113,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
   },
   {
+    path: 'users',
+    title: 'Пользователи',
+    hint: 'Учётные записи, sudo, ключи',
+    color: '#AF52DE',
+    icon: { ios: 'person.2.fill', android: 'group', web: 'group' },
+  },
+  {
     path: 'logins',
     title: 'Кто заходил',
     hint: 'Сессии, входы, попытки взлома',
