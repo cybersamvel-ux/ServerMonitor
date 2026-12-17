@@ -68,6 +68,7 @@ export function Fail2banCard({ server }: { server: Server }) {
   const [extra, setExtra] = useState<string[]>([]);
   const [input, setInput] = useState('');
   const [showBans, setShowBans] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const f = q.data;
 
@@ -182,8 +183,24 @@ export function Fail2banCard({ server }: { server: Server }) {
               tintColor="#fff"
             />
           </View>
-          <View style={styles.flex}>
-            <ThemedText style={styles.title}>fail2ban</ThemedText>
+          <Pressable
+            style={styles.flex}
+            disabled={!f?.installed}
+            onPress={() => setOpen((v) => !v)}>
+            <View style={styles.titleRow}>
+              <ThemedText style={styles.title}>fail2ban</ThemedText>
+              {f?.installed && (
+                <SymbolView
+                  name={
+                    open
+                      ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                      : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+                  }
+                  size={12}
+                  tintColor={theme.textSecondary}
+                />
+              )}
+            </View>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
               {!f
                 ? 'проверяю…'
@@ -193,7 +210,7 @@ export function Fail2banCard({ server }: { server: Server }) {
                     ? `работает · блокирует после ${f.maxretry ?? 5} ошибок на ${bantimeLabel(f.bantime)}`
                     : 'установлен, но выключен'}
             </ThemedText>
-          </View>
+          </Pressable>
           {busy ? (
             <ActivityIndicator />
           ) : (
@@ -242,146 +259,154 @@ export function Fail2banCard({ server }: { server: Server }) {
           </View>
         )}
 
-        {/* Banned */}
-        {banned.length > 0 && (
-          <View style={styles.block}>
-            <Pressable onPress={() => setShowBans((v) => !v)} style={styles.blockHead}>
-              <ThemedText style={[styles.label, styles.flex]}>
-                Заблокированы · {banned.length}
-              </ThemedText>
-              <SymbolView
-                name={
-                  showBans
-                    ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
-                    : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
-                }
-                size={12}
-                tintColor={theme.textSecondary}
-              />
-            </Pressable>
-            {showBans &&
-              banned.slice(0, 50).map((ip) => (
-                <View key={ip} style={styles.ipRow}>
-                  <ThemedText
-                    style={[styles.ip, { color: myIp === ip ? theme.danger : theme.text }]}>
-                    {privacy.host(ip)}
-                    {myIp === ip ? '  (это вы)' : ''}
+        {(open || !f?.installed) && (
+          <>
+            {/* Banned */}
+            {banned.length > 0 && (
+              <View style={styles.block}>
+                <Pressable onPress={() => setShowBans((v) => !v)} style={styles.blockHead}>
+                  <ThemedText style={[styles.label, styles.flex]}>
+                    Заблокированы · {banned.length}
                   </ThemedText>
-                  <Pressable
-                    disabled={!!busy}
-                    hitSlop={6}
-                    onPress={() => act('unban', unbanCommand(ip))}>
-                    <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                      Разблокировать
+                  <SymbolView
+                    name={
+                      showBans
+                        ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                        : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+                    }
+                    size={12}
+                    tintColor={theme.textSecondary}
+                  />
+                </Pressable>
+                {showBans &&
+                  banned.slice(0, 50).map((ip) => (
+                    <View key={ip} style={styles.ipRow}>
+                      <ThemedText
+                        style={[styles.ip, { color: myIp === ip ? theme.danger : theme.text }]}>
+                        {privacy.host(ip)}
+                        {myIp === ip ? '  (это вы)' : ''}
+                      </ThemedText>
+                      <Pressable
+                        disabled={!!busy}
+                        hitSlop={6}
+                        onPress={() => act('unban', unbanCommand(ip))}>
+                        <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                          Разблокировать
+                        </ThemedText>
+                      </Pressable>
+                    </View>
+                  ))}
+              </View>
+            )}
+
+            {/* Whitelist */}
+            {f && (
+              <View style={styles.block}>
+                <ThemedText style={styles.label}>Белый список — никогда не блокировать</ThemedText>
+                {!f.installed && myIp && (
+                  <View style={styles.ipRow}>
+                    <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(myIp)}</ThemedText>
+                    <ThemedText style={[styles.small, { color: theme.success }]}>
+                      ваш IP сейчас
                     </ThemedText>
+                  </View>
+                )}
+                {whitelist.map((ip) => (
+                  <View key={ip} style={styles.ipRow}>
+                    <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(ip)}</ThemedText>
+                    {myIp && covered(myIp, [ip]) && (
+                      <ThemedText style={[styles.small, { color: theme.success }]}>
+                        это вы
+                      </ThemedText>
+                    )}
+                    <Pressable disabled={!!busy} hitSlop={8} onPress={() => removeIp(ip)}>
+                      <SymbolView
+                        name={{
+                          ios: 'minus.circle.fill',
+                          android: 'remove_circle',
+                          web: 'remove_circle',
+                        }}
+                        size={20}
+                        tintColor={theme.danger}
+                      />
+                    </Pressable>
+                  </View>
+                ))}
+                {f.installed && whitelist.length === 0 && (
+                  <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                    Пусто
+                  </ThemedText>
+                )}
+                <View style={styles.addRow}>
+                  <TextInput
+                    value={input}
+                    onChangeText={setInput}
+                    placeholder="IP или подсеть, 203.0.113.0/24"
+                    placeholderTextColor={theme.textSecondary}
+                    keyboardType="numbers-and-punctuation"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      styles.input,
+                      { backgroundColor: theme.backgroundSelected, color: theme.text },
+                    ]}
+                  />
+                  <Pressable
+                    disabled={!inputValid || !!busy}
+                    onPress={addIp}
+                    style={[
+                      styles.addBtn,
+                      { backgroundColor: theme.accent, opacity: inputValid && !busy ? 1 : 0.4 },
+                    ]}>
+                    <SymbolView
+                      name={{ ios: 'plus', android: 'add', web: 'add' }}
+                      size={16}
+                      weight="bold"
+                      tintColor="#fff"
+                    />
                   </Pressable>
                 </View>
-              ))}
-          </View>
-        )}
-
-        {/* Whitelist */}
-        {f && (
-          <View style={styles.block}>
-            <ThemedText style={styles.label}>Белый список — никогда не блокировать</ThemedText>
-            {!f.installed && myIp && (
-              <View style={styles.ipRow}>
-                <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(myIp)}</ThemedText>
-                <ThemedText style={[styles.small, { color: theme.success }]}>
-                  ваш IP сейчас
+                <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                  Мобильный интернет часто меняет IP. Добавьте адрес дома, офиса или VPN.
                 </ThemedText>
               </View>
             )}
-            {whitelist.map((ip) => (
-              <View key={ip} style={styles.ipRow}>
-                <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(ip)}</ThemedText>
-                {myIp && covered(myIp, [ip]) && (
-                  <ThemedText style={[styles.small, { color: theme.success }]}>это вы</ThemedText>
-                )}
-                <Pressable disabled={!!busy} hitSlop={8} onPress={() => removeIp(ip)}>
-                  <SymbolView
-                    name={{
-                      ios: 'minus.circle.fill',
-                      android: 'remove_circle',
-                      web: 'remove_circle',
-                    }}
-                    size={20}
-                    tintColor={theme.danger}
-                  />
-                </Pressable>
-              </View>
-            ))}
-            {f.installed && whitelist.length === 0 && (
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>Пусто</ThemedText>
-            )}
-            <View style={styles.addRow}>
-              <TextInput
-                value={input}
-                onChangeText={setInput}
-                placeholder="IP или подсеть, 203.0.113.0/24"
-                placeholderTextColor={theme.textSecondary}
-                keyboardType="numbers-and-punctuation"
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.backgroundSelected, color: theme.text },
-                ]}
-              />
-              <Pressable
-                disabled={!inputValid || !!busy}
-                onPress={addIp}
-                style={[
-                  styles.addBtn,
-                  { backgroundColor: theme.accent, opacity: inputValid && !busy ? 1 : 0.4 },
-                ]}>
-                <SymbolView
-                  name={{ ios: 'plus', android: 'add', web: 'add' }}
-                  size={16}
-                  weight="bold"
-                  tintColor="#fff"
-                />
-              </Pressable>
-            </View>
-            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              Мобильный интернет часто меняет IP. Добавьте адрес дома, офиса или VPN.
-            </ThemedText>
-          </View>
-        )}
 
-        {/* Settings */}
-        {f?.installed && (
-          <View style={styles.block}>
-            <ThemedText style={styles.label}>Блокировать после</ThemedText>
-            <View style={styles.choices}>
-              {MAXRETRIES.map((n) => (
-                <Choice
-                  key={n}
-                  label={`${n} ${plural(Number(n), 'ошибки', 'ошибок', 'ошибок')}`}
-                  active={(f.maxretry ?? '5') === n}
-                  disabled={!!busy}
-                  onPress={() => act('maxretry', setOptionCommand('maxretry', n))}
-                />
-              ))}
-            </View>
-            <ThemedText style={styles.label}>На сколько</ThemedText>
-            <View style={styles.choices}>
-              {BANTIMES.map(([v, label]) => (
-                <Choice
-                  key={v}
-                  label={label}
-                  active={(f.bantime ?? '10m') === v}
-                  disabled={!!busy}
-                  onPress={() => act('bantime', setOptionCommand('bantime', v))}
-                />
-              ))}
-            </View>
-            {!f.managed && (
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                Настройки из вашего jail.local: приложение меняет только эти строки.
-              </ThemedText>
+            {/* Settings */}
+            {f?.installed && (
+              <View style={styles.block}>
+                <ThemedText style={styles.label}>Блокировать после</ThemedText>
+                <View style={styles.choices}>
+                  {MAXRETRIES.map((n) => (
+                    <Choice
+                      key={n}
+                      label={`${n} ${plural(Number(n), 'ошибки', 'ошибок', 'ошибок')}`}
+                      active={(f.maxretry ?? '5') === n}
+                      disabled={!!busy}
+                      onPress={() => act('maxretry', setOptionCommand('maxretry', n))}
+                    />
+                  ))}
+                </View>
+                <ThemedText style={styles.label}>На сколько</ThemedText>
+                <View style={styles.choices}>
+                  {BANTIMES.map(([v, label]) => (
+                    <Choice
+                      key={v}
+                      label={label}
+                      active={(f.bantime ?? '10m') === v}
+                      disabled={!!busy}
+                      onPress={() => act('bantime', setOptionCommand('bantime', v))}
+                    />
+                  ))}
+                </View>
+                {!f.managed && (
+                  <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                    Настройки из вашего jail.local: приложение меняет только эти строки.
+                  </ThemedText>
+                )}
+              </View>
             )}
-          </View>
+          </>
         )}
 
         {error && (
@@ -464,6 +489,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   label: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
   sub: { fontSize: 13, lineHeight: 18 },
   small: { fontSize: 12, lineHeight: 16 },

@@ -52,6 +52,8 @@ const PRESETS = [
   { key: 'custom', label: 'Другой порт', port: '', proto: 'tcp' as const },
 ];
 
+const RULES_SHOWN = 6;
+
 export default function FirewallScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
@@ -61,6 +63,8 @@ export default function FirewallScreen() {
   const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
   const { run, busy } = useAgentAction(id);
   const [showLocal, setShowLocal] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [allRules, setAllRules] = useState(false);
 
   // New rule form
   const [preset, setPreset] = useState('http');
@@ -276,6 +280,119 @@ export default function FirewallScreen() {
         <FirewallInstall server={server} ports={external} sshPorts={sshPorts} onDone={refreshAll} />
       )}
 
+      {server && server.host !== 'demo' && <Fail2banCard server={server} />}
+
+      {/* New rule */}
+      {ufw && f && (
+        <View style={styles.section}>
+          <View style={[styles.card, styles.form, { backgroundColor: theme.backgroundElement }]}>
+            <Pressable onPress={() => setShowForm((v) => !v)} style={styles.formHead}>
+              <View style={[styles.plus, { backgroundColor: theme.accent }]}>
+                <SymbolView
+                  name={{ ios: 'plus', android: 'add', web: 'add' }}
+                  size={15}
+                  weight="bold"
+                  tintColor="#fff"
+                />
+              </View>
+              <ThemedText style={[styles.formTitle, styles.flex]}>Добавить правило</ThemedText>
+              <SymbolView
+                name={
+                  showForm
+                    ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                    : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+                }
+                size={12}
+                tintColor={theme.textSecondary}
+              />
+            </Pressable>
+            {showForm && (
+              <>
+                <FormLabel>Порт</FormLabel>
+                <View style={styles.chips}>
+                  {PRESETS.map((x) => (
+                    <Chip
+                      key={x.key}
+                      label={x.key === 'custom' ? x.label : `${x.label} · ${x.port}`}
+                      active={preset === x.key}
+                      onPress={() => {
+                        setPreset(x.key);
+                        setProto(x.proto);
+                      }}
+                    />
+                  ))}
+                </View>
+                {preset === 'custom' && (
+                  <TextInput
+                    value={customPort}
+                    onChangeText={setCustomPort}
+                    placeholder="8080 или диапазон 6000:6010"
+                    placeholderTextColor={theme.textSecondary}
+                    keyboardType="numbers-and-punctuation"
+                    style={[
+                      styles.input,
+                      { backgroundColor: theme.backgroundSelected, color: theme.text },
+                    ]}
+                  />
+                )}
+                <FormLabel>Протокол</FormLabel>
+                <SegmentedControl
+                  value={proto}
+                  onChange={setProto}
+                  options={[
+                    { value: 'tcp', label: 'TCP' },
+                    { value: 'udp', label: 'UDP' },
+                    { value: 'any', label: 'Оба' },
+                  ]}
+                />
+                <FormLabel>Откуда</FormLabel>
+                <SegmentedControl
+                  value={source}
+                  onChange={setSource}
+                  options={[
+                    { value: 'any', label: 'Отовсюду' },
+                    { value: 'ip', label: 'Только с IP' },
+                  ]}
+                />
+                {source === 'ip' && (
+                  <TextInput
+                    value={fromIp}
+                    onChangeText={setFromIp}
+                    placeholder="203.0.113.5 или 203.0.113.0/24"
+                    placeholderTextColor={theme.textSecondary}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="numbers-and-punctuation"
+                    style={[
+                      styles.input,
+                      { backgroundColor: theme.backgroundSelected, color: theme.text },
+                    ]}
+                  />
+                )}
+                <View style={styles.buttons}>
+                  <View style={styles.flex}>
+                    <Button
+                      title="Разрешить"
+                      disabled={!canAdd}
+                      loading={busy?.startsWith('firewall allow')}
+                      onPress={() => submit('allow')}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <Button
+                      title="Запретить"
+                      variant="secondary"
+                      disabled={!canAdd}
+                      loading={busy?.startsWith('firewall deny')}
+                      onPress={() => submit('deny')}
+                    />
+                  </View>
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      )}
       {/* Exposure */}
       <ErrorText error={ports.error} />
       {ports.loading && !ports.data && <ActivityIndicator style={styles.loader} />}
@@ -353,7 +470,7 @@ export default function FirewallScreen() {
               </ThemedText>
             </View>
           ) : (
-            groups.map((g) => {
+            groups.slice(0, allRules ? undefined : RULES_SHOWN).map((g) => {
               const { port, service } = describeTo(g.to);
               const color =
                 g.action === 'allow'
@@ -392,100 +509,17 @@ export default function FirewallScreen() {
               );
             })
           )}
+          {groups.length > RULES_SHOWN && (
+            <Pressable
+              onPress={() => setAllRules((v) => !v)}
+              style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+              <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                {allRules ? 'Свернуть' : `Показать все (${groups.length})`}
+              </ThemedText>
+            </Pressable>
+          )}
         </ListSection>
       )}
-
-      {/* New rule */}
-      {ufw && f && (
-        <View style={styles.section}>
-          <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
-            ДОБАВИТЬ ПРАВИЛО
-          </ThemedText>
-          <View style={[styles.card, styles.form, { backgroundColor: theme.backgroundElement }]}>
-            <FormLabel>Порт</FormLabel>
-            <View style={styles.chips}>
-              {PRESETS.map((x) => (
-                <Chip
-                  key={x.key}
-                  label={x.key === 'custom' ? x.label : `${x.label} · ${x.port}`}
-                  active={preset === x.key}
-                  onPress={() => {
-                    setPreset(x.key);
-                    setProto(x.proto);
-                  }}
-                />
-              ))}
-            </View>
-            {preset === 'custom' && (
-              <TextInput
-                value={customPort}
-                onChangeText={setCustomPort}
-                placeholder="8080 или диапазон 6000:6010"
-                placeholderTextColor={theme.textSecondary}
-                keyboardType="numbers-and-punctuation"
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.backgroundSelected, color: theme.text },
-                ]}
-              />
-            )}
-            <FormLabel>Протокол</FormLabel>
-            <SegmentedControl
-              value={proto}
-              onChange={setProto}
-              options={[
-                { value: 'tcp', label: 'TCP' },
-                { value: 'udp', label: 'UDP' },
-                { value: 'any', label: 'Оба' },
-              ]}
-            />
-            <FormLabel>Откуда</FormLabel>
-            <SegmentedControl
-              value={source}
-              onChange={setSource}
-              options={[
-                { value: 'any', label: 'Отовсюду' },
-                { value: 'ip', label: 'Только с IP' },
-              ]}
-            />
-            {source === 'ip' && (
-              <TextInput
-                value={fromIp}
-                onChangeText={setFromIp}
-                placeholder="203.0.113.5 или 203.0.113.0/24"
-                placeholderTextColor={theme.textSecondary}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="numbers-and-punctuation"
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.backgroundSelected, color: theme.text },
-                ]}
-              />
-            )}
-            <View style={styles.buttons}>
-              <View style={styles.flex}>
-                <Button
-                  title="Разрешить"
-                  disabled={!canAdd}
-                  loading={busy?.startsWith('firewall allow')}
-                  onPress={() => submit('allow')}
-                />
-              </View>
-              <View style={styles.flex}>
-                <Button
-                  title="Запретить"
-                  variant="secondary"
-                  disabled={!canAdd}
-                  loading={busy?.startsWith('firewall deny')}
-                  onPress={() => submit('deny')}
-                />
-              </View>
-            </View>
-          </View>
-        </View>
-      )}
-      {server && server.host !== 'demo' && <Fail2banCard server={server} />}
     </Screen>
   );
 }
@@ -613,6 +647,9 @@ function Chip({ label, active, onPress }: { label: string; active: boolean; onPr
 }
 
 const styles = StyleSheet.create({
+  formHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  formTitle: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
+  plus: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1 },
   loader: { marginTop: 24 },
   mono: { fontFamily: MONO },
