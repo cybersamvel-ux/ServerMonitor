@@ -4,18 +4,26 @@ import { useColorScheme } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
 
 SplashScreen.preventAutoHideAsync();
 initPurchases();
 
+const navTheme = (base: typeof DefaultTheme, c: (typeof Colors)['light' | 'dark']) => ({
+  ...base,
+  colors: { ...base.colors, primary: c.accent, background: c.background, card: c.background },
+});
+const navLight = navTheme(DefaultTheme, Colors.light);
+const navDark = navTheme(DarkTheme, Colors.dark);
+
 export default function RootLayout() {
   const colorScheme = useColorScheme();
   useAlertNotifications();
   return (
     <KeyboardProvider>
-      <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+      <ThemeProvider value={colorScheme === 'dark' ? navDark : navLight}>
         <Stack screenOptions={{ headerBackTitle: 'Назад' }}>
           <Stack.Screen name="index" options={{ title: 'Серверы' }} />
           <Stack.Screen name="add-server" options={{ presentation: 'modal', title: 'Сервер' }} />

@@ -1,14 +1,18 @@
 import { SymbolView } from 'expo-symbols';
 import { router, Stack } from 'expo-router';
-import { useSyncExternalStore } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 
 import { EmptyServers } from '@/components/empty-servers';
 import { FleetSummary } from '@/components/fleet-summary';
+import { ListRow, ListSection } from '@/components/grouped-list';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
+import { notify } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
+import { requestNotificationPermission } from '@/lib/notifications';
 import { useServers } from '@/lib/servers';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
@@ -20,6 +24,19 @@ export default function ServersScreen() {
     openConnectionCount,
     openConnectionCount,
   );
+
+  const [background, setBackground] = useState<boolean | null>(null);
+  useEffect(() => {
+    loadAlertSettings().then((s) => setBackground(s.background));
+  }, []);
+  const toggleBackground = async (enabled: boolean) => {
+    if (enabled && !(await requestNotificationPermission())) {
+      notify('Нет разрешения', 'Разрешите уведомления для приложения в настройках телефона.');
+      return;
+    }
+    setBackground(enabled);
+    await setBackgroundChecks(enabled);
+  };
 
   return (
     <>
@@ -37,40 +54,68 @@ export default function ServersScreen() {
               onPress={() => router.push('/add-server')}
               style={({ pressed }) => [
                 styles.addButton,
-                { backgroundColor: theme.accent },
+                { backgroundColor: theme.backgroundElement },
                 pressed && styles.pressed,
               ]}>
               <SymbolView
                 name={{ ios: 'plus', android: 'add', web: 'add' }}
-                size={18}
-                weight="bold"
-                tintColor="#ffffff"
+                size={20}
+                weight="semibold"
+                tintColor={theme.accent}
               />
             </Pressable>
           </View>
+
           {!loaded ? (
             <ActivityIndicator style={styles.loader} />
           ) : servers.length === 0 ? (
             <EmptyServers />
           ) : (
             <>
-              <FleetSummary servers={servers} />
-              <View style={styles.sectionRow}>
-                <ThemedText type="smallBold" themeColor="textSecondary" style={styles.section}>
-                  ВСЕ СЕРВЕРЫ · {servers.length}
+              <FleetSummary servers={servers} connections={openConnections} />
+
+              <View style={styles.cards}>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.sectionHeader}>
+                  {`МОИ СЕРВЕРЫ · ${servers.length}`}
                 </ThemedText>
-                <ThemedText type="small" themeColor="textSecondary" style={styles.section}>
-                  SSH-соединений: {openConnections}
-                </ThemedText>
+                {servers.map((s) => (
+                  <ServerCard key={s.id} server={s} />
+                ))}
+                {Platform.OS !== 'web' && (
+                  <ThemedText type="small" themeColor="textSecondary" style={styles.sectionFooter}>
+                    Удерживайте карточку, чтобы изменить или удалить сервер.
+                  </ThemedText>
+                )}
               </View>
-              {servers.map((s) => (
-                <ServerCard key={s.id} server={s} />
-              ))}
-              {Platform.OS !== 'web' && (
-                <ThemedText type="small" themeColor="textSecondary" style={styles.hint}>
-                  Удерживайте карточку, чтобы изменить или удалить сервер
-                </ThemedText>
-              )}
+
+              <ListSection
+                header="Уведомления"
+                footer="Телефон сам проверяет серверы примерно раз в 15 минут (когда разрешит iOS) и при каждом открытии приложения. Правила алертов настраиваются на экране сервера.">
+                <ListRow
+                  icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
+                  iconColor={theme.danger}
+                  title="Фоновая проверка"
+                  right={
+                    <Switch
+                      value={!!background}
+                      disabled={background == null}
+                      onValueChange={(v) => {
+                        toggleBackground(v);
+                      }}
+                    />
+                  }
+                />
+              </ListSection>
+
+              <ListSection>
+                <ListRow
+                  icon={{ ios: 'plus', android: 'add', web: 'add' }}
+                  iconColor={theme.accent}
+                  title="Добавить сервер"
+                  titleColor={theme.accent}
+                  onPress={() => router.push('/add-server')}
+                />
+              </ListSection>
             </>
           )}
         </View>
@@ -85,17 +130,16 @@ const styles = StyleSheet.create({
     flex: 1,
     maxWidth: MaxContentWidth,
     paddingHorizontal: Spacing.three,
-    paddingTop: Spacing.two,
-    gap: Spacing.three,
+    gap: Spacing.four,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingTop: Spacing.two,
+    marginBottom: -Spacing.two,
   },
   title: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
-  loader: { marginTop: Spacing.five },
   addButton: {
     width: 36,
     height: 36,
@@ -103,13 +147,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pressed: { opacity: 0.7 },
-  sectionRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: Spacing.one,
-  },
-  section: { fontSize: 12, lineHeight: 16, letterSpacing: 0.4 },
-  hint: { textAlign: 'center', fontSize: 12, marginTop: Spacing.one },
+  pressed: { opacity: 0.6 },
+  loader: { marginTop: Spacing.five },
+  cards: { gap: Spacing.two + 4 },
+  sectionHeader: { fontSize: 13, lineHeight: 18, paddingHorizontal: Spacing.three, marginBottom: -6 },
+  sectionFooter: { fontSize: 13, lineHeight: 18, paddingHorizontal: Spacing.three, marginTop: -6 },
 });

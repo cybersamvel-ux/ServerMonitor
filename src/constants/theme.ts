@@ -7,30 +7,31 @@ import '@/global.css';
 
 import { Platform } from 'react-native';
 
+// iOS system palette (grouped backgrounds, system colors).
 export const Colors = {
   light: {
     text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
-    accent: '#208AEF',
-    success: '#1F9D55',
-    warning: '#D98E04',
-    danger: '#E5484D',
-    border: '#E0E1E6',
+    background: '#F2F2F7', // systemGroupedBackground
+    backgroundElement: '#FFFFFF', // secondarySystemGroupedBackground
+    backgroundSelected: '#E5E5EA', // systemGray5
+    textSecondary: '#6D6D72',
+    accent: '#007AFF',
+    success: '#34C759',
+    warning: '#FF9500',
+    danger: '#FF3B30',
+    border: '#C6C6C8',
   },
   dark: {
-    text: '#ffffff',
+    text: '#FFFFFF',
     background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
-    accent: '#3C9BFF',
-    success: '#3DD68C',
-    warning: '#FFC53D',
-    danger: '#FF6369',
-    border: '#2E3135',
+    backgroundElement: '#1C1C1E',
+    backgroundSelected: '#2C2C2E',
+    textSecondary: '#8D8D93',
+    accent: '#0A84FF',
+    success: '#30D158',
+    warning: '#FF9F0A',
+    danger: '#FF453A',
+    border: '#38383A',
   },
 } as const;
 
