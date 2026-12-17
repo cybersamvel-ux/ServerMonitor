@@ -182,7 +182,7 @@ export default function ServersScreen() {
             )
           }
           ListFooterComponent={
-            servers.length > 0 && Platform.OS !== 'web' ? (
+            visible.length > 0 && Platform.OS !== 'web' ? (
               <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
                 Удерживайте карточку, чтобы изменить или удалить сервер
               </ThemedText>
