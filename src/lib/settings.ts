@@ -15,6 +15,8 @@ export type AppSettings = {
   biometrics: boolean;
   /** Mask IPs and hostnames on screen (screenshots, screen sharing). */
   hideAddresses: boolean;
+  /** Update smagent on all servers by itself when a new release is out. */
+  autoUpdateAgent: boolean;
 };
 
 export const REFRESH_OPTIONS = [5, 10, 30, 60] as const;
@@ -26,6 +28,7 @@ const DEFAULTS: AppSettings = {
   pinEnabled: false,
   biometrics: false,
   hideAddresses: false,
+  autoUpdateAgent: false,
 };
 
 let current: AppSettings = DEFAULTS;

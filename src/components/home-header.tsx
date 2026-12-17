@@ -37,6 +37,8 @@ export function HomeHeader({
   onSettings,
   onAdd,
   search,
+  onSelect,
+  selection,
 }: {
   /** Scroll offset where 0 = list at the top. */
   scrollY: SharedValue<number>;
@@ -50,6 +52,15 @@ export function HomeHeader({
     onChange: (q: string) => void;
     onOpen: () => void;
     onClose: () => void;
+  } | null;
+  /** Shows the "select" button that starts bulk selection. */
+  onSelect?: () => void;
+  /** Bulk selection in progress: the bar shows the count and Готово. */
+  selection?: {
+    count: number;
+    total: number;
+    onToggleAll: () => void;
+    onDone: () => void;
   } | null;
 }) {
   const theme = useTheme();
@@ -105,7 +116,26 @@ export function HomeHeader({
         />
       )}
       <Animated.View style={[styles.hairline, { backgroundColor: theme.border }, bgStyle]} />
-      {search?.active ? (
+      {selection ? (
+        <View style={[styles.bar, { marginTop: insets.top }]}>
+          <Pressable onPress={selection.onToggleAll} hitSlop={8} style={styles.textBtn}>
+            <ThemedText style={[styles.cancel, styles.noMargin, { color: theme.accent }]}>
+              {selection.count === selection.total ? 'Снять все' : 'Выбрать все'}
+            </ThemedText>
+          </Pressable>
+          <View style={styles.centerTitle} pointerEvents="none">
+            <ThemedText style={styles.smallTitle}>
+              {selection.count ? `Выбрано: ${selection.count}` : 'Выберите серверы'}
+            </ThemedText>
+          </View>
+          <Pressable onPress={selection.onDone} hitSlop={8} style={styles.textBtn}>
+            <ThemedText
+              style={[styles.cancel, styles.noMargin, styles.done, { color: theme.accent }]}>
+              Готово
+            </ThemedText>
+          </Pressable>
+        </View>
+      ) : search?.active ? (
         <View style={[styles.bar, { marginTop: insets.top }]}>
           <View style={[styles.field, { backgroundColor: fieldBg }]}>
             <SymbolView
@@ -141,6 +171,13 @@ export function HomeHeader({
             <ThemedText style={styles.smallTitle}>{title}</ThemedText>
           </Animated.View>
           <View style={styles.right}>
+            {onSelect && (
+              <HeaderButton
+                label="Выбрать несколько"
+                icon={{ ios: 'checkmark.circle', android: 'checklist', web: 'checklist' }}
+                onPress={onSelect}
+              />
+            )}
             {search && (
               <HeaderButton
                 label="Поиск"
@@ -248,6 +285,9 @@ const styles = StyleSheet.create({
   },
   input: { flex: 1, fontSize: 17, paddingVertical: 0 },
   cancel: { fontSize: 17, lineHeight: 22, marginLeft: 12 },
+  noMargin: { marginLeft: 0 },
+  done: { fontWeight: '600' },
+  textBtn: { zIndex: 1 },
   smallTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
   large: { gap: 2, height: LARGE_TITLE_HEIGHT, justifyContent: 'flex-end' },
   date: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.3 },

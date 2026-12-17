@@ -1,12 +1,18 @@
+import * as Haptics from 'expo-haptics';
 import { router, Stack } from 'expo-router';
-import { useState, useSyncExternalStore } from 'react';
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  AppState,
   Platform,
+  Pressable,
   RefreshControl,
   StyleSheet,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import Animated, {
   FadeIn,
@@ -25,9 +31,18 @@ import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import {
+  describeResults,
+  latestAgentVersion,
+  maybeAutoUpdateAgents,
+  setServerMuted,
+  updateAgents,
+} from '@/lib/agent-update';
+import { plural } from '@/lib/format';
 import { refreshMonitors, serverHealth, useFleetStates, useWatchServers } from '@/lib/monitor';
-import { useServers, type Server } from '@/lib/servers';
-import { useSettings } from '@/lib/settings';
+import { deleteSecret } from '@/lib/secrets';
+import { removeServer, serversReady, useServers, type Server } from '@/lib/servers';
+import { settingsReady, useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
 /** Search and the problems filter appear once the list stops fitting on one screen. */
@@ -54,6 +69,86 @@ export default function ServersScreen() {
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [refreshing, setRefreshing] = useState(false);
+  // null = normal mode; a set = bulk selection.
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const [bulk, setBulk] = useState<string | null>(null);
+  const insets = useSafeAreaInsets();
+  const selecting = selected != null;
+
+  // Automatic agent update (if on in settings): on launch and when the app comes back.
+  useEffect(() => {
+    const run = () =>
+      Promise.all([serversReady, settingsReady]).then(() => maybeAutoUpdateAgents());
+    run();
+    const sub = AppState.addEventListener('change', (s) => s === 'active' && run());
+    return () => sub.remove();
+  }, []);
+
+  const startSelect = (first?: string) => {
+    if (Platform.OS !== 'web') Haptics.selectionAsync();
+    setSelected(new Set(first ? [first] : []));
+  };
+  const toggleSelect = (sid: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur ?? []);
+      if (next.has(sid)) next.delete(sid);
+      else next.add(sid);
+      return next;
+    });
+  const chosen = servers.filter((s) => selected?.has(s.id));
+  const allMuted = chosen.length > 0 && chosen.every((s) => s.alertsMuted);
+  const n = chosen.length;
+  const nServers = `${n} ${plural(n, 'сервер', 'сервера', 'серверов')}`;
+
+  const bulkUpdate = async () => {
+    const latest = await latestAgentVersion(true);
+    const go = async (install: boolean) => {
+      setBulk(`Обновление агента: 0 из ${n}`);
+      const results = await updateAgents(chosen, {
+        install,
+        onProgress: (done, total) => setBulk(`Обновление агента: ${done} из ${total}`),
+      });
+      setBulk(null);
+      setSelected(null);
+      Alert.alert('Агент', describeResults(results) || 'Готово');
+    };
+    Alert.alert(
+      `Обновить агент на ${nServers}?`,
+      `${latest ? `Будет установлена версия ${latest} с GitHub. ` : ''}Где агент уже последней версии, ничего не изменится.`,
+      [
+        { text: 'Обновить', onPress: () => go(false) },
+        { text: 'Обновить и установить, где нет', onPress: () => go(true) },
+        { text: 'Отмена', style: 'cancel' },
+      ],
+    );
+  };
+
+  const bulkMute = async () => {
+    setBulk(allMuted ? 'Включаю уведомления…' : 'Выключаю уведомления…');
+    await Promise.all(chosen.map((s) => setServerMuted(s, !allMuted)));
+    setBulk(null);
+    if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  const bulkDelete = () =>
+    Alert.alert(
+      `Удалить ${nServers}?`,
+      'Серверы и их пароли или ключи будут удалены из приложения. На самих серверах ничего не изменится — агент останется.',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Удалить',
+          style: 'destructive',
+          onPress: () => {
+            for (const s of chosen) {
+              removeServer(s.id);
+              deleteSecret(s.id).catch(() => {});
+            }
+            setSelected(null);
+          },
+        },
+      ],
+    );
 
   const problemIds = new Set(
     servers
@@ -83,7 +178,6 @@ export default function ServersScreen() {
     await refreshMonitors();
     setRefreshing(false);
   };
-
 
   const header = (
     <View style={styles.headerBlock}>
@@ -126,6 +220,18 @@ export default function ServersScreen() {
         title="Серверы"
         onSettings={() => router.push('/settings')}
         onAdd={() => router.push('/add-server')}
+        onSelect={servers.length > 1 ? () => startSelect() : undefined}
+        selection={
+          selecting
+            ? {
+                count: n,
+                total: visible.length,
+                onToggleAll: () =>
+                  setSelected(n === visible.length ? new Set() : new Set(visible.map((s) => s.id))),
+                onDone: () => setSelected(null),
+              }
+            : null
+        }
         search={
           showTools
             ? {
@@ -159,7 +265,13 @@ export default function ServersScreen() {
           keyExtractor={(s) => s.id}
           renderItem={({ item }) => (
             <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(150)}>
-              <ServerCard server={item} />
+              <ServerCard
+                server={item}
+                selecting={selecting}
+                selected={!!selected?.has(item.id)}
+                onToggleSelect={() => toggleSelect(item.id)}
+                onStartSelect={servers.length > 1 ? () => startSelect(item.id) : undefined}
+              />
             </Animated.View>
           )}
           // Cards that stay slide to their new place instead of jumping.
@@ -182,7 +294,9 @@ export default function ServersScreen() {
             )
           }
           ListFooterComponent={
-            visible.length > 0 && Platform.OS !== 'web' ? (
+            selecting ? (
+              <View style={styles.barSpace} />
+            ) : visible.length > 0 && Platform.OS !== 'web' ? (
               <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
                 Удерживайте карточку, чтобы изменить или удалить сервер
               </ThemedText>
@@ -203,7 +317,76 @@ export default function ServersScreen() {
           windowSize={5}
         />
       </LayoutAnimationConfig>
+
+      {selecting && (
+        <View
+          style={[
+            styles.actionBar,
+            { backgroundColor: theme.backgroundElement, bottom: insets.bottom + 10 },
+          ]}>
+          {bulk ? (
+            <View style={styles.bulkRow}>
+              <ActivityIndicator />
+              <ThemedText style={styles.bulkText}>{bulk}</ThemedText>
+            </View>
+          ) : (
+            <>
+              <BarAction
+                icon={{ ios: 'arrow.down.circle', android: 'system_update', web: 'system_update' }}
+                label="Обновить агент"
+                disabled={!n}
+                onPress={bulkUpdate}
+              />
+              <BarAction
+                icon={
+                  allMuted
+                    ? { ios: 'bell', android: 'notifications', web: 'notifications' }
+                    : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
+                }
+                label={allMuted ? 'Включить уведомл.' : 'Без уведомлений'}
+                disabled={!n}
+                onPress={bulkMute}
+              />
+              <BarAction
+                icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+                label="Удалить"
+                color={theme.danger}
+                disabled={!n}
+                onPress={bulkDelete}
+              />
+            </>
+          )}
+        </View>
+      )}
     </>
+  );
+}
+
+function BarAction({
+  icon,
+  label,
+  color,
+  disabled,
+  onPress,
+}: {
+  icon: SymbolViewProps['name'];
+  label: string;
+  color?: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  const c = color ?? theme.accent;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [styles.barAction, { opacity: disabled ? 0.35 : pressed ? 0.6 : 1 }]}>
+      <SymbolView name={icon} size={22} tintColor={c} />
+      <ThemedText style={[styles.barLabel, { color: c }]} numberOfLines={1}>
+        {label}
+      </ThemedText>
+    </Pressable>
   );
 }
 
@@ -247,5 +430,32 @@ const styles = StyleSheet.create({
   loader: { marginTop: Spacing.five },
   nothing: { paddingVertical: Spacing.five },
   center: { textAlign: 'center' },
+  barSpace: { height: 90 },
+  actionBar: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    borderRadius: 20,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
+    flexDirection: 'row',
+    minHeight: 64,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  barAction: { flex: 1, alignItems: 'center', gap: 4 },
+  barLabel: { fontSize: 11, lineHeight: 14, fontWeight: '600' },
+  bulkRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  bulkText: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   footer: { fontSize: 13, lineHeight: 18, textAlign: 'center', marginTop: Spacing.three },
 });

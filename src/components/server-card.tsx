@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import { SymbolView } from 'expo-symbols';
 import { router } from 'expo-router';
 import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
 
@@ -16,15 +17,32 @@ import { removeServer, type Server } from '@/lib/servers';
 import { useSettings } from '@/lib/settings';
 import { usePrivacy } from '@/lib/privacy';
 
-export function ServerCard({ server }: { server: Server }) {
+export function ServerCard({
+  server,
+  selecting,
+  selected,
+  onToggleSelect,
+  onStartSelect,
+}: {
+  server: Server;
+  /** Bulk selection mode: tapping selects instead of opening. */
+  selecting?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
+  /** "Выбрать" in the long-press menu. */
+  onStartSelect?: () => void;
+}) {
   const theme = useTheme();
   const levelColor = useLevelColor();
   const { refreshSeconds } = useSettings();
   const privacy = usePrivacy();
-  const { status, metrics: m, error, latency, cpuHistory } = useServerMonitor(
-    server.id,
-    refreshSeconds * 1000,
-  );
+  const {
+    status,
+    metrics: m,
+    error,
+    latency,
+    cpuHistory,
+  } = useServerMonitor(server.id, refreshSeconds * 1000);
 
   const cpu = m && status === 'online' ? m.cpu.usage : null;
   const ram = m && status === 'online' ? percent(m.memory.used, m.memory.total) : null;
@@ -44,6 +62,7 @@ export function ServerCard({ server }: { server: Server }) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(server.name, privacy.address(server), [
       { text: 'Открыть', onPress: open },
+      ...(onStartSelect ? [{ text: 'Выбрать несколько', onPress: onStartSelect }] : []),
       {
         text: 'Изменить',
         onPress: () => router.push({ pathname: '/add-server', params: { id: server.id } }),
@@ -62,17 +81,60 @@ export function ServerCard({ server }: { server: Server }) {
 
   return (
     <Pressable
-      onPress={open}
-      onLongPress={menu}
+      onPress={
+        selecting
+          ? () => {
+              if (Platform.OS !== 'web') Haptics.selectionAsync();
+              onToggleSelect?.();
+            }
+          : open
+      }
+      onLongPress={selecting ? undefined : menu}
       style={({ pressed }) => [styles.pressable, pressed && styles.pressed]}>
-      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.backgroundElement },
+          selecting && {
+            borderWidth: 2,
+            borderColor: selected ? theme.accent : 'transparent',
+          },
+        ]}>
         <View style={[styles.accent, { backgroundColor: accent }]} />
 
         <View style={styles.header}>
+          {selecting && (
+            <SymbolView
+              name={
+                selected
+                  ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
+                  : {
+                      ios: 'circle',
+                      android: 'radio_button_unchecked',
+                      web: 'radio_button_unchecked',
+                    }
+              }
+              size={24}
+              tintColor={selected ? theme.accent : theme.border}
+            />
+          )}
           <View style={styles.titleBlock}>
-            <ThemedText style={styles.name} numberOfLines={1}>
-              {server.name}
-            </ThemedText>
+            <View style={styles.nameRow}>
+              <ThemedText style={[styles.name, styles.shrink]} numberOfLines={1}>
+                {server.name}
+              </ThemedText>
+              {server.alertsMuted && (
+                <SymbolView
+                  name={{
+                    ios: 'bell.slash.fill',
+                    android: 'notifications_off',
+                    web: 'notifications_off',
+                  }}
+                  size={13}
+                  tintColor={theme.textSecondary}
+                />
+              )}
+            </View>
             <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
               {privacy.address(server)}
               {m && status === 'online' ? `  ·  ${formatUptime(m.uptime)}` : ''}
@@ -152,6 +214,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   titleBlock: { flex: 1, gap: 2 },
   name: { fontSize: 17, lineHeight: 22, fontWeight: '700' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  shrink: { flexShrink: 1 },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',

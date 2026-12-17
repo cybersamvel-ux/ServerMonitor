@@ -3,6 +3,8 @@ import * as Haptics from 'expo-haptics';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Linking,
   Platform,
   Pressable,
@@ -20,6 +22,7 @@ import { confirmAction, notify } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { AGENT_REPO } from '@/lib/agent';
+import { describeResults, latestAgentVersion, updateAgents } from '@/lib/agent-update';
 import { lockSupported } from '@/lib/app-lock';
 import { loadAlertSettings, setBackgroundChecks } from '@/lib/background';
 import { authenticate, biometricLabel } from '@/lib/biometrics';
@@ -48,7 +51,11 @@ export default function SettingsScreen() {
   const [lockLabel, setLockLabel] = useState<string | null>(null);
   const [pinFlow, setPinFlow] = useState<PinFlowMode | null>(null);
 
+  const [latest, setLatest] = useState<string | null>(null);
+  const [updating, setUpdating] = useState<string | null>(null);
+
   useEffect(() => {
+    latestAgentVersion().then(setLatest);
     loadAlertSettings().then((s) => setBackground(s.background));
     biometricLabel()
       .then(setLockLabel)
@@ -84,6 +91,29 @@ export default function SettingsScreen() {
     if (await authenticate(`Включить ${lockLabel ?? 'биометрию'}`)) {
       updateSettings({ biometrics: true });
     }
+  };
+
+  const updateAll = () => {
+    const list = servers.filter((s) => s.host !== 'demo');
+    if (!list.length) return;
+    Alert.alert(
+      'Обновить агент на всех серверах?',
+      `${latest ? `Версия ${latest} с GitHub. ` : ''}Серверы с последней версией и без агента пропускаются.`,
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Обновить',
+          onPress: async () => {
+            setUpdating(`0 из ${list.length}`);
+            const results = await updateAgents(list, {
+              onProgress: (done, total) => setUpdating(`${done} из ${total}`),
+            });
+            setUpdating(null);
+            Alert.alert('Агент', describeResults(results) || 'Готово');
+          },
+        },
+      ],
+    );
   };
 
   const resetConnections = async () => {
@@ -275,6 +305,32 @@ export default function SettingsScreen() {
         </ListSection>
       )}
       <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
+
+      <ListSection
+        header="Агент smagent"
+        footer="Агент — небольшая программа на сервере: алерты, Docker, файрвол. При автообновлении приложение раз в несколько часов проверяет GitHub и обновляет агент там, где он уже установлен. На сервер, где агента нет, он сам не ставится.">
+        <ListRow
+          icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
+          iconColor="#34C759"
+          title="Обновлять автоматически"
+          subtitle={latest ? `последняя версия ${latest}` : 'когда выходит новая версия'}
+          right={
+            <Switch
+              value={settings.autoUpdateAgent}
+              onValueChange={(autoUpdateAgent) => updateSettings({ autoUpdateAgent })}
+            />
+          }
+        />
+        <ListRow
+          icon={{ ios: 'arrow.down.circle.fill', android: 'system_update', web: 'system_update' }}
+          iconColor="#007AFF"
+          title="Обновить на всех серверах"
+          titleColor={theme.accent}
+          subtitle={updating ? `обновление: ${updating}` : 'проверить и обновить сейчас'}
+          onPress={updating ? undefined : updateAll}
+          right={updating ? <ActivityIndicator /> : undefined}
+        />
+      </ListSection>
 
       <ListSection
         header="Конфиденциальность"
