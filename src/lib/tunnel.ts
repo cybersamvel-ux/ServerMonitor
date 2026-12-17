@@ -30,6 +30,8 @@ export type ListenPort = {
   /** Listens on loopback only: not reachable from outside, a tunnel is the way in. */
   local: boolean;
   process: string;
+  /** Address to reach it at from the server: 127.0.0.1 for wildcard/loopback, else the bound IP. */
+  target: string;
   hint?: { name: string; https?: boolean; path?: string };
 };
 
@@ -80,13 +82,42 @@ export function parsePorts(stdout: string): ListenPort[] {
     if (NOT_WEB.has(port)) continue;
     const host = m[1].replace(/^\[|\]$/g, '').replace(/%.*$/, '');
     const local = host === '127.0.0.1' || host === '::1' || host.startsWith('127.');
+    const wildcard = host === '*' || host === '0.0.0.0' || host === '::' || host === '';
+    // Bound to one address: the tunnel has to go there, 127.0.0.1 would be refused.
+    const target = wildcard || host === '127.0.0.1' ? '127.0.0.1' : host;
     const process = proc.match(/\(\("([^"]+)"/)?.[1] ?? '';
     const prev = map.get(port);
     if (prev) {
       prev.local = prev.local && local;
+      // IPv4 loopback or wildcard wins over ::1 / a single address.
+      if (target === '127.0.0.1') prev.target = target;
       continue;
     }
-    map.set(port, { port, local, process, hint: KNOWN[port] });
+    map.set(port, { port, local, process, target, hint: KNOWN[port] });
   }
   return [...map.values()].sort((a, b) => Number(b.local) - Number(a.local) || a.port - b.port);
 }
+
+/** Host part of a URL: IPv6 in brackets. */
+export const urlHost = (h: string) => (h.includes(':') ? `[${h}]` : h);
+
+/**
+ * Asks the server whether the port speaks TLS: "https", "http" or "" (unknown).
+ * The port number alone lies (Cockpit on 9090 is https, many panels on 8443 aren't).
+ */
+export function schemeProbe(host: string, port: number) {
+  const h = urlHost(host);
+  return `H='${h}'; P=${port}
+if command -v curl >/dev/null 2>&1; then
+  if curl -sk -o /dev/null --max-time 4 "https://$H:$P/"; then echo __S__https
+  elif curl -s -o /dev/null --max-time 4 "http://$H:$P/"; then echo __S__http; fi
+elif command -v openssl >/dev/null 2>&1; then
+  if echo | timeout 4 openssl s_client -connect "$H:$P" >/dev/null 2>&1; then echo __S__https; else echo __S__http; fi
+elif command -v wget >/dev/null 2>&1; then
+  if wget -q -O /dev/null -T 4 --no-check-certificate "https://$H:$P/"; then echo __S__https; else echo __S__http; fi
+fi
+true`;
+}
+
+export const parseScheme = (stdout: string): 'http' | 'https' | '' =>
+  (stdout.match(/__S__(https?)/)?.[1] as 'http' | 'https' | undefined) ?? '';

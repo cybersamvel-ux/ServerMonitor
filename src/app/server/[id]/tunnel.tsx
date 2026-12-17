@@ -1,6 +1,8 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import * as WebBrowser from 'expo-web-browser';
 import { WebView } from 'react-native-webview';
 
 import { Button } from '@/components/button';
@@ -11,12 +13,13 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { logAction } from '@/lib/action-log';
+import { runShell } from '@/lib/agent';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { openTunnel } from '@/lib/ssh/connection-manager';
 import type { LocalForward } from '@/lib/ssh/types';
-import { useServerPlatform } from '@/lib/platform';
-import { parsePorts, portsCommand } from '@/lib/tunnel';
+import { isWindows, useServerPlatform } from '@/lib/platform';
+import { parsePorts, parseScheme, portsCommand, schemeProbe } from '@/lib/tunnel';
 import { tr } from '@/lib/i18n';
 
 const parse = (r: { stdout: string }) => parsePorts(r.stdout);
@@ -34,6 +37,7 @@ export default function TunnelScreen() {
   }>();
   const { id } = params;
   const theme = useTheme();
+  const headerHeight = useHeaderHeight();
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, portsCommand(platform), parse, { root: true });
   const [open, setOpen] = useState<Open | null>(null);
@@ -119,7 +123,17 @@ export default function TunnelScreen() {
     const prev = current.current;
     current.current = null;
     await prev?.close().catch(() => {});
-    wanted.current = { port: p, https: secure, title, host };
+    // The port number alone doesn't say http or https: ask the server.
+    let scheme = secure;
+    if (!isWindows(platform)) {
+      try {
+        const r = parseScheme((await runShell(s, schemeProbe(host ?? '127.0.0.1', p))).stdout);
+        if (r) scheme = r === 'https';
+      } catch {
+        // keep the guess
+      }
+    }
+    wanted.current = { port: p, https: scheme, title, host };
     if (await connect(0))
       logAction(s, tr(`Туннель к порту ${p}`, `Tunnel to port ${p}`), {
         detail: host ? `${title} (${host})` : title,
@@ -155,13 +169,52 @@ export default function TunnelScreen() {
 
   if (open) {
     const uri = `${open.https ? 'https' : 'http'}://127.0.0.1:${open.fwd.localPort}/`;
+    const inSafari = () =>
+      WebBrowser.openBrowserAsync(uri, {
+        presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
+      }).catch(() => {});
+    // https through a tunnel never matches its certificate (127.0.0.1): the built-in view
+    // refuses it outright, the system browser sheet lets you continue.
+    if (open.https)
+      return (
+        <Screen>
+          <Stack.Screen options={{ title: `${open.title} · :${open.port}` }} />
+          <ListSection
+            header={tr('Туннель открыт', 'Tunnel is open')}
+            footer={tr(
+              'Панель работает по HTTPS, а её сертификат выписан не на 127.0.0.1 — поэтому она открывается в окне Safari. Если появится «Подключение не защищено», нажмите «Подробнее» → «Посетить этот веб-сайт»: трафик всё равно идёт внутри SSH. Не закрывайте этот экран, пока работаете с панелью.',
+              'The panel uses HTTPS and its certificate isn’t issued for 127.0.0.1, so it opens in a Safari sheet. If you see “This connection is not private”, tap “Show Details” → “visit this website”: the traffic still goes inside SSH. Keep this screen open while you use the panel.',
+            )}>
+            <ListRow
+              icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
+              iconColor="#34C759"
+              title={`${open.title} · :${open.port}`}
+              subtitle={uri}
+            />
+          </ListSection>
+          {reconnecting && (
+            <ThemedText style={[styles.small, { color: theme.warning }]}>
+              {tr('Сеть сменилась — переподключаю туннель…', 'Network changed — reconnecting…')}
+            </ThemedText>
+          )}
+          <Button title={tr('Открыть панель', 'Open the panel')} onPress={inSafari} />
+          <Button
+            title={tr('Закрыть туннель', 'Close tunnel')}
+            variant="secondary"
+            onPress={stop}
+          />
+        </Screen>
+      );
     return (
-      <View style={[styles.fill, { backgroundColor: theme.background }]}>
+      <View style={[styles.fill, { backgroundColor: theme.background, paddingTop: headerHeight }]}>
         <Stack.Screen
           options={{
             title: `${open.title} · :${open.port}`,
             headerRight: () => (
               <View style={styles.headerButtons}>
+                <Pressable onPress={inSafari} hitSlop={10}>
+                  <ThemedText style={{ color: theme.accent }}>Safari</ThemedText>
+                </Pressable>
                 <Pressable onPress={() => setReload((n) => n + 1)} hitSlop={10}>
                   <ThemedText style={{ color: theme.accent }}>
                     {tr('Обновить', 'Reload')}
@@ -202,16 +255,12 @@ export default function TunnelScreen() {
                 {tr(`Панель не открылась: ${desc}`, `The panel didn’t open: ${desc}`)}
               </ThemedText>
               <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-                {open.https
-                  ? tr(
-                      'Если панель отдаёт самоподписанный сертификат, встроенный браузер его не примет — попробуйте http.',
-                      'If the panel uses a self-signed certificate, the built-in browser won’t accept it — try http.',
-                    )
-                  : tr(
-                      'Возможно, панель работает по https — откройте заново с переключателем https.',
-                      'The panel may use https — open it again with the https switch.',
-                    )}
+                {tr(
+                  'Программа на этом порту не отвечает как веб-страница, или она ещё запускается. Попробуйте «Обновить» или откройте в Safari.',
+                  'The program on this port doesn’t answer like a web page, or it is still starting. Try Reload or open it in Safari.',
+                )}
               </ThemedText>
+              <Button title={tr('Открыть в Safari', 'Open in Safari')} onPress={inSafari} />
               <Button
                 title={tr('Закрыть туннель', 'Close tunnel')}
                 variant="secondary"
@@ -234,10 +283,15 @@ export default function TunnelScreen() {
       icon={{ ios: 'arrow.left.arrow.right.circle.fill', android: 'swap_horiz', web: 'swap_horiz' }}
       iconColor={p.local ? '#5856D6' : '#8E8E93'}
       title={`${p.port}${p.hint ? ` · ${p.hint.name}` : ''}`}
-      subtitle={`${p.process || tr('процесс неизвестен', 'unknown process')}${p.hint?.https ? ' · https' : ''}`}
+      subtitle={`${p.process || tr('процесс неизвестен', 'unknown process')}${p.target !== '127.0.0.1' ? ` · ${p.target}` : ''}`}
       right={connecting === p.port ? <ActivityIndicator /> : undefined}
       onPress={() =>
-        start(p.port, !!p.hint?.https, p.hint?.name ?? p.process ?? tr('Порт', 'Port'))
+        start(
+          p.port,
+          !!p.hint?.https,
+          p.hint?.name ?? (p.process || tr('Порт', 'Port')),
+          p.target !== '127.0.0.1' ? p.target : undefined,
+        )
       }
     />
   );
@@ -292,7 +346,9 @@ export default function TunnelScreen() {
                 keyboardType="number-pad"
               />
             </View>
-            <View style={styles.scheme}>
+            <View
+              style={styles.scheme}
+              accessibilityHint={tr('Если сервер не скажет сам', 'If the server can’t tell')}>
               <SegmentedControl<string>
                 value={https ? 'https' : 'http'}
                 options={[
