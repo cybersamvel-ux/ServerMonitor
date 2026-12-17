@@ -4,6 +4,7 @@
  * Every fix is small, checked and, for sshd, rolled back if the app can't
  * log in afterwards.
  */
+import { osSupport, supportText } from './os-eol';
 import { runShell, shq } from './agent';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
@@ -14,7 +15,7 @@ import { logged } from './action-log';
 
 export const AUDIT_COMMAND = [
   'export LC_ALL=C',
-  '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${ID:-} ${ID_LIKE:-}" )',
+  '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${ID:-} ${ID_LIKE:-}"; echo "osver=${ID:-} ${VERSION_ID:-}" )',
   'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)',
   'if [ -x "$S" ]; then',
   '  if out=$("$S" -T 2>&1); then',
@@ -373,6 +374,32 @@ export function parseAudit(stdout: string): Audit {
 
   // Open ports
   if (raw.listen) checks.push(portsCheck(raw, fw));
+
+  // OS still supported
+  const [osId = '', osVer = ''] = (one(raw, 'osver') ?? '').split(' ');
+  const support = osSupport(osId, osVer);
+  if (support)
+    checks.push(
+      support.state === 'ok'
+        ? {
+            id: 'eol',
+            title: 'Версия ОС на поддержке',
+            status: 'ok',
+            severity: 'warning',
+            detail: `${support.name}: ${supportText(support).toLowerCase()}`,
+          }
+        : {
+            id: 'eol',
+            title:
+              support.state === 'ended'
+                ? `${support.name} больше не поддерживается`
+                : `Поддержка ${support.name} скоро закончится`,
+            status: 'bad',
+            severity: support.state === 'ended' ? 'critical' : 'warning',
+            detail: `${supportText(support)}${support.note ? ` (${support.note})` : ''}`,
+            advice: `Без поддержки новые уязвимости не исправляются.${support.next ? ` Обновитесь до ${support.next}` : ' Обновитесь до новой версии'} — лучше на новом сервере с переносом данных.`,
+          },
+    );
 
   // Reboot
   checks.push(

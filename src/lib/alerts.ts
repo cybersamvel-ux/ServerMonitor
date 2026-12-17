@@ -11,6 +11,7 @@ export type AlertMetric =
   | 'ssl_days'
   | 'site_down'
   | 'login_new'
+  | 'security_updates'
   | 'service_down'
   | 'container_down'
   | 'container_unhealthy'
@@ -59,6 +60,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   ssl_days: 'SSL-сертификат',
   site_down: 'Сайт не отвечает',
   login_new: 'Вход с нового адреса',
+  security_updates: 'Обновления безопасности',
   service_down: 'Сервис не активен',
   container_down: 'Контейнер упал',
   container_unhealthy: 'Контейнер нездоров',
@@ -83,10 +85,17 @@ export const needsTarget = (m: AlertMetric) =>
 export const hasThreshold = (m: AlertMetric) =>
   (!needsTarget(m) && m !== 'login_new') || m === 'container_cpu' || m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
-const isPercent = (m: AlertMetric) => m !== 'load1' && m !== 'ssl_days' && !isMbit(m);
+const isPercent = (m: AlertMetric) =>
+  m !== 'load1' && m !== 'ssl_days' && m !== 'security_updates' && !isMbit(m);
 /** Unit shown after a threshold. */
 export const metricUnit = (m: AlertMetric) =>
-  m === 'ssl_days' ? ' дн.' : isMbit(m) ? ' Мбит/с' : isPercent(m) ? '%' : '';
+  m === 'ssl_days' || m === 'security_updates'
+    ? ' дн.'
+    : isMbit(m)
+      ? ' Мбит/с'
+      : isPercent(m)
+        ? '%'
+        : '';
 
 function minutes(sec: number) {
   if (!sec) return '';
@@ -110,6 +119,8 @@ export function describeRule(r: AlertRule) {
       return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
     case 'ssl_days':
       return `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`;
+    case 'security_updates':
+      return `Обновления безопасности не установлены дольше ${r.threshold} дн.`;
     case 'login_new':
       return r.threshold >= 1 ? 'Вход из новой подсети' : 'Вход с нового адреса';
     case 'site_down':
@@ -300,6 +311,24 @@ export function setLoginRule(
   if (!current) {
     const r = blank('login_new', { threshold: 1, forSeconds: 0, enabled: true, ...patch });
     r.name = 'Вход с нового адреса';
+    return [...rules, r];
+  }
+  return rules.map((r) => (r === current ? { ...r, ...patch } : r));
+}
+
+// ---------- security updates pending too long (agent 0.2.9+) ----------
+
+export const secUpdatesRule = (rules: AlertRule[]) =>
+  rules.find((r) => r.metric === 'security_updates');
+
+export function setSecUpdatesRule(
+  rules: AlertRule[],
+  patch: Partial<Pick<AlertRule, 'enabled' | 'threshold'>>,
+): AlertRule[] {
+  const current = secUpdatesRule(rules);
+  if (!current) {
+    const r = blank('security_updates', { threshold: 7, forSeconds: 0, enabled: true, ...patch });
+    r.name = 'Обновления безопасности не установлены';
     return [...rules, r];
   }
   return rules.map((r) => (r === current ? { ...r, ...patch } : r));

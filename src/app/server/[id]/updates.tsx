@@ -1,3 +1,4 @@
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
@@ -21,6 +22,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { plural } from '@/lib/format';
+import { osSupport, supportText } from '@/lib/os-eol';
 import { refreshServer } from '@/lib/monitor';
 import { closeServer } from '@/lib/ssh/connection-manager';
 import { getServer, useServer } from '@/lib/servers';
@@ -30,6 +32,8 @@ import {
   JOB_LABEL,
   LIST_COMMAND,
   ensureAccess,
+  fsRollbackHint,
+  removeLvmSnapshot,
   jobStatus,
   parseUpdates,
   startJob,
@@ -222,17 +226,54 @@ export default function UpdatesScreen() {
     );
   };
 
+  const fsHint = info?.backup?.fs ? fsRollbackHint(info.backup.fs) : null;
   const confirmRollback = () =>
     Alert.alert(
       'Откатить последнее обновление?',
-      info?.pm === 'dnf'
+      (info?.pm === 'dnf'
         ? 'dnf вернёт пакеты к состоянию до обновления (dnf history rollback).'
-        : 'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.',
+        : 'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.') +
+        (fsHint
+          ? `\n\nЕсть и снимок файловой системы — он вернёт всё целиком. ${fsHint.text}\n${fsHint.cmd}`
+          : ''),
       [
         { text: 'Отмена', style: 'cancel' },
-        { text: 'Откатить', style: 'destructive', onPress: () => start('rollback') },
+        ...(fsHint
+          ? [
+              {
+                text: 'Скопировать команду снимка',
+                onPress: () => {
+                  Clipboard.setStringAsync(fsHint.cmd).catch(() => {});
+                },
+              },
+            ]
+          : []),
+        { text: 'Откатить пакеты', style: 'destructive', onPress: () => start('rollback') },
       ],
     );
+
+  const dropLvm = () => {
+    const s = getServer(id);
+    const ref = info?.backup?.fs?.ref;
+    if (!s || !ref) return;
+    Alert.alert(
+      'Удалить LVM-снимок?',
+      'Пока снимок есть, запись на диск чуть медленнее, а при переполнении он становится бесполезным. Удалите его, когда убедитесь, что после обновления всё работает. Откат пакетов по копии останется.',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Удалить',
+          style: 'destructive',
+          onPress: () =>
+            removeLvmSnapshot(s, ref)
+              .then(() => q.refresh())
+              .catch((e: Error) => Alert.alert('Не удалось', e.message)),
+        },
+      ],
+    );
+  };
+
+  const support = info ? osSupport(info.osId, info.osVersion, now) : null;
 
   const busy = running || !!rebooting;
   const shown = showAll ? pkgs : pkgs.slice(0, PREVIEW);
@@ -320,6 +361,50 @@ export default function UpdatesScreen() {
           </View>
         )}
 
+        {support && (
+          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
+            <SymbolView
+              name={
+                support.state === 'ok'
+                  ? { ios: 'calendar', android: 'event', web: 'event' }
+                  : { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+              }
+              size={20}
+              tintColor={
+                support.state === 'ended'
+                  ? theme.danger
+                  : support.state === 'soon'
+                    ? theme.warning
+                    : theme.textSecondary
+              }
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.safeTitle}>{support.name}</ThemedText>
+              <ThemedText
+                style={[
+                  styles.small,
+                  {
+                    color:
+                      support.state === 'ended'
+                        ? theme.danger
+                        : support.state === 'soon'
+                          ? theme.warning
+                          : theme.textSecondary,
+                  },
+                ]}>
+                {[
+                  supportText(support),
+                  support.state === 'soon' ? `осталось ${support.daysLeft} дн.` : '',
+                  support.note ?? '',
+                  support.state !== 'ok' && support.next ? `переходите на ${support.next}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </ThemedText>
+            </View>
+          </View>
+        )}
+
         {info?.pm && (
           <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
             <SymbolView
@@ -334,7 +419,7 @@ export default function UpdatesScreen() {
             <View style={styles.flex}>
               <ThemedText style={styles.safeTitle}>Безопасный режим</ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                проверка до, копия /etc и версий, контроль SSH после, откат
+                {`проверка до, копия /etc и версий${info.fsSnap ? `, снимок ${info.fsSnap === 'snapper' ? 'snapper' : info.fsSnap.toUpperCase()}` : ''}, контроль SSH после, откат`}
               </ThemedText>
             </View>
             <Switch value={safe} onValueChange={(v) => updateSettings({ safeUpdates: v })} />
@@ -355,8 +440,15 @@ export default function UpdatesScreen() {
             <View style={styles.flex}>
               <ThemedText style={styles.safeTitle}>Резервная копия</ThemedText>
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {`перед обновлением ${ago(now - info.backup.at)}`}
+                {`перед обновлением ${ago(now - info.backup.at)}${info.backup.fs ? ` · снимок ${info.backup.fs.kind === 'snapper' ? `snapper №${info.backup.fs.ref}` : info.backup.fs.kind.toUpperCase()}` : ''}`}
               </ThemedText>
+              {info.backup.fs?.kind === 'lvm' && (
+                <Pressable onPress={dropLvm} hitSlop={6}>
+                  <ThemedText style={[styles.small, { color: theme.accent }]}>
+                    Удалить LVM-снимок
+                  </ThemedText>
+                </Pressable>
+              )}
             </View>
             <Pressable disabled={busy} onPress={confirmRollback} hitSlop={8}>
               <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>

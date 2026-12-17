@@ -112,6 +112,7 @@ func (d *daemon) tick() {
 		newEvents = append(newEvents, stepRule(d.tracker, r, snap, now)...)
 	}
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
+	newEvents = append(newEvents, secUpdatesTick(rules, time.Now())...)
 	if len(newEvents) == 0 {
 		return
 	}

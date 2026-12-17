@@ -83,6 +83,7 @@ func defaultRules() []Rule {
 		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
 		{ID: "default-ssl", Name: "Истекает SSL-сертификат", Enabled: true, Metric: "ssl_days", Op: "<", Threshold: 14},
 		{ID: "default-login-new", Name: "Вход с нового адреса", Enabled: false, Metric: "login_new", Threshold: 1},
+		{ID: "default-security-updates", Name: "Обновления безопасности не установлены", Enabled: true, Metric: "security_updates", Threshold: 7},
 		{ID: "default-site-down", Name: "Сайт не отвечает", Enabled: true, Metric: "site_down", Target: AnyContainer, ForSeconds: 120},
 	}
 }
@@ -157,6 +158,10 @@ func validateRules(rules []Rule) error {
 				if len(x) > 100 || strings.ContainsAny(x, " \n\r") {
 					return badArgs("%s: некорректное исключение %q", where, x)
 				}
+			}
+		case r.Metric == "security_updates":
+			if math.IsNaN(r.Threshold) || r.Threshold < 1 || r.Threshold > 365 {
+				return badArgs("%s: число дней — от 1 до 365", where)
 			}
 		case r.Metric == "site_down":
 			if r.Target == "" || len(r.Target) > 200 || strings.ContainsAny(r.Target, "\n\r") {

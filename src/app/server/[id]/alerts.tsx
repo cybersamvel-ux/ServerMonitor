@@ -39,6 +39,8 @@ import {
   LOGINS_MIN_AGENT,
   loginRule,
   setLoginRule,
+  secUpdatesRule,
+  setSecUpdatesRule,
   SERVER_METRICS,
   SHORT_LABELS,
   anyRule,
@@ -347,6 +349,8 @@ export default function AlertsScreen() {
   if (sr && sitesOk) shown.add(sr);
   const lr = loginRule(rules);
   if (lr && loginsOk) shown.add(lr);
+  const ur = secUpdatesRule(rules);
+  if (ur && loginsOk) shown.add(ur);
   const phoneExcluded = !!phoneKey && !!lr?.exclude?.includes(phoneKey.fingerprint);
   const toggleLogin = (on: boolean) => {
     // The app's own logins (with this phone's key) never alert.
@@ -647,7 +651,30 @@ export default function AlertsScreen() {
             {loginsOk ? (
               <Group
                 header="Безопасность"
-                footer={`Агент следит за успешными входами по SSH и сообщит о входе с адреса, которого раньше не было. Первые 30 дней истории он запоминает молча.${phoneExcluded ? ' Входы самого приложения (ключом этого телефона) не считаются.' : server?.authType === 'password' ? ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.' : ''}`}>
+                footer={`Обновления: агент раз в 6 часов смотрит список ожидающих обновлений безопасности (сам ничего не ставит) и напомнит, если они висят дольше выбранного срока. Вход: агент следит за успешными входами по SSH и сообщит о входе с адреса, которого раньше не было. Первые 30 дней истории он запоминает молча.${phoneExcluded ? ' Входы самого приложения (ключом этого телефона) не считаются.' : server?.authType === 'password' ? ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.' : ''}`}>
+                <ToggleRow
+                  icon={{
+                    ios: 'shield.lefthalf.filled',
+                    android: 'security_update_good',
+                    web: 'security_update_good',
+                  }}
+                  iconColor="#FF3B30"
+                  title="Обновления безопасности висят"
+                  subtitle={ur?.enabled ? `дольше ${ur.threshold} дн.` : 'не следим'}
+                  on={!!ur?.enabled}
+                  onToggle={(on) => setDraft(setSecUpdatesRule(rules, { enabled: on }))}
+                  expanded={open === 'secupd' && !!ur?.enabled}
+                  onPress={ur?.enabled ? () => toggleOpen('secupd') : undefined}>
+                  {ur && (
+                    <View style={styles.loginEditor}>
+                      <SegmentedControl<number>
+                        value={ur.threshold}
+                        options={[3, 7, 14, 30].map((d) => ({ value: d, label: `${d} дн.` }))}
+                        onChange={(v) => setDraft(setSecUpdatesRule(rules, { threshold: v }))}
+                      />
+                    </View>
+                  )}
+                </ToggleRow>
                 <ToggleRow
                   icon={{ ios: 'person.badge.key.fill', android: 'key', web: 'key' }}
                   iconColor="#AF52DE"

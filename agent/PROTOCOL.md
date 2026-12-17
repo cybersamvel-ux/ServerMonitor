@@ -161,6 +161,13 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 - Правило по умолчанию `default-login-new` выключено (включается из приложения вместе с исключением ключа телефона).
 - `smagent logins status` → `{ "known": N, "updated": unix }`; `smagent logins forget` (root) — забыть все адреса (следующий запуск снова молча учится).
 
+### Обновления безопасности (с 0.2.9)
+
+- Метрика `security_updates`: демон раз в 6 ч смотрит ожидающие обновления безопасности (`apt list --upgradable` с источником `*-security`, `dnf -C updateinfo list --security`), сам списки не обновляет и ничего не ставит. Для каждого пакета помнит, когда его увидел впервые (`security-updates.json`).
+- `threshold` — дни (1–365). Событие `firing`, когда хотя бы одно обновление ждёт дольше `threshold` дней; `resolved`, когда таких не осталось. Повторно не шлёт, пока не решится.
+- Правило по умолчанию `default-security-updates`: 7 дней, включено.
+- `smagent secupdates status` → `{ "checked": unix, "firing": bool, "packages": [{ "name", "firstSeen" }] }`.
+
 ### Демон
 `smagent daemon` (systemd unit `smagent.service`, `Restart=always`):
 каждые 15 с — сэмпл CPU (пишет `cpu.json`), оценка правил с учётом `forSeconds`, на переходах

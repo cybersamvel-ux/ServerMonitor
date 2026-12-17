@@ -34,13 +34,34 @@ export type UpdatesInfo = {
   listsAt: number | null;
   reboot: boolean;
   rebootPkgs: string[];
-  /** Latest safe-mode backup, for «Откатить». */
-  backup: { at: number; kind: string; rolledBack: boolean } | null;
+  /** Latest safe-mode backup, for «Откатить». fs: its filesystem snapshot, if one was made. */
+  backup: { at: number; kind: string; rolledBack: boolean; fs?: FsSnapshot } | null;
+  /** /etc/os-release ID and VERSION_ID. */
+  osId: string;
+  osVersion: string;
+  /** What can snapshot the root filesystem before updates. */
+  fsSnap: FsSnapKind | null;
 };
+
+export type FsSnapKind = 'snapper' | 'btrfs' | 'zfs' | 'lvm';
+export type FsSnapshot = { kind: FsSnapKind; ref: string };
+
+const FS_DETECT = [
+  'fst=$(findmnt -no FSTYPE / 2>/dev/null); src=$(findmnt -no SOURCE / 2>/dev/null)',
+  'sk=',
+  "if command -v snapper >/dev/null 2>&1 && snapper list-configs 2>/dev/null | grep -qE '^[[:space:]]*root[[:space:]]'; then sk=snapper",
+  'elif [ "$fst" = btrfs ] && command -v btrfs >/dev/null 2>&1; then sk=btrfs',
+  'elif [ "$fst" = zfs ] && command -v zfs >/dev/null 2>&1; then sk=zfs',
+  'elif command -v lvs >/dev/null 2>&1 && lv=$(lvs --noheadings -o vg_name,lv_name "$src" 2>/dev/null | awk \'NF==2{print $1 "/" $2}\') && [ -n "$lv" ]; then sk=lvm',
+  'fi',
+].join('\n');
+
+const FS_SNAP_KIND = `(\n${FS_DETECT}\n[ -n "$sk" ] && echo "fs_snap=$sk"\n) 2>/dev/null`;
 
 export const LIST_COMMAND = [
   'export LC_ALL=C',
-  '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${PRETTY_NAME:-Linux}" )',
+  '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${PRETTY_NAME:-Linux}"; echo "osid=${ID:-} ${VERSION_ID:-}" )',
+  FS_SNAP_KIND,
   'echo "kernel=$(uname -r)"',
   '{ [ -f /var/run/reboot-required ] || { command -v needs-restarting >/dev/null 2>&1 && ! needs-restarting -r >/dev/null 2>&1; }; } && echo reboot=1',
   '[ -f /var/run/reboot-required.pkgs ] && sort -u /var/run/reboot-required.pkgs | sed "s/^/R /"',
@@ -54,7 +75,7 @@ export const LIST_COMMAND = [
   '  dnf -q updateinfo list --security 2>/dev/null | awk \'NF>=3 {print "S " $2 " " $3}\'',
   'fi',
   'b=$(ls -1d /var/backups/servermonitor/2* 2>/dev/null | sort | tail -1)',
-  'if [ -n "$b" ]; then echo "backup=$(stat -c %Y "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; fi',
+  'if [ -n "$b" ]; then echo "backup=$(stat -c %Y "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; [ -f "$b/fs-snapshot" ] && echo "backup_fs=$(cat "$b/fs-snapshot")"; fi',
   'echo __UPDATES_OK__',
 ].join('\n');
 
@@ -66,6 +87,10 @@ export function parseUpdates(stdout: string): UpdatesInfo {
   let listsAt: number | null = null;
   let reboot = false;
   let backup: UpdatesInfo['backup'] = null;
+  let backupFs: FsSnapshot | undefined;
+  let osId = '';
+  let osVersion = '';
+  let fsSnap: FsSnapKind | null = null;
   const rebootPkgs: string[] = [];
   const packages: Pkg[] = [];
   const advisories: { severity: string; nevra: string }[] = [];
@@ -74,7 +99,13 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     if (line.startsWith('pm=')) pm = line.slice(3) === 'apt' ? 'apt' : 'dnf';
     else if (line.startsWith('os=')) os = line.slice(3).trim();
     else if (line.startsWith('kernel=')) kernel = line.slice(7).trim();
-    else if (line.startsWith('lists_at=')) listsAt = Number(line.slice(9)) * 1000 || null;
+    else if (line.startsWith('osid='))
+      [osId = '', osVersion = ''] = line.slice(5).trim().split(/\s+/);
+    else if (line.startsWith('fs_snap=')) fsSnap = (line.slice(8).trim() as FsSnapKind) || null;
+    else if (line.startsWith('backup_fs=')) {
+      const [kind, ...ref] = line.slice(10).trim().split(' ');
+      if (ref.length) backupFs = { kind: kind as FsSnapKind, ref: ref.join(' ') };
+    } else if (line.startsWith('lists_at=')) listsAt = Number(line.slice(9)) * 1000 || null;
     else if (line === 'reboot=1') reboot = true;
     else if (line.startsWith('backup=')) {
       const [at, kind, rb] = line.slice(7).trim().split(/\s+/);
@@ -133,7 +164,10 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     listsAt,
     reboot: reboot || rebootPkgs.length > 0,
     rebootPkgs,
-    backup,
+    backup: backup && backupFs ? { ...backup, fs: backupFs } : backup,
+    osId,
+    osVersion,
+    fsSnap,
   };
 }
 
@@ -229,6 +263,69 @@ const POSTCHECK = [
   'echo "__POSTCHECK_OK__"',
 ].join('\n');
 
+/** Snapshot of / before updating (needs "$b"); records it in "$b/fs-snapshot". */
+const FS_SNAPSHOT = [
+  'echo "== Снимок файловой системы"',
+  FS_DETECT,
+  'ts=$(basename "$b")',
+  'case "$sk" in',
+  'snapper)',
+  '  n=$(snapper -c root create -c number --description "ServerMonitor: перед обновлением" --print-number) && echo "snapper $n" > "$b/fs-snapshot" && echo "snapper: снимок №$n" ;;',
+  'btrfs)',
+  '  d=/.servermonitor-snapshots; mkdir -p "$d"',
+  '  btrfs subvolume snapshot -r / "$d/$ts" >/dev/null && echo "btrfs $d/$ts" > "$b/fs-snapshot" && echo "Btrfs: снимок $d/$ts"',
+  '  ls -1d "$d"/2* 2>/dev/null | sort -r | tail -n +3 | while read -r o; do btrfs subvolume delete "$o" >/dev/null 2>&1; done ;;',
+  'zfs)',
+  '  zfs snapshot "$src@servermonitor-$ts" && echo "zfs $src@servermonitor-$ts" > "$b/fs-snapshot" && echo "ZFS: снимок $src@servermonitor-$ts"',
+  '  zfs list -H -t snapshot -o name -s creation 2>/dev/null | grep -F "$src@servermonitor-" | sort -r | tail -n +3 | while read -r o; do zfs destroy "$o"; done ;;',
+  'lvm)',
+  '  vg=${lv%/*}',
+  '  lvremove -f "$vg/sm-pre-update" >/dev/null 2>&1 || true',
+  '  free=$(vgs --noheadings --units m --nosuffix -o vg_free "$vg" 2>/dev/null | tr -d \' \' | cut -d. -f1)',
+  '  if [ "${free:-0}" -ge 1024 ]; then',
+  '    sz=$(( free * 8 / 10 )); [ "$sz" -gt 10240 ] && sz=10240',
+  '    lvcreate -s -n sm-pre-update -L "${sz}m" "$lv" >/dev/null && echo "lvm $vg/sm-pre-update" > "$b/fs-snapshot" && echo "LVM: снимок $vg/sm-pre-update (${sz} МБ под изменения)"',
+  '  else echo "LVM: в группе $vg нет свободного места для снимка"; fi ;;',
+  '*) echo "снимки не поддерживаются: нет snapper, Btrfs, ZFS или LVM" ;;',
+  'esac',
+].join('\n');
+
+/** Removes an LVM snapshot (it slows writes while it exists). */
+export function removeLvmSnapshot(server: Server, ref: string) {
+  if (!/^[\w.+-]+\/sm-pre-update$/.test(ref)) throw new Error('Некорректный снимок');
+  return logged(server, `Удалён LVM-снимок ${ref}`, async () => {
+    const r = await runShell(server, `lvremove -f ${ref} 2>&1 && echo __OK__`, { root: true });
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(r.stdout.trim() || 'Не удалось удалить снимок');
+  });
+}
+
+/** How to roll the whole filesystem back by hand (needs a reboot). */
+export function fsRollbackHint(s: FsSnapshot) {
+  switch (s.kind) {
+    case 'snapper':
+      return {
+        text: 'Откат всей системы через snapper, затем перезагрузка:',
+        cmd: `snapper rollback ${s.ref} && reboot`,
+      };
+    case 'lvm':
+      return {
+        text: 'Откат тома LVM к снимку (применится при перезагрузке):',
+        cmd: `lvconvert --merge ${s.ref} && reboot`,
+      };
+    case 'zfs':
+      return {
+        text: 'Откат набора данных ZFS (лучше из консоли восстановления):',
+        cmd: `zfs rollback -r ${s.ref}`,
+      };
+    case 'btrfs':
+      return {
+        text: 'Файлы до обновления лежат в снимке только для чтения — оттуда их можно скопировать:',
+        cmd: `ls ${s.ref}`,
+      };
+  }
+}
+
 const LATEST = `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`;
 
 function upgradeSteps(pm: 'apt' | 'dnf', kind: 'upgrade-security' | 'upgrade-all') {
@@ -300,6 +397,10 @@ function jobScript(pm: 'apt' | 'dnf', kind: JobKind, safe: boolean) {
     ')',
     'if [ $? -ne 0 ]; then echo "__PREFLIGHT__ Не удалось сделать резервную копию"; exit 10; fi',
     LATEST,
+    // A filesystem snapshot is a bonus: no snapshot never stops the update.
+    '(',
+    FS_SNAPSHOT,
+    ') || echo "снимок файловой системы не сделан"',
     'echo "== Обновление"',
     '( set -e',
     upgradeSteps(pm, kind),
