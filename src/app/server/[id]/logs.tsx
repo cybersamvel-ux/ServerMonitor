@@ -18,10 +18,12 @@ import {
   View,
 } from 'react-native';
 
+import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
+import { describeContainer } from '@/lib/docker-format';
 import { plural } from '@/lib/format';
 import { parseLogs, type LogEntry, type LogLevel } from '@/lib/log-parse';
 import { usePrivacy } from '@/lib/privacy';
@@ -41,6 +43,7 @@ type LevelFilter = 'all' | 'error' | 'warn';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 const LIVE_MS = 3000;
+const SIZES = [11, 12.5, 14.5];
 
 export default function LogsScreen() {
   const { id, container, name } = useLocalSearchParams<{
@@ -60,6 +63,24 @@ export default function LogsScreen() {
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState<LevelFilter>('all');
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [size, setSize] = useState(1);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const ps = useAgentQuery<{ name: string; state: string; status: string }[]>(
+    id,
+    ['docker', 'ps'],
+    { pollMs: 15_000 },
+  );
+  const info = ps.data?.find((c) => c.name === (name ?? container) || c.name === container);
+  const cstate = info ? describeContainer(info.state, info.status) : null;
+  const stateColor = !cstate
+    ? theme.textSecondary
+    : cstate.kind === 'running'
+      ? theme.success
+      : cstate.kind === 'failed'
+        ? theme.danger
+        : cstate.kind === 'stopped' || cstate.kind === 'created'
+          ? theme.textSecondary
+          : theme.warning;
 
   const ranges = modern ? RANGES : RANGES.filter((r) => !r.since);
   const range = ranges.find((r) => r.key === rangeKey) ?? ranges[0];
@@ -164,6 +185,22 @@ export default function LogsScreen() {
       <Stack.Screen
         options={{
           title: name ?? 'Логи',
+          headerTitle: () => (
+            <View style={styles.headerTitle}>
+              <ThemedText style={styles.headerName} numberOfLines={1}>
+                {name ?? container}
+              </ThemedText>
+              {cstate && (
+                <View style={styles.headerState}>
+                  <View style={[styles.dot, { backgroundColor: stateColor }]} />
+                  <ThemedText style={[styles.headerSub, { color: theme.textSecondary }]}>
+                    {cstate.label}
+                    {cstate.detail ? ` · ${cstate.detail}` : ''}
+                  </ThemedText>
+                </View>
+              )}
+            </View>
+          ),
           // The toolbar sits outside a scroll view: keep it below an opaque header.
           headerTransparent: false,
           headerStyle: { backgroundColor: theme.background },
@@ -188,36 +225,39 @@ export default function LogsScreen() {
 
       {/* Toolbar */}
       <View style={styles.toolbar}>
-        <View style={[styles.search, { backgroundColor: theme.backgroundElement }]}>
-          <SymbolView
-            name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
-            size={15}
-            tintColor={theme.textSecondary}
-          />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Поиск по логам"
-            placeholderTextColor={theme.textSecondary}
-            autoCapitalize="none"
-            autoCorrect={false}
-            clearButtonMode="while-editing"
-            style={[styles.searchInput, { color: theme.text }]}
-          />
+        <View style={styles.searchRow}>
+          <View style={[styles.search, { backgroundColor: theme.backgroundElement }]}>
+            <SymbolView
+              name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+              size={15}
+              tintColor={theme.textSecondary}
+            />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Поиск по логам"
+              placeholderTextColor={theme.textSecondary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+              style={[styles.searchInput, { color: theme.text }]}
+            />
+          </View>
+          <Pressable
+            onPress={() => setSize((v) => (v + 1) % SIZES.length)}
+            accessibilityLabel="Размер шрифта"
+            style={({ pressed }) => [
+              styles.sizeBtn,
+              { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 },
+            ]}>
+            <ThemedText style={[styles.sizeA, { fontSize: 11 + size * 3 }]}>Aa</ThemedText>
+          </Pressable>
         </View>
 
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chips}>
-          <Pill
-            label="Live"
-            active={live}
-            dot={live ? theme.success : theme.textSecondary}
-            pulseKey={live ? q.updatedAt : null}
-            onPress={() => setLive((v) => !v)}
-          />
-          <View style={[styles.vsep, { backgroundColor: theme.border }]} />
           {ranges.map((r) => (
             <Pill
               key={r.key}
@@ -229,25 +269,22 @@ export default function LogsScreen() {
         </ScrollView>
 
         <View style={styles.levels}>
-          <LevelTab
-            label="Все"
-            count={entries.length}
-            active={level === 'all'}
-            onPress={() => setLevel('all')}
-          />
-          <LevelTab
-            label="Ошибки"
-            count={errors}
-            color={theme.danger}
-            active={level === 'error'}
-            onPress={() => setLevel('error')}
-          />
-          <LevelTab
-            label="Предупр."
-            count={warns}
-            color={theme.warning}
-            active={level === 'warn'}
-            onPress={() => setLevel('warn')}
+          <SegmentedControl
+            value={level}
+            onChange={setLevel}
+            options={[
+              { value: 'all', label: `Все · ${entries.length}` },
+              {
+                value: 'error',
+                label: `Ошибки · ${errors}`,
+                color: errors ? theme.danger : undefined,
+              },
+              {
+                value: 'warn',
+                label: `Предупр. · ${warns}`,
+                color: warns ? theme.warning : undefined,
+              },
+            ]}
           />
         </View>
       </View>
@@ -264,8 +301,9 @@ export default function LogsScreen() {
           }}
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            atBottom.current =
-              contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+            const bottom = contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+            atBottom.current = bottom;
+            if (bottom === scrolledUp) setScrolledUp(!bottom);
           }}
           scrollEventThrottle={100}
           keyExtractor={(e) => String(e.id)}
@@ -277,6 +315,7 @@ export default function LogsScreen() {
               onPress={() => toggle(item.id)}
               onCopy={() => copy([item])}
               mask={privacy.text}
+              fontSize={SIZES[size]}
             />
           )}
           initialNumToRender={30}
@@ -298,88 +337,105 @@ export default function LogsScreen() {
         />
       )}
 
-      {q.data && (
-        <View style={[styles.status, { borderTopColor: theme.border }]}>
-          {live && <View style={[styles.dot, { backgroundColor: theme.success }]} />}
-          <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
-            {live
-              ? `Live · проверено в ${clock(q.updatedAt)}`
-              : `Загружено в ${clock(q.updatedAt)}`}
-            {' · '}
-            {shown.length === entries.length
-              ? `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')}`
-              : `${shown.length} из ${entries.length}`}
+      {/* Jump to the newest lines */}
+      {scrolledUp && shown.length > 0 && (
+        <Pressable
+          onPress={() => {
+            atBottom.current = true;
+            setScrolledUp(false);
+            listRef.current?.scrollToEnd({ animated: true });
+          }}
+          style={[styles.jump, { backgroundColor: theme.text }]}>
+          <SymbolView
+            name={{ ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }}
+            size={13}
+            weight="bold"
+            tintColor={theme.background}
+          />
+          <ThemedText style={[styles.jumpText, { color: theme.background }]}>
+            {live && seen.fresh > 0
+              ? `${seen.fresh} ${plural(seen.fresh, 'новая', 'новые', 'новых')}`
+              : 'В конец'}
           </ThemedText>
-          {live && seen.fresh > 0 && (
-            <ThemedText style={[styles.statusText, styles.bold, { color: theme.success }]}>
-              +{seen.fresh} {plural(seen.fresh, 'новая', 'новые', 'новых')}
+        </Pressable>
+      )}
+
+      {q.data && (
+        <View
+          style={[
+            styles.status,
+            { borderTopColor: theme.border, backgroundColor: theme.backgroundElement },
+          ]}>
+          <Pressable
+            onPress={() => setLive((v) => !v)}
+            style={({ pressed }) => [
+              styles.liveBtn,
+              {
+                backgroundColor: live ? `${theme.success}22` : theme.backgroundSelected,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}>
+            {live ? (
+              <Animated.View
+                key={q.updatedAt ?? 'live'}
+                entering={ZoomIn.duration(350)}
+                style={[styles.liveDot, { backgroundColor: theme.success }]}
+              />
+            ) : (
+              <SymbolView
+                name={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
+                size={11}
+                tintColor={theme.text}
+              />
+            )}
+            <ThemedText style={[styles.liveText, live && { color: theme.success }]}>
+              {live ? 'Live' : 'Включить Live'}
             </ThemedText>
+          </Pressable>
+          <View style={styles.flex}>
+            <ThemedText
+              style={[styles.statusText, { color: theme.textSecondary }]}
+              numberOfLines={1}>
+              {live ? `проверено в ${clock(q.updatedAt)}` : `загружено в ${clock(q.updatedAt)}`}
+            </ThemedText>
+            <ThemedText
+              style={[styles.statusText, { color: theme.textSecondary }]}
+              numberOfLines={1}>
+              {shown.length === entries.length
+                ? `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')}`
+                : `показано ${shown.length} из ${entries.length}`}
+              {live && seen.fresh > 0 ? (
+                <ThemedText style={[styles.statusText, styles.bold, { color: theme.success }]}>
+                  {`  +${seen.fresh}`}
+                </ThemedText>
+              ) : null}
+            </ThemedText>
+          </View>
+          {q.loading ? (
+            <ActivityIndicator size="small" />
+          ) : (
+            <Pressable onPress={q.refresh} hitSlop={8} accessibilityLabel="Обновить">
+              <SymbolView
+                name={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
+                size={17}
+                tintColor={theme.accent}
+              />
+            </Pressable>
           )}
-          {q.loading && <ActivityIndicator size="small" />}
         </View>
       )}
     </View>
   );
 }
 
-function Pill({
-  label,
-  active,
-  dot,
-  pulseKey,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  dot?: string;
-  /** Changing value replays the dot's pop-in: shows each Live refresh. */
-  pulseKey?: number | null;
-  onPress: () => void;
-}) {
+function Pill({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   const theme = useTheme();
   return (
     <Pressable
       onPress={onPress}
       style={[styles.pill, { backgroundColor: active ? theme.text : theme.backgroundElement }]}>
-      {dot && (
-        <Animated.View
-          key={pulseKey ?? 'static'}
-          entering={pulseKey ? ZoomIn.duration(350) : undefined}
-          style={[styles.dot, { backgroundColor: dot }]}
-        />
-      )}
       <ThemedText style={[styles.pillText, { color: active ? theme.background : theme.text }]}>
         {label}
-      </ThemedText>
-    </Pressable>
-  );
-}
-
-function LevelTab({
-  label,
-  count,
-  color,
-  active,
-  onPress,
-}: {
-  label: string;
-  count: number;
-  color?: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  const theme = useTheme();
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[
-        styles.levelTab,
-        { backgroundColor: active ? theme.backgroundElement : 'transparent' },
-      ]}>
-      <ThemedText style={[styles.levelText, active && styles.bold]}>{label}</ThemedText>
-      <ThemedText
-        style={[styles.levelCount, { color: count > 0 && color ? color : theme.textSecondary }]}>
-        {count}
       </ThemedText>
     </Pressable>
   );
@@ -409,6 +465,7 @@ const LogRow = memo(function LogRow({
   onPress,
   onCopy,
   mask,
+  fontSize,
 }: {
   entry: LogEntry;
   needle: string;
@@ -416,6 +473,7 @@ const LogRow = memo(function LogRow({
   onPress: () => void;
   onCopy: () => void;
   mask: (s: string) => string;
+  fontSize: number;
 }) {
   const theme = useTheme();
   const color =
@@ -463,7 +521,11 @@ const LogRow = memo(function LogRow({
           needle={needle}
           style={[
             styles.message,
-            { color: entry.level === 'debug' ? theme.textSecondary : theme.text },
+            {
+              fontSize,
+              lineHeight: Math.round(fontSize * 1.36),
+              color: entry.level === 'debug' ? theme.textSecondary : theme.text,
+            },
           ]}
           lines={open ? undefined : 6}
         />
@@ -545,10 +607,51 @@ function Highlighted({
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  flex: { flex: 1 },
+  headerTitle: { alignItems: 'center', maxWidth: 230 },
+  headerName: { fontSize: 16, lineHeight: 20, fontWeight: '600' },
+  headerState: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  headerSub: { fontSize: 11, lineHeight: 14 },
+  searchRow: { flexDirection: 'row', gap: 8, marginHorizontal: 16 },
+  sizeBtn: {
+    width: 44,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sizeA: { fontWeight: '600' },
+  jump: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 96,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    height: 34,
+    borderRadius: 17,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  jumpText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  liveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+  },
+  liveDot: { width: 8, height: 8, borderRadius: 4 },
+  liveText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
   headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   toolbar: { paddingTop: 8, gap: 8 },
   search: {
-    marginHorizontal: 16,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -569,7 +672,7 @@ const styles = StyleSheet.create({
   },
   pillText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  levels: { flexDirection: 'row', marginHorizontal: 16, gap: 4 },
+  levels: { marginHorizontal: 16 },
   levelTab: {
     flex: 1,
     flexDirection: 'row',
@@ -599,10 +702,10 @@ const styles = StyleSheet.create({
   status: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 8,
-    paddingBottom: 28,
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 30,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   statusText: { fontSize: 12, lineHeight: 16 },
