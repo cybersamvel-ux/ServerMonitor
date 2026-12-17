@@ -1,15 +1,25 @@
+import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { StyleSheet, Switch, View, type TextInputProps } from 'react-native';
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+  type TextInputProps,
+} from 'react-native';
 
 import { Button } from '@/components/button';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { Screen } from '@/components/screen';
-import { Field, Input } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { SegmentedControl } from '@/components/segmented-control';
+import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import { metricsCommand, parseMetrics } from '@/lib/metrics';
+import { suspendServer } from '@/lib/monitor';
+import { usePrivacy } from '@/lib/privacy';
 import { loadSecret, saveSecret, type SshSecret } from '@/lib/secrets';
 import {
   addServer,
@@ -19,9 +29,50 @@ import {
   type AuthType,
   type NewServer,
 } from '@/lib/servers';
-import { suspendServer } from '@/lib/monitor';
 import { connectTo } from '@/lib/ssh/connection-manager';
-import { usePrivacy } from '@/lib/privacy';
+
+const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
+
+type Test =
+  | { state: 'idle' }
+  | { state: 'testing' }
+  | { state: 'ok'; host: string; platform: string }
+  | { state: 'error'; title: string; detail: string };
+
+/** Turns an SSH error into something a person can act on. */
+function explainError(message: string): { title: string; detail: string } {
+  const m = message.toLowerCase();
+  if (/auth|permission denied|password|publickey/.test(m))
+    return {
+      title: 'Неверный логин, пароль или ключ',
+      detail: 'Сервер ответил, но не пустил. Проверьте пользователя и пароль или ключ.',
+    };
+  if (/timed? ?out|timeout|etimedout/.test(m))
+    return {
+      title: 'Сервер не отвечает',
+      detail: 'Проверьте адрес и порт, и что SSH не закрыт файрволом.',
+    };
+  if (/refused|econnrefused/.test(m))
+    return {
+      title: 'Подключение отклонено',
+      detail: 'Сервер доступен, но на этом порту SSH не работает. Проверьте порт.',
+    };
+  if (/not found|enotfound|resolve|unknown host|getaddrinfo/.test(m))
+    return { title: 'Адрес не найден', detail: 'Проверьте домен или IP-адрес.' };
+  if (/host key|fingerprint/.test(m))
+    return {
+      title: 'Ключ сервера изменился',
+      detail:
+        'Если вы переустанавливали сервер, сбросьте отпечаток ниже. Иначе это может быть подмена.',
+    };
+  if (/key|parse|pem|passphrase/.test(m))
+    return {
+      title: 'Не удалось прочитать ключ',
+      detail:
+        'Нужен приватный ключ OpenSSH или PEM целиком. Если он зашифрован, укажите пароль ключа.',
+    };
+  return { title: 'Не удалось подключиться', detail: message };
+}
 
 export default function AddServerScreen() {
   const privacy = usePrivacy();
@@ -35,12 +86,12 @@ export default function AddServerScreen() {
   const [username, setUsername] = useState(existing?.username ?? 'root');
   const [authType, setAuthType] = useState<AuthType>(existing?.authType ?? 'password');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [privateKey, setPrivateKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [fingerprint, setFingerprint] = useState(existing?.hostKeyFingerprint);
-  const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [test, setTest] = useState<Test>({ state: 'idle' });
 
   // Prefill secrets when editing.
   useEffect(() => {
@@ -62,7 +113,17 @@ export default function AddServerScreen() {
   const portNum = Number(port);
   const portValid = Number.isInteger(portNum) && portNum > 0 && portNum < 65536;
   const hasSecret = authType === 'password' ? password.length > 0 : privateKey.trim().length > 0;
-  const valid = trimmedHost.length > 0 && (isDemo || (portValid && username.trim() && hasSecret));
+  const valid = trimmedHost.length > 0 && (isDemo || (portValid && !!username.trim() && hasSecret));
+  const keyLooksValid = /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey);
+
+  // "user@host:port" pasted into the address field fills all three.
+  const onHostBlur = () => {
+    const m = trimmedHost.match(/^(?:ssh:\/\/)?(?:([^@\s]+)@)?([^:\s/]+)(?::(\d+))?\/?$/);
+    if (!m || (!m[1] && !m[3])) return;
+    if (m[1]) setUsername(m[1]);
+    setHost(m[2]);
+    if (m[3]) setPort(m[3]);
+  };
 
   const draft = (): NewServer => ({
     name: name.trim() || trimmedHost,
@@ -80,8 +141,7 @@ export default function AddServerScreen() {
 
   // One-off connection to validate the settings; closed right after.
   const onTest = async () => {
-    setTesting(true);
-    setTestResult(null);
+    setTest({ state: 'testing' });
     let seenFingerprint: string | undefined;
     // Keep the "one connection per server" rule: drop the pooled one while testing.
     const resume = existing ? suspendServer(existing.id) : null;
@@ -93,17 +153,20 @@ export default function AddServerScreen() {
         const res = await conn.exec(metricsCommand(true));
         const { metrics } = parseMetrics(res.stdout, null);
         if (seenFingerprint) setFingerprint(seenFingerprint);
-        setTestResult({
-          ok: true,
-          text: `Подключено: ${privacy.host(metrics.hostname)} · ${metrics.platform}`,
+        setTest({
+          state: 'ok',
+          host: privacy.host(metrics.hostname),
+          platform: metrics.platform,
         });
       } finally {
         await conn.disconnect().catch(() => {});
       }
     } catch (e) {
-      setTestResult({ ok: false, text: e instanceof Error ? e.message : 'Ошибка подключения' });
+      setTest({
+        state: 'error',
+        ...explainError(e instanceof Error ? e.message : String(e)),
+      });
     } finally {
-      setTesting(false);
       resume?.();
     }
   };
@@ -124,116 +187,407 @@ export default function AddServerScreen() {
         router.push({ pathname: '/server/[id]', params: { id: serverId } });
       }
     } catch (e) {
-      setTestResult({ ok: false, text: e instanceof Error ? e.message : 'Не удалось сохранить' });
+      setTest({
+        state: 'error',
+        title: 'Не удалось сохранить',
+        detail: e instanceof Error ? e.message : String(e),
+      });
     } finally {
       setSaving(false);
     }
   };
 
-  const input = (props: TextInputProps) => <Input {...props} />;
+  const pasteKey = async () => {
+    const text = await Clipboard.getStringAsync();
+    if (text) setPrivateKey(text.trim());
+  };
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: existing ? 'Изменить сервер' : 'Новый сервер' }} />
-        <Field label="Название">
-          {input({ value: name, onChangeText: setName, placeholder: 'Мой VPS', autoCapitalize: 'sentences' })}
-        </Field>
+      <Stack.Screen
+        options={{
+          title: existing ? 'Изменить сервер' : 'Новый сервер',
+          headerLeft: () => (
+            <Pressable onPress={() => router.back()} hitSlop={8}>
+              <ThemedText style={[styles.headerBtn, { color: theme.accent }]}>Отмена</ThemedText>
+            </Pressable>
+          ),
+        }}
+      />
 
-        <Field label="Хост (IP или домен)" hint="Введите demo, чтобы получить тестовые данные">
-          {input({ value: host, onChangeText: setHost, placeholder: '203.0.113.10', keyboardType: 'url' })}
-        </Field>
-
+      {/* Server */}
+      <Section
+        header="Сервер"
+        footer={
+          isDemo
+            ? 'Демо-режим: сервер с тестовыми данными, без настоящего подключения.'
+            : 'Можно вставить сразу «root@1.2.3.4:2222» — пользователь и порт заполнятся сами. Введите demo, чтобы посмотреть приложение на тестовых данных.'
+        }>
+        <FormRow label="Название">
+          <FormInput
+            value={name}
+            onChangeText={setName}
+            placeholder={trimmedHost || 'Мой VPS'}
+            autoCapitalize="sentences"
+          />
+        </FormRow>
+        <FormRow label="Адрес">
+          <FormInput
+            value={host}
+            onChangeText={setHost}
+            onBlur={onHostBlur}
+            placeholder="IP или домен"
+            keyboardType="url"
+            mono
+          />
+        </FormRow>
         {!isDemo && (
-          <>
-            <View style={styles.row}>
-              <View style={styles.flex}>
-                <Field label="Пользователь">
-                  {input({ value: username, onChangeText: setUsername, placeholder: 'root' })}
-                </Field>
-              </View>
-              <View style={styles.portField}>
-                <Field label="Порт">
-                  {input({ value: port, onChangeText: setPort, keyboardType: 'number-pad' })}
-                </Field>
-              </View>
-            </View>
+          <FormRow label="Порт" error={!portValid && port !== '' ? 'от 1 до 65535' : undefined}>
+            <FormInput
+              value={port}
+              onChangeText={setPort}
+              keyboardType="number-pad"
+              placeholder="22"
+              mono
+            />
+          </FormRow>
+        )}
+      </Section>
 
-            <View style={styles.switchRow}>
-              <ThemedText type="smallBold">Вход по ключу</ThemedText>
-              <Switch
-                value={authType === 'key'}
-                onValueChange={(v) => setAuthType(v ? 'key' : 'password')}
+      {/* Login */}
+      {!isDemo && (
+        <Section
+          header="Вход"
+          footer={
+            authType === 'password'
+              ? 'Пароль хранится только на этом телефоне, в защищённом хранилище iOS.'
+              : 'Нужен приватный ключ целиком, вместе со строками BEGIN и END. Лучше ed25519. Ключ хранится только на этом телефоне.'
+          }>
+          <FormRow label="Пользователь">
+            <FormInput value={username} onChangeText={setUsername} placeholder="root" mono />
+          </FormRow>
+          <View style={styles.segmentRow}>
+            <SegmentedControl
+              value={authType}
+              onChange={setAuthType}
+              options={[
+                { value: 'password', label: 'Пароль' },
+                { value: 'key', label: 'SSH-ключ' },
+              ]}
+            />
+          </View>
+          {authType === 'password' ? (
+            <FormRow label="Пароль">
+              <FormInput
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPassword}
+                placeholder="обязательно"
+                textContentType="password"
               />
-            </View>
-
-            {authType === 'password' ? (
-              <Field label="Пароль" hint="Хранится в защищённом хранилище устройства">
-                {input({ value: password, onChangeText: setPassword, secureTextEntry: true, placeholder: '••••••' })}
-              </Field>
-            ) : (
-              <>
-                <Field label="Приватный ключ" hint="OpenSSH / PEM, рекомендуется ed25519">
-                  {input({
-                    value: privateKey,
-                    onChangeText: setPrivateKey,
-                    multiline: true,
-                    placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----',
-                    style: styles.keyInput,
-                  })}
-                </Field>
-                <Field label="Passphrase" hint="Если ключ зашифрован">
-                  {input({ value: passphrase, onChangeText: setPassphrase, secureTextEntry: true })}
-                </Field>
-              </>
-            )}
-
-            {fingerprint && (
-              <ThemedView type="backgroundElement" style={styles.fingerprint}>
-                <ThemedText type="smallBold">Отпечаток ключа хоста</ThemedText>
-                <ThemedText type="code" selectable>
-                  {fingerprint}
-                </ThemedText>
-                <Button
-                  title="Сбросить отпечаток"
-                  variant="secondary"
-                  onPress={() => setFingerprint(undefined)}
+              <IconButton
+                icon={
+                  showPassword
+                    ? { ios: 'eye.slash', android: 'visibility_off', web: 'visibility_off' }
+                    : { ios: 'eye', android: 'visibility', web: 'visibility' }
+                }
+                label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                onPress={() => setShowPassword((v) => !v)}
+              />
+            </FormRow>
+          ) : (
+            <>
+              <View style={styles.keyBlock}>
+                <View style={styles.keyHead}>
+                  <ThemedText style={styles.label}>Приватный ключ</ThemedText>
+                  {privateKey ? (
+                    <ThemedText
+                      style={[
+                        styles.small,
+                        { color: keyLooksValid ? theme.success : theme.warning },
+                      ]}>
+                      {keyLooksValid ? 'похоже на ключ' : 'не похоже на ключ'}
+                    </ThemedText>
+                  ) : null}
+                  <Pressable onPress={pasteKey} hitSlop={6} style={styles.pasteBtn}>
+                    <SymbolView
+                      name={{
+                        ios: 'doc.on.clipboard',
+                        android: 'content_paste',
+                        web: 'content_paste',
+                      }}
+                      size={14}
+                      tintColor={theme.accent}
+                    />
+                    <ThemedText style={[styles.small, styles.bold, { color: theme.accent }]}>
+                      Вставить
+                    </ThemedText>
+                  </Pressable>
+                </View>
+                <TextInput
+                  value={privateKey}
+                  onChangeText={setPrivateKey}
+                  multiline
+                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                  placeholderTextColor={theme.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[
+                    styles.keyInput,
+                    { backgroundColor: theme.backgroundSelected, color: theme.text },
+                  ]}
                 />
-              </ThemedView>
-            )}
-          </>
-        )}
+              </View>
+              <FormRow label="Пароль ключа">
+                <FormInput
+                  value={passphrase}
+                  onChangeText={setPassphrase}
+                  secureTextEntry
+                  placeholder="если есть"
+                />
+              </FormRow>
+            </>
+          )}
+        </Section>
+      )}
 
-        {testResult && (
-          <ThemedText type="small" style={{ color: testResult.ok ? theme.success : theme.danger }}>
-            {testResult.text}
-          </ThemedText>
-        )}
-
-        <View style={styles.actions}>
+      {/* Check */}
+      {!isDemo && (
+        <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+          <View style={styles.checkHead}>
+            <View
+              style={[
+                styles.checkIcon,
+                {
+                  backgroundColor:
+                    test.state === 'ok'
+                      ? theme.success
+                      : test.state === 'error'
+                        ? theme.danger
+                        : theme.textSecondary,
+                },
+              ]}>
+              {test.state === 'testing' ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <SymbolView
+                  name={
+                    test.state === 'ok'
+                      ? { ios: 'checkmark', android: 'check', web: 'check' }
+                      : test.state === 'error'
+                        ? { ios: 'xmark', android: 'close', web: 'close' }
+                        : { ios: 'bolt.horizontal', android: 'cable', web: 'cable' }
+                  }
+                  size={18}
+                  weight="bold"
+                  tintColor="#fff"
+                />
+              )}
+            </View>
+            <View style={styles.flex}>
+              <ThemedText style={[styles.label, test.state === 'error' && { color: theme.danger }]}>
+                {test.state === 'ok'
+                  ? 'Подключение работает'
+                  : test.state === 'error'
+                    ? test.title
+                    : test.state === 'testing'
+                      ? 'Подключаюсь…'
+                      : 'Проверка подключения'}
+              </ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {test.state === 'ok'
+                  ? `${test.host} · ${test.platform}`
+                  : test.state === 'error'
+                    ? test.detail
+                    : test.state === 'testing'
+                      ? 'до 15 секунд'
+                      : 'Убедитесь, что всё верно, до сохранения'}
+              </ThemedText>
+            </View>
+          </View>
           <Button
-            title="Проверить подключение"
+            title={test.state === 'error' ? 'Проверить ещё раз' : 'Проверить'}
             variant="secondary"
             onPress={onTest}
-            loading={testing}
-            disabled={!valid}
-          />
-          <Button
-            title={existing ? 'Сохранить' : 'Добавить'}
-            onPress={onSave}
-            loading={saving}
+            loading={test.state === 'testing'}
             disabled={!valid}
           />
         </View>
+      )}
+
+      {/* Host key */}
+      {!isDemo && fingerprint && (
+        <Section
+          header="Ключ сервера"
+          footer="Приложение запомнило ключ сервера при первом подключении и не подключится, если он изменится — это защита от подмены. Сбросьте, только если переустанавливали сервер.">
+          <View style={styles.fpRow}>
+            <ThemedText style={[styles.fp, { color: theme.textSecondary }]} selectable>
+              {fingerprint}
+            </ThemedText>
+          </View>
+          <Pressable
+            onPress={() => setFingerprint(undefined)}
+            style={({ pressed }) => [styles.fpRow, pressed && { opacity: 0.6 }]}>
+            <ThemedText style={[styles.label, { color: theme.danger, fontWeight: '400' }]}>
+              Сбросить ключ
+            </ThemedText>
+          </Pressable>
+        </Section>
+      )}
+
+      <Button
+        title={existing ? 'Сохранить' : isDemo ? 'Добавить демо-сервер' : 'Добавить сервер'}
+        onPress={onSave}
+        loading={saving}
+        disabled={!valid}
+      />
+      {!valid && !isDemo && (
+        <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
+          {!trimmedHost
+            ? 'Укажите адрес сервера'
+            : !username.trim()
+              ? 'Укажите пользователя'
+              : !portValid
+                ? 'Проверьте порт'
+                : authType === 'password'
+                  ? 'Введите пароль'
+                  : 'Вставьте приватный ключ'}
+        </ThemedText>
+      )}
     </Screen>
   );
 }
 
+function Section({
+  header,
+  footer,
+  children,
+}: {
+  header?: string;
+  footer?: string;
+  children: ReactNode;
+}) {
+  const theme = useTheme();
+  const items = (Array.isArray(children) ? children.flat() : [children]).filter(Boolean);
+  return (
+    <View style={styles.section}>
+      {header && (
+        <ThemedText style={[styles.sectionHeader, { color: theme.textSecondary }]}>
+          {header.toUpperCase()}
+        </ThemedText>
+      )}
+      <View style={[styles.group, { backgroundColor: theme.backgroundElement }]}>
+        {items.map((child, i) => (
+          <View key={i}>
+            {i > 0 && <View style={[styles.separator, { backgroundColor: theme.border }]} />}
+            {child}
+          </View>
+        ))}
+      </View>
+      {footer && (
+        <ThemedText style={[styles.sectionFooter, { color: theme.textSecondary }]}>
+          {footer}
+        </ThemedText>
+      )}
+    </View>
+  );
+}
+
+function FormRow({
+  label,
+  error,
+  children,
+}: {
+  label: string;
+  error?: string;
+  children: ReactNode;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={styles.formRow}>
+      <View style={styles.labelCol}>
+        <ThemedText style={styles.rowLabel}>{label}</ThemedText>
+        {error && <ThemedText style={[styles.small, { color: theme.danger }]}>{error}</ThemedText>}
+      </View>
+      {children}
+    </View>
+  );
+}
+
+function FormInput({ mono, style, ...props }: TextInputProps & { mono?: boolean }) {
+  const theme = useTheme();
+  return (
+    <TextInput
+      autoCapitalize="none"
+      autoCorrect={false}
+      placeholderTextColor={theme.textSecondary}
+      {...props}
+      style={[styles.input, mono && styles.mono, { color: theme.text }, style]}
+    />
+  );
+}
+
+function IconButton({
+  icon,
+  label,
+  onPress,
+}: {
+  icon: SymbolViewProps['name'];
+  label: string;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={onPress} hitSlop={8} accessibilityLabel={label}>
+      <SymbolView name={icon} size={18} tintColor={theme.textSecondary} />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: Spacing.two },
   flex: { flex: 1 },
-  portField: { width: 96 },
-  keyInput: { minHeight: 120, paddingTop: Spacing.two, fontSize: 12, textAlignVertical: 'top' },
-  switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  fingerprint: { borderRadius: Spacing.three, padding: Spacing.three, gap: Spacing.two },
-  actions: { gap: Spacing.two, marginTop: Spacing.two },
+  bold: { fontWeight: '600' },
+  center: { textAlign: 'center' },
+  headerBtn: { fontSize: 17, lineHeight: 22 },
+  section: { gap: 6 },
+  sectionHeader: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
+  sectionFooter: { fontSize: 13, lineHeight: 18, marginHorizontal: 16 },
+  group: { borderRadius: 12, overflow: 'hidden' },
+  separator: { height: StyleSheet.hairlineWidth, marginLeft: 16 },
+  formRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 48,
+    paddingHorizontal: 16,
+  },
+  labelCol: { width: 116 },
+  rowLabel: { fontSize: 16, lineHeight: 21 },
+  input: { flex: 1, fontSize: 16, paddingVertical: 12 },
+  mono: { fontFamily: MONO, fontSize: 15 },
+  segmentRow: { padding: 10 },
+  label: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
+  small: { fontSize: 12, lineHeight: 16 },
+  keyBlock: { padding: 12, paddingHorizontal: 16, gap: 8 },
+  keyHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pasteBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 'auto' },
+  keyInput: {
+    minHeight: 110,
+    borderRadius: 10,
+    padding: 10,
+    fontFamily: MONO,
+    fontSize: 11,
+    textAlignVertical: 'top',
+  },
+  card: { borderRadius: 16, padding: 14, gap: 12 },
+  checkHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  checkIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fpRow: { paddingHorizontal: 16, paddingVertical: 12 },
+  fp: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
 });
