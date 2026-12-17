@@ -40,8 +40,15 @@ import { authenticate, biometricLabel } from '@/lib/biometrics';
 import { requestNotificationPermission, showLocalNotification } from '@/lib/notifications';
 import { plural } from '@/lib/format';
 import { syncQuietHoursAll } from '@/lib/maintenance';
+import { NOTIFY_MIN_AGENT, sendDigestNow, syncNotifyPrefsAll } from '@/lib/notify-extras';
 import { isMuted, useServers } from '@/lib/servers';
-import { REFRESH_OPTIONS, updateSettings, useSettings, type ThemeMode } from '@/lib/settings';
+import {
+  REFRESH_OPTIONS,
+  updateSettings,
+  useSettings,
+  type AppSettings,
+  type ThemeMode,
+} from '@/lib/settings';
 import { closeAll, openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 
 const THEMES: [ThemeMode, string][] = [
@@ -266,6 +273,8 @@ export default function SettingsScreen() {
       </ListSection>
 
       <QuietHoursSection />
+      <RemindersSection />
+      <DigestSection />
 
       {lockSupported && (
         <ListSection
@@ -858,6 +867,154 @@ function QuietHoursSection() {
           />
         </View>
       )}
+    </ListSection>
+  );
+}
+
+/** Applies reminder / digest settings to every server and reports what didn't take. */
+function useNotifySync() {
+  const [syncing, setSyncing] = useState(false);
+  const apply = async (patch: Partial<AppSettings>, title: string) => {
+    updateSettings(patch);
+    if (Platform.OS !== 'web') Haptics.selectionAsync();
+    setSyncing(true);
+    const r = await syncNotifyPrefsAll().finally(() => setSyncing(false));
+    if (r.total && r.ok < r.total)
+      notify(
+        title,
+        `Применено на ${r.ok} из ${r.total} ${plural(r.total, 'сервера', 'серверов', 'серверов')}.${
+          r.old
+            ? ` Нужен агент ${NOTIFY_MIN_AGENT} или новее — обновите его в разделе «Агент».`
+            : ''
+        } Нужны и включённые push-уведомления.`,
+      );
+  };
+  return { syncing, apply };
+}
+
+const REPEAT_OPTIONS: [number, string][] = [
+  [0, 'Нет'],
+  [15, '15 мин'],
+  [30, '30 мин'],
+  [60, '1 час'],
+];
+
+/** Escalation: the agent repeats the push while the problem lasts. */
+function RemindersSection() {
+  const { repeatMin } = useSettings();
+  const { syncing, apply } = useNotifySync();
+  return (
+    <ListSection
+      header="Напоминания"
+      footer="Пока проблема не решена, сервер повторяет уведомление с этим интервалом (не больше 24 раз). В режиме обслуживания молчит. Нужен агент 0.3.0+.">
+      <ListRow
+        icon={{
+          ios: 'bell.badge.fill',
+          android: 'notification_important',
+          web: 'notification_important',
+        }}
+        iconColor="#FF3B30"
+        title="Повторять, если не решено"
+        right={syncing ? <ActivityIndicator /> : undefined}
+      />
+      <View style={styles.padded}>
+        <Segmented
+          value={repeatMin}
+          options={REPEAT_OPTIONS}
+          onChange={(v) => apply({ repeatMin: v }, 'Напоминания')}
+        />
+      </View>
+    </ListSection>
+  );
+}
+
+const DIGEST_TIMES = ['08:00', '09:00', '12:00', '20:00'];
+const WEEKDAYS: [string, string][] = [
+  ['mon', 'Пн'],
+  ['tue', 'Вт'],
+  ['wed', 'Ср'],
+  ['thu', 'Чт'],
+  ['fri', 'Пт'],
+  ['sat', 'Сб'],
+  ['sun', 'Вс'],
+];
+
+/** Daily / weekly digest, sent by each server's agent as a silent push. */
+function DigestSection() {
+  const theme = useTheme();
+  const { digest: d } = useSettings();
+  const { syncing, apply } = useNotifySync();
+  const [sending, setSending] = useState(false);
+  const change = (patch: Partial<typeof d>) => apply({ digest: { ...d, ...patch } }, 'Сводка');
+
+  const testNow = async () => {
+    setSending(true);
+    try {
+      const r = await sendDigestNow();
+      notify(
+        'Сводка отправлена',
+        `${r.ok} из ${r.total} ${plural(r.total, 'сервера', 'серверов', 'серверов')} — придёт тихим уведомлением.`,
+      );
+    } catch (e) {
+      notify('Не отправлено', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <ListSection
+      header="Сводка"
+      footer="Тихое уведомление от каждого сервера: сколько было алертов, что не решено, CPU, память, диск, контейнеры, трафик, аптайм. Время — по часовому поясу телефона. Нужен агент 0.3.0+.">
+      <ListRow
+        icon={{ ios: 'doc.text.fill', android: 'summarize', web: 'summarize' }}
+        iconColor="#30B0C7"
+        title="Присылать сводку"
+        right={syncing ? <ActivityIndicator /> : undefined}
+      />
+      <View style={[styles.padded, { gap: 10 }]}>
+        <Segmented
+          value={d.every}
+          options={[
+            ['off', 'Нет'],
+            ['day', 'Каждый день'],
+            ['week', 'Раз в неделю'],
+          ]}
+          onChange={(every) => change({ every })}
+        />
+        {d.every !== 'off' && (
+          <>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              Время
+            </ThemedText>
+            <Segmented
+              value={d.at}
+              options={DIGEST_TIMES.map((t) => [t, t] as [string, string])}
+              onChange={(at) => change({ at })}
+            />
+          </>
+        )}
+        {d.every === 'week' && (
+          <>
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              День
+            </ThemedText>
+            <Segmented
+              value={d.weekday}
+              options={WEEKDAYS}
+              onChange={(weekday) => change({ weekday })}
+            />
+          </>
+        )}
+      </View>
+      <ListRow
+        icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
+        iconColor="#0A84FF"
+        title="Прислать сводку сейчас"
+        titleColor={theme.accent}
+        onPress={sending ? undefined : testNow}
+        right={sending ? <ActivityIndicator /> : undefined}
+      />
     </ListSection>
   );
 }

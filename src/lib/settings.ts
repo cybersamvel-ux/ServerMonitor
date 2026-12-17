@@ -21,7 +21,14 @@ export type AppSettings = {
   safeUpdates: boolean;
   /** At night only critical alerts make a sound (kept by each server's agent). */
   quietHours: QuietHours;
+  /** Repeat an alert push every N minutes while it lasts; 0 = off (agent 0.3.0+). */
+  repeatMin: number;
+  /** Daily / weekly digest push (agent 0.3.0+). */
+  digest: DigestSettings;
 };
+
+export type DigestSettings = { every: 'off' | 'day' | 'week'; at: string; weekday: string };
+export const DIGEST_DEFAULT: DigestSettings = { every: 'off', at: '09:00', weekday: 'mon' };
 
 export type QuietHours = { enabled: boolean; start: string; end: string };
 export const QUIET_DEFAULT: QuietHours = { enabled: false, start: '23:00', end: '08:00' };
@@ -38,6 +45,8 @@ const DEFAULTS: AppSettings = {
   autoUpdateAgent: false,
   safeUpdates: true,
   quietHours: QUIET_DEFAULT,
+  repeatMin: 0,
+  digest: DIGEST_DEFAULT,
 };
 
 let current: AppSettings = DEFAULTS;

@@ -43,6 +43,23 @@ async function signature(mod: NetworkModule, s: NetState) {
   return { sig: `${s.isConnected ? 1 : 0}|${s.type ?? ''}|${ip}`, up: !!s.isConnected };
 }
 
+/** false only when the phone is surely offline (unknown → true). */
+export async function phoneOnline() {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('expo-network') as {
+      getNetworkStateAsync?: () => Promise<{
+        isConnected?: boolean;
+        isInternetReachable?: boolean;
+      }>;
+    };
+    const s = await mod.getNetworkStateAsync?.();
+    return !(s && (s.isConnected === false || s.isInternetReachable === false));
+  } catch {
+    return true;
+  }
+}
+
 function start() {
   let mod: NetworkModule;
   try {

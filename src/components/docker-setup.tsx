@@ -1,11 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
 
 import { Button } from '@/components/button';
 import { JobLog } from '@/components/job-log';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import {
   installComposePlugin,
@@ -24,12 +23,25 @@ const parse = (r: { stdout: string }) => parseState(r.stdout);
  * Shown on the Docker screen when Docker is missing, stopped or has no
  * Compose: installs it the way Docker documents, or starts it.
  */
-export function DockerSetup({ id, onReady }: { id: string; onReady: () => void }) {
+export function DockerSetup({
+  id,
+  onReady,
+  onNeedsSetup,
+}: {
+  id: string;
+  onReady: () => void;
+  /** true while Docker is missing / stopped / being installed: the screen hides its own errors. */
+  onNeedsSetup?: (needs: boolean) => void;
+}) {
   const theme = useTheme();
   const q = useShellQuery(id, STATE_COMMAND, parse, { root: true });
   const [job, setJob] = useState<JobProgress | null>(null);
   const [running, setRunning] = useState<'install' | 'compose' | 'start' | null>(null);
   const st = q.data;
+  const needs = !!running || (!!st && (!st.installed || !st.running));
+  useEffect(() => {
+    onNeedsSetup?.(needs);
+  }, [needs, onNeedsSetup]);
 
   const go = async (what: 'install' | 'compose' | 'start') => {
     const s = getServer(id);
@@ -59,8 +71,8 @@ export function DockerSetup({ id, onReady }: { id: string; onReady: () => void }
       ],
     );
 
-  if (q.loading && !st) return <ActivityIndicator style={styles.loader} />;
-  if (!st) return <ErrorText error={q.error} />;
+  // Nothing until the state is known: the screen shows its own spinner meanwhile.
+  if (!st) return null;
   if (st.installed && st.running && st.compose && !running) return null;
 
   const title = !st.installed

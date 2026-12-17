@@ -4,13 +4,22 @@ import * as TaskManager from 'expo-task-manager';
 import { AgentError, runAgent } from './agent';
 import type { AlertEvent } from './alerts';
 import { showLocalNotification } from './notifications';
-import { allServers, isMuted, serversReady } from './servers';
+import { allServers, isMuted, serversReady, type Server } from './servers';
+import { phoneOnline } from './network-watch';
 import { closeAll } from './ssh/connection-manager';
+import { SshClientError } from './ssh/types';
 import { loadItem, saveItem } from './storage';
 
 export const ALERTS_TASK = 'server-alerts-check';
 const LAST_SEEN_KEY = 'alerts.lastSeen.v1';
 const SETTINGS_KEY = 'alerts.settings.v1';
+const DOWN_KEY = 'alerts.unreachable.v1';
+/** Failed background checks in a row before «недоступен» (one may be the phone's network). */
+const DOWN_AFTER = 2;
+
+/** Connection-level failures, not agent errors: the server itself didn't answer. */
+const isUnreachable = (e: unknown) =>
+  e instanceof SshClientError && (e.code === 'TIMEOUT' || e.code === 'UNKNOWN');
 
 export type AlertSettings = { background: boolean };
 
@@ -35,7 +44,11 @@ export function checkAlertsNow(): Promise<number> {
 async function doCheck(): Promise<number> {
   await serversReady;
   const lastSeen: Record<string, number> = JSON.parse((await loadItem(LAST_SEEN_KEY)) ?? '{}');
+  // Server id → failed checks in a row; a negative number = «недоступен» already shown.
+  const down: Record<string, number> = JSON.parse((await loadItem(DOWN_KEY)) ?? '{}');
   let shown = 0;
+  const unreachable: { server: Server; error: unknown }[] = [];
+  let checked = 0;
   try {
     await Promise.all(
       allServers()
@@ -47,6 +60,7 @@ async function doCheck(): Promise<number> {
             return;
           }
           const since = lastSeen[server.id] ?? Date.now() - 60 * 60 * 1000;
+          checked++;
           try {
             const events = await runAgent<AlertEvent[]>(server, [
               'alerts',
@@ -56,21 +70,57 @@ async function doCheck(): Promise<number> {
             ]);
             for (const ev of events.filter((e) => e.ts > since)) {
               const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
-              await showLocalNotification(`${prefix} ${server.name}`, ev.message, {
+              await showLocalNotification(
+                `${prefix} ${server.name}`,
+                ev.message,
+                { serverId: server.id },
+                ev.state === 'resolved' ? undefined : 'alert',
+              );
+              shown++;
+            }
+            lastSeen[server.id] = Math.max(since, ...events.map((e) => e.ts));
+            if ((down[server.id] ?? 0) < 0) {
+              await showLocalNotification(`✅ ${server.name}`, 'Сервер снова на связи', {
                 serverId: server.id,
               });
               shown++;
             }
-            lastSeen[server.id] = Math.max(since, ...events.map((e) => e.ts));
+            delete down[server.id];
           } catch (e) {
+            if (isUnreachable(e) && !server.poweredOffAt) {
+              unreachable.push({ server, error: e });
+              return;
+            }
             if (!(e instanceof AgentError && e.code === 'NOT_INSTALLED')) {
               console.warn(`alerts check failed for ${server.name}`, e);
             }
           }
         }),
     );
+    // Every server silent at once, or no network: it's the phone, not the servers.
+    const phoneProblem =
+      (unreachable.length > 1 && unreachable.length === checked) || !(await phoneOnline());
+    if (!phoneProblem) {
+      for (const { server, error } of unreachable) {
+        const n = down[server.id] ?? 0;
+        if (n < 0) continue;
+        if (n + 1 < DOWN_AFTER) {
+          down[server.id] = n + 1;
+          continue;
+        }
+        await showLocalNotification(
+          `🔴 ${server.name}`,
+          `Сервер недоступен с телефона: ${error instanceof Error ? error.message : 'нет ответа'}`,
+          { serverId: server.id },
+          'alert',
+        );
+        down[server.id] = -1;
+        shown++;
+      }
+    }
   } finally {
     await saveItem(LAST_SEEN_KEY, JSON.stringify(lastSeen));
+    await saveItem(DOWN_KEY, JSON.stringify(down));
   }
   return shown;
 }

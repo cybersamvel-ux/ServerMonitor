@@ -54,10 +54,11 @@ export async function showLocalNotification(
   title: string,
   body: string,
   data?: Record<string, unknown>,
+  categoryIdentifier?: string,
 ) {
   await ensureChannel();
   await Notifications.scheduleNotificationAsync({
-    content: { title, body, data, sound: 'default' },
+    content: { title, body, data, sound: 'default', categoryIdentifier },
     trigger: null,
   });
 }

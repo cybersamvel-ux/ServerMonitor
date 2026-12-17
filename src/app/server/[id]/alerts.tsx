@@ -13,6 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/button';
+import { HostWatch } from '@/components/host-watch';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, notify } from '@/components/ui';
@@ -25,7 +26,7 @@ import {
   useAgentQuery,
   type AgentVersion,
 } from '@/lib/agent';
-import { syncQuietHours } from '@/lib/maintenance';
+import { syncNotifyPrefs } from '@/lib/notify-extras';
 import { SITES_MIN_AGENT } from '@/lib/sites';
 import { useDeviceKey } from '@/lib/device-key';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -246,7 +247,7 @@ export default function AlertsScreen() {
     const token = await getPushToken().catch(() => null);
     if (token && (await run(['push', isMuted ? 'remove' : 'add', token])) && !isMuted) {
       const s = getServer(id);
-      if (s) syncQuietHours(s);
+      if (s) syncNotifyPrefs(s);
     }
   };
 
@@ -265,7 +266,7 @@ export default function AlertsScreen() {
     const i = await runAgent<{ hostname: string }>(s, ['info']).catch(() => null);
     if (i?.hostname) updateServer(s.id, { agentHostname: i.hostname });
     if (await run(['push', 'add', token])) {
-      syncQuietHours(s);
+      syncNotifyPrefs(s);
       await run(['push', 'test']);
     }
   };
@@ -1081,6 +1082,8 @@ export default function AlertsScreen() {
             )}
           </>
         )}
+
+        {server && server.host !== 'demo' && <HostWatch server={server} />}
 
         {/* Phone */}
         <Group

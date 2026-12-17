@@ -174,6 +174,10 @@ func validateRules(rules []Rule) error {
 			if math.IsNaN(r.Threshold) || r.Threshold < 1 || r.Threshold > 365 {
 				return badArgs("%s: число дней — от 1 до 365", where)
 			}
+		case r.Metric == "host_down":
+			if !validHostPort(r.Target) {
+				return badArgs("%s: target — адрес:порт, например 203.0.113.5:22", where)
+			}
 		case r.Metric == "site_down":
 			if r.Target == "" || len(r.Target) > 200 || strings.ContainsAny(r.Target, "\n\r") {
 				return badArgs("%s: укажите сайт или * в target", where)
@@ -306,6 +310,7 @@ type Snapshot struct {
 	Net                            *netSnap                  // speeds and quota; nil = unknown
 	SSL                            *sslSnap                  // soonest certificate; nil = none found
 	Sites                          map[string]siteResult     // by site name; nil = no sites
+	Hosts                          map[string]hostResult     // host_down targets
 }
 
 func (s Snapshot) findContainer(target string) (container, bool) {
@@ -533,6 +538,12 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 			return evalResult{}
 		}
 		return evalResult{Known: true, Cond: !sr.OK, Value: b2f(!sr.OK), Detail: sr.Error}
+	case "host_down":
+		hr, ok := s.Hosts[r.Target]
+		if !ok {
+			return evalResult{}
+		}
+		return evalResult{Known: true, Cond: !hr.OK, Value: b2f(!hr.OK), Detail: hr.Error}
 	case "service_down":
 		if s.Services == nil {
 			return evalResult{}
@@ -756,6 +767,11 @@ func eventMessage(r Rule, state string, res evalResult) string {
 			return fmt.Sprintf("Сервис %s не активен (%s)", r.Target, res.Detail)
 		}
 		return fmt.Sprintf("Сервис %s снова активен", r.Target)
+	case "host_down":
+		if state == "firing" {
+			return fmt.Sprintf("%s (%s) недоступен: %s", r.Name, r.Target, res.Detail)
+		}
+		return fmt.Sprintf("%s (%s) снова на связи", r.Name, r.Target)
 	case "site_down":
 		if state == "firing" {
 			if res.Detail != "" {
@@ -895,6 +911,9 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 	}
 	if need["site_down"] {
 		s.Sites = sitesSnapshot(time.Now())
+	}
+	if need["host_down"] {
+		s.Hosts = hostsSnapshot(rules)
 	}
 	if need["load1"] {
 		if c, err := readFileString(procPath("loadavg")); err == nil {

@@ -135,6 +135,12 @@ export async function updateAgents(
       }
       await installAgent(server);
       const after = await agentStatus(server).catch(() => null);
+      // New agent features (reminders, digest) take this phone's settings now.
+      // Lazy: notify-extras imports this module through maintenance.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      (require('./notify-extras') as typeof import('./notify-extras'))
+        .syncNotifyPrefs(server)
+        .catch(() => {});
       return {
         kind: 'updated',
         from: st.version,

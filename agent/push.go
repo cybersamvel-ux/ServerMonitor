@@ -23,6 +23,10 @@ type pushFile struct {
 	MuteUntil int64 `json:"muteUntil,omitempty"`
 	// Quiet hours per phone token: only critical alerts make a sound.
 	Quiet map[string]quietHours `json:"quiet,omitempty"`
+	// Repeat a push every N minutes while the problem lasts; 0 = off.
+	RepeatMin int `json:"repeatMin,omitempty"`
+	// Daily / weekly digest per phone token.
+	Digest map[string]digestCfg `json:"digest,omitempty"`
 }
 
 // quietHours: minutes since midnight in TZ (IANA name, or a fixed offset
@@ -61,6 +65,9 @@ var criticalMetrics = map[string]bool{"disk": true, "memory": true, "container_d
 type pushData struct {
 	ServerHostname string `json:"serverHostname"`
 	RuleID         string `json:"ruleId"`
+	// For the action buttons: what the alert is about.
+	Metric string `json:"metric,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
 type pushMessage struct {
@@ -71,6 +78,8 @@ type pushMessage struct {
 	Sound string   `json:"sound,omitempty"` // omitted = silent
 	// iOS: "passive" lands in the list without lighting the screen.
 	InterruptionLevel string `json:"interruptionLevel,omitempty"`
+	// Buttons registered by the app: alert | container | service.
+	CategoryID string `json:"categoryId,omitempty"`
 }
 
 type pushTicket struct {
@@ -130,6 +139,18 @@ func savePush(f pushFile) error {
 	}
 	if len(f.Quiet) == 0 {
 		f.Quiet = nil
+	}
+	for t := range f.Digest {
+		found := false
+		for _, x := range f.Tokens {
+			found = found || x == t
+		}
+		if !found {
+			delete(f.Digest, t)
+		}
+	}
+	if len(f.Digest) == 0 {
+		f.Digest = nil
 	}
 	return writeJSONAtomic(pushPath(), f, 0o600)
 }
@@ -273,6 +294,8 @@ var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-
 type pushStatus struct {
 	MuteUntil int64       `json:"muteUntil"`
 	Quiet     *quietHours `json:"quiet,omitempty"`
+	RepeatMin int         `json:"repeatMin"`
+	Digest    *digestCfg  `json:"digest,omitempty"`
 }
 
 func cmdPush(sub string, args []string) (any, error) {
@@ -367,19 +390,94 @@ func cmdPush(sub string, args []string) (any, error) {
 			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
 		}
 		return empty{}, nil
+	case "repeat":
+		// smagent push repeat <minutes>: remind while a problem lasts; 0 = off.
+		if len(args) != 1 {
+			return nil, badArgs("Использование: smagent push repeat <минуты, 0 — выключить>")
+		}
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 0 || n > 1440 || (n > 0 && n < 5) {
+			return nil, badArgs("Интервал — 0 или от 5 до 1440 минут")
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		f.RepeatMin = n
+		if err := savePush(f); err != nil {
+			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+		}
+		return empty{}, nil
+	case "digest":
+		// smagent push digest <token> off | now | day HH:MM [tz] | week HH:MM <wd> [tz]
+		if len(args) < 2 {
+			return nil, badArgs("Использование: smagent push digest <token> off | now | day ЧЧ:ММ [пояс] | week ЧЧ:ММ <mon..sun> [пояс]")
+		}
+		tok := args[0]
+		if !rePushToken.MatchString(tok) {
+			return nil, badArgs("Некорректный push-токен")
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if args[1] == "now" {
+			c, ok := f.Digest[tok]
+			if !ok {
+				c = digestCfg{Every: "day"}
+			}
+			cpu := -1.0
+			if u, ok := freshCPU(60 * time.Second); ok {
+				cpu = u
+			}
+			title, body := digestText(c, time.Now(), cpu, len(currentFiringOrEmpty()))
+			sent, _, err := sendPush(digestMessage(tok, title, body))
+			if err != nil && sent == 0 {
+				return nil, failed("Не удалось отправить сводку: %v", err)
+			}
+			return map[string]string{"title": title, "body": body}, nil
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		if args[1] == "off" {
+			if len(args) != 2 {
+				return nil, badArgs("Лишние аргументы")
+			}
+			delete(f.Digest, tok)
+		} else {
+			c, err := parseDigestArgs(args[1:])
+			if err != nil {
+				return nil, err
+			}
+			if f.Digest == nil {
+				f.Digest = map[string]digestCfg{}
+			}
+			f.Digest[tok] = c
+		}
+		if err := savePush(f); err != nil {
+			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+		}
+		return empty{}, nil
 	case "status":
 		// smagent push status [token]
 		f, err := loadPush()
 		if err != nil {
 			return nil, permErr(err, pushPath())
 		}
-		st := pushStatus{MuteUntil: f.MuteUntil}
+		st := pushStatus{MuteUntil: f.MuteUntil, RepeatMin: f.RepeatMin}
 		if st.MuteUntil <= time.Now().Unix() {
 			st.MuteUntil = 0
 		}
 		if len(args) == 1 {
 			if q, ok := f.Quiet[args[0]]; ok {
 				st.Quiet = &q
+			}
+			if c, ok := f.Digest[args[0]]; ok {
+				st.Digest = &c
 			}
 		}
 		return st, nil

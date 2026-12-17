@@ -1,0 +1,462 @@
+package main
+
+// Section 8 of the roadmap: repeat a push while a problem lasts, action
+// buttons on pushes, watching another server from outside, and a daily or
+// weekly digest.
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ---------- host_down: is another server reachable from this one ----------
+
+type hostResult struct {
+	OK    bool
+	Error string
+}
+
+func validHostPort(t string) bool {
+	if len(t) > 260 || strings.ContainsAny(t, " \t\n\r/") {
+		return false
+	}
+	h, p, err := net.SplitHostPort(t)
+	if err != nil || h == "" {
+		return false
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// dialHost tries a TCP connection twice (a single lost SYN is not an outage).
+func dialHost(target string) hostResult {
+	var last error
+	for i := 0; i < 2; i++ {
+		c, err := net.DialTimeout("tcp", target, 5*time.Second)
+		if err == nil {
+			c.Close()
+			return hostResult{OK: true}
+		}
+		last = err
+	}
+	return hostResult{Error: dialError(last)}
+}
+
+func dialError(err error) string {
+	s := err.Error()
+	switch {
+	case strings.Contains(s, "refused"):
+		return "порт закрыт (connection refused)"
+	case strings.Contains(s, "timeout") || strings.Contains(s, "i/o timeout"):
+		return "не отвечает 5 с"
+	case strings.Contains(s, "no such host"):
+		return "имя не находится в DNS"
+	case strings.Contains(s, "unreachable"):
+		return "сеть недоступна"
+	}
+	return s
+}
+
+func hostsSnapshot(rules []Rule) map[string]hostResult {
+	targets := map[string]bool{}
+	for _, r := range rules {
+		if r.Enabled && r.Metric == "host_down" {
+			targets[r.Target] = true
+		}
+	}
+	res := map[string]hostResult{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for t := range targets {
+		wg.Add(1)
+		go func(t string) {
+			defer wg.Done()
+			r := dialHost(t)
+			mu.Lock()
+			res[t] = r
+			mu.Unlock()
+		}(t)
+	}
+	wg.Wait()
+	return res
+}
+
+// ---------- push extras: action buttons ----------
+
+// pushCategory picks the buttons the phone shows on a push.
+func pushCategory(metric, state string) string {
+	if state == "resolved" {
+		return ""
+	}
+	switch {
+	case state == "firing" && containerMetrics[metric]:
+		return "container"
+	case state == "firing" && metric == "service_down":
+		return "service"
+	}
+	return "alert"
+}
+
+// decorate adds what the phone needs for the buttons: rule, metric, object.
+func decorate(msgs []pushMessage, metric, target, state string) {
+	cat := pushCategory(metric, state)
+	for i := range msgs {
+		msgs[i].Data.Metric = metric
+		msgs[i].Data.Target = target
+		msgs[i].CategoryID = cat
+	}
+}
+
+// eventTarget: the container or service an event is about.
+func eventTarget(e Event, r Rule) string {
+	if e.Subject != "" {
+		return e.Subject
+	}
+	if r.Target == AnyContainer {
+		return ""
+	}
+	return r.Target
+}
+
+// ---------- escalation ----------
+
+type firingAlert struct {
+	Event    Event
+	LastSent int64 // ms
+	Repeats  int
+}
+
+// maxRepeats: after this many reminders the alert goes quiet until it resolves.
+const maxRepeats = 24
+
+// track keeps the alerts that are firing now, for reminders.
+func (d *daemon) track(events []Event, now int64) {
+	if d.firing == nil {
+		d.firing = map[string]*firingAlert{}
+	}
+	for _, e := range events {
+		k := ruleKey(e.RuleID, e.Subject)
+		switch e.State {
+		case "firing":
+			d.firing[k] = &firingAlert{Event: e, LastSent: now}
+		case "resolved":
+			delete(d.firing, k)
+		}
+	}
+}
+
+// dueReminders returns alerts to remind about now and marks them sent.
+func dueReminders(firing map[string]*firingAlert, stillFiring func(string) bool, repeatMin int, now int64) []*firingAlert {
+	if repeatMin <= 0 {
+		return nil
+	}
+	var due []*firingAlert
+	keys := make([]string, 0, len(firing))
+	for k := range firing {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		a := firing[k]
+		if !stillFiring(k) {
+			delete(firing, k)
+			continue
+		}
+		if a.Repeats >= maxRepeats || now-a.LastSent < int64(repeatMin)*60_000 {
+			continue
+		}
+		a.LastSent = now
+		a.Repeats++
+		due = append(due, a)
+	}
+	return due
+}
+
+func (d *daemon) remind(rules []Rule, now time.Time) {
+	if len(d.firing) == 0 {
+		return
+	}
+	f, err := loadPush()
+	if err != nil || len(f.Tokens) == 0 || f.RepeatMin <= 0 {
+		return
+	}
+	if f.MuteUntil > now.Unix() {
+		// Maintenance: don't fire a pile of reminders the moment it ends.
+		for _, a := range d.firing {
+			a.LastSent = now.UnixMilli()
+		}
+		return
+	}
+	byID := map[string]Rule{}
+	for _, r := range rules {
+		byID[r.ID] = r
+	}
+	due := dueReminders(d.firing, d.tracker.IsFiring, f.RepeatMin, now.UnixMilli())
+	var msgs []pushMessage
+	for _, a := range due {
+		r := byID[a.Event.RuleID]
+		mins := int((now.UnixMilli() - a.Event.TS) / 60_000)
+		title := d.host + ": всё ещё — " + a.Event.RuleName
+		body := a.Event.Message + " · уже " + formatDuration(mins*60)
+		m := alertMessages(f, now, title, body, ruleKey(a.Event.RuleID, a.Event.Subject), criticalMetrics[r.Metric])
+		decorate(m, r.Metric, eventTarget(a.Event, r), "firing")
+		msgs = append(msgs, m...)
+	}
+	if len(msgs) == 0 {
+		return
+	}
+	_, dead, err := sendPush(msgs)
+	if err != nil {
+		logf("отправка напоминания: %v", err)
+	}
+	pruneDeadTokens(dead)
+}
+
+// ---------- digest ----------
+
+type digestCfg struct {
+	Every   string `json:"every"` // day | week
+	At      int    `json:"at"`    // minutes since midnight, phone's time zone
+	Weekday int    `json:"weekday,omitempty"`
+	TZ      string `json:"tz,omitempty"`
+}
+
+func (c digestCfg) location() *time.Location { return quietHours{TZ: c.TZ}.location() }
+
+// lastSlot: the most recent scheduled moment at or before now.
+func (c digestCfg) lastSlot(now time.Time) time.Time {
+	t := now.In(c.location())
+	slot := time.Date(t.Year(), t.Month(), t.Day(), c.At/60, c.At%60, 0, 0, t.Location())
+	if slot.After(t) {
+		slot = slot.AddDate(0, 0, -1)
+	}
+	if c.Every == "week" {
+		for slot.Weekday() != time.Weekday(c.Weekday) {
+			slot = slot.AddDate(0, 0, -1)
+		}
+	}
+	return slot
+}
+
+func (c digestCfg) period() time.Duration {
+	if c.Every == "week" {
+		return 7 * 24 * time.Hour
+	}
+	return 24 * time.Hour
+}
+
+func digestStatePath() string { return filepath.Join(stateDir, "digest.json") }
+
+func loadDigestState() map[string]int64 {
+	m := map[string]int64{}
+	if b, err := os.ReadFile(digestStatePath()); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	return m
+}
+
+// dueDigest: a slot passed that wasn't sent yet, and not long ago (after a
+// long downtime a stale digest is skipped instead of arriving at 3 a.m.).
+func dueDigest(c digestCfg, last int64, now time.Time) bool {
+	slot := c.lastSlot(now)
+	return slot.Unix() > last && now.Sub(slot) < 3*time.Hour
+}
+
+func (d *daemon) digestTick(now time.Time) {
+	f, err := loadPush()
+	if err != nil || len(f.Digest) == 0 {
+		return
+	}
+	state := loadDigestState()
+	changed := false
+	for tok, c := range f.Digest {
+		if !dueDigest(c, state[tok], now) {
+			continue
+		}
+		state[tok] = now.Unix()
+		changed = true
+		if f.MuteUntil > now.Unix() {
+			continue
+		}
+		title, body := digestText(c, now, d.lastCPU, len(d.firing))
+		_, dead, err := sendPush(digestMessage(tok, title, body))
+		if err != nil {
+			logf("отправка сводки: %v", err)
+		}
+		pruneDeadTokens(dead)
+	}
+	if changed {
+		if err := writeJSONAtomic(digestStatePath(), state, 0o600); err != nil {
+			logf("запись %s: %v", digestStatePath(), err)
+		}
+	}
+}
+
+func digestMessage(tok, title, body string) []pushMessage {
+	m := buildMessages([]string{tok}, title, body, "digest")
+	m[0].Sound = ""
+	m[0].InterruptionLevel = "passive"
+	return m
+}
+
+func digestText(c digestCfg, now time.Time, cpu float64, firingNow int) (string, string) {
+	host, _ := os.Hostname()
+	since := now.Add(-c.period())
+	word := "сутки"
+	if c.Every == "week" {
+		word = "неделю"
+	}
+	var lines []string
+
+	ev, _ := loadEvents()
+	counts := map[string]int{}
+	total := 0
+	for _, e := range filterEventsSince(ev, since.UnixMilli()) {
+		if e.State == "firing" || e.State == "info" {
+			counts[e.RuleName]++
+			total++
+		}
+	}
+	if total == 0 {
+		lines = append(lines, "Алертов не было")
+	} else {
+		names := make([]string, 0, len(counts))
+		for n := range counts {
+			names = append(names, n)
+		}
+		sort.Slice(names, func(i, j int) bool {
+			if counts[names[i]] != counts[names[j]] {
+				return counts[names[i]] > counts[names[j]]
+			}
+			return names[i] < names[j]
+		})
+		parts := []string{}
+		for i, n := range names {
+			if i == 3 {
+				parts = append(parts, "…")
+				break
+			}
+			parts = append(parts, fmt.Sprintf("%s ×%d", n, counts[n]))
+		}
+		lines = append(lines, fmt.Sprintf("Алертов: %d (%s)", total, strings.Join(parts, ", ")))
+	}
+	if firingNow > 0 {
+		lines = append(lines, fmt.Sprintf("Сейчас не решено: %d", firingNow))
+	}
+
+	snap := collectSnapshot([]Rule{
+		{Enabled: true, Metric: "memory"}, {Enabled: true, Metric: "disk"}, {Enabled: true, Metric: "load1"},
+		{Enabled: true, Metric: "container_down", Target: AnyContainer},
+	}, -1)
+	stats := []string{}
+	if cpu >= 0 {
+		stats = append(stats, fmt.Sprintf("CPU %.0f%%", cpu))
+	}
+	stats = append(stats, fmt.Sprintf("RAM %.0f%%", snap.Memory), fmt.Sprintf("диск %.0f%%", snap.Disk),
+		fmt.Sprintf("нагрузка %.2f", snap.Load1))
+	lines = append(lines, strings.Join(stats, " · "))
+
+	more := []string{}
+	if snap.Docker != nil {
+		up := 0
+		for _, c := range snap.Docker {
+			if c.State == "running" {
+				up++
+			}
+		}
+		more = append(more, fmt.Sprintf("контейнеры %d/%d", up, len(snap.Docker)))
+	}
+	if days := diskDaysLeft(loadDiskHistory()); days >= 0 && days < 60 {
+		more = append(more, fmt.Sprintf("диск заполнится через ~%d дн.", int(days)))
+	}
+	if rx, tx := trafficSince(since); rx+tx > 0 {
+		more = append(more, "трафик ↓"+formatGB(float64(rx))+" ↑"+formatGB(float64(tx)))
+	}
+	if bt := bootTime(); bt > 0 {
+		more = append(more, "аптайм "+ageText(now.Unix()-bt))
+	}
+	if len(more) > 0 {
+		lines = append(lines, strings.Join(more, " · "))
+	}
+	return host + ": сводка за " + word, strings.Join(lines, "\n")
+}
+
+// trafficSince sums the daemon's per-day totals from the day of `since`.
+func trafficSince(since time.Time) (rx, tx uint64) {
+	st, err := trafficStatusNow(time.Now())
+	if err != nil || st == nil {
+		return 0, 0
+	}
+	from := since.Format("2006-01-02")
+	for _, d := range st.Days {
+		if d.Date > from {
+			rx += d.Rx
+			tx += d.Tx
+		}
+	}
+	return rx, tx
+}
+
+var weekdays = map[string]int{"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
+
+// parseDigestArgs: day HH:MM [tz] | week HH:MM <mon..sun> [tz]
+func parseDigestArgs(args []string) (digestCfg, error) {
+	bad := badArgs("Использование: smagent push digest <token> off | day ЧЧ:ММ [пояс] | week ЧЧ:ММ <mon..sun> [пояс] | now")
+	if len(args) < 2 {
+		return digestCfg{}, bad
+	}
+	c := digestCfg{Every: args[0]}
+	if c.Every != "day" && c.Every != "week" {
+		return c, bad
+	}
+	hm := strings.Split(args[1], ":")
+	if len(hm) != 2 {
+		return c, bad
+	}
+	h, err1 := strconv.Atoi(hm[0])
+	m, err2 := strconv.Atoi(hm[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return c, badArgs("Время в виде 09:00")
+	}
+	c.At = h*60 + m
+	rest := args[2:]
+	if c.Every == "week" {
+		if len(rest) == 0 {
+			return c, bad
+		}
+		wd, ok := weekdays[rest[0]]
+		if !ok {
+			return c, badArgs("День недели: mon, tue, wed, thu, fri, sat, sun")
+		}
+		c.Weekday = wd
+		rest = rest[1:]
+	}
+	if len(rest) > 1 {
+		return c, bad
+	}
+	if len(rest) == 1 {
+		c.TZ = rest[0]
+		if _, err := time.LoadLocation(c.TZ); err != nil {
+			if off, err := strconv.Atoi(c.TZ); err != nil || off < -14*60 || off > 14*60 {
+				return c, badArgs("Неизвестный часовой пояс %q", c.TZ)
+			}
+		}
+	}
+	return c, nil
+}
+
+func currentFiringOrEmpty() []Event {
+	rules, err := loadRules()
+	if err != nil {
+		return nil
+	}
+	return currentFiring(rules)
+}

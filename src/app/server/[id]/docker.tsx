@@ -62,6 +62,7 @@ export default function DockerScreen() {
     }, [refreshAlerts]),
   );
   const [filter, setFilter] = useState<Filter>('all');
+  const [needsSetup, setNeedsSetup] = useState(false);
   const theme = useTheme();
   const monitor = useServerMonitor(id, 10_000);
   const cores = monitor.metrics?.cpu.cores ?? 1;
@@ -115,13 +116,12 @@ export default function DockerScreen() {
           ),
         }}
       />
-      {q.error && /не установлен|не запущен|демон/i.test(String(q.error)) ? (
-        <DockerSetup id={id} onReady={q.refresh} />
-      ) : (
+      {/* Always mounted: an install keeps its progress while the list below fails and recovers. */}
+      <DockerSetup id={id} onReady={q.refresh} onNeedsSetup={setNeedsSetup} />
+      {!needsSetup && !/не установлен|не запущен|демон/i.test(String(q.error ?? '')) && (
         <ErrorText error={q.error} />
       )}
-      {q.data && <DockerSetup id={id} onReady={q.refresh} />}
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && !needsSetup && <ActivityIndicator style={styles.loader} />}
 
       {q.data && (
         <View style={styles.navRow}>

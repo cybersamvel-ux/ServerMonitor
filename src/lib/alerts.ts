@@ -10,6 +10,7 @@ export type AlertMetric =
   | 'traffic_quota'
   | 'ssl_days'
   | 'site_down'
+  | 'host_down'
   | 'login_new'
   | 'security_updates'
   | 'inodes'
@@ -63,6 +64,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   traffic_quota: 'Лимит трафика',
   ssl_days: 'SSL-сертификат',
   site_down: 'Сайт не отвечает',
+  host_down: 'Другой сервер недоступен',
   login_new: 'Вход с нового адреса',
   security_updates: 'Обновления безопасности',
   inodes: 'Inode',
@@ -89,7 +91,7 @@ export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
 
 export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
 export const needsTarget = (m: AlertMetric) =>
-  isContainerMetric(m) || m === 'service_down' || m === 'site_down';
+  isContainerMetric(m) || m === 'service_down' || m === 'site_down' || m === 'host_down';
 export const hasThreshold = (m: AlertMetric) =>
   (!needsTarget(m) && m !== 'login_new') || m === 'container_cpu' || m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
@@ -141,6 +143,8 @@ export function describeRule(r: AlertRule) {
       return `Обновления безопасности не установлены дольше ${r.threshold} дн.`;
     case 'login_new':
       return r.threshold >= 1 ? 'Вход из новой подсети' : 'Вход с нового адреса';
+    case 'host_down':
+      return `${r.name} (${r.target ?? '?'}) недоступен${minutes(r.forSeconds)}`;
     case 'site_down':
       return `${r.target === ANY_CONTAINER ? 'Любой сайт' : `Сайт ${r.target ?? '?'}`} не отвечает${minutes(r.forSeconds)}`;
   }
