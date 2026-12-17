@@ -4,7 +4,7 @@ import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { useLevelColor } from '@/components/metric-bar';
 import { Ring } from '@/components/ring';
-import { Sparkline } from '@/components/sparkline';
+import { LineChart } from '@/components/line-chart';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -100,7 +100,7 @@ export function ServerCard({ server }: { server: Server }) {
                 </ThemedText>
               </View>
             </View>
-            <Sparkline values={cpuHistory} slots={30} height={28} color={levelColor(cpu ?? 0)} />
+            <LineChart values={cpuHistory} slots={30} height={36} color={levelColor(cpu ?? 0)} />
           </>
         )}
       </View>

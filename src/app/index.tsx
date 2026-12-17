@@ -23,14 +23,14 @@ export default function ServersScreen() {
 
   return (
     <>
-      <Stack.Screen
-        options={{
-          title: 'Серверы',
-          headerLargeTitle: true,
-          headerShadowVisible: false,
-          headerLargeTitleShadowVisible: false,
-          headerStyle: { backgroundColor: theme.background },
-          headerRight: () => (
+      <Stack.Screen options={{ headerShown: false }} />
+      <ScrollView
+        style={{ backgroundColor: theme.background }}
+        contentContainerStyle={styles.content}
+        contentInsetAdjustmentBehavior="automatic">
+        <View style={styles.inner}>
+          <View style={styles.header}>
+            <ThemedText style={styles.title}>Серверы</ThemedText>
             <Pressable
               accessibilityLabel="Добавить сервер"
               hitSlop={8}
@@ -47,14 +47,7 @@ export default function ServersScreen() {
                 tintColor="#ffffff"
               />
             </Pressable>
-          ),
-        }}
-      />
-      <ScrollView
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}
-        contentInsetAdjustmentBehavior="automatic">
-        <View style={styles.inner}>
+          </View>
           {!loaded ? (
             <ActivityIndicator style={styles.loader} />
           ) : servers.length === 0 ? (
@@ -95,11 +88,18 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.two,
     gap: Spacing.three,
   },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: Spacing.two,
+  },
+  title: { fontSize: 34, lineHeight: 41, fontWeight: '700' },
   loader: { marginTop: Spacing.five },
   addButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
