@@ -74,11 +74,11 @@ func TestBackups(t *testing.T) {
 	if !r.Cond || r.Value < 49 {
 		t.Fatalf("old backup: %+v", r)
 	}
-	if m := eventMessage(rules[0], "firing", r); !strings.Contains(m, "не делался 50 ч") {
+	if m := eventMessage(rules[0], "firing", r, langRU); !strings.Contains(m, "не делался 50 ч") {
 		t.Fatal(m)
 	}
 	r2 := evaluateRule(rules[1], snap)
-	if !r2.Cond || !strings.Contains(eventMessage(rules[1], "firing", r2), "не найдено") {
+	if !r2.Cond || !strings.Contains(eventMessage(rules[1], "firing", r2, langRU), "не найдено") {
 		t.Fatalf("missing: %+v", r2)
 	}
 	os.WriteFile(filepath.Join(repo, "b"), nil, 0o644)

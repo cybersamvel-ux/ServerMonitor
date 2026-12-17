@@ -27,6 +27,13 @@ type pushFile struct {
 	RepeatMin int `json:"repeatMin,omitempty"`
 	// Daily / weekly digest per phone token.
 	Digest map[string]digestCfg `json:"digest,omitempty"`
+	// Push language per phone token: "ru" | "en" (absent = ru).
+	Lang map[string]string `json:"lang,omitempty"`
+}
+
+// lang is the push language of a phone token.
+func (f pushFile) lang(tok string) lang {
+	return parseLang(f.Lang[tok])
 }
 
 // quietHours: minutes since midnight in TZ (IANA name, or a fixed offset
@@ -112,7 +119,7 @@ func loadPush() (pushFile, error) {
 		return f, err
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
-		return f, fmt.Errorf("повреждён %s: %v", pushPath(), err)
+		return f, fmt.Errorf(T("повреждён %s: %v", "%s is corrupted: %v"), pushPath(), err)
 	}
 	if f.Tokens == nil {
 		f.Tokens = []string{}
@@ -151,6 +158,18 @@ func savePush(f pushFile) error {
 	}
 	if len(f.Digest) == 0 {
 		f.Digest = nil
+	}
+	for t := range f.Lang {
+		found := false
+		for _, x := range f.Tokens {
+			found = found || x == t
+		}
+		if !found {
+			delete(f.Lang, t)
+		}
+	}
+	if len(f.Lang) == 0 {
+		f.Lang = nil
 	}
 	return writeJSONAtomic(pushPath(), f, 0o600)
 }
@@ -194,7 +213,34 @@ func removeTokens(tokens []string, drop map[string]bool) []string {
 
 // sendPush posts messages to Expo in chunks of 100. Returns number of accepted
 // messages and the set of tokens Expo reported as DeviceNotRegistered.
+// sendPush delivers through Expo or Firebase, by each token's kind.
 func sendPush(msgs []pushMessage) (int, map[string]bool, error) {
+	var expo, fcm []pushMessage
+	for _, m := range msgs {
+		if isFCMToken(m.To) {
+			fcm = append(fcm, m)
+		} else {
+			expo = append(expo, m)
+		}
+	}
+	sent, dead, err := 0, map[string]bool{}, error(nil)
+	if len(expo) > 0 {
+		sent, dead, err = sendExpo(expo)
+	}
+	if len(fcm) > 0 {
+		n, d, ferr := sendFCM(fcm)
+		sent += n
+		for t := range d {
+			dead[t] = true
+		}
+		if ferr != nil {
+			err = ferr
+		}
+	}
+	return sent, dead, err
+}
+
+func sendExpo(msgs []pushMessage) (int, map[string]bool, error) {
 	sent := 0
 	dead := map[string]bool{}
 	var lastErr error
@@ -224,7 +270,7 @@ func sendPush(msgs []pushMessage) (int, map[string]bool, error) {
 		}
 		var pr pushResponse
 		if err := json.Unmarshal(raw, &pr); err != nil {
-			lastErr = fmt.Errorf("Expo push: некорректный ответ: %v", err)
+			lastErr = fmt.Errorf(T("Expo push: некорректный ответ: %v", "Expo push: invalid response: %v"), err)
 			continue
 		}
 		if len(pr.Errors) > 0 {
@@ -265,18 +311,33 @@ func pruneDeadTokens(dead map[string]bool) {
 }
 
 func buildMessages(tokens []string, title, body, ruleID string) []pushMessage {
+	return buildMessagesL(tokens, nil, func(lang) (string, string) { return title, body }, ruleID)
+}
+
+// pushText gives a push's title and body in a language.
+type pushText func(lg lang) (title, body string)
+
+// buildMessagesL: one message per token, in that token's language
+// (langOf nil = Russian).
+func buildMessagesL(tokens []string, langOf func(string) lang, text pushText, ruleID string) []pushMessage {
 	host, _ := os.Hostname()
 	msgs := make([]pushMessage, 0, len(tokens))
 	for _, t := range tokens {
+		lg := langRU
+		if langOf != nil {
+			lg = langOf(t)
+		}
+		title, body := text(lg)
 		msgs = append(msgs, pushMessage{To: t, Title: title, Body: body, Data: pushData{ServerHostname: host, RuleID: ruleID}, Sound: "default"})
 	}
 	return msgs
 }
 
-// alertMessages: one message per phone; during that phone's quiet hours a
-// non-critical alert arrives silently (no sound, iOS "passive").
-func alertMessages(f pushFile, now time.Time, title, body, ruleID string, critical bool) []pushMessage {
-	msgs := buildMessages(f.Tokens, title, body, ruleID)
+// alertMessages: one message per phone, in the phone's language; during
+// that phone's quiet hours a non-critical alert arrives silently (no
+// sound, iOS "passive").
+func alertMessages(f pushFile, now time.Time, text pushText, ruleID string, critical bool) []pushMessage {
+	msgs := buildMessagesL(f.Tokens, f.lang, text, ruleID)
 	if critical {
 		return msgs
 	}
@@ -296,17 +357,21 @@ type pushStatus struct {
 	Quiet     *quietHours `json:"quiet,omitempty"`
 	RepeatMin int         `json:"repeatMin"`
 	Digest    *digestCfg  `json:"digest,omitempty"`
+	Lang      string      `json:"lang,omitempty"`
+	// Firebase delivery set up on this server (project id / relay host).
+	FCMProject string `json:"fcmProject,omitempty"`
+	Relay      string `json:"relay,omitempty"`
 }
 
 func cmdPush(sub string, args []string) (any, error) {
 	switch sub {
 	case "add", "remove":
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent push %s <ExponentPushToken[...]>", sub)
+			return nil, badArgs("%s", usageText("smagent push "+sub+" <ExponentPushToken[...]>"))
 		}
 		tok := args[0]
 		if sub == "add" && !rePushToken.MatchString(tok) {
-			return nil, badArgs("Некорректный push-токен: ожидается ExponentPushToken[...]")
+			return nil, badArgs("%s", T("Некорректный push-токен: ожидается ExponentPushToken[...] или fcm:<токен>", "Invalid push token: expected ExponentPushToken[...] or fcm:<token>"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -321,17 +386,17 @@ func cmdPush(sub string, args []string) (any, error) {
 			tokens = removeTokens(tokens, map[string]bool{tok: true})
 		}
 		if err := saveTokens(tokens); err != nil {
-			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
 	case "mute":
 		// smagent push mute <seconds>: maintenance mode; 0 ends it.
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent push mute <секунды, 0 — выключить>")
+			return nil, badArgs("%s", usageText(T("smagent push mute <секунды, 0 — выключить>", "smagent push mute <seconds, 0 = off>")))
 		}
 		sec, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil || sec < 0 || sec > 30*86400 {
-			return nil, badArgs("Длительность — от 0 до 2592000 секунд")
+			return nil, badArgs("%s", T("Длительность — от 0 до 2592000 секунд", "Duration must be 0 to 2592000 seconds"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -345,17 +410,17 @@ func cmdPush(sub string, args []string) (any, error) {
 			f.MuteUntil = time.Now().Unix() + sec
 		}
 		if err := savePush(f); err != nil {
-			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return pushStatus{MuteUntil: f.MuteUntil}, nil
 	case "quiet":
 		// smagent push quiet <token> <HH:MM-HH:MM|off> [tz]
 		if len(args) < 2 || len(args) > 3 {
-			return nil, badArgs("Использование: smagent push quiet <token> <ЧЧ:ММ-ЧЧ:ММ|off> [часовой пояс]")
+			return nil, badArgs("%s", usageText(T("smagent push quiet <token> <ЧЧ:ММ-ЧЧ:ММ|off> [часовой пояс]", "smagent push quiet <token> <HH:MM-HH:MM|off> [time zone]")))
 		}
 		tok := args[0]
 		if !rePushToken.MatchString(tok) {
-			return nil, badArgs("Некорректный push-токен")
+			return nil, badArgs("%s", T("Некорректный push-токен", "Invalid push token"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -369,7 +434,7 @@ func cmdPush(sub string, args []string) (any, error) {
 		} else {
 			m := reHHMM.FindStringSubmatch(args[1])
 			if m == nil {
-				return nil, badArgs("Время в виде 23:00-08:00")
+				return nil, badArgs("%s", T("Время в виде 23:00-08:00", "Time as 23:00-08:00"))
 			}
 			atoi := func(s string) int { n, _ := strconv.Atoi(s); return n }
 			q := quietHours{Start: atoi(m[1])*60 + atoi(m[2]), End: atoi(m[3])*60 + atoi(m[4])}
@@ -377,7 +442,7 @@ func cmdPush(sub string, args []string) (any, error) {
 				q.TZ = args[2]
 				if _, err := time.LoadLocation(q.TZ); err != nil {
 					if off, err := strconv.Atoi(q.TZ); err != nil || off < -14*60 || off > 14*60 {
-						return nil, badArgs("Неизвестный часовой пояс %q", q.TZ)
+						return nil, badArgs(T("Неизвестный часовой пояс %q", "Unknown time zone %q"), q.TZ)
 					}
 				}
 			}
@@ -387,17 +452,17 @@ func cmdPush(sub string, args []string) (any, error) {
 			f.Quiet[tok] = q
 		}
 		if err := savePush(f); err != nil {
-			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
 	case "repeat":
 		// smagent push repeat <minutes>: remind while a problem lasts; 0 = off.
 		if len(args) != 1 {
-			return nil, badArgs("Использование: smagent push repeat <минуты, 0 — выключить>")
+			return nil, badArgs("%s", usageText(T("smagent push repeat <минуты, 0 — выключить>", "smagent push repeat <minutes, 0 = off>")))
 		}
 		n, err := strconv.Atoi(args[0])
 		if err != nil || n < 0 || n > 1440 || (n > 0 && n < 5) {
-			return nil, badArgs("Интервал — 0 или от 5 до 1440 минут")
+			return nil, badArgs("%s", T("Интервал — 0 или от 5 до 1440 минут", "Interval must be 0 or 5 to 1440 minutes"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err
@@ -408,17 +473,17 @@ func cmdPush(sub string, args []string) (any, error) {
 		}
 		f.RepeatMin = n
 		if err := savePush(f); err != nil {
-			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
 	case "digest":
 		// smagent push digest <token> off | now | day HH:MM [tz] | week HH:MM <wd> [tz]
 		if len(args) < 2 {
-			return nil, badArgs("Использование: smagent push digest <token> off | now | day ЧЧ:ММ [пояс] | week ЧЧ:ММ <mon..sun> [пояс]")
+			return nil, badArgs("%s", usageText(T("smagent push digest <token> off | now | day ЧЧ:ММ [пояс] | week ЧЧ:ММ <mon..sun> [пояс]", "smagent push digest <token> off | now | day HH:MM [tz] | week HH:MM <mon..sun> [tz]")))
 		}
 		tok := args[0]
 		if !rePushToken.MatchString(tok) {
-			return nil, badArgs("Некорректный push-токен")
+			return nil, badArgs("%s", T("Некорректный push-токен", "Invalid push token"))
 		}
 		f, err := loadPush()
 		if err != nil {
@@ -433,10 +498,14 @@ func cmdPush(sub string, args []string) (any, error) {
 			if u, ok := freshCPU(60 * time.Second); ok {
 				cpu = u
 			}
-			title, body := digestText(c, time.Now(), cpu, len(currentFiringOrEmpty()))
+			lg := cliLang
+			if _, ok := f.Lang[tok]; ok {
+				lg = f.lang(tok)
+			}
+			title, body := digestText(c, time.Now(), cpu, len(currentFiringOrEmpty()), lg)
 			sent, _, err := sendPush(digestMessage(tok, title, body))
 			if err != nil && sent == 0 {
-				return nil, failed("Не удалось отправить сводку: %v", err)
+				return nil, failed(T("Не удалось отправить сводку: %v", "Failed to send the digest: %v"), err)
 			}
 			return map[string]string{"title": title, "body": body}, nil
 		}
@@ -445,7 +514,7 @@ func cmdPush(sub string, args []string) (any, error) {
 		}
 		if args[1] == "off" {
 			if len(args) != 2 {
-				return nil, badArgs("Лишние аргументы")
+				return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 			}
 			delete(f.Digest, tok)
 		} else {
@@ -459,9 +528,38 @@ func cmdPush(sub string, args []string) (any, error) {
 			f.Digest[tok] = c
 		}
 		if err := savePush(f); err != nil {
-			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
+	case "lang":
+		// smagent push lang <token> <ru|en>: language of this phone's pushes.
+		if len(args) != 2 {
+			return nil, badArgs("%s", usageText("smagent push lang <token> <ru|en>"))
+		}
+		tok := args[0]
+		if !rePushToken.MatchString(tok) {
+			return nil, badArgs("%s", T("Некорректный push-токен", "Invalid push token"))
+		}
+		if args[1] != "ru" && args[1] != "en" {
+			return nil, badArgs("%s", T("Язык: ru или en", "Language: ru or en"))
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if f.Lang == nil {
+			f.Lang = map[string]string{}
+		}
+		f.Lang[tok] = args[1]
+		if err := savePush(f); err != nil {
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
+		}
+		return empty{}, nil
+	case "fcm", "relay":
+		return cmdPushTransport(sub, args)
 	case "status":
 		// smagent push status [token]
 		f, err := loadPush()
@@ -469,6 +567,7 @@ func cmdPush(sub string, args []string) (any, error) {
 			return nil, permErr(err, pushPath())
 		}
 		st := pushStatus{MuteUntil: f.MuteUntil, RepeatMin: f.RepeatMin}
+		st.FCMProject, st.Relay = transportStatus()
 		if st.MuteUntil <= time.Now().Unix() {
 			st.MuteUntil = 0
 		}
@@ -479,28 +578,31 @@ func cmdPush(sub string, args []string) (any, error) {
 			if c, ok := f.Digest[args[0]]; ok {
 				st.Digest = &c
 			}
+			st.Lang = f.Lang[args[0]]
 		}
 		return st, nil
 	case "test":
 		if len(args) != 0 {
-			return nil, badArgs("Лишние аргументы")
+			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 		}
-		tokens, err := loadTokens()
+		f, err := loadPush()
 		if err != nil {
 			return nil, permErr(err, pushPath())
 		}
-		if len(tokens) == 0 {
+		if len(f.Tokens) == 0 {
 			return map[string]int{"sent": 0}, nil
 		}
 		host, _ := os.Hostname()
-		sent, dead, err := sendPush(buildMessages(tokens, "ServerMonitor", "Тестовое уведомление с сервера "+host, ""))
+		sent, dead, err := sendPush(buildMessagesL(f.Tokens, f.lang, func(lg lang) (string, string) {
+			return "ServerMonitor", TL(lg, "Тестовое уведомление с сервера ", "Test notification from server ") + host
+		}, ""))
 		if isRoot() {
 			pruneDeadTokens(dead)
 		}
 		if err != nil && sent == 0 {
-			return nil, failed("Не удалось отправить уведомление: %v", err)
+			return nil, failed(T("Не удалось отправить уведомление: %v", "Failed to send the notification: %v"), err)
 		}
 		return map[string]int{"sent": sent}, nil
 	}
-	return nil, badArgs("Неизвестная команда push %q", sub)
+	return nil, badArgs(T("Неизвестная команда push %q", "Unknown push command %q"), sub)
 }

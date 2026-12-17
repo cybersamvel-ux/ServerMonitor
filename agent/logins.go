@@ -101,7 +101,41 @@ func inExcluded(r Rule, l sshLogin) bool {
 // ---------- reading sshd logs ----------
 
 var journalctlPath = func() string { p, _ := exec.LookPath("journalctl"); return p }
-var authLogs = []string{"/var/log/auth.log", "/var/log/secure"}
+
+// auth.log: Debian, FreeBSD; secure: RHEL; messages: Alpine (BusyBox syslog).
+var authLogs = []string{"/var/log/auth.log", "/var/log/secure", "/var/log/messages"}
+
+// readWinLogins reads OpenSSH for Windows logins from its event log.
+func readWinLogins(since int64, now time.Time) ([]sshLogin, error) {
+	from := now.Add(-loginLearnDays * 24 * time.Hour).Unix()
+	if since > 0 {
+		from = since / 1e6
+	}
+	out, stderr, err := runPowerShell(time.Minute, fmt.Sprintf(
+		"Get-WinEvent -FilterHashtable @{LogName='OpenSSH/Operational';StartTime=[DateTimeOffset]::FromUnixTimeSeconds(%d).LocalDateTime} -ErrorAction SilentlyContinue | "+
+			"Where-Object { $_.Message -match 'Accepted ' } | "+
+			"ForEach-Object { '{0} {1}' -f ([DateTimeOffset]$_.TimeCreated).ToUnixTimeMilliseconds(), ($_.Message -replace '\\s+',' ') }", from))
+	if err != nil && out == "" {
+		return nil, fmt.Errorf("Get-WinEvent: %v %s", err, stderr)
+	}
+	var res []sshLogin
+	for _, line := range strings.Split(out, "\n") {
+		l, ok := parseAccepted(line)
+		if !ok {
+			continue
+		}
+		if f := strings.Fields(line); len(f) > 0 {
+			if v, err := strconv.ParseInt(f[0], 10, 64); err == nil {
+				l.TS = v * 1000
+			}
+		}
+		if l.TS != 0 && l.TS <= since {
+			continue
+		}
+		res = append(res, l)
+	}
+	return res, nil
+}
 
 // readJournal returns logins after `since` (µs); since=0 means the last learn window.
 func readJournal(bin string, since int64, now time.Time) ([]sshLogin, error) {
@@ -218,23 +252,32 @@ func keyComment(userName, fp string) string {
 	return ""
 }
 
-var methodLabel = map[string]string{
-	"publickey":            "по ключу",
-	"password":             "по паролю",
-	"keyboard-interactive": "по паролю",
-	"hostbased":            "по ключу хоста",
-	"gssapi-with-mic":      "через Kerberos",
+var methodLabel = map[lang]map[string]string{
+	langRU: {
+		"publickey":            "по ключу",
+		"password":             "по паролю",
+		"keyboard-interactive": "по паролю",
+		"hostbased":            "по ключу хоста",
+		"gssapi-with-mic":      "через Kerberos",
+	},
+	langEN: {
+		"publickey":            "with a key",
+		"password":             "with a password",
+		"keyboard-interactive": "with a password",
+		"hostbased":            "with a host key",
+		"gssapi-with-mic":      "via Kerberos",
+	},
 }
 
-func loginMessage(l sshLogin) string {
-	how := methodLabel[l.Method]
+func loginMessage(l sshLogin, lg lang) string {
+	how := methodLabel[lg][l.Method]
 	if how == "" {
 		how = l.Method
 	}
 	if l.Key != "" {
 		name := keyComment(l.User, l.Key)
 		if name != "" {
-			how += " «" + name + "»"
+			how += TL(lg, " «"+name+"»", " “"+name+"”")
 		} else {
 			k := strings.TrimPrefix(l.Key, "SHA256:")
 			if len(k) > 10 {
@@ -243,7 +286,7 @@ func loginMessage(l sshLogin) string {
 			how += " " + k
 		}
 	}
-	return fmt.Sprintf("Вход %s с нового адреса %s, %s", l.User, l.IP, how)
+	return fmt.Sprintf(TL(lg, "Вход %s с нового адреса %s, %s", "Login %s from a new address %s, %s"), l.User, l.IP, how)
 }
 
 // ---------- daemon side ----------
@@ -298,7 +341,13 @@ func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event,
 	learn := len(st.Known) == 0 || now.Unix()-st.Updated > loginStaleSec
 	var logins []sshLogin
 	var err error
-	if journal != "" {
+	if hostOS == "windows" {
+		since := st.Since
+		if learn {
+			since = 0
+		}
+		logins, err = readWinLogins(since, now)
+	} else if journal != "" {
 		since := st.Since
 		if learn {
 			since = 0
@@ -323,14 +372,15 @@ func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event,
 		_, known := st.Known[k]
 		if !known && !learn && !inExcluded(r, l) && !isLoopback(l.IP) {
 			e := Event{
-				ID:       newEventID(ms),
-				RuleID:   r.ID,
-				RuleName: r.Name,
-				State:    "info",
-				Value:    1,
-				TS:       ms,
-				Message:  loginMessage(l),
-				Subject:  l.User + "@" + l.IP,
+				ID:        newEventID(ms),
+				RuleID:    r.ID,
+				RuleName:  r.Name,
+				State:     "info",
+				Value:     1,
+				TS:        ms,
+				Message:   loginMessage(l, langRU),
+				MessageEn: loginMessage(l, langEN),
+				Subject:   l.User + "@" + l.IP,
 			}
 			out = append(out, e)
 		}
@@ -359,7 +409,7 @@ func isLoopback(ip string) bool {
 // smagent logins status | forget
 func cmdLogins(sub string, args []string) (any, error) {
 	if len(args) != 0 {
-		return nil, badArgs("Лишние аргументы")
+		return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 	}
 	switch sub {
 	case "status":
@@ -373,9 +423,9 @@ func cmdLogins(sub string, args []string) (any, error) {
 			return nil, err
 		}
 		if err := os.Remove(loginStatePath()); err != nil && !os.IsNotExist(err) {
-			return nil, failed("Не удалось удалить %s: %v", loginStatePath(), err)
+			return nil, failed(T("Не удалось удалить %s: %v", "Failed to delete %s: %v"), loginStatePath(), err)
 		}
 		return empty{}, nil
 	}
-	return nil, badArgs("Неизвестная команда logins %q", sub)
+	return nil, badArgs(T("Неизвестная команда logins %q", "Unknown logins command %q"), sub)
 }

@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
-	"runtime"
 	"syscall"
 	"time"
 )
@@ -19,17 +19,16 @@ type daemon struct {
 	lastCPU float64
 	// Alerts firing now, for reminders (see notify.go).
 	firing map[string]*firingAlert
+	// restart: a self-update installed a new binary.
+	restart bool
 }
 
 func runDaemon() error {
-	if runtime.GOOS != "linux" {
-		return newErr(codeNotSupported, "Демон работает только на Linux")
-	}
 	if err := requireRoot(); err != nil {
 		return err
 	}
 	if err := ensureStateDir(); err != nil {
-		return failed("Не удалось создать %s: %v", stateDir, err)
+		return failed(T("Не удалось создать %s: %v", "Failed to create %s: %v"), stateDir, err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -46,11 +45,16 @@ func runDaemon() error {
 		}
 	}
 	logf("демон запущен (версия %s), интервал %s", version, daemonInterval)
+	go announceUpdate()
 
 	ticker := time.NewTicker(daemonInterval)
 	defer ticker.Stop()
 	for {
 		d.safeTick()
+		if d.restart {
+			// A new binary is in place: exit, the service manager starts it.
+			return errRestartForUpdate
+		}
 		select {
 		case <-ctx.Done():
 			logf("получен сигнал, завершение")
@@ -68,6 +72,9 @@ func (d *daemon) safeTick() {
 		}
 	}()
 	d.tick()
+	if err := autoUpdateTick(time.Now()); errors.Is(err, errRestartForUpdate) {
+		d.restart = true
+	}
 }
 
 func (d *daemon) sampleCPU() float64 {
@@ -157,15 +164,15 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 	}
 	var msgs []pushMessage
 	for _, e := range events {
-		title := d.host + ": " + e.RuleName
-		if e.State == "resolved" {
-			title = d.host + ": решено — " + e.RuleName
-		}
-		if e.State == "info" {
-			title = d.host + ": " + e.RuleName
+		text := func(lg lang) (string, string) {
+			title := d.host + ": " + ruleTitle(e.RuleID, e.RuleName, lg)
+			if e.State == "resolved" {
+				title = d.host + TL(lg, ": решено — ", ": resolved — ") + ruleTitle(e.RuleID, e.RuleName, lg)
+			}
+			return title, eventText(e, lg)
 		}
 		critical := e.State == "firing" && criticalMetrics[metric[e.RuleID]]
-		m := alertMessages(f, now, title, e.Message, ruleKey(e.RuleID, e.Subject), critical)
+		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), critical)
 		decorate(m, metric[e.RuleID], eventTarget(e, byID[e.RuleID]), e.State)
 		msgs = append(msgs, m...)
 	}

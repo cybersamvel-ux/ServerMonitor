@@ -86,7 +86,7 @@ func TestCrashedWithInspect(t *testing.T) {
 			t.Errorf("%s: crashed=%v", c.Name, c.crashed())
 		}
 	}
-	if r := crashReason(cs[2]); r != "убит из-за нехватки памяти" {
+	if r := crashReason(cs[2], langRU); r != "убит из-за нехватки памяти" {
 		t.Errorf("oom reason %q", r)
 	}
 

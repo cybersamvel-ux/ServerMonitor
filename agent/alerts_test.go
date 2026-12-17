@@ -149,17 +149,17 @@ func TestEventsHelpers(t *testing.T) {
 
 func TestEventMessage(t *testing.T) {
 	r := Rule{Name: "CPU > 90%", Metric: "cpu", Op: ">", Threshold: 90, ForSeconds: 120}
-	if m := eventMessage(r, "firing", evalResult{Value: 93.1}); m != "CPU 93% > 90% уже 2 мин" {
+	if m := eventMessage(r, "firing", evalResult{Value: 93.1}, langRU); m != "CPU 93% > 90% уже 2 мин" {
 		t.Fatalf("%q", m)
 	}
-	if m := eventMessage(r, "resolved", evalResult{Value: 40}); !strings.HasPrefix(m, "CPU 40%") {
+	if m := eventMessage(r, "resolved", evalResult{Value: 40}, langRU); !strings.HasPrefix(m, "CPU 40%") {
 		t.Fatalf("%q", m)
 	}
 	rc := Rule{Metric: "container_down", Target: "web"}
-	if m := eventMessage(rc, "firing", evalResult{Detail: "exited"}); m != "Контейнер web не работает (exited)" {
+	if m := eventMessage(rc, "firing", evalResult{Detail: "exited"}, langRU); m != "Контейнер web не работает (exited)" {
 		t.Fatalf("%q", m)
 	}
-	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}); m != "Нагрузка 5.25 > 4" {
+	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}, langRU); m != "Нагрузка 5.25 > 4" {
 		t.Fatalf("%q", m)
 	}
 }

@@ -130,7 +130,9 @@ func inodePercent(path string) (float64, bool) {
 
 type healthSnap struct {
 	Problems []string `json:"problems"`
-	Checked  []string `json:"checked"`
+	// English Problems, same order (agent 0.3.2+).
+	ProblemsEn []string `json:"problemsEn,omitempty"`
+	Checked    []string `json:"checked"`
 }
 
 var diskHealth struct {
@@ -172,14 +174,18 @@ var runOut = func(timeout time.Duration, name string, args ...string) string {
 }
 
 func checkDiskHealth() *healthSnap {
-	h := &healthSnap{Problems: []string{}, Checked: []string{}}
+	h := &healthSnap{Problems: []string{}, ProblemsEn: []string{}, Checked: []string{}}
+	problem := func(ru, en string) {
+		h.Problems = append(h.Problems, ru)
+		h.ProblemsEn = append(h.ProblemsEn, en)
+	}
 	if c, err := readFileString(procPath("mdstat")); err == nil {
 		arrays, degraded := parseMdstat(c)
 		if len(arrays) > 0 {
 			h.Checked = append(h.Checked, "RAID: "+strings.Join(arrays, ", "))
 		}
 		for _, d := range degraded {
-			h.Problems = append(h.Problems, "RAID "+d+" деградировал — один из дисков выпал")
+			problem("RAID "+d+" деградировал — один из дисков выпал", "RAID "+d+" is degraded — one of the disks dropped out")
 		}
 	}
 	if _, err := exec.LookPath("zpool"); err == nil {
@@ -187,7 +193,8 @@ func checkDiskHealth() *healthSnap {
 		h.Checked = append(h.Checked, "ZFS")
 		if out != "" && !strings.Contains(out, "all pools are healthy") && !strings.Contains(out, "no pools available") {
 			first := strings.SplitN(out, "\n", 3)
-			h.Problems = append(h.Problems, "ZFS: "+strings.TrimSpace(strings.Join(first[:min(2, len(first))], " ")))
+			zfs := "ZFS: " + strings.TrimSpace(strings.Join(first[:min(2, len(first))], " "))
+			problem(zfs, zfs)
 		}
 	}
 	if _, err := exec.LookPath("smartctl"); err == nil {
@@ -199,7 +206,7 @@ func checkDiskHealth() *healthSnap {
 			}
 			h.Checked = append(h.Checked, "SMART "+dev)
 			if v == "bad" {
-				h.Problems = append(h.Problems, "SMART: диск "+dev+" не прошёл самопроверку — скоро может отказать")
+				problem("SMART: диск "+dev+" не прошёл самопроверку — скоро может отказать", "SMART: disk "+dev+" failed its self-test — it may fail soon")
 			}
 		}
 	}
@@ -243,8 +250,9 @@ func freshDiskHealth(now time.Time) *healthSnap {
 
 type backupState struct {
 	// Last good backup, unix sec; 0 = none found.
-	Last   int64  `json:"last"`
-	Detail string `json:"detail,omitempty"`
+	Last     int64  `json:"last"`
+	Detail   string `json:"detail,omitempty"`
+	DetailEn string `json:"detailEn,omitempty"`
 }
 
 func backupStatePath() string { return filepath.Join(stateDir, "backups.json") }
@@ -299,7 +307,7 @@ func bootTime() int64 {
 }
 
 // unitLastSuccess: when the unit last exited successfully (this boot), from systemctl.
-var unitLastSuccess = func(unit string) (int64, string) {
+var unitLastSuccess = func(unit string) (last int64, detail, detailEn string) {
 	out := runOut(10*time.Second, "systemctl", "show", unit, "-p", "Result", "-p", "ExecMainExitTimestampMonotonic", "-p", "ExecMainStatus", "-p", "LoadState")
 	props := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -308,20 +316,21 @@ var unitLastSuccess = func(unit string) (int64, string) {
 		}
 	}
 	if props["LoadState"] == "not-found" {
-		return 0, "сервис не найден"
+		return 0, "сервис не найден", "service not found"
 	}
 	mono, _ := strconv.ParseInt(props["ExecMainExitTimestampMonotonic"], 10, 64)
 	if mono == 0 {
-		return 0, ""
+		return 0, "", ""
 	}
 	if props["Result"] != "success" {
-		return 0, "последний запуск с ошибкой (код " + props["ExecMainStatus"] + ")"
+		code := props["ExecMainStatus"]
+		return 0, "последний запуск с ошибкой (код " + code + ")", "last run failed (code " + code + ")"
 	}
 	bt := bootTime()
 	if bt == 0 {
-		return 0, ""
+		return 0, "", ""
 	}
-	return bt + mono/1_000_000, ""
+	return bt + mono/1_000_000, "", ""
 }
 
 // backupsSnapshot checks every backup_age rule; unit results are remembered
@@ -345,15 +354,16 @@ func backupsSnapshot(rules []Rule) map[string]backupState {
 			t, err := newestMtime(p)
 			if err != nil {
 				st.Detail = "не найдено: " + p
+				st.DetailEn = "not found: " + p
 			} else {
 				st.Last = t
 			}
 		} else if u, ok := strings.CutPrefix(r.Target, "unit:"); ok {
-			t, detail := unitLastSuccess(u)
+			t, detail, detailEn := unitLastSuccess(u)
 			if t > st.Last {
 				st.Last = t
 			}
-			st.Detail = detail
+			st.Detail, st.DetailEn = detail, detailEn
 		}
 		out[r.ID] = st
 		if st != prev {
@@ -368,12 +378,12 @@ func backupsSnapshot(rules []Rule) map[string]backupState {
 	return out
 }
 
-func ageText(sec int64) string {
+func ageText(sec int64, lg lang) string {
 	h := sec / 3600
 	if h < 72 {
-		return fmt.Sprintf("%d ч", h)
+		return fmt.Sprintf(TL(lg, "%d ч", "%d h"), h)
 	}
-	return fmt.Sprintf("%d дн.", h/24)
+	return fmt.Sprintf(TL(lg, "%d дн.", "%d days"), h/24)
 }
 
 // ---------- commands ----------
@@ -388,15 +398,21 @@ func cmdDisk(sub string) (any, error) {
 		}
 		return map[string]any{"points": pts, "daysLeft": diskDaysLeft(pts)}, nil
 	case "health":
-		return freshDiskHealth(time.Now()), nil
+		h := freshDiskHealth(time.Now())
+		if cliLang == langEN && len(h.ProblemsEn) == len(h.Problems) {
+			c := *h
+			c.Problems = h.ProblemsEn
+			return &c, nil
+		}
+		return h, nil
 	}
-	return nil, badArgs("использование: smagent disk <history|health>")
+	return nil, badArgs("%s", usageText("smagent disk <history|health>"))
 }
 
 // cmdBackups: `smagent backups status` - every backup rule with its last backup.
 func cmdBackups(sub string) (any, error) {
 	if sub != "status" {
-		return nil, badArgs("использование: smagent backups status")
+		return nil, badArgs("%s", usageText("smagent backups status"))
 	}
 	rules, err := loadRules()
 	if err != nil {
@@ -418,7 +434,11 @@ func cmdBackups(sub string) (any, error) {
 			continue
 		}
 		st := snap[r.ID]
-		list = append(list, item{r.ID, r.Name, r.Target, r.Enabled, r.Threshold, st.Last, st.Detail})
+		detail := st.Detail
+		if cliLang == langEN && st.DetailEn != "" {
+			detail = st.DetailEn
+		}
+		list = append(list, item{r.ID, r.Name, r.Target, r.Enabled, r.Threshold, st.Last, detail})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return map[string]any{"now": time.Now().Unix(), "backups": list}, nil

@@ -274,15 +274,15 @@ func downsample(pts []histPoint, max int) []histPoint {
 
 func cmdHistory(args []string) (any, error) {
 	if len(args) < 1 || len(args) > 2 {
-		return nil, badArgs("Использование: smagent history <часы 1..744> [--summary]")
+		return nil, badArgs("%s", usageText(T("smagent history <часы 1..744> [--summary]", "smagent history <hours 1..744> [--summary]")))
 	}
 	hours, err := strconv.Atoi(args[0])
 	if err != nil || hours < 1 || hours > histKeep*24 {
-		return nil, badArgs("Период — от 1 до %d часов", histKeep*24)
+		return nil, badArgs(T("Период — от 1 до %d часов", "Period must be 1 to %d hours"), histKeep*24)
 	}
 	onlySummary := len(args) == 2 && args[1] == "--summary"
 	if len(args) == 2 && !onlySummary {
-		return nil, badArgs("Неизвестный флаг %q", args[1])
+		return nil, badArgs(T("Неизвестный флаг %q", "Unknown flag %q"), args[1])
 	}
 	now := time.Now()
 	pts := readHistory(now.Add(-time.Duration(hours) * time.Hour))

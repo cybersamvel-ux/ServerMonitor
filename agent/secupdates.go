@@ -49,7 +49,64 @@ var pendingSecurity = func() (pkgs []string, ok bool, err error) {
 		}
 		return parseDnfSecurity(out), true, nil
 	}
+	if _, e := exec.LookPath("yum"); e == nil {
+		out, _, err := runCmdTimeout(3*time.Minute, "yum", "-q", "-C", "updateinfo", "list", "security")
+		if err != nil && out == "" {
+			return nil, true, err
+		}
+		return parseDnfSecurity(out), true, nil
+	}
+	if _, e := exec.LookPath("zypper"); e == nil {
+		out, _, err := runCmdTimeout(3*time.Minute, "zypper", "--non-interactive", "--no-refresh", "list-patches", "--category", "security")
+		if err != nil && out == "" {
+			return nil, true, err
+		}
+		return parseZypperPatches(out), true, nil
+	}
+	switch hostOS {
+	case "freebsd":
+		// Vulnerable installed packages, by the local VuXML database (periodic refreshes it).
+		out, _, _ := runCmdTimeout(2*time.Minute, "pkg", "audit", "-q")
+		return parseLines(out), true, nil
+	case "windows":
+		out, _, err := runPowerShell(10*time.Minute,
+			`$s=(New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher(); `+
+				`$s.Search("IsInstalled=0 and IsHidden=0 and Type='Software'").Updates | `+
+				`Where-Object { $_.Categories | Where-Object { $_.Name -eq 'Security Updates' } } | ForEach-Object { $_.Title }`)
+		if err != nil && out == "" {
+			return nil, true, err
+		}
+		return parseLines(out), true, nil
+	}
 	return nil, false, nil
+}
+
+// zypper list-patches: "Repository | Name | Category | Severity | Interactive | Status | Summary".
+func parseZypperPatches(out string) []string {
+	var pkgs []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(line, "|")
+		if len(f) < 6 {
+			continue
+		}
+		name, status := strings.TrimSpace(f[1]), strings.TrimSpace(f[5])
+		if name == "" || name == "Name" || status != "needed" {
+			continue
+		}
+		pkgs = append(pkgs, name)
+	}
+	return pkgs
+}
+
+// parseLines: non-empty trimmed lines (pkg audit -q, Windows update titles).
+func parseLines(out string) []string {
+	var res []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			res = append(res, l)
+		}
+	}
+	return res
 }
 
 // "openssl/jammy-updates,jammy-security 3.0.2-0ubuntu1.18 amd64 [upgradable from: …]"
@@ -183,40 +240,51 @@ func stepSecUpdates(st *secUpdatesState, r Rule, pkgs []string, now time.Time) [
 	if len(old) > 0 && !st.Firing {
 		st.Firing = true
 		return []Event{{
-			ID:       newEventID(ms),
-			RuleID:   r.ID,
-			RuleName: r.Name,
-			State:    "firing",
-			Value:    float64(int(days)),
-			TS:       ms,
-			Message:  secUpdatesMessage(old, len(pkgs), int(days)),
+			ID:        newEventID(ms),
+			RuleID:    r.ID,
+			RuleName:  r.Name,
+			State:     "firing",
+			Value:     float64(int(days)),
+			TS:        ms,
+			Message:   secUpdatesMessage(old, len(pkgs), int(days), langRU),
+			MessageEn: secUpdatesMessage(old, len(pkgs), int(days), langEN),
 		}}
 	}
 	if len(old) == 0 && st.Firing {
 		st.Firing = false
-		msg := "Обновления безопасности установлены"
+		msg, msgEn := "Обновления безопасности установлены", "Security updates are installed"
 		if len(pkgs) > 0 {
 			msg = fmt.Sprintf("Давних обновлений безопасности не осталось (новых: %d)", len(pkgs))
+			msgEn = fmt.Sprintf("No old security updates left (new ones: %d)", len(pkgs))
 		}
 		return []Event{{
-			ID:       newEventID(ms),
-			RuleID:   r.ID,
-			RuleName: r.Name,
-			State:    "resolved",
-			Value:    0,
-			TS:       ms,
-			Message:  msg,
+			ID:        newEventID(ms),
+			RuleID:    r.ID,
+			RuleName:  r.Name,
+			State:     "resolved",
+			Value:     0,
+			TS:        ms,
+			Message:   msg,
+			MessageEn: msgEn,
 		}}
 	}
 	return nil
 }
 
-func secUpdatesMessage(old []string, total, days int) string {
+func secUpdatesMessage(old []string, total, days int, lg lang) string {
 	names := old
 	more := ""
 	if len(names) > 5 {
-		more = fmt.Sprintf(" и ещё %d", len(names)-5)
+		more = fmt.Sprintf(TL(lg, " и ещё %d", " and %d more"), len(names)-5)
 		names = names[:5]
+	}
+	if lg == langEN {
+		unit := "days"
+		if days == 1 {
+			unit = "day"
+		}
+		return fmt.Sprintf("Security updates not installed for %d %s: %s%s (pending in total: %d)",
+			days, unit, strings.Join(names, ", "), more, total)
 	}
 	return fmt.Sprintf("Обновления безопасности не установлены %d %s: %s%s (всего ждут: %d)",
 		days, plural(days, "день", "дня", "дней"), strings.Join(names, ", "), more, total)
@@ -239,7 +307,7 @@ func plural(n int, one, few, many string) string {
 // cmdSecUpdates: `smagent secupdates status` - what the alert sees.
 func cmdSecUpdates(sub string) (any, error) {
 	if sub != "status" {
-		return nil, badArgs("использование: smagent secupdates status")
+		return nil, badArgs("%s", usageText("smagent secupdates status"))
 	}
 	st := loadSecState()
 	type pkg struct {

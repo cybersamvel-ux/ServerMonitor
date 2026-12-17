@@ -51,11 +51,11 @@ func TestMuteAndQuietPersist(t *testing.T) {
 
 	now := time.Date(2026, 12, 17, 0, 30, 0, 0, time.UTC)
 	f.Tokens = []string{tok, other}
-	msgs := alertMessages(f, now, "t", "b", "r", false)
+	msgs := alertMessages(f, now, func(lang) (string, string) { return "t", "b" }, "r", false)
 	if msgs[0].Sound != "" || msgs[0].InterruptionLevel != "passive" || msgs[1].Sound != "default" {
 		t.Fatalf("quiet: %+v", msgs)
 	}
-	if m := alertMessages(f, now, "t", "b", "r", true); m[0].Sound != "default" || m[0].InterruptionLevel != "" {
+	if m := alertMessages(f, now, func(lang) (string, string) { return "t", "b" }, "r", true); m[0].Sound != "default" || m[0].InterruptionLevel != "" {
 		t.Fatalf("critical must ring: %+v", m)
 	}
 }
