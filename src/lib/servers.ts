@@ -18,6 +18,8 @@ export type Server = {
   /** Key type of the trusted host key (ssh-ed25519, …). */
   hostKeyAlgorithm?: string;
   /** The server offered a different host key: the app refuses to connect until the user decides. */
+  /** Powered off from the app (ms; in the future = scheduled). Cleared when it answers again. */
+  poweredOffAt?: number;
   hostKeyMismatch?: { fingerprint: string; algorithm: string; seenAt: number };
   /** `hostname` reported by the server; maps agent push notifications back to this server. */
   agentHostname?: string;

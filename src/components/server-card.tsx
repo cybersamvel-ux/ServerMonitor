@@ -213,6 +213,15 @@ export function ServerCard({
               Данные обновятся сами, когда сервер вернётся
             </ThemedText>
           </View>
+        ) : server.poweredOffAt && status === 'offline' ? (
+          <View style={[styles.errorBox, { backgroundColor: theme.backgroundSelected }]}>
+            <ThemedText type="smallBold" themeColor="textSecondary">
+              Выключен с телефона
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              Включите его в панели хостинга — данные появятся сами
+            </ThemedText>
+          </View>
         ) : server.hostKeyMismatch ? (
           <Pressable
             onPress={() => router.push(`/server/${server.id}/host-key`)}

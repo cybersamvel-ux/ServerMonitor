@@ -1,10 +1,12 @@
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Platform } from 'react-native';
+import { ActionSheetIOS, ActivityIndicator, Alert, Platform } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { useTheme } from '@/hooks/use-theme';
 import { useRebooting } from '@/lib/reboot-state';
+import { cancelShutdown, shutdownServer, type ShutdownDelay } from '@/lib/power';
+import { useNow } from '@/lib/maintenance';
 import { getServer, type Server } from '@/lib/servers';
 import { rebootAndWait, rebootPreflight } from '@/lib/updates';
 
@@ -73,13 +75,73 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
   return { rebooting: rebooting ?? (checking ? 'Проверяю, что SSH поднимется…' : null), reboot };
 }
 
-/** Server dashboard: a row to reboot the server. */
+function askShutdown(server: Server, setBusy: (b: boolean) => void) {
+  const run = (delay: ShutdownDelay) =>
+    Alert.alert(
+      delay ? `Выключить ${server.name} через ${delay} мин?` : `Выключить ${server.name} сейчас?`,
+      'Включить сервер обратно из приложения нельзя — только в панели хостинга (или кнопкой на самом компьютере). Сайты, контейнеры и сервисы будут недоступны до включения.' +
+        (delay ? '\n\nДо выключения его можно отменить здесь же.' : ''),
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Выключить',
+          style: 'destructive',
+          onPress: async () => {
+            setBusy(true);
+            try {
+              await shutdownServer(server, delay);
+              if (Platform.OS !== 'web')
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            } catch (e) {
+              Alert.alert('Не выключен', e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  const options: { label: string; delay: ShutdownDelay }[] = [
+    { label: 'Выключить сейчас', delay: 0 },
+    { label: 'Через 5 минут', delay: 5 },
+    { label: 'Через 15 минут', delay: 15 },
+  ];
+  if (Platform.OS === 'ios') {
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        title: 'Выключить сервер',
+        message: 'Обратно его можно включить только в панели хостинга.',
+        options: [...options.map((o) => o.label), 'Отмена'],
+        cancelButtonIndex: options.length,
+        destructiveButtonIndex: 0,
+      },
+      (i) => options[i] && run(options[i].delay),
+    );
+  } else {
+    Alert.alert('Выключить сервер', 'Обратно его можно включить только в панели хостинга.', [
+      ...options.map((o) => ({ text: o.label, onPress: () => run(o.delay) })),
+      { text: 'Отмена', style: 'cancel' as const },
+    ]);
+  }
+}
+
+/** Server dashboard: reboot and power off. */
 export function RebootSection({ server }: { server: Server }) {
   const theme = useTheme();
   const { rebooting, reboot } = useServerReboot(server.id);
+  const [busy, setBusy] = useState(false);
+  const now = useNow(15_000);
   if (server.host === 'demo') return null;
+  const scheduled = server.poweredOffAt && server.poweredOffAt > now ? server.poweredOffAt : null;
+  const off = server.poweredOffAt && !scheduled;
   return (
-    <ListSection header="Питание">
+    <ListSection
+      header="Питание"
+      footer={
+        scheduled
+          ? 'Сервер выключится в указанное время. Включить его обратно можно только в панели хостинга.'
+          : undefined
+      }>
       <ListRow
         icon={{ ios: 'arrow.clockwise', android: 'restart_alt', web: 'restart_alt' }}
         iconColor="#FF9500"
@@ -89,6 +151,42 @@ export function RebootSection({ server }: { server: Server }) {
         onPress={rebooting ? undefined : reboot}
         right={rebooting ? <ActivityIndicator /> : undefined}
       />
+      {scheduled ? (
+        <ListRow
+          icon={{ ios: 'power', android: 'power_settings_new', web: 'power_settings_new' }}
+          iconColor="#8E8E93"
+          title="Отменить выключение"
+          titleColor={theme.accent}
+          subtitle={`выключится в ${new Date(scheduled).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`}
+          onPress={
+            busy
+              ? undefined
+              : async () => {
+                  setBusy(true);
+                  try {
+                    await cancelShutdown(server);
+                  } catch (e) {
+                    Alert.alert('Не получилось', e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+          }
+          right={busy ? <ActivityIndicator /> : undefined}
+        />
+      ) : (
+        <ListRow
+          icon={{ ios: 'power', android: 'power_settings_new', web: 'power_settings_new' }}
+          iconColor="#8E8E93"
+          title={off ? 'Выключен с телефона' : 'Выключить сервер'}
+          titleColor={off || rebooting ? undefined : theme.danger}
+          subtitle={
+            off ? 'включите его в панели хостинга' : 'включить обратно — только в панели хостинга'
+          }
+          onPress={busy || rebooting || off ? undefined : () => askShutdown(server, setBusy)}
+          right={busy ? <ActivityIndicator /> : undefined}
+        />
+      )}
     </ListSection>
   );
 }

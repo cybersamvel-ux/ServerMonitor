@@ -136,6 +136,11 @@ class Monitor {
       this.prevCpu = cpuSample;
       this.failures = 0;
       if (metrics.disk) recordDisk(this.serverId, metrics.disk.used, metrics.disk.total);
+      if (server.poweredOffAt) {
+        // Required lazily: power imports this module.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        (require('./power') as typeof import('./power')).clearPoweredOff(this.serverId);
+      }
       const prev = this.state;
       this.setState({
         status: 'online',

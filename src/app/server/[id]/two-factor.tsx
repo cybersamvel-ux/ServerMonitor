@@ -14,6 +14,8 @@ import {
   View,
 } from 'react-native';
 
+import QRCode from 'react-native-qrcode-svg';
+
 import { Button } from '@/components/button';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -254,6 +256,17 @@ export default function TwoFactorScreen() {
             }
           />
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+            Аутентификатор на другом устройстве — отсканируйте:
+          </ThemedText>
+          <View style={styles.qr}>
+            <QRCode
+              value={otpauthUrl(step.secret, `${st.user}@${server?.name ?? 'server'}`)}
+              size={190}
+              backgroundColor="#ffffff"
+              color="#000000"
+            />
+          </View>
+          <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
             Или введите ключ вручную (тип — по времени, 6 цифр):
           </ThemedText>
           <Pressable
@@ -388,6 +401,12 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     borderWidth: 2,
     borderColor: 'transparent',
+  },
+  qr: {
+    alignSelf: 'center',
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: '#ffffff',
   },
   codesBox: { borderRadius: 10, padding: 12, gap: 2, alignItems: 'center' },
 });
