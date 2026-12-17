@@ -106,7 +106,7 @@ export default function ServersScreen() {
         </View>
       </View>
 
-      {servers.length > 0 && <FleetSummary states={states} connections={openConnections} />}
+      {servers.length > 0 && <FleetSummary servers={servers} states={states} connections={openConnections} />}
 
       {showTools && (
         <>

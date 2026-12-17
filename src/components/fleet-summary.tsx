@@ -1,10 +1,15 @@
-import { SymbolView } from 'expo-symbols';
-import { StyleSheet, View } from 'react-native';
+import { SymbolView } from "expo-symbols";
+import { router } from "expo-router";
+import { Pressable, StyleSheet, View } from "react-native";
+import Svg, { Circle } from "react-native-svg";
 
-import { ThemedText } from '@/components/themed-text';
-import { Spacing } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
-import { serverHealth, type MonitorState } from '@/lib/monitor';
+import { useLevelColor } from "@/components/metric-bar";
+import { ThemedText } from "@/components/themed-text";
+import { Spacing } from "@/constants/theme";
+import { useTheme } from "@/hooks/use-theme";
+import { formatBytes, percent } from "@/lib/metrics";
+import { serverHealth, type MonitorState } from "@/lib/monitor";
+import type { Server } from "@/lib/servers";
 
 export function plural(n: number, one: string, few: string, many: string) {
   const m10 = n % 10;
@@ -14,93 +19,403 @@ export function plural(n: number, one: string, few: string, many: string) {
   return many;
 }
 
+type Issue = { server: Server; text: string; severity: "offline" | "hot" };
+
+/** What exactly is wrong with a server, worst first. */
+function issueText(s: MonitorState): string | null {
+  if (s.status === "offline") return s.error ?? "Нет связи";
+  const m = s.metrics;
+  if (!m || s.status !== "online") return null;
+  const parts: [string, number][] = [
+    ["CPU", m.cpu.usage],
+    ["RAM", percent(m.memory.used, m.memory.total)],
+    ["Диск", m.disk ? percent(m.disk.used, m.disk.total) : 0],
+  ];
+  const hot = parts.filter(([, v]) => v >= 85).sort((a, b) => b[1] - a[1]);
+  return hot.length
+    ? hot.map(([k, v]) => `${k} ${Math.round(v)}%`).join(" · ")
+    : null;
+}
+
 /**
- * Overall health of all servers. Built from each server's last known state:
- * the list only polls servers that are on screen, the rest show "not checked".
+ * Fleet overview: status ring, combined CPU/RAM/disk across online servers,
+ * and a tappable list of what needs attention. Built from each server's last
+ * known state (the list only polls servers on screen).
  */
 export function FleetSummary({
+  servers,
   states,
   connections,
 }: {
+  servers: Server[];
   states: MonitorState[];
   connections: number;
 }) {
   const theme = useTheme();
+  const levelColor = useLevelColor();
+
   const health = states.map(serverHealth);
-  const count = (h: string) => health.filter((x) => x === h).length;
-  const offline = count('offline');
-  const hot = count('hot');
-  const unknown = count('unknown');
-  const online = states.filter((s) => s.status === 'online');
-  const avgCpu = online.length
-    ? online.reduce((sum, s) => sum + (s.metrics?.cpu.usage ?? 0), 0) / online.length
+  const n = (h: string) => health.filter((x) => x === h).length;
+  const counts = {
+    ok: n("ok"),
+    hot: n("hot"),
+    offline: n("offline"),
+    unknown: n("unknown"),
+  };
+  const online = counts.ok + counts.hot;
+
+  // Combined resources of online servers: CPU weighted by cores, RAM/disk by bytes.
+  const live = states
+    .filter((s) => s.status === "online" && s.metrics)
+    .map((s) => s.metrics!);
+  const cores = live.reduce((a, m) => a + m.cpu.cores, 0);
+  const cpu = cores
+    ? live.reduce((a, m) => a + m.cpu.usage * m.cpu.cores, 0) / cores
     : null;
+  const memUsed = live.reduce((a, m) => a + m.memory.used, 0);
+  const memTotal = live.reduce((a, m) => a + m.memory.total, 0);
+  const disks = live.filter((m) => m.disk).map((m) => m.disk!);
+  const diskUsed = disks.reduce((a, d) => a + d.used, 0);
+  const diskTotal = disks.reduce((a, d) => a + d.total, 0);
 
-  const status =
-    offline > 0
-      ? {
-          ios: 'xmark.octagon.fill' as const,
-          android: 'error' as const,
-          color: theme.danger,
-          title: `Нет связи: ${offline} ${plural(offline, 'сервер', 'сервера', 'серверов')}`,
-        }
-      : hot > 0
-        ? {
-            ios: 'exclamationmark.triangle.fill' as const,
-            android: 'warning' as const,
-            color: theme.warning,
-            title: `${hot} ${plural(hot, 'сервер требует', 'сервера требуют', 'серверов требуют')} внимания`,
-          }
-        : unknown === states.length
-          ? {
-              ios: 'arrow.triangle.2.circlepath' as const,
-              android: 'sync' as const,
-              color: theme.textSecondary,
-              title: 'Подключение…',
-            }
-          : {
-              ios: 'checkmark.circle.fill' as const,
-              android: 'check_circle' as const,
-              color: theme.success,
-              title: 'Всё в порядке',
-            };
+  const issues: Issue[] = servers
+    .map((server, i) => {
+      const text = issueText(states[i]);
+      const h = health[i];
+      return text && (h === "offline" || h === "hot")
+        ? { server, text, severity: h }
+        : null;
+    })
+    .filter((x): x is Issue => x != null)
+    .sort((a, b) =>
+      a.severity === b.severity ? 0 : a.severity === "offline" ? -1 : 1,
+    );
 
-  const details = [
-    `${online.length} из ${states.length} онлайн`,
-    unknown > 0 && unknown < states.length ? `${unknown} не проверено` : null,
-    avgCpu != null ? `CPU ${Math.round(avgCpu)}%` : null,
-    `SSH: ${connections}`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const headline =
+    counts.offline > 0
+      ? { text: "Есть недоступные серверы", color: theme.danger }
+      : counts.hot > 0
+        ? { text: "Высокая нагрузка", color: theme.warning }
+        : online === 0
+          ? { text: "Подключение…", color: theme.textSecondary }
+          : { text: "Всё в порядке", color: theme.success };
 
   return (
-    <View style={[styles.box, { backgroundColor: theme.backgroundElement }]}>
-      <SymbolView
-        name={{ ios: status.ios, android: status.android, web: status.android }}
-        size={30}
-        tintColor={status.color}
-      />
-      <View style={styles.texts}>
-        <ThemedText style={styles.title}>{status.title}</ThemedText>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.details}>
-          {details}
+    <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+      <View style={styles.top}>
+        <StatusRing counts={counts} total={states.length} />
+        <View style={styles.topText}>
+          <ThemedText style={[styles.headline, { color: headline.color }]}>
+            {headline.text}
+          </ThemedText>
+          <Legend
+            items={(
+              [
+                [counts.ok, theme.success, 'в норме'],
+                [counts.hot, theme.warning, 'нагрузка'],
+                [counts.offline, theme.danger, 'нет связи'],
+                [counts.unknown, theme.border, 'не проверено'],
+              ] as const
+            )
+              .filter(([count]) => count > 0)
+              .map(([count, color, text]) => [color, `${count} ${text}`] as const)}
+          />
+          <ThemedText
+            type="small"
+            themeColor="textSecondary"
+            style={styles.meta}
+          >
+            {cores
+              ? `${cores} ${plural(cores, "ядро", "ядра", "ядер")} · `
+              : ""}
+            SSH-соединений: {connections}
+          </ThemedText>
+        </View>
+      </View>
+
+      <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+      <View style={styles.bars}>
+        <ResourceBar
+          label="CPU"
+          value={cpu}
+          detail={cpu == null ? "—" : `${Math.round(cpu)}%`}
+          color={levelColor(cpu ?? 0)}
+        />
+        <ResourceBar
+          label="RAM"
+          value={memTotal ? percent(memUsed, memTotal) : null}
+          detail={
+            memTotal
+              ? `${formatBytes(memUsed)} из ${formatBytes(memTotal)}`
+              : "—"
+          }
+          color={levelColor(memTotal ? percent(memUsed, memTotal) : 0)}
+        />
+        <ResourceBar
+          label="Диск"
+          value={diskTotal ? percent(diskUsed, diskTotal) : null}
+          detail={
+            diskTotal
+              ? `${formatBytes(diskUsed)} из ${formatBytes(diskTotal)}`
+              : "—"
+          }
+          color={levelColor(diskTotal ? percent(diskUsed, diskTotal) : 0)}
+        />
+      </View>
+
+      {issues.length > 0 && (
+        <>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <View style={styles.issues}>
+            {issues.slice(0, 3).map((it) => (
+              <Pressable
+                key={it.server.id}
+                onPress={() =>
+                  router.push({
+                    pathname: "/server/[id]",
+                    params: { id: it.server.id },
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.issue,
+                  pressed && { opacity: 0.6 },
+                ]}
+              >
+                <SymbolView
+                  name={
+                    it.severity === "offline"
+                      ? {
+                          ios: "xmark.octagon.fill",
+                          android: "error",
+                          web: "error",
+                        }
+                      : {
+                          ios: "exclamationmark.triangle.fill",
+                          android: "warning",
+                          web: "warning",
+                        }
+                  }
+                  size={18}
+                  tintColor={
+                    it.severity === "offline" ? theme.danger : theme.warning
+                  }
+                />
+                <ThemedText style={styles.issueName} numberOfLines={1}>
+                  {it.server.name}
+                </ThemedText>
+                <ThemedText
+                  type="small"
+                  themeColor="textSecondary"
+                  style={styles.issueText}
+                  numberOfLines={1}
+                >
+                  {it.text}
+                </ThemedText>
+                <SymbolView
+                  name={{
+                    ios: "chevron.right",
+                    android: "chevron_right",
+                    web: "chevron_right",
+                  }}
+                  size={13}
+                  tintColor={theme.textSecondary}
+                />
+              </Pressable>
+            ))}
+            {issues.length > 3 && (
+              <ThemedText
+                type="small"
+                themeColor="textSecondary"
+                style={styles.more}
+              >
+                и ещё {issues.length - 3}: фильтр «Проблемы» ниже
+              </ThemedText>
+            )}
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
+
+function StatusRing({
+  counts,
+  total,
+}: {
+  counts: { ok: number; hot: number; offline: number; unknown: number };
+  total: number;
+}) {
+  const theme = useTheme();
+  const size = 76;
+  const stroke = 9;
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const gap = total > 1 ? 4 : 0;
+  const segments = [
+    [counts.ok, theme.success],
+    [counts.hot, theme.warning],
+    [counts.offline, theme.danger],
+    [counts.unknown, theme.backgroundSelected],
+  ] as const;
+  let offset = 0;
+  const online = counts.ok + counts.hot;
+
+  return (
+    <View style={{ width: size, height: size }}>
+      <Svg width={size} height={size} style={StyleSheet.absoluteFill}>
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          stroke={theme.backgroundSelected}
+          strokeWidth={stroke}
+          fill="none"
+        />
+        {total > 0 &&
+          segments.map(([count, color], i) => {
+            if (!count) return null;
+            const len = (count / total) * c;
+            const el = (
+              <Circle
+                key={i}
+                cx={size / 2}
+                cy={size / 2}
+                r={r}
+                stroke={color}
+                strokeWidth={stroke}
+                fill="none"
+                strokeDasharray={`${Math.max(0, len - gap)} ${c}`}
+                strokeDashoffset={-offset}
+                transform={`rotate(-90 ${size / 2} ${size / 2})`}
+              />
+            );
+            offset += len;
+            return el;
+          })}
+      </Svg>
+      <View style={[StyleSheet.absoluteFill, styles.ringCenter]}>
+        <ThemedText style={styles.ringValue}>{online}</ThemedText>
+        <ThemedText
+          type="small"
+          themeColor="textSecondary"
+          style={styles.ringLabel}
+        >
+          из {total}
         </ThemedText>
       </View>
     </View>
   );
 }
 
+function Legend({ items }: { items: (readonly [string, string])[] }) {
+  return (
+    <View style={styles.legend}>
+      {items.map(([color, text]) => (
+        <View key={text} style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: color }]} />
+          <ThemedText
+            type="small"
+            themeColor="textSecondary"
+            style={styles.legendText}
+          >
+            {text}
+          </ThemedText>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function ResourceBar({
+  label,
+  value,
+  detail,
+  color,
+}: {
+  label: string;
+  value: number | null;
+  detail: string;
+  color: string;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={styles.bar}>
+      <View style={styles.barHead}>
+        <ThemedText type="smallBold" style={styles.barLabel}>
+          {label}
+        </ThemedText>
+        <ThemedText
+          type="small"
+          themeColor="textSecondary"
+          style={styles.barDetail}
+        >
+          {detail}
+        </ThemedText>
+      </View>
+      <View
+        style={[styles.track, { backgroundColor: theme.backgroundSelected }]}
+      >
+        {value != null && (
+          <View
+            style={[
+              styles.fill,
+              {
+                width: `${Math.max(2, Math.min(100, value))}%`,
+                backgroundColor: color,
+              },
+            ]}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  box: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.three,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+  card: { borderRadius: 16, padding: 16, gap: 14 },
+  top: { flexDirection: "row", alignItems: "center", gap: 16 },
+  topText: { flex: 1, gap: 6 },
+  headline: { fontSize: 19, lineHeight: 24, fontWeight: "700" },
+  meta: { fontSize: 12, lineHeight: 16 },
+  legend: { flexDirection: "row", flexWrap: "wrap", columnGap: 10, rowGap: 2 },
+  legendItem: { flexDirection: "row", alignItems: "center", gap: 4 },
+  legendDot: { width: 7, height: 7, borderRadius: 4 },
+  legendText: { fontSize: 12, lineHeight: 16 },
+  ringCenter: { alignItems: "center", justifyContent: "center" },
+  ringValue: {
+    fontSize: 22,
+    lineHeight: 26,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
   },
-  texts: { flex: 1, gap: 2 },
-  title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
-  details: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
+  ringLabel: { fontSize: 11, lineHeight: 13 },
+  divider: { height: StyleSheet.hairlineWidth },
+  bars: { gap: 10 },
+  bar: { gap: 5 },
+  barHead: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "baseline",
+  },
+  barLabel: { fontSize: 13, lineHeight: 18 },
+  barDetail: { fontSize: 12, lineHeight: 16, fontVariant: ["tabular-nums"] },
+  track: { height: 6, borderRadius: 3, overflow: "hidden" },
+  fill: { height: "100%", borderRadius: 3 },
+  issues: { gap: 2 },
+  issue: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.two,
+    paddingVertical: 6,
+  },
+  issueName: {
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: "600",
+    flexShrink: 1,
+    maxWidth: "45%",
+  },
+  issueText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  more: { fontSize: 12, lineHeight: 16, paddingTop: 2 },
 });
