@@ -145,6 +145,14 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
   (iOS `interruptionLevel: passive`), кроме срабатываний `disk`, `memory`, `container_down`, `service_down`.
 - С 0.2.7: `smagent push status [token]` → `{ "muteUntil": 0, "quiet": { "start": 1380, "end": 480, "tz": "…" } }`
 
+### Сайты (с 0.2.8)
+
+- `smagent sites list` → `{ "sites": [{ "id", "url", "keyword"?, "name", "result"?: { "ok", "status"?, "ms", "error"?, "checkedAt", "since", "history"? } }] }` — `name` = хост + путь; `history` — время ответа каждой проверки за 24 ч (до 1440), `-1` = ошибка; `since` — с какого момента (мс) сайт в текущем состоянии.
+- `smagent sites set <base64({"sites":[{"id","url","keyword"?}]})>` (root) — до 50 сайтов, только http/https. Пишет `/etc/smagent/sites.json`; демон подхватывает изменения сразу.
+- `smagent sites check <base64({"url","keyword"?})>` — одна проверка сейчас, ничего не сохраняет.
+- Демон проверяет каждый сайт раз в минуту (таймаут 10 с, до 5 перенаправлений, при ошибке повтор через 3 с). Рабочий = код < 400 и `keyword` (без учёта регистра) есть в первых 2 МБ страницы. Результаты — `/var/lib/smagent/sites.json`.
+- Метрика алертов `site_down`: `target` = `"*"` (каждый сайт, `exclude` — имена) или имя сайта. Правило по умолчанию `default-site-down` (`*`, 120 с). Событие несёт `subject` = имя сайта.
+
 ### Демон
 `smagent daemon` (systemd unit `smagent.service`, `Restart=always`):
 каждые 15 с — сэмпл CPU (пишет `cpu.json`), оценка правил с учётом `forSeconds`, на переходах

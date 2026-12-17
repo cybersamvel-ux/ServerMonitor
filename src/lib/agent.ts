@@ -283,6 +283,21 @@ export function useAgentQuery<T>(
 // ---------- demo ----------
 
 const demoDb = {
+  sites: [
+    {
+      id: 'demo1',
+      url: 'https://example.com',
+      name: 'example.com',
+      result: {
+        ok: true,
+        status: 200,
+        ms: 138,
+        checkedAt: Date.now(),
+        since: Date.now() - 3 * 86400_000,
+        history: Array.from({ length: 1440 }, (_, i) => (i > 300 && i < 306 ? -1 : 120 + (i % 40))),
+      },
+    },
+  ] as { id: string; url: string; name: string; result?: object }[],
   containers: [
     {
       id: 'a1b2c3d4e5f6',
@@ -546,6 +561,22 @@ async function demoAgent<T>(args: string[]): Promise<T> {
       break;
     case 'push':
       return done(sub === 'test' ? { sent: 0 } : {});
+    case 'sites': {
+      if (sub === 'list') return done({ sites: demoDb.sites });
+      if (sub === 'set') {
+        const next = (JSON.parse(base64Decode(a1)) as { sites: { id: string; url: string }[] })
+          .sites;
+        demoDb.sites = next.map((x) => ({
+          ...x,
+          name: x.url.replace(/^https?:\/\//, '').replace(/\/$/, ''),
+          result: demoDb.sites.find((o) => o.id === x.id)?.result,
+        }));
+        return done({});
+      }
+      if (sub === 'check')
+        return done({ ok: true, status: 200, ms: 142, checkedAt: Date.now(), since: Date.now() });
+      break;
+    }
   }
   throw new AgentError('NOT_SUPPORTED', `demo: команда ${args.join(' ')} не поддерживается`);
 }

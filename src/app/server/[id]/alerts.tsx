@@ -26,11 +26,14 @@ import {
   type AgentVersion,
 } from '@/lib/agent';
 import { syncQuietHours } from '@/lib/maintenance';
+import { SITES_MIN_AGENT } from '@/lib/sites';
 import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
   NET_METRICS,
   SSL_METRICS,
+  setSiteRule,
+  siteRule,
   SERVER_METRICS,
   SHORT_LABELS,
   anyRule,
@@ -213,6 +216,7 @@ export default function AlertsScreen() {
   const dockerOk = supportsDocker(version.data?.version);
   const netOk = agentAtLeast(version.data?.version, '0.2.4');
   const sslOk = agentAtLeast(version.data?.version, '0.2.5');
+  const sitesOk = agentAtLeast(version.data?.version, SITES_MIN_AGENT);
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
   const muted = !!server?.alertsMuted;
 
@@ -332,6 +336,8 @@ export default function AlertsScreen() {
     }
   }
   watched.forEach((r) => shown.add(r));
+  const sr = siteRule(rules);
+  if (sr && sitesOk) shown.add(sr);
   const other = rules.filter((r) => !shown.has(r));
 
   // ---------- status ----------
@@ -560,7 +566,11 @@ export default function AlertsScreen() {
             {sslOk ? (
               <Group
                 header="Сайты"
-                footer="Агент раз в час проверяет сертификаты Let’s Encrypt, nginx, Apache и Caddy и следит за тем, что истекает раньше всех. Самоподписанные не учитываются.">
+                footer={
+                  sitesOk
+                    ? 'Сертификаты агент проверяет раз в час, самоподписанные не учитываются. Сайты — раз в минуту; список сайтов — на экране «Сайты».'
+                    : 'Агент раз в час проверяет сертификаты Let’s Encrypt, nginx, Apache и Caddy и следит за тем, что истекает раньше всех. Самоподписанные не учитываются.'
+                }>
                 {SSL_METRICS.map((m) => {
                   const r = serverRule(rules, m);
                   const on = !!r?.enabled;
@@ -591,6 +601,21 @@ export default function AlertsScreen() {
                     </ToggleRow>
                   );
                 })}
+                {sitesOk && (
+                  <ToggleRow
+                    icon={{ ios: 'globe', android: 'public', web: 'public' }}
+                    iconColor="#34C759"
+                    title="Сайт не отвечает"
+                    subtitle={
+                      sr?.enabled
+                        ? `любой сайт из списка${sr.forSeconds ? `, дольше ${Math.round(sr.forSeconds / 60)} мин` : ''}`
+                        : 'не следим'
+                    }
+                    on={!!sr?.enabled}
+                    onToggle={(v) => setDraft(setSiteRule(rules, { enabled: v }))}
+                    onPress={() => router.push({ pathname: '/server/[id]/sites', params: { id } })}
+                  />
+                )}
               </Group>
             ) : (
               version.data && (

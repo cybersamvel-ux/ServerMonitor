@@ -9,6 +9,7 @@ export type AlertMetric =
   | 'net_usage'
   | 'traffic_quota'
   | 'ssl_days'
+  | 'site_down'
   | 'service_down'
   | 'container_down'
   | 'container_unhealthy'
@@ -54,6 +55,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   net_usage: 'Загрузка канала',
   traffic_quota: 'Лимит трафика',
   ssl_days: 'SSL-сертификат',
+  site_down: 'Сайт не отвечает',
   service_down: 'Сервис не активен',
   container_down: 'Контейнер упал',
   container_unhealthy: 'Контейнер нездоров',
@@ -73,7 +75,8 @@ export const METRIC_GROUPS: { title: string; metrics: AlertMetric[] }[] = [
 ];
 
 export const isContainerMetric = (m: AlertMetric) => m.startsWith('container_');
-export const needsTarget = (m: AlertMetric) => isContainerMetric(m) || m === 'service_down';
+export const needsTarget = (m: AlertMetric) =>
+  isContainerMetric(m) || m === 'service_down' || m === 'site_down';
 export const hasThreshold = (m: AlertMetric) =>
   !needsTarget(m) || m === 'container_cpu' || m === 'container_memory';
 const isMbit = (m: AlertMetric) => m === 'net_in' || m === 'net_out';
@@ -104,6 +107,8 @@ export function describeRule(r: AlertRule) {
       return `Сервис «${r.target ?? '?'}» не активен${minutes(r.forSeconds)}`;
     case 'ssl_days':
       return `SSL-сертификат истекает меньше чем через ${r.threshold} дн.`;
+    case 'site_down':
+      return `${r.target === ANY_CONTAINER ? 'Любой сайт' : `Сайт ${r.target ?? '?'}`} не отвечает${minutes(r.forSeconds)}`;
   }
   const unit = metricUnit(r.metric);
   return `${METRIC_LABELS[r.metric]} ${r.op} ${r.threshold}${unit}${minutes(r.forSeconds)}`;
@@ -248,4 +253,29 @@ export function setContainerAlert(
           : 0,
     }),
   ];
+}
+
+// ---------- website checks (agent 0.2.8+) ----------
+
+/** The "any site is down" rule. */
+export const siteRule = (rules: AlertRule[]) =>
+  rules.find((r) => r.metric === 'site_down' && r.target === ANY_CONTAINER);
+
+export function setSiteRule(
+  rules: AlertRule[],
+  patch: Partial<Pick<AlertRule, 'enabled' | 'forSeconds'>>,
+): AlertRule[] {
+  const current = siteRule(rules);
+  if (!current) {
+    return [
+      ...rules,
+      blank('site_down', { target: ANY_CONTAINER, forSeconds: 120, enabled: true, ...patch }),
+    ];
+  }
+  return rules.map((r) => {
+    if (r !== current) return r;
+    const next = { ...r, ...patch };
+    if (r.name === describeRule(r) || r.id.startsWith('default-')) next.name = describeRule(next);
+    return next;
+  });
 }

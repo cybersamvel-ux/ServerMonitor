@@ -64,6 +64,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
   },
   {
+    path: 'sites',
+    title: 'Сайты',
+    hint: 'Открываются ли, раз в минуту',
+    color: '#34C759',
+    icon: { ios: 'globe', android: 'public', web: 'public' },
+  },
+  {
     path: 'processes',
     title: 'Процессы',
     hint: 'Кто грузит CPU и память',

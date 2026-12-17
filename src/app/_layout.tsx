@@ -50,6 +50,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/disk" options={{ title: 'Диск' }} />
           <Stack.Screen name="server/[id]/logins" options={{ title: 'Кто заходил' }} />
           <Stack.Screen name="server/[id]/processes" options={{ title: 'Процессы' }} />
+          <Stack.Screen name="server/[id]/sites" options={{ title: 'Сайты' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
         </Stack>
         <AnimatedSplashOverlay />
