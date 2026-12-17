@@ -90,6 +90,13 @@ const BASIC_TOOLS: {
     color: '#34C759',
     icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
   },
+  {
+    path: 'logins',
+    title: 'Кто заходил',
+    hint: 'Сессии, входы, попытки взлома',
+    color: '#5856D6',
+    icon: { ios: 'person.badge.key.fill', android: 'manage_accounts', web: 'manage_accounts' },
+  },
 ];
 
 const TOOLS: {
