@@ -78,6 +78,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'cpu.fill', android: 'memory', web: 'memory' },
   },
   {
+    path: 'schedule',
+    title: 'Расписание',
+    hint: 'Cron и таймеры systemd',
+    color: '#5856D6',
+    icon: { ios: 'calendar.badge.clock', android: 'event_repeat', web: 'event_repeat' },
+  },
+  {
     path: 'disk',
     title: 'Диск',
     hint: 'Что занимает место, очистка',

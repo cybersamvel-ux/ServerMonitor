@@ -3,7 +3,7 @@ import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
-import { ListSection } from '@/components/grouped-list';
+import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
@@ -236,6 +236,17 @@ export default function ServicesScreen() {
               </ThemedText>
             </Pressable>
           )}
+          <ListSection footer="Сервисы, которые запускаются по расписанию, а не работают постоянно.">
+            <ListRow
+              icon={{ ios: 'timer', android: 'timer', web: 'timer' }}
+              iconColor="#FF9500"
+              title="Таймеры systemd"
+              chevron
+              onPress={() =>
+                router.push({ pathname: '/server/[id]/schedule', params: { id, tab: 'timers' } })
+              }
+            />
+          </ListSection>
         </>
       )}
     </Screen>

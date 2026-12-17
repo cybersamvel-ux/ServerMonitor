@@ -47,12 +47,13 @@ const LIVE_MS = 5000;
 type LevelFilter = 'all' | 'error' | 'warn';
 
 export default function SystemLogsScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, unit } = useLocalSearchParams<{ id: string; unit?: string }>();
   const server = useServer(id);
   const theme = useTheme();
   const privacy = usePrivacy();
 
-  const [source, setSource] = useState<JournalSource>('all');
+  // Opened for one unit (a timer's service, a cron run): that unit only.
+  const [source, setSource] = useState<JournalSource>(unit ? 'unit' : 'all');
   const [rangeKey, setRangeKey] = useState('300');
   const [live, setLive] = useState(false);
   const [query, setQuery] = useState('');
@@ -62,7 +63,7 @@ export default function SystemLogsScreen() {
   const [scrolledUp, setScrolledUp] = useState(false);
 
   const range = RANGES.find((r) => r.key === rangeKey) ?? RANGES[0];
-  const command = journalCommand({ lines: range.lines, since: range.since, source });
+  const command = journalCommand({ lines: range.lines, since: range.since, source, unit });
   const q = useShellQuery(id, command, (r) => parseJournal(r.stdout), {
     root: true,
     pollMs: live ? LIVE_MS : 0,
@@ -190,7 +191,10 @@ export default function SystemLogsScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chips}>
-          {SOURCES.map((s) => (
+          {[
+            ...(unit ? [{ key: 'unit' as const, label: unit.replace(/\.service$/, '') }] : []),
+            ...SOURCES,
+          ].map((s) => (
             <Pill
               key={s.key}
               label={s.label}
