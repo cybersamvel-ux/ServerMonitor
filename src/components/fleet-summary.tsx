@@ -1,15 +1,15 @@
-import { SymbolView } from "expo-symbols";
-import { router } from "expo-router";
-import { Pressable, StyleSheet, View } from "react-native";
-import Svg, { Circle } from "react-native-svg";
+import { SymbolView } from 'expo-symbols';
+import { router } from 'expo-router';
+import { Pressable, StyleSheet, View } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 
-import { useLevelColor } from "@/components/metric-bar";
-import { ThemedText } from "@/components/themed-text";
-import { Spacing } from "@/constants/theme";
-import { useTheme } from "@/hooks/use-theme";
-import { formatBytes, percent } from "@/lib/metrics";
-import { serverHealth, type MonitorState } from "@/lib/monitor";
-import type { Server } from "@/lib/servers";
+import { useLevelColor } from '@/components/metric-bar';
+import { ThemedText } from '@/components/themed-text';
+import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+import { formatBytes, percent } from '@/lib/metrics';
+import { serverHealth, type MonitorState } from '@/lib/monitor';
+import type { Server } from '@/lib/servers';
 
 export function plural(n: number, one: string, few: string, many: string) {
   const m10 = n % 10;
@@ -19,22 +19,20 @@ export function plural(n: number, one: string, few: string, many: string) {
   return many;
 }
 
-type Issue = { server: Server; text: string; severity: "offline" | "hot" };
+type Issue = { server: Server; text: string; severity: 'offline' | 'hot' };
 
 /** What exactly is wrong with a server, worst first. */
 function issueText(s: MonitorState): string | null {
-  if (s.status === "offline") return s.error ?? "Нет связи";
+  if (s.status === 'offline') return s.error ?? 'Нет связи';
   const m = s.metrics;
-  if (!m || s.status !== "online") return null;
+  if (!m || s.status !== 'online') return null;
   const parts: [string, number][] = [
-    ["CPU", m.cpu.usage],
-    ["RAM", percent(m.memory.used, m.memory.total)],
-    ["Диск", m.disk ? percent(m.disk.used, m.disk.total) : 0],
+    ['CPU', m.cpu.usage],
+    ['RAM', percent(m.memory.used, m.memory.total)],
+    ['Диск', m.disk ? percent(m.disk.used, m.disk.total) : 0],
   ];
   const hot = parts.filter(([, v]) => v >= 85).sort((a, b) => b[1] - a[1]);
-  return hot.length
-    ? hot.map(([k, v]) => `${k} ${Math.round(v)}%`).join(" · ")
-    : null;
+  return hot.length ? hot.map(([k, v]) => `${k} ${Math.round(v)}%`).join(' · ') : null;
 }
 
 /**
@@ -57,21 +55,17 @@ export function FleetSummary({
   const health = states.map(serverHealth);
   const n = (h: string) => health.filter((x) => x === h).length;
   const counts = {
-    ok: n("ok"),
-    hot: n("hot"),
-    offline: n("offline"),
-    unknown: n("unknown"),
+    ok: n('ok'),
+    hot: n('hot'),
+    offline: n('offline'),
+    unknown: n('unknown'),
   };
   const online = counts.ok + counts.hot;
 
   // Combined resources of online servers: CPU weighted by cores, RAM/disk by bytes.
-  const live = states
-    .filter((s) => s.status === "online" && s.metrics)
-    .map((s) => s.metrics!);
+  const live = states.filter((s) => s.status === 'online' && s.metrics).map((s) => s.metrics!);
   const cores = live.reduce((a, m) => a + m.cpu.cores, 0);
-  const cpu = cores
-    ? live.reduce((a, m) => a + m.cpu.usage * m.cpu.cores, 0) / cores
-    : null;
+  const cpu = cores ? live.reduce((a, m) => a + m.cpu.usage * m.cpu.cores, 0) / cores : null;
   const memUsed = live.reduce((a, m) => a + m.memory.used, 0);
   const memTotal = live.reduce((a, m) => a + m.memory.total, 0);
   const disks = live.filter((m) => m.disk).map((m) => m.disk!);
@@ -82,23 +76,19 @@ export function FleetSummary({
     .map((server, i) => {
       const text = issueText(states[i]);
       const h = health[i];
-      return text && (h === "offline" || h === "hot")
-        ? { server, text, severity: h }
-        : null;
+      return text && (h === 'offline' || h === 'hot') ? { server, text, severity: h } : null;
     })
     .filter((x): x is Issue => x != null)
-    .sort((a, b) =>
-      a.severity === b.severity ? 0 : a.severity === "offline" ? -1 : 1,
-    );
+    .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'offline' ? -1 : 1));
 
   const headline =
     counts.offline > 0
-      ? { text: "Есть недоступные серверы", color: theme.danger }
+      ? { text: 'Есть недоступные серверы', color: theme.danger }
       : counts.hot > 0
-        ? { text: "Высокая нагрузка", color: theme.warning }
+        ? { text: 'Высокая нагрузка', color: theme.warning }
         : online === 0
-          ? { text: "Подключение…", color: theme.textSecondary }
-          : { text: "Всё в порядке", color: theme.success };
+          ? { text: 'Подключение…', color: theme.textSecondary }
+          : { text: 'Всё в порядке', color: theme.success };
 
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -120,14 +110,8 @@ export function FleetSummary({
               .filter(([count]) => count > 0)
               .map(([count, color, text]) => [color, `${count} ${text}`] as const)}
           />
-          <ThemedText
-            type="small"
-            themeColor="textSecondary"
-            style={styles.meta}
-          >
-            {cores
-              ? `${cores} ${plural(cores, "ядро", "ядра", "ядер")} · `
-              : ""}
+          <ThemedText type="small" themeColor="textSecondary" style={styles.meta}>
+            {cores ? `${cores} ${plural(cores, 'ядро', 'ядра', 'ядер')} · ` : ''}
             SSH-соединений: {connections}
           </ThemedText>
         </View>
@@ -139,27 +123,19 @@ export function FleetSummary({
         <ResourceBar
           label="CPU"
           value={cpu}
-          detail={cpu == null ? "—" : `${Math.round(cpu)}%`}
+          detail={cpu == null ? '—' : `${Math.round(cpu)}%`}
           color={levelColor(cpu ?? 0)}
         />
         <ResourceBar
           label="RAM"
           value={memTotal ? percent(memUsed, memTotal) : null}
-          detail={
-            memTotal
-              ? `${formatBytes(memUsed)} из ${formatBytes(memTotal)}`
-              : "—"
-          }
+          detail={memTotal ? `${formatBytes(memUsed)} из ${formatBytes(memTotal)}` : '—'}
           color={levelColor(memTotal ? percent(memUsed, memTotal) : 0)}
         />
         <ResourceBar
           label="Диск"
           value={diskTotal ? percent(diskUsed, diskTotal) : null}
-          detail={
-            diskTotal
-              ? `${formatBytes(diskUsed)} из ${formatBytes(diskTotal)}`
-              : "—"
-          }
+          detail={diskTotal ? `${formatBytes(diskUsed)} из ${formatBytes(diskTotal)}` : '—'}
           color={levelColor(diskTotal ? percent(diskUsed, diskTotal) : 0)}
         />
       </View>
@@ -173,33 +149,27 @@ export function FleetSummary({
                 key={it.server.id}
                 onPress={() =>
                   router.push({
-                    pathname: "/server/[id]",
+                    pathname: '/server/[id]',
                     params: { id: it.server.id },
                   })
                 }
-                style={({ pressed }) => [
-                  styles.issue,
-                  pressed && { opacity: 0.6 },
-                ]}
-              >
+                style={({ pressed }) => [styles.issue, pressed && { opacity: 0.6 }]}>
                 <SymbolView
                   name={
-                    it.severity === "offline"
+                    it.severity === 'offline'
                       ? {
-                          ios: "xmark.octagon.fill",
-                          android: "error",
-                          web: "error",
+                          ios: 'xmark.octagon.fill',
+                          android: 'error',
+                          web: 'error',
                         }
                       : {
-                          ios: "exclamationmark.triangle.fill",
-                          android: "warning",
-                          web: "warning",
+                          ios: 'exclamationmark.triangle.fill',
+                          android: 'warning',
+                          web: 'warning',
                         }
                   }
                   size={18}
-                  tintColor={
-                    it.severity === "offline" ? theme.danger : theme.warning
-                  }
+                  tintColor={it.severity === 'offline' ? theme.danger : theme.warning}
                 />
                 <ThemedText style={styles.issueName} numberOfLines={1}>
                   {it.server.name}
@@ -208,15 +178,14 @@ export function FleetSummary({
                   type="small"
                   themeColor="textSecondary"
                   style={styles.issueText}
-                  numberOfLines={1}
-                >
+                  numberOfLines={1}>
                   {it.text}
                 </ThemedText>
                 <SymbolView
                   name={{
-                    ios: "chevron.right",
-                    android: "chevron_right",
-                    web: "chevron_right",
+                    ios: 'chevron.right',
+                    android: 'chevron_right',
+                    web: 'chevron_right',
                   }}
                   size={13}
                   tintColor={theme.textSecondary}
@@ -224,11 +193,7 @@ export function FleetSummary({
               </Pressable>
             ))}
             {issues.length > 3 && (
-              <ThemedText
-                type="small"
-                themeColor="textSecondary"
-                style={styles.more}
-              >
+              <ThemedText type="small" themeColor="textSecondary" style={styles.more}>
                 и ещё {issues.length - 3}: фильтр «Проблемы» ниже
               </ThemedText>
             )}
@@ -296,11 +261,7 @@ function StatusRing({
       </Svg>
       <View style={[StyleSheet.absoluteFill, styles.ringCenter]}>
         <ThemedText style={styles.ringValue}>{online}</ThemedText>
-        <ThemedText
-          type="small"
-          themeColor="textSecondary"
-          style={styles.ringLabel}
-        >
+        <ThemedText type="small" themeColor="textSecondary" style={styles.ringLabel}>
           из {total}
         </ThemedText>
       </View>
@@ -314,11 +275,7 @@ function Legend({ items }: { items: (readonly [string, string])[] }) {
       {items.map(([color, text]) => (
         <View key={text} style={styles.legendItem}>
           <View style={[styles.legendDot, { backgroundColor: color }]} />
-          <ThemedText
-            type="small"
-            themeColor="textSecondary"
-            style={styles.legendText}
-          >
+          <ThemedText type="small" themeColor="textSecondary" style={styles.legendText}>
             {text}
           </ThemedText>
         </View>
@@ -345,17 +302,11 @@ function ResourceBar({
         <ThemedText type="smallBold" style={styles.barLabel}>
           {label}
         </ThemedText>
-        <ThemedText
-          type="small"
-          themeColor="textSecondary"
-          style={styles.barDetail}
-        >
+        <ThemedText type="small" themeColor="textSecondary" style={styles.barDetail}>
           {detail}
         </ThemedText>
       </View>
-      <View
-        style={[styles.track, { backgroundColor: theme.backgroundSelected }]}
-      >
+      <View style={[styles.track, { backgroundColor: theme.backgroundSelected }]}>
         {value != null && (
           <View
             style={[
@@ -374,47 +325,47 @@ function ResourceBar({
 
 const styles = StyleSheet.create({
   card: { borderRadius: 16, padding: 16, gap: 14 },
-  top: { flexDirection: "row", alignItems: "center", gap: 16 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   topText: { flex: 1, gap: 6 },
-  headline: { fontSize: 19, lineHeight: 24, fontWeight: "700" },
+  headline: { fontSize: 19, lineHeight: 24, fontWeight: '700' },
   meta: { fontSize: 12, lineHeight: 16 },
-  legend: { flexDirection: "row", flexWrap: "wrap", columnGap: 10, rowGap: 2 },
-  legendItem: { flexDirection: "row", alignItems: "center", gap: 4 },
+  legend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 10, rowGap: 2 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   legendDot: { width: 7, height: 7, borderRadius: 4 },
   legendText: { fontSize: 12, lineHeight: 16 },
-  ringCenter: { alignItems: "center", justifyContent: "center" },
+  ringCenter: { alignItems: 'center', justifyContent: 'center' },
   ringValue: {
     fontSize: 22,
     lineHeight: 26,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   ringLabel: { fontSize: 11, lineHeight: 13 },
   divider: { height: StyleSheet.hairlineWidth },
   bars: { gap: 10 },
   bar: { gap: 5 },
   barHead: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "baseline",
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
   },
   barLabel: { fontSize: 13, lineHeight: 18 },
-  barDetail: { fontSize: 12, lineHeight: 16, fontVariant: ["tabular-nums"] },
-  track: { height: 6, borderRadius: 3, overflow: "hidden" },
-  fill: { height: "100%", borderRadius: 3 },
+  barDetail: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  track: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 3 },
   issues: { gap: 2 },
   issue: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: Spacing.two,
     paddingVertical: 6,
   },
   issueName: {
     fontSize: 15,
     lineHeight: 20,
-    fontWeight: "600",
+    fontWeight: '600',
     flexShrink: 1,
-    maxWidth: "45%",
+    maxWidth: '45%',
   },
   issueText: { flex: 1, fontSize: 13, lineHeight: 18 },
   more: { fontSize: 12, lineHeight: 16, paddingTop: 2 },

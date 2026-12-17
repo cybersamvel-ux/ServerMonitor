@@ -1,4 +1,3 @@
-import { SymbolView } from 'expo-symbols';
 import { router, Stack } from 'expo-router';
 import { useState, useSyncExternalStore } from 'react';
 import {
@@ -8,7 +7,6 @@ import {
   Pressable,
   RefreshControl,
   StyleSheet,
-  TextInput,
   useColorScheme,
   View,
 } from 'react-native';
@@ -47,6 +45,7 @@ export default function ServersScreen() {
   // Off-screen servers: slower background polling keeps the summary and filter honest.
   useWatchServers(ids, Math.max(refreshSeconds * 3, 30) * 1000);
   const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [refreshing, setRefreshing] = useState(false);
 
@@ -83,28 +82,12 @@ export default function ServersScreen() {
     <View style={styles.headerBlock}>
       <LargeTitle title="Серверы" />
 
-      {servers.length > 0 && <FleetSummary servers={servers} states={states} connections={openConnections} />}
+      {servers.length > 0 && (
+        <FleetSummary servers={servers} states={states} connections={openConnections} />
+      )}
 
       {showTools && (
         <>
-          <View style={[styles.search, { backgroundColor: fieldBg }]}>
-            <SymbolView
-              name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
-              size={17}
-              tintColor={theme.textSecondary}
-            />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Поиск по имени или адресу"
-              placeholderTextColor={theme.textSecondary}
-              style={[styles.searchInput, { color: theme.text }]}
-              autoCapitalize="none"
-              autoCorrect={false}
-              clearButtonMode="while-editing"
-              returnKeyType="search"
-            />
-          </View>
           <View style={[styles.segmented, { backgroundColor: fieldBg }]}>
             {(
               [
@@ -153,6 +136,20 @@ export default function ServersScreen() {
         title="Серверы"
         onSettings={() => router.push('/settings')}
         onAdd={() => router.push('/add-server')}
+        search={
+          showTools
+            ? {
+                active: searching,
+                query,
+                onChange: setQuery,
+                onOpen: () => setSearching(true),
+                onClose: () => {
+                  setSearching(false);
+                  setQuery('');
+                },
+              }
+            : null
+        }
       />
       <Animated.FlatList<Server>
         style={{ backgroundColor: theme.background }}
@@ -242,15 +239,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.6 },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 10,
-    paddingHorizontal: 8,
-    height: 38,
-  },
-  searchInput: { flex: 1, fontSize: 17, paddingVertical: 0 },
   segmented: { flexDirection: 'row', borderRadius: 9, padding: 2 },
   segment: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 7 },
   segmentActive: {
@@ -262,7 +250,13 @@ const styles = StyleSheet.create({
   },
   segmentText: { fontSize: 13, lineHeight: 18, fontWeight: '500' },
   segmentTextActive: { fontWeight: '600' },
-  sectionHeader: { fontSize: 13, lineHeight: 18, paddingHorizontal: Spacing.three, marginTop: Spacing.two, marginBottom: -Spacing.two },
+  sectionHeader: {
+    fontSize: 13,
+    lineHeight: 18,
+    paddingHorizontal: Spacing.three,
+    marginTop: Spacing.two,
+    marginBottom: -Spacing.two,
+  },
   separator: { height: Spacing.two + 4 },
   loader: { marginTop: Spacing.five },
   nothing: { paddingVertical: Spacing.five },

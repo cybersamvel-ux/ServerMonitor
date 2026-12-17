@@ -77,7 +77,9 @@ function LockScreen() {
   }, []);
 
   useEffect(() => {
-    biometricLabel().then(setBioLabel).catch(() => {});
+    biometricLabel()
+      .then(setBioLabel)
+      .catch(() => {});
     // On launch: offer Face ID right away (returns from background are handled below).
     lockReady.then(() => {
       if (AppState.currentState === 'active') tryBiometrics();
@@ -109,8 +111,7 @@ function LockScreen() {
     if (ok) await eraseAllAndUnlock();
   };
 
-  const waitText =
-    wait >= 60 ? `${Math.floor(wait / 60)} мин ${wait % 60} с` : `${wait} с`;
+  const waitText = wait >= 60 ? `${Math.floor(wait / 60)} мин ${wait % 60} с` : `${wait} с`;
 
   return (
     <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
