@@ -12,6 +12,7 @@ import { runJob, type JobProgress } from './jobs';
 import { installScript, svc, type PkgSpec } from './os-packages';
 import { ensurePlatform, type ServerPlatform } from './platform';
 import type { Server } from './servers';
+import { IPS_COMMAND, lookup, serverIps } from './domains';
 import { installCertbot, issueCert, validDomain } from './ssl';
 import type { Site } from './sites';
 
@@ -969,8 +970,8 @@ const apacheWp = (d: string) => `<VirtualHost *:80>
     </FilesMatch>
 </VirtualHost>
 `;
-const caddyWp = (d: string) => `
-${d} {
+const caddyWp = (d: string, https: boolean) => `
+${https ? '' : 'http://'}${d} {
     root * /var/www/${d}
     encode gzip
     php_fastcgi unix/__SOCK__
@@ -988,27 +989,44 @@ export function newSiteScript(p: ServerPlatform | undefined, o: NewWpOpts) {
     o.web === 'nginx'
       ? `command -v nginx >/dev/null 2>&1 || { echo "==> nginx"; ${installScript(p, NGINX, { what: 'nginx', epel: true })} || exit 1; }
 if [ -d /etc/nginx/sites-available ]; then F=/etc/nginx/sites-available/sm-wp-${d}.conf; else F=/etc/nginx/conf.d/sm-wp-${d}.conf; fi
-printf %s ${base64Encode(nginxWp(d))} | base64 -d | sed "s#__SOCK__#$SOCK#" > "$F"
+printf %s ${base64Encode(nginxWp(d))} | base64 -d | sed "s#__SOCK__#$SOCK#" > "$F"; MADE_CONF="$F /etc/nginx/sites-enabled/sm-wp-${d}.conf"
 [ -d /etc/nginx/sites-enabled ] && ln -sf "$F" /etc/nginx/sites-enabled/
 nginx -t 2>&1 | tail -n 2; nginx -t >/dev/null 2>&1 || { rm -f "$F" /etc/nginx/sites-enabled/sm-wp-${d}.conf; echo "${tr('Конфиг nginx не прошёл проверку', 'The nginx config failed the test')}"; exit 1; }
 (${svc(p, 'enable-now', 'nginx')}) >/dev/null 2>&1; (${svc(p, 'reload', 'nginx')}) 2>&1`
       : o.web === 'apache'
         ? `command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1 || { echo "==> Apache"; ${installScript(p, APACHE, { what: 'Apache', epel: true })} || exit 1; }
 if [ -d /etc/apache2/sites-available ]; then F=/etc/apache2/sites-available/sm-wp-${d}.conf; CTL=apache2ctl; SV=apache2; else F=/etc/httpd/conf.d/sm-wp-${d}.conf; CTL=apachectl; SV=httpd; fi
-printf %s ${base64Encode(apacheWp(d))} | base64 -d | sed "s#__SOCK__#$SOCK#" > "$F"
+printf %s ${base64Encode(apacheWp(d))} | base64 -d | sed "s#__SOCK__#$SOCK#" > "$F"; MADE_CONF="$F /etc/apache2/sites-enabled/sm-wp-${d}.conf"
 command -v a2enmod >/dev/null 2>&1 && { a2enmod -q proxy_fcgi setenvif rewrite >/dev/null 2>&1; a2ensite -q sm-wp-${d} >/dev/null 2>&1; }
 $CTL configtest 2>&1 | tail -n 2; $CTL configtest >/dev/null 2>&1 || { rm -f "$F"; echo "${tr('Конфиг Apache не прошёл проверку', 'The Apache config failed the test')}"; exit 1; }
 systemctl enable --now $SV >/dev/null 2>&1; systemctl reload $SV 2>&1`
         : `command -v caddy >/dev/null 2>&1 || { echo "==> Caddy"; ${installScript(p, CADDY, { what: 'Caddy', epel: true })} || exit 1; }
 C=/etc/caddy/Caddyfile; [ -f "$C" ] || { mkdir -p /etc/caddy; touch "$C"; }
 grep -qE "^${d.replace(/\./g, '\\.')}[[:space:]]*\\{" "$C" && { echo "${tr('Домен уже есть в Caddyfile', 'The domain is already in the Caddyfile')}"; exit 1; }
-cp "$C" "$C.sm-bak"; printf %s ${base64Encode(caddyWp(d))} | base64 -d | sed "s#__SOCK__#$SOCK#" >> "$C"
+cp "$C" "$C.sm-bak"; printf %s ${base64Encode(caddyWp(d, o.https))} | base64 -d | sed "s#__SOCK__#$SOCK#" >> "$C"
 caddy validate --config "$C" --adapter caddyfile >/dev/null 2>&1 || { mv "$C.sm-bak" "$C"; echo "${tr('Caddyfile не прошёл проверку', 'The Caddyfile failed validation')}"; exit 1; }
 usermod -aG "$WU" caddy 2>/dev/null; systemctl enable --now caddy >/dev/null 2>&1; systemctl reload caddy 2>&1`;
   return `export LC_ALL=C HOME="\${HOME:-/root}"
 D=${shq(d)}; P=/var/www/$D; DB=${db}
 command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || { echo "${tr('Новый сайт WordPress умеем ставить на Debian/Ubuntu и RHEL-подобные системы', 'A new WordPress site can be set up on Debian/Ubuntu and RHEL-like systems')}"; exit 1; }
 [ -e "$P/wp-config.php" ] && { echo "${tr('В /var/www/$D уже есть сайт', 'There is already a site in /var/www/$D')}"; exit 1; }
+# Anything this run created is removed if it fails halfway, so a retry starts clean.
+MADE_DB=0; MADE_DIR=0; MADE_CONF=""
+sm_undo() {
+  rc=$?
+  [ $rc = 0 ] && return
+  echo "==> ${tr('Откатываю незавершённую установку', 'Rolling back the unfinished install')}"
+  if [ $MADE_DB = 1 ]; then M=$(command -v mariadb || command -v mysql); $M -e "DROP DATABASE IF EXISTS \\\`$DB\\\`; DROP USER IF EXISTS '$DB'@'localhost';" 2>/dev/null; fi
+  [ $MADE_DIR = 1 ] && [ -n "$D" ] && rm -rf "/var/www/$D"
+  [ -n "$MADE_CONF" ] && rm -f $MADE_CONF
+  exit $rc
+}
+trap sm_undo EXIT
+# Leftovers of an earlier failed run (folder without wp-config.php): start over.
+if [ -d "$P" ] && [ ! -e "$P/wp-config.php" ]; then
+  if [ -z "$(ls -A "$P")" ] || { [ -f "$P/wp-includes/version.php" ] && [ -z "$(find "$P/wp-content/uploads" -type f 2>/dev/null | head -n 1)" ]; }; then rm -rf "$P"
+  else echo "${tr('В /var/www/$D уже лежат другие файлы — не трогаю. Уберите их или выберите другой домен.', '/var/www/$D already holds other files — leaving them. Remove them or pick another domain.')}"; exit 1; fi
+fi
 echo "==> PHP-FPM"
 ls /run/php/php*-fpm.sock /run/php-fpm/www.sock >/dev/null 2>&1 || { ${installScript(p, PHP_FPM, { what: 'PHP-FPM', epel: true })} || exit 1; }
 for s in $(systemctl list-unit-files 'php*-fpm.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl enable --now "$s" >/dev/null 2>&1; done
@@ -1021,16 +1039,33 @@ if ! command -v mysql >/dev/null 2>&1 && ! command -v mariadb >/dev/null 2>&1; t
 systemctl enable --now mariadb >/dev/null 2>&1 || systemctl enable --now mysql >/dev/null 2>&1
 M=$(command -v mariadb || command -v mysql)
 $M -e 'SELECT 1' >/dev/null 2>&1 || { echo "${tr('Нет доступа к MySQL от root (нужен вход через сокет)', 'No root access to MySQL (socket login needed)')}"; exit 1; }
-$M -N -e "SHOW DATABASES LIKE '$DB'" | grep -q . && { echo "${tr('База $DB уже существует', 'Database $DB already exists')}"; exit 1; }
+if $M -N -e "SHOW DATABASES LIKE '$DB'" | grep -q .; then
+  # Left by an earlier failed run when it holds no tables; a real site's database is never touched.
+  if [ -z "$($M -N -e "SHOW TABLES FROM \\\`$DB\\\`" 2>/dev/null)" ]; then $M -e "DROP DATABASE \\\`$DB\\\`; DROP USER IF EXISTS '$DB'@'localhost';"
+  else echo "${tr('База $DB уже существует и в ней есть таблицы — не трогаю', 'Database $DB already exists and has tables — leaving it alone')}"; exit 1; fi
+fi
+$M -N -e "SELECT 1 FROM mysql.user WHERE user='$DB'" 2>/dev/null | grep -q . && $M -e "DROP USER IF EXISTS '$DB'@'localhost';"
 DBP=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\\n' | cut -c1-24)
 $M -e "CREATE DATABASE \\\`$DB\\\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '$DB'@'localhost' IDENTIFIED BY '$DBP'; GRANT ALL PRIVILEGES ON \\\`$DB\\\`.* TO '$DB'@'localhost'; FLUSH PRIVILEGES;" || exit 1
+MADE_DB=1
 echo "==> WordPress"
 WU=www-data; id -u www-data >/dev/null 2>&1 || { id -u nginx >/dev/null 2>&1 && WU=nginx; } || WU=apache; id -u "$WU" >/dev/null 2>&1 || WU=apache
 ${o.web === 'apache' ? 'id -u apache >/dev/null 2>&1 && ! id -u www-data >/dev/null 2>&1 && WU=apache' : ''}
-mkdir -p "$P" && chown "$WU:$WU" "$P"
+mkdir -p "$P" && chown "$WU:$WU" "$P" && MADE_DIR=1
 AS() { runuser -u "$WU" -- env HOME=/tmp WP_CLI_CACHE_DIR=/tmp/wp-cli-$WU php ${WP_CLI} --path="$P" "$@"; }
 AS core download --locale=${o.locale} 2>&1 | tail -n 2
-[ -f "$P/wp-includes/version.php" ] || exit 1
+# WP-CLI couldn't fetch or unpack it (no PHP zip/phar, /tmp limits): the official tarball with tar.
+if [ ! -f "$P/wp-includes/version.php" ]; then
+  echo "==> ${tr('Скачиваю архив WordPress напрямую', 'Downloading the WordPress archive directly')}"
+  U=${o.locale === 'ru_RU' ? 'https://ru.wordpress.org/latest-ru_RU.tar.gz' : 'https://wordpress.org/latest.tar.gz'}
+  T=$(mktemp -d)
+  if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$T/wp.tgz" "$U"; else wget -qO "$T/wp.tgz" "$U"; fi || { rm -rf "$T"; echo "${tr('Не скачался WordPress — проверьте интернет на сервере', 'WordPress did not download — check the server’s internet access')}"; exit 1; }
+  command -v tar >/dev/null 2>&1 || ${installScript(p, { apt: 'tar', dnf: 'tar', yum: 'tar' }, { what: 'tar' })}
+  tar -xzf "$T/wp.tgz" -C "$T" 2>&1 | tail -n 2
+  [ -f "$T/wordpress/wp-includes/version.php" ] || { rm -rf "$T"; echo "${tr('Архив WordPress не распаковался', 'The WordPress archive did not unpack')}"; exit 1; }
+  cp -a "$T/wordpress/." "$P/" && chown -R "$WU:$WU" "$P"; rm -rf "$T"
+fi
+[ -f "$P/wp-includes/version.php" ] || { echo "${tr('Файлы WordPress не появились в папке сайта', 'WordPress files did not appear in the site folder')}"; exit 1; }
 printf '%s' "$DBP" | AS config create --dbname="$DB" --dbuser="$DB" --dbhost=localhost --prompt=dbpass 2>&1 | tail -n 1
 [ -f "$P/wp-config.php" ] || { echo "wp-config.php ${tr('не создан', 'was not created')}"; exit 1; }
 chmod 640 "$P/wp-config.php"
@@ -1059,7 +1094,17 @@ export async function createWpSite(
   if (!o.title.trim() || o.title.length > 100 || /[\n\r]/.test(o.title))
     throw new Error(tr('Укажите название', 'Enter a title'));
   const p = (await ensurePlatform(server)) ?? undefined;
-  const opts = { ...o, domain, title: o.title.trim() };
+  // HTTPS only when the domain already points here: otherwise Let's Encrypt fails (and counts
+  // the failure against its rate limit), and Caddy would force https with no certificate.
+  const dns = o.https ? await pointsHere(server, domain) : null;
+  const noDns =
+    dns === false
+      ? tr(
+          'домен ещё не указывает на этот сервер — сайт работает по http. Когда DNS обновится, включите HTTPS на экране сайта.',
+          'the domain doesn’t point to this server yet — the site runs over http. Once DNS updates, turn on HTTPS on the site screen.',
+        )
+      : undefined;
+  const opts = { ...o, domain, title: o.title.trim(), https: o.https && dns !== false };
   const job = await runJob(
     server,
     tr(`WordPress ${domain}`, `WordPress ${domain}`),
@@ -1079,21 +1124,65 @@ export async function createWpSite(
         .slice(-6)
         .join('\n') || tr('Сайт не создан', 'The site was not created'),
     );
-  let url = `${o.https && o.web === 'caddy' ? 'https' : 'http'}://${domain}`;
-  if (!o.https || o.web === 'caddy') return { path, password, url };
+  const url = `${opts.https && o.web === 'caddy' ? 'https' : 'http'}://${domain}`;
+  if (noDns) return { path, password, url, httpsError: noDns };
+  if (!opts.https || o.web === 'caddy') return { path, password, url };
+  // The site already works over http; a failed certificate leaves it exactly that way.
   try {
-    await installCertbot(server, null, o.web);
-    await issueCert(server, { domains: [domain], email: o.email, plugin: o.web, redirect: true });
-    url = `https://${domain}`;
-    await runShell(
-      server,
-      `${wpPrelude(path)}\nW option update home ${shq(url)} >/dev/null; W option update siteurl ${shq(url)} >/dev/null`,
-      { root: true },
-    );
-    return { path, password, url };
+    return { path, password, url: await enableWpHttps(server, path, domain, o.web, o.email) };
   } catch (e) {
     return { path, password, url, httpsError: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** true: the domain's A/AAAA records lead to this server; false: they don't (or none); null: can't tell. */
+export async function pointsHere(server: Server, domain: string): Promise<boolean | null> {
+  try {
+    const ips = await serverIps(server, (await runShell(server, IPS_COMMAND)).stdout);
+    const v = await lookup(domain, ips);
+    if (v.failed) return null;
+    if (!v.a.length && !v.aaaa.length) return false;
+    return v.here;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Let's Encrypt for a WordPress site on nginx/Apache, then home/siteurl → https
+ * (without that WordPress keeps redirecting to http). Nothing changes if the
+ * certificate fails: certbot only edits the vhost after it got one.
+ */
+export async function enableWpHttps(
+  server: Server,
+  path: string,
+  domain: string,
+  web: 'nginx' | 'apache',
+  email?: string,
+) {
+  if (!validDomain(domain)) throw new Error(tr('Проверьте домен', 'Check the domain'));
+  if ((await pointsHere(server, domain)) === false)
+    throw new Error(
+      tr(
+        `${domain} ещё не указывает на этот сервер. Проверьте A-запись у DNS-провайдера и повторите позже.`,
+        `${domain} doesn’t point to this server yet. Check the A record at your DNS provider and try later.`,
+      ),
+    );
+  await installCertbot(server, null, web);
+  await issueCert(server, { domains: [domain], email: email ?? '', plugin: web, redirect: true });
+  const url = `https://${domain}`;
+  await setWpUrl(server, path, url);
+  return url;
+}
+
+/** WordPress home and siteurl (the address it builds links and redirects with). */
+export async function setWpUrl(server: Server, path: string, url: string) {
+  if (!/^https?:\/\/[A-Za-z0-9.-]+$/.test(url)) throw new Error('bad url');
+  await runShell(
+    server,
+    `${wpPrelude(path)}\nW option update home ${shq(url)} >/dev/null; W option update siteurl ${shq(url)} >/dev/null`,
+    { root: true },
+  );
 }
 
 // ---------- removal ----------

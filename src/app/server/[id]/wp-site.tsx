@@ -22,9 +22,19 @@ import {
 } from '@/lib/agent';
 import { setWpRule, WP_MIN_AGENT, wpRule, type AlertRule } from '@/lib/alerts';
 import { getServer } from '@/lib/servers';
+import {
+  caddyHttpsOn,
+  CADDY_SITES_COMMAND,
+  parseCaddySites,
+  parseWebDetect,
+  WEB_DETECT,
+} from '@/lib/docker-extras';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   detailsCommand,
+  enableWpHttps,
+  pointsHere,
+  setWpUrl,
   installWpCli,
   monitorSite,
   NoWpCliError,
@@ -274,6 +284,58 @@ export default function WpSiteScreen() {
 
   const host = (d?.home || d?.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
 
+  /** Certificate (certbot for nginx/Apache, Caddy itself) and home/siteurl → https. */
+  const turnOnHttps = async () => {
+    const s = getServer(id);
+    if (!s || !path || !host || host.includes('/')) return;
+    const ok = await confirmAction(
+      tr('Включить HTTPS?', 'Turn on HTTPS?'),
+      tr(
+        `Домен ${host} должен уже указывать на этот сервер. Если сертификат не выпустится, сайт продолжит работать по http — ничего не сломается.`,
+        `${host} must already point to this server. If the certificate isn’t issued, the site keeps working over http — nothing breaks.`,
+      ),
+      tr('Включить', 'Turn on'),
+      false,
+    );
+    if (!ok) return;
+    setBusy('https');
+    try {
+      const det = parseWebDetect((await runShell(s, WEB_DETECT, { root: true })).stdout);
+      if (det.running === 'caddy') {
+        if ((await pointsHere(s, host)) === false)
+          throw new Error(
+            tr(
+              `${host} ещё не указывает на этот сервер — проверьте A-запись.`,
+              `${host} doesn’t point to this server yet — check the A record.`,
+            ),
+          );
+        const sites = parseCaddySites(
+          (await runShell(s, CADDY_SITES_COMMAND, { root: true })).stdout,
+        );
+        const site = sites[host];
+        if (site && !site.https) await caddyHttpsOn(s, host, site.file);
+        await setWpUrl(s, path, `https://${host}`);
+      } else if (det.running === 'nginx' || det.running === 'apache') {
+        await enableWpHttps(s, path, host, det.running);
+      } else
+        throw new Error(
+          tr(
+            'Не понял, какой веб-сервер обслуживает сайт. Выпустите сертификат в разделе «SSL-сертификаты».',
+            'Can’t tell which web server serves the site. Issue a certificate in the SSL section.',
+          ),
+        );
+      notify(tr('HTTPS включён', 'HTTPS is on'), `https://${host}`);
+      q.refresh();
+    } catch (e) {
+      notify(
+        tr('HTTPS не включился', 'HTTPS was not turned on'),
+        `${e instanceof Error ? e.message : String(e)}\n\n${tr('Сайт по-прежнему работает по http.', 'The site still works over http.')}`,
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <Screen refreshing={q.loading && !!d} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: host || 'WordPress' }} />
@@ -315,6 +377,19 @@ export default function WpSiteScreen() {
             <InfoRow label={tr('Папка', 'Folder')} value={path} mono />
             <InfoRow label={tr('Владелец файлов', 'Files owner')} value={d.owner} />
             {d.dbSize ? <InfoRow label={tr('База', 'Database')} value={d.dbSize} /> : null}
+            {/^http:\/\//.test(d.home || d.url) && (
+              <ListRow
+                icon={{ ios: 'lock.open.fill', android: 'lock_open', web: 'lock_open' }}
+                iconColor="#FF9500"
+                title={tr('Включить HTTPS', 'Turn on HTTPS')}
+                subtitle={tr(
+                  'Сайт открывается по http. Сертификат Let’s Encrypt и перевод адреса WordPress на https',
+                  'The site opens over http. A Let’s Encrypt certificate and switching WordPress to https',
+                )}
+                right={busy === 'https' ? <ActivityIndicator /> : undefined}
+                onPress={busy ? undefined : turnOnHttps}
+              />
+            )}
             {d.maintenance ? (
               <InfoRow
                 label={tr('Режим обслуживания', 'Maintenance mode')}
