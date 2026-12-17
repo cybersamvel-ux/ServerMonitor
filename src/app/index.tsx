@@ -3,7 +3,7 @@ import { router, Stack } from 'expo-router';
 import { useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
+  Animated,
   Platform,
   Pressable,
   RefreshControl,
@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 
 import { EmptyServers } from '@/components/empty-servers';
+import { HomeHeader, LargeTitle, useHeaderHeight } from '@/components/home-header';
 import { FleetSummary } from '@/components/fleet-summary';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
@@ -27,6 +28,8 @@ import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-
 const TOOLS_FROM = 4;
 
 type Filter = 'all' | 'problems';
+
+const isIOS = Platform.OS === 'ios';
 
 export default function ServersScreen() {
   const { servers, loaded } = useServers();
@@ -58,6 +61,11 @@ export default function ServersScreen() {
       (!q || `${s.name} ${s.host} ${s.username}`.toLowerCase().includes(q)),
   );
 
+  const headerHeight = useHeaderHeight();
+  const [scrollY] = useState(() => new Animated.Value(isIOS ? -headerHeight : 0));
+  // 0 when the list is at the top, on both platforms.
+  const offsetY = Animated.add(scrollY, isIOS ? headerHeight : 0);
+
   const onRefresh = async () => {
     setRefreshing(true);
     await refreshMonitors();
@@ -68,43 +76,7 @@ export default function ServersScreen() {
 
   const header = (
     <View style={styles.headerBlock}>
-      <View style={styles.titleRow}>
-        <ThemedText style={styles.title}>Серверы</ThemedText>
-        <View style={styles.headerButtons}>
-          <Pressable
-            accessibilityLabel="Настройки"
-            hitSlop={8}
-            onPress={() => router.push('/settings')}
-            style={({ pressed }) => [
-              styles.addButton,
-              { backgroundColor: theme.backgroundElement },
-              pressed && styles.pressed,
-            ]}>
-            <SymbolView
-              name={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
-              size={20}
-              weight="medium"
-              tintColor={theme.accent}
-            />
-          </Pressable>
-          <Pressable
-            accessibilityLabel="Добавить сервер"
-            hitSlop={8}
-            onPress={() => router.push('/add-server')}
-            style={({ pressed }) => [
-              styles.addButton,
-              { backgroundColor: theme.backgroundElement },
-              pressed && styles.pressed,
-            ]}>
-            <SymbolView
-              name={{ ios: 'plus', android: 'add', web: 'add' }}
-              size={20}
-              weight="semibold"
-              tintColor={theme.accent}
-            />
-          </Pressable>
-        </View>
-      </View>
+      <LargeTitle title="Серверы" />
 
       {servers.length > 0 && <FleetSummary servers={servers} states={states} connections={openConnections} />}
 
@@ -171,10 +143,24 @@ export default function ServersScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
-      <FlatList<Server>
+      <HomeHeader
+        scrollY={offsetY}
+        title="Серверы"
+        onSettings={() => router.push('/settings')}
+        onAdd={() => router.push('/add-server')}
+      />
+      <Animated.FlatList<Server>
         style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}
-        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={[styles.content, !isIOS && { paddingTop: headerHeight }]}
+        contentInsetAdjustmentBehavior="never"
+        // iOS: inset keeps pull-to-refresh below the bar; Android uses padding instead.
+        contentInset={isIOS ? { top: headerHeight } : undefined}
+        contentOffset={isIOS ? { x: 0, y: -headerHeight } : undefined}
+        scrollIndicatorInsets={isIOS ? { top: headerHeight } : undefined}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+          useNativeDriver: true,
+        })}
+        scrollEventThrottle={16}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         data={loaded ? visible : []}
@@ -206,7 +192,11 @@ export default function ServersScreen() {
         }
         refreshControl={
           servers.length > 0 ? (
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              progressViewOffset={isIOS ? 0 : headerHeight}
+            />
           ) : undefined
         }
         // Cards off screen unmount and stop polling: only visible servers hold SSH connections.
