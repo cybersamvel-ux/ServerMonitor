@@ -64,6 +64,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
   },
   {
+    path: 'processes',
+    title: 'Процессы',
+    hint: 'Кто грузит CPU и память',
+    color: '#FF2D55',
+    icon: { ios: 'cpu.fill', android: 'memory', web: 'memory' },
+  },
+  {
     path: 'disk',
     title: 'Диск',
     hint: 'Что занимает место, очистка',
