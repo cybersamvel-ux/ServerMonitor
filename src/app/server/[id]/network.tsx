@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import {
@@ -15,7 +15,7 @@ import {
 import { Button } from '@/components/button';
 import { Fail2banCard } from '@/components/fail2ban-card';
 import { FirewallInstall } from '@/components/firewall-install';
-import { ListSection } from '@/components/grouped-list';
+import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
@@ -518,6 +518,18 @@ export default function FirewallScreen() {
               </ThemedText>
             </Pressable>
           )}
+        </ListSection>
+      )}
+      {exposed.some((x) => x.kind === 'docker') && (
+        <ListSection footer="Порты, которые открывает Docker, файрвол не закрывает — их настраивают в compose-файле.">
+          <ListRow
+            icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
+            iconColor="#0A84FF"
+            title="Порты контейнеров Docker"
+            subtitle="Какой контейнер что открывает и как закрыть"
+            chevron
+            onPress={() => router.push(`/server/${id}/docker-network`)}
+          />
         </ListSection>
       )}
     </Screen>

@@ -61,6 +61,16 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/files" options={{ title: 'Файлы' }} />
           <Stack.Screen name="server/[id]/edit-file" options={{ title: 'Файл' }} />
           <Stack.Screen name="server/[id]/disk-usage" options={{ title: 'Что занимает место' }} />
+          <Stack.Screen name="server/[id]/compose" options={{ title: 'Docker Compose' }} />
+          <Stack.Screen
+            name="server/[id]/docker-images"
+            options={{ title: 'Обновления образов' }}
+          />
+          <Stack.Screen name="server/[id]/container" options={{ title: 'Контейнер' }} />
+          <Stack.Screen
+            name="server/[id]/docker-network"
+            options={{ title: 'Сети и порты Docker' }}
+          />
           <Stack.Screen name="server/[id]/webserver" options={{ title: 'Веб-сервер' }} />
           <Stack.Screen name="server/[id]/ssl-issue" options={{ title: 'Новый сертификат' }} />
           <Stack.Screen name="server/[id]/domains" options={{ title: 'Домены' }} />

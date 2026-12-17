@@ -3,6 +3,7 @@ import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
+import { DockerSetup } from '@/components/docker-setup';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -114,8 +115,50 @@ export default function DockerScreen() {
           ),
         }}
       />
-      <ErrorText error={q.error} />
+      {q.error && /не установлен|не запущен|демон/i.test(String(q.error)) ? (
+        <DockerSetup id={id} onReady={q.refresh} />
+      ) : (
+        <ErrorText error={q.error} />
+      )}
+      {q.data && <DockerSetup id={id} onReady={q.refresh} />}
       {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+
+      {q.data && (
+        <View style={styles.navRow}>
+          {(
+            [
+              [
+                'compose',
+                'Compose',
+                { ios: 'square.stack.3d.up.fill', android: 'stacks', web: 'stacks' },
+              ],
+              [
+                'docker-images',
+                'Обновления',
+                { ios: 'arrow.down.circle.fill', android: 'download', web: 'download' },
+              ],
+              [
+                'docker-network',
+                'Сети и порты',
+                { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
+              ],
+            ] as const
+          ).map(([route, label, icon]) => (
+            <Pressable
+              key={route}
+              onPress={() => router.push(`/server/${id}/${route}`)}
+              style={({ pressed }) => [
+                styles.navChip,
+                { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
+              ]}>
+              <SymbolView name={icon} size={18} tintColor={theme.accent} />
+              <ThemedText style={styles.navText} numberOfLines={1}>
+                {label}
+              </ThemedText>
+            </Pressable>
+          ))}
+        </View>
+      )}
 
       {q.data && items.length > 0 && (
         <View style={[styles.summary, { backgroundColor: theme.backgroundElement }]}>
@@ -209,6 +252,9 @@ export default function DockerScreen() {
               params: { id, container: c.id, name: c.name },
             })
           }
+          onDetails={() =>
+            router.push({ pathname: '/server/[id]/container', params: { id, cid: c.id } })
+          }
         />
       ))}
     </Screen>
@@ -228,7 +274,9 @@ function ContainerCard({
   onAction,
   alertsOn,
   onLogs,
+  onDetails,
 }: {
+  onDetails: () => void;
   alertsOn: boolean | null;
   c: Container;
   kind: ContainerKind;
@@ -417,6 +465,13 @@ function ContainerCard({
           label="Логи"
           onPress={onLogs}
         />
+        <Action
+          icon={{ ios: 'ellipsis.circle', android: 'more_horiz', web: 'more_horiz' }}
+          label=""
+          compact
+          accessibilityLabel="Подробнее: переменные, тома, команда"
+          onPress={onDetails}
+        />
       </View>
     </View>
   );
@@ -514,9 +569,13 @@ function Action({
   tint,
   disabled,
   onPress,
+  compact,
+  accessibilityLabel,
 }: {
   icon: SymbolViewProps['name'];
   label: string;
+  compact?: boolean;
+  accessibilityLabel?: string;
   tint?: string;
   disabled?: boolean;
   onPress: () => void;
@@ -527,15 +586,19 @@ function Action({
     <Pressable
       disabled={disabled}
       onPress={onPress}
+      accessibilityLabel={accessibilityLabel ?? label}
       style={({ pressed }) => [
         styles.action,
+        compact && styles.actionCompact,
         { backgroundColor: theme.backgroundSelected },
         (pressed || disabled) && styles.dim,
       ]}>
-      <SymbolView name={icon} size={15} weight="semibold" tintColor={color} />
-      <ThemedText style={[styles.actionText, { color }]} numberOfLines={1}>
-        {label}
-      </ThemedText>
+      <SymbolView name={icon} size={compact ? 18 : 15} weight="semibold" tintColor={color} />
+      {!compact && (
+        <ThemedText style={[styles.actionText, { color }]} numberOfLines={1}>
+          {label}
+        </ThemedText>
+      )}
     </Pressable>
   );
 }
@@ -548,6 +611,15 @@ function splitImage(image: string): [string, string | null] {
 }
 
 const styles = StyleSheet.create({
+  navRow: { flexDirection: 'row', gap: 8 },
+  navChip: {
+    flex: 1,
+    borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+    gap: 4,
+  },
+  navText: { fontSize: 12, lineHeight: 16, fontWeight: '500' },
   flex: { flex: 1 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   shrink: { flexShrink: 1 },
@@ -618,5 +690,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
   },
   actionText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  actionCompact: { flex: 0, width: 44, paddingHorizontal: 0 },
   dim: { opacity: 0.5 },
 });
