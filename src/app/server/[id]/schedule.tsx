@@ -95,8 +95,8 @@ export default function ScheduleScreen() {
     Alert.alert(
       tr('Запустить сейчас?', 'Run now?'),
       tr(
-        `${short(job.command, 200)}\n\nОт имени ${job.user}, не дольше 2 минут. Приложение покажет вывод.`,
-        `${short(job.command, 200)}\n\nAs ${job.user}, up to 2 minutes. The app will show the output.`,
+        `${short(job.command, 200)}\n\nОт имени ${job.user}, в том же окружении, что у cron (PATH=/usr/bin:/bin и переменные из crontab), не дольше 2 минут. Приложение покажет вывод.`,
+        `${short(job.command, 200)}\n\nAs ${job.user}, in the same environment cron uses (PATH=/usr/bin:/bin and the crontab's variables), up to 2 minutes. The app will show the output.`,
       ),
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
@@ -567,7 +567,7 @@ function AddJobModal({
               'Перед изменением crontab копия сохраняется в',
               'Before changing the crontab, a copy is saved to',
             )}{' '}
-            /tmp/sm-crontab-{user || '…'}.bak
+            /var/backups/servermonitor/crontab-{user || '…'}.bak
           </ThemedText>
         </View>
       </ScrollView>

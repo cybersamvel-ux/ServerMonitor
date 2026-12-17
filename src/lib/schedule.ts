@@ -15,7 +15,7 @@ import type { Server } from './servers';
 
 export const SCHEDULE_COMMAND = String.raw`export LC_ALL=C
 ts() { case "$1" in ""|n/a|0) echo 0;; @*) echo "${'$'}{1#@}";; *) date -d "$1" +%s 2>/dev/null || echo 0;; esac; }
-echo "me=${'$'}{SUDO_USER:-$(id -un)} now=$(date +%s) tz=$(date +%Z)"
+echo "me=${'$'}{SUDO_USER:-$(id -un)} now=$(date +%s) tz=$(date +%Z) up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)"
 # cron daemon
 c=0; for s in cron crond cronie; do [ "$(systemctl is-active $s 2>/dev/null)" = active ] && c=1; done
 { pgrep -x cron || pgrep -x crond || pgrep -x cronie; } >/dev/null 2>&1 && c=1
@@ -44,10 +44,10 @@ if command -v journalctl >/dev/null 2>&1; then
 else
   for f in /var/log/cron /var/log/syslog; do [ -r "$f" ] && grep -F ' CMD (' "$f" | tail -n 400 | sed 's/^/R	/' && break; done
 fi
-# systemd timers
-[ -d /run/systemd/system ] && for t in $(systemctl list-units --type=timer --all --no-legend --plain 2>/dev/null | awk '{print $1}' | grep '\.timer$'); do
+# systemd timers: loaded ones and installed ones (a switched-off timer is often not loaded)
+[ -d /run/systemd/system ] && for t in $({ systemctl list-units --type=timer --all --no-legend --plain 2>/dev/null; systemctl list-unit-files --type=timer --no-legend 2>/dev/null; } | awk '{print $1}' | grep '\.timer$' | grep -v '@\.timer$' | sort -u); do
   echo "T	== $t"
-  P="-p Id -p Description -p Unit -p ActiveState -p UnitFileState -p NextElapseUSecRealtime -p LastTriggerUSec -p TimersCalendar -p TimersMonotonic"
+  P="-p Id -p Description -p Unit -p LoadState -p ActiveState -p UnitFileState -p NextElapseUSecRealtime -p NextElapseUSecMonotonic -p LastTriggerUSec -p TimersCalendar -p TimersMonotonic"
   { systemctl show "$t" $P --timestamp=unix 2>/dev/null || systemctl show "$t" $P; } | while IFS= read -r l; do
     case "$l" in NextElapseUSecRealtime=*|LastTriggerUSec=*) echo "T	${'$'}{l%%=*}=$(ts "${'$'}{l#*=}")";; *) echo "T	$l";; esac
   done
@@ -86,6 +86,8 @@ export type Timer = {
 
 export type Schedule = {
   me: string;
+  /** Seconds since boot: monotonic timers count from it. */
+  uptime: number;
   now: number;
   tz: string;
   crond: boolean;
@@ -114,16 +116,23 @@ function splitCron(line: string, withUser: boolean) {
 export function parseSchedule(stdout: string): Schedule {
   if (!stdout.includes('__SCHED_OK__'))
     throw new Error(tr('Сервер не вернул расписание', 'The server did not return the schedule'));
-  const head = stdout.match(/^me=(\S*) now=(\d+) tz=(\S*)/m);
+  const head = stdout.match(/^me=(\S*) now=(\d+) tz=(\S*)(?: up=([\d.]+))?/m);
+  const now = Number(head?.[2]) || Math.floor(Date.now() / 1000);
+  const uptime = Number(head?.[4]) || 0;
   const cron: CronJob[] = [];
   const runs: { ts: number; user: string; cmd: string }[] = [];
   const anacron: Record<string, string> = {};
   const timers: Timer[] = [];
   let t: Record<string, string> | null = null;
   const flush = () => {
-    if (!t) return;
+    if (!t || t.LoadState === 'not-found') {
+      t = null;
+      return;
+    }
     const cal = t.TimersCalendar ?? '';
     const mono = t.TimersMonotonic ?? '';
+    // Monotonic timers: "38min 59.1s" after boot.
+    const monoNext = uptime ? spanSeconds(t.NextElapseUSecMonotonic ?? '') : 0;
     timers.push({
       id: t.Id ?? '',
       description: t.Description ?? '',
@@ -132,12 +141,14 @@ export function parseSchedule(stdout: string): Schedule {
         t.UnitFileState ?? '',
       ),
       active: t.ActiveState === 'active',
-      next: Number(t.NextElapseUSecRealtime) || 0,
+      next:
+        Number(t.NextElapseUSecRealtime) ||
+        (monoNext > 0 ? Math.round(now - uptime + monoNext) : 0),
       last: Number(t.LastTriggerUSec) || 0,
       schedule:
         [...cal.matchAll(/OnCalendar=([^;}]+?)\s*;/g)].map((m) => m[1].trim()).join(' | ') ||
-        [...mono.matchAll(/(On\w+Sec)=([^;}]+?)\s*;/g)]
-          .map((m) => `${m[1]}=${m[2].trim()}`)
+        [...mono.matchAll(/(On\w+?)U?Sec=([^;}]+?)\s*;/g)]
+          .map((m) => `${m[1]}Sec=${m[2].trim()}`)
           .join(' | '),
       result: t.svc_Result ?? '',
       status: Number(t.svc_ExecMainStatus) || 0,
@@ -191,7 +202,11 @@ export function parseSchedule(stdout: string): Schedule {
         t = {};
       } else if (t) {
         const i = body.indexOf('=');
-        if (i > 0) t[body.slice(0, i)] = body.slice(i + 1);
+        if (i > 0) {
+          const k = body.slice(0, i);
+          // A timer with several OnCalendar/OnBootSec lines prints one line for each.
+          t[k] = /^Timers/.test(k) && t[k] ? `${t[k]} ${body.slice(i + 1)}` : body.slice(i + 1);
+        }
       }
     } else {
       const a = line.match(/^anacron_(\w+)=(\d{8})/);
@@ -218,13 +233,33 @@ export function parseSchedule(stdout: string): Schedule {
 
   return {
     me: head?.[1] ?? '',
-    now: Number(head?.[2]) || Math.floor(Date.now() / 1000),
+    uptime,
+    now,
     tz: head?.[3] ?? '',
     crond: /^crond=1/m.test(stdout),
     crontab: /^crontab=1/m.test(stdout),
     cron,
     timers: timers.filter((x) => x.id),
   };
+}
+
+/** systemd time span ("1d 2h 38min 59.102707s", "500ms") in seconds; 0 if not one. */
+function spanSeconds(v: string) {
+  const unit: Record<string, number> = {
+    us: 1e-6,
+    ms: 1e-3,
+    s: 1,
+    min: 60,
+    h: 3600,
+    d: 86400,
+    w: 604800,
+    M: 2629800,
+    y: 31557600,
+  };
+  let total = 0;
+  for (const m of v.trim().matchAll(/([\d.]+)\s*(us|ms|min|s|h|d|w|M|y)\b/g))
+    total += Number(m[1]) * unit[m[2]];
+  return total;
 }
 
 // ---------- in words ----------
@@ -306,6 +341,14 @@ export function cronText(schedule: string): string {
 }
 
 const CAL_DAILY = /^(\*-\*-\*|daily)\s+(\d{1,2}(?:,\d{1,2})*):(\d{2})(?::00)?$/;
+const CAL_DOW: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+/** "Sun *-*-* 03:10:00", "Mon..Fri *-*-* 09:00:00". */
+const CAL_WEEK =
+  /^([A-Z][a-z]{2}(?:(?:,|\.\.)[A-Z][a-z]{2})*)\s+\*-\*-\*\s+(\d{1,2}):(\d{2})(?::00)?$/;
+/** "*-*-01 00:00:00": a day of every month. */
+const CAL_MONTH = /^\*-\*-(\d{1,2})\s+(\d{1,2}):(\d{2})(?::00)?$/;
+/** "*-*-* *:00/15:00": every N minutes. */
+const CAL_EVERY_MIN = /^\*-\*-\*\s+\*:(\d{1,2})\/(\d{1,2})(?::00)?$/;
 
 /** systemd OnCalendar / OnUnitActiveSec in words, as far as it goes. */
 export function timerText(schedule: string): string {
@@ -328,6 +371,25 @@ export function timerText(schedule: string): string {
           .split(',')
           .map((h) => `${pad(h)}:${d[3]}`)
           .join(AND)}`;
+      const w = s.match(CAL_WEEK);
+      if (w) {
+        const days = w[1]
+          .replace(
+            /([A-Z][a-z]{2})\.\.([A-Z][a-z]{2})/g,
+            (_, a: string, b: string) => `${CAL_DOW[a]}-${CAL_DOW[b]}`,
+          )
+          .replace(/[A-Z][a-z]{2}/g, (x) => String(CAL_DOW[x] ?? x));
+        const list = dowList(days);
+        if (list) return tr(`${list} в ${pad(w[2])}:${w[3]}`, `${list} at ${pad(w[2])}:${w[3]}`);
+      }
+      const mo = s.match(CAL_MONTH);
+      if (mo)
+        return tr(
+          `${Number(mo[1])}-го числа каждого месяца в ${pad(mo[2])}:${mo[3]}`,
+          `on day ${Number(mo[1])} of every month at ${pad(mo[2])}:${mo[3]}`,
+        );
+      const em = s.match(CAL_EVERY_MIN);
+      if (em) return tr(`каждые ${Number(em[2])} мин`, `every ${Number(em[2])} min`);
       const mono = s.match(/^On(UnitActive|UnitInactive|Boot|Startup|Active)Sec=(.+)$/);
       if (mono) {
         const v = mono[2]
@@ -349,6 +411,10 @@ export function timerText(schedule: string): string {
 export function relTime(sec: number, now: number) {
   const d = sec - now;
   const a = Math.abs(d);
+  if (a < 60)
+    return d >= 0
+      ? tr('меньше чем через минуту', 'in under a minute')
+      : tr('меньше минуты назад', 'under a minute ago');
   const v =
     a < 60
       ? tr('меньше минуты', 'less than a minute')
@@ -382,7 +448,9 @@ async function editCrontab(server: Server, user: string, edit: (lines: string[])
     server,
     [
       'set -e',
-      `crontab -u ${u} -l > /tmp/sm-crontab-${user}.bak 2>/dev/null || true`,
+      // Not /tmp: a crontab can hold secrets, and a fixed /tmp name can be a planted link.
+      'umask 077; mkdir -p /var/backups/servermonitor',
+      `crontab -u ${u} -l > /var/backups/servermonitor/crontab-${user}.bak 2>/dev/null || true`,
       `printf %s ${shq(base64Encode(body))} | base64 -d | crontab -u ${u} -`,
       'echo __OK__',
     ].join('\n'),
@@ -457,7 +525,17 @@ export function toggleCronJob(server: Server, job: CronJob, on: boolean) {
   );
 }
 
-/** Runs a job's command now as its user (max 2 min): output and exit code. */
+/** "NAME = value" lines of a crontab as sh exports; cron doesn't expand $ in them. */
+const CRON_VARS_AWK = String.raw`/^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=/ { i = index($0, "="); n = substr($0, 1, i - 1); v = substr($0, i + 1);
+  gsub(/^[ \t]+|[ \t]+$/, "", n); gsub(/^[ \t]+|[ \t]+$/, "", v);
+  if (v ~ /^".*"$/ || v ~ /^'.*'$/) v = substr(v, 2, length(v) - 2);
+  gsub(/'/, "'\\''", v); print "export " n "='" v "'" }`;
+
+/**
+ * Runs a job's command now as its user (max 2 min): output and exit code. Runs it
+ * the way cron does — bare environment (PATH=/usr/bin:/bin), the crontab's own
+ * variables, its SHELL — so "works by hand, fails in cron" shows up here too.
+ */
 export function runCronNow(server: Server, job: CronJob) {
   if (!USER_RE.test(job.user)) throw new Error(tr('Некорректный пользователь', 'Invalid user'));
   // cron treats an unescaped % as the start of stdin; a literal % is \%.
@@ -469,16 +547,27 @@ export function runCronNow(server: Server, job: CronJob) {
           .split('%')[0]
           .replace(/\u0000/g, '%');
   const u = shq(job.user);
+  // Where the job's variables live.
+  const vars =
+    job.kind === 'user'
+      ? `crontab -u ${u} -l 2>/dev/null`
+      : job.kind === 'system' && /^\/etc\/(crontab|cron\.d\/[\w.-]+)$/.test(job.where)
+        ? `cat ${shq(job.where)}`
+        : 'cat /etc/crontab 2>/dev/null';
+  const script = [
+    'h=$(getent passwd ' + u + ' 2>/dev/null | cut -d: -f6); [ -d "$h" ] || h=/',
+    'F=$(mktemp) || exit 1; trap \'rm -f "$F"\' EXIT; chmod 644 "$F"',
+    `{ echo 'cd "$HOME" 2>/dev/null || cd /'; ${vars} | awk ${shq(CRON_VARS_AWK)}; echo ${shq(`exec "\${SHELL:-/bin/sh}" -c ${shq(cmd)}`)}; } > "$F"`,
+    `E="env -i HOME=$h LOGNAME=${job.user} USER=${job.user} SHELL=/bin/sh PATH=/usr/bin:/bin /bin/sh $F"`,
+    // FreeBSD's su has no -s (and -c is a login class): -m keeps root's shell, sh.
+    `if [ "$(uname -s)" = FreeBSD ]; then out=$(timeout 120 su -m ${u} -c "$E" 2>&1 </dev/null); else out=$(timeout 120 su -s /bin/sh ${u} -c "$E" 2>&1 </dev/null); fi; rc=$?`,
+    `printf '%s\\n' "$out" | tail -c 20000; echo "__RC__ $rc"`,
+  ].join('\n');
   return logged(
     server,
     tr(`Cron: запуск вручную (${job.user})`, `Cron: manual run (${job.user})`),
     async () => {
-      const r = await runShell(
-        server,
-        // FreeBSD's su has no -s (and -c is a login class): -m keeps root's shell, sh.
-        `cd "$(getent passwd ${u} | cut -d: -f6)" 2>/dev/null || cd /; if [ "$(uname -s)" = FreeBSD ]; then out=$(timeout 120 su -m ${u} -c ${shq(cmd)} 2>&1 </dev/null); else out=$(timeout 120 su -s /bin/sh ${u} -c ${shq(cmd)} 2>&1 </dev/null); fi; rc=$?; printf '%s\\n' "$out" | tail -c 20000; echo "__RC__ $rc"`,
-        { root: true },
-      );
+      const r = await runShell(server, script, { root: true });
       const m = r.stdout.match(/__RC__ (\d+)\s*$/);
       if (!m) throw new Error(r.stderr.trim() || tr('Не удалось запустить', 'Could not start'));
       return { output: r.stdout.slice(0, m.index).trim(), code: Number(m[1]) };
