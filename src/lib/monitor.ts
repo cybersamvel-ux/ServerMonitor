@@ -92,6 +92,15 @@ class Monitor {
     return this.intervals.size > 0;
   }
 
+  /** Poll right now, skipping any backoff (pull-to-refresh). */
+  async refreshNow() {
+    if (!this.release || this.inFlight) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.failures = 0;
+    await this.tick();
+  }
+
   private interval() {
     return Math.min(...this.intervals.values());
   }
@@ -165,6 +174,25 @@ function subscribeFleet(listener: () => void) {
   };
 }
 const getFleet = () => fleetSnapshot;
+
+/** Re-poll every server currently on screen. Resolves when all answered or failed. */
+export async function refreshMonitors() {
+  await Promise.all([...monitors.values()].filter((m) => m.active).map((m) => m.refreshNow()));
+}
+
+export type ServerHealth = 'ok' | 'hot' | 'offline' | 'unknown';
+export const HOT_PERCENT = 85;
+
+/** Overall health from the last known state; 'unknown' = never checked yet. */
+export function serverHealth(s: MonitorState): ServerHealth {
+  if (s.status === 'offline') return 'offline';
+  const m = s.metrics;
+  if (s.status !== 'online' || !m) return 'unknown';
+  const disk = m.disk ? percent(m.disk.used, m.disk.total) : 0;
+  return Math.max(m.cpu.usage, percent(m.memory.used, m.memory.total), disk) >= HOT_PERCENT
+    ? 'hot'
+    : 'ok';
+}
 
 /** Current states of the given servers. Doesn't poll by itself: cards on screen do. */
 export function useFleetStates(serverIds: string[]): MonitorState[] {
