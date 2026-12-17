@@ -317,6 +317,12 @@ export default function SecurityScreen() {
           onPress={() => router.push(`/server/${id}/ssh-port`)}
         />
         <ToolRow
+          icon={{ ios: 'lock.shield', android: 'shield', web: 'shield' }}
+          title="Двухфакторный вход"
+          subtitle="пароль + код из аутентификатора"
+          onPress={() => router.push(`/server/${id}/two-factor`)}
+        />
+        <ToolRow
           icon={{ ios: 'list.bullet.rectangle', android: 'list_alt', web: 'list_alt' }}
           title="Журнал действий"
           subtitle="что делалось на этом сервере с телефона"

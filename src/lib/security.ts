@@ -57,6 +57,7 @@ export const AUDIT_COMMAND = [
   'echo "sudo_me=${SUDO_USER:-$(id -un)}"',
   'for g in sudo wheel admin; do getent group "$g" 2>/dev/null | awk -F: -v g="$g" \'{ print "sudo_group=" g " " $4 }\'; done',
   'for f in /etc/sudoers /etc/sudoers.d/*; do [ -f "$f" ] && grep -vE \'^[[:space:]]*(#|Defaults|@|[A-Z][A-Za-z_]*_Alias|$)\' "$f" 2>/dev/null | grep -E \'[[:space:]]ALL\' | sed "s|^|sudoers=$f |"; done',
+  'grep -Eq "^[[:space:]]*auth[[:space:]].*pam_google_authenticator" /etc/pam.d/sshd 2>/dev/null && echo tfa=1',
   'echo __AUDIT_OK__',
 ].join('\n');
 
@@ -190,24 +191,32 @@ export function parseAudit(stdout: string): Audit {
           severity: 'warning',
           detail: 'Не удалось прочитать настройки sshd',
         }
-      : pwd
+      : pwd && raw.tfa && one(raw, 'sshd_passwordauthentication') !== 'yes'
         ? {
-            id: 'password',
-            title: 'Вход по паролю включён',
-            status: 'bad',
-            severity: 'warning',
-            detail: 'Пароль можно подбирать; ключ подобрать нельзя',
-            advice:
-              'Исправление выключит вход по паролю для всех пользователей SSH. Доступно, когда приложение само входит на сервер по ключу. sudo продолжит работать с паролем.',
-            fix: 'password-login',
-          }
-        : {
             id: 'password',
             title: 'Вход по паролю',
             status: 'ok',
             severity: 'warning',
-            detail: 'выключен, только по ключам',
-          },
+            detail: 'с кодом двухфакторной защиты (у кого он настроен)',
+          }
+        : pwd
+          ? {
+              id: 'password',
+              title: 'Вход по паролю включён',
+              status: 'bad',
+              severity: 'warning',
+              detail: 'Пароль можно подбирать; ключ подобрать нельзя',
+              advice:
+                'Исправление выключит вход по паролю для всех пользователей SSH. Доступно, когда приложение само входит на сервер по ключу. sudo продолжит работать с паролем.',
+              fix: 'password-login',
+            }
+          : {
+              id: 'password',
+              title: 'Вход по паролю',
+              status: 'ok',
+              severity: 'warning',
+              detail: 'выключен, только по ключам',
+            },
   );
   if (one(raw, 'sshd_permitemptypasswords') === 'yes') {
     checks.push({
@@ -693,7 +702,7 @@ export const RELOAD_SSHD =
   'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || { [ -f /run/sshd.pid ] && kill -HUP "$(cat /run/sshd.pid)"; } || true';
 const RESTORE = `restore() { if [ -f "$f.servermonitor-prev" ]; then mv -f "$f.servermonitor-prev" "$f"; else rm -f "$f"; fi; rm -f "$f.servermonitor-new"; }`;
 
-type SshdSetting = { key: string; value: string; accept: string };
+export type SshdSetting = { key: string; value: string; accept: string };
 
 const SSHD_KEYS = new Set([
   'PermitRootLogin',
@@ -701,6 +710,7 @@ const SSHD_KEYS = new Set([
   'KbdInteractiveAuthentication',
   'ChallengeResponseAuthentication',
   'PermitEmptyPasswords',
+  'UsePAM',
 ]);
 
 /**
@@ -766,7 +776,7 @@ async function verifyLogin(server: Server) {
 const tail = (r: { stdout: string; stderr: string }) =>
   (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
 
-async function applySshd(server: Server, settings: SshdSetting[]) {
+export async function applySshd(server: Server, settings: SshdSetting[]) {
   const r = await runShell(server, sshdApplyCommand(settings), { root: true });
   const out = r.stdout;
   if (out.includes('__NO_DROPIN__'))
