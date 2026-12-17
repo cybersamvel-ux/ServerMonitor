@@ -114,6 +114,10 @@ const NEWEST_FN =
   'newest() { n=0; for f in "$@"; do [ -e "$f" ] || continue; t=$(mt "$f"); [ "${t:-0}" -gt "$n" ] && n=$t; done; [ "$n" -gt 0 ] && echo "lists_at=$n"; }';
 
 const DIR = '/var/lib/servermonitor';
+/** Touched when the app's "check for updates" job succeeds. */
+const CHECKED = `${DIR}/checked`;
+/** Prints never=1 when none of the files exists: no package lists were ever fetched. */
+const NEVER_FN = 'nev() { for f in "$@"; do [ -e "$f" ] && return 0; done; echo never=1; }';
 const BACKUPS = '/var/backups/servermonitor';
 /** pacman: the last `checkupdates` result (it syncs into a temp db, not the system one). */
 const PACMAN_CACHE = `${DIR}/pacman-updates`;
@@ -131,7 +135,9 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: 'command -v apt-get >/dev/null 2>&1',
     body: [
       'echo pm=apt',
-      'newest /var/lib/apt/periodic/update-success-stamp /var/cache/apt/pkgcache.bin',
+      `newest /var/lib/apt/periodic/update-success-stamp /var/cache/apt/pkgcache.bin ${CHECKED}`,
+      // Fresh images (containers, minimal installs) ship with no lists: nothing is known yet.
+      'nev /var/lib/apt/lists/*_Packages*',
       "apt list --upgradable 2>/dev/null | grep -v '^Listing' | sed 's/^/P /'",
     ],
   },
@@ -139,7 +145,10 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: 'command -v dnf >/dev/null 2>&1',
     body: [
       'echo pm=dnf',
-      'dnf -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'',
+      `newest ${CHECKED}`,
+      'cu=$(dnf -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'); [ -n "$cu" ] && printf "%s\\n" "$cu"',
+      // Installed versions, for "old → new".
+      '[ -z "$cu" ] || rpm -q --qf "I %{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n" $(printf "%s\\n" "$cu" | awk \'{print $2}\') 2>/dev/null | grep "^I "',
       'dnf -q updateinfo list --security 2>/dev/null | awk \'NF>=3 {print "S " $2 " " $3}\'',
     ],
   },
@@ -147,7 +156,10 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: 'command -v yum >/dev/null 2>&1',
     body: [
       'echo pm=yum',
-      'yum -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'',
+      `newest ${CHECKED}`,
+      'cu=$(yum -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'); [ -n "$cu" ] && printf "%s\\n" "$cu"',
+      // Installed versions, for "old → new".
+      '[ -z "$cu" ] || rpm -q --qf "I %{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n" $(printf "%s\\n" "$cu" | awk \'{print $2}\') 2>/dev/null | grep "^I "',
       'yum -q updateinfo list security 2>/dev/null | awk \'NF>=3 && $2 ~ /\\// {print "S " $2 " " $3}\'',
     ],
   },
@@ -155,7 +167,8 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: 'command -v zypper >/dev/null 2>&1',
     body: [
       'echo pm=zypper',
-      'newest /var/cache/zypp/solv/*/solv',
+      `newest /var/cache/zypp/solv/*/solv ${CHECKED}`,
+      'nev /var/cache/zypp/solv/*/solv',
       `zypper -n --no-refresh lu 2>/dev/null | awk -F'|' '${AWK_TRIM} NF>=6 && t($1)=="v" {printf "N\\t%s\\t%s\\t%s\\t%s\\n", t($3), t($4), t($5), t($2)}'`,
       `zypper -n --no-refresh lp -g security 2>/dev/null | awk -F'|' '${AWK_TRIM} !h && NF>3 && /Category/ {for(i=1;i<=NF;i++) c[t($i)]=i; h=1; next} h && NF>3 && c["Name"] && t($(c["Category"]))=="security" {printf "Z\\t%s\\t%s\\t%s\\n", t($(c["Name"])), (c["Severity"] ? t($(c["Severity"])) : ""), (c["Summary"] ? t($(c["Summary"])) : "")}'`,
     ],
@@ -165,7 +178,8 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     body: [
       'echo pm=pacman',
       `C=${PACMAN_CACHE}`,
-      'newest /var/lib/pacman/sync/core.db "$C"',
+      `newest /var/lib/pacman/sync/core.db "$C" ${CHECKED}`,
+      'nev /var/lib/pacman/sync/*.db "$C"',
       // The cached checkupdates list, minus what got upgraded since; else the synced db.
       'if [ -f "$C" ] && command -v checkupdates >/dev/null 2>&1; then',
       '  pacman -Q 2>/dev/null | awk \'NR==FNR {v[$1]=$2; next} ($1 in v) && v[$1] != $4\' - "$C"',
@@ -176,7 +190,8 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: 'command -v apk >/dev/null 2>&1',
     body: [
       'echo pm=apk',
-      'newest /var/cache/apk/APKINDEX.*',
+      `newest /var/cache/apk/APKINDEX.* ${CHECKED}`,
+      'nev /var/cache/apk/APKINDEX.*',
       // "name-1.2.3-r0 < 1.2.4-r0"
       'apk version -l \'<\' 2>/dev/null | awk \'$2=="<" && match($1, /-[0-9][^-]*-r[0-9]+$/) {printf "N\\t%s\\t%s\\t%s\\t\\n", substr($1,1,RSTART-1), substr($1,RSTART+1), $3}\'',
     ],
@@ -185,7 +200,8 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: '[ "$(uname -s)" = FreeBSD ] && command -v pkg >/dev/null 2>&1',
     body: [
       'echo pm=pkg',
-      'newest /var/db/pkg/repo-*.sqlite /var/db/pkg/repos/*/db',
+      `newest /var/db/pkg/repo-*.sqlite /var/db/pkg/repos/*/db ${CHECKED}`,
+      'nev /var/db/pkg/repo-*.sqlite /var/db/pkg/repos/*/db',
       // "nginx-1.24.0_1,3   <   needs updating (remote has 1.26.0,3)"; -U: no catalogue fetch.
       'env ASSUME_ALWAYS_YES=yes pkg version -vURL= 2>/dev/null | awk \'$2=="<" {n=$1; sub(/-[^-]*$/, "", n); o=substr($1, length(n)+2); v="?"; if (match($0, /remote has [^)]*/)) v=substr($0, RSTART+11, RLENGTH-11); printf "N\\t%s\\t%s\\t%s\\t\\n", n, o, v}\'',
       "pkg audit -q 2>/dev/null | sed 's/^/A /'",
@@ -222,6 +238,7 @@ function unixListCommand(first?: string) {
     'export LC_ALL=C',
     MTIME_FN,
     NEWEST_FN,
+    NEVER_FN,
     '( [ -r /etc/os-release ] && . /etc/os-release; echo "os=${PRETTY_NAME:-$(uname -sr)}"; echo "osid=${ID:-} ${VERSION_ID:-}" )',
     FS_SNAP_KIND,
     'echo "kernel=$(uname -r)"',
@@ -230,7 +247,7 @@ function unixListCommand(first?: string) {
     chain,
     'fi',
     `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`,
-    'if [ -n "$b" ]; then echo "backup=$(mt "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; [ -f "$b/fs-snapshot" ] && echo "backup_fs=$(cat "$b/fs-snapshot")"; fi',
+    'if [ -n "$b" ]; then echo "backup=$(mt "$b/kind" || mt "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; [ -f "$b/fs-snapshot" ] && echo "backup_fs=$(cat "$b/fs-snapshot")"; fi',
     'echo __UPDATES_OK__',
   ].join('\n');
 }
@@ -461,6 +478,7 @@ export function parseUpdates(stdout: string): UpdatesInfo {
   const packages: Pkg[] = [];
   const advisories: { severity: string; nevra: string }[] = [];
   const audit = new Set<string>();
+  const installed = new Map<string, string>();
 
   for (const raw of stdout.split('\n')) {
     const line = raw.replace(/\r$/, '');
@@ -486,7 +504,10 @@ export function parseUpdates(stdout: string): UpdatesInfo {
       if (Number(at)) backup = { at: Number(at) * 1000, kind: kind ?? '', rolledBack: rb === 'rb' };
     } else if (line.startsWith('R ')) rebootPkgs.push(line.slice(2).trim());
     else if (line.startsWith('A ')) audit.add(line.slice(2).trim());
-    else if (line.startsWith('S ')) {
+    else if (line.startsWith('I ')) {
+      const [na, ver] = line.slice(2).trim().split(/\s+/);
+      if (na && ver) installed.set(na, ver);
+    } else if (line.startsWith('S ')) {
       const [severity, nevra] = line.slice(2).trim().split(/\s+/);
       if (nevra) advisories.push({ severity: severity.split('/')[0], nevra });
     } else if (line.startsWith('N\t')) {
@@ -552,6 +573,8 @@ export function parseUpdates(stdout: string): UpdatesInfo {
   }
   if (pm === 'dnf' || pm === 'yum') {
     for (const p of packages) {
+      // Installed versions come after the list.
+      p.from ??= installed.get(`${p.name}.${p.arch}`);
       const adv = advisories.find(
         (a) => a.nevra.startsWith(`${p.name}-`) && (!p.arch || a.nevra.endsWith(`.${p.arch}`)),
       );
@@ -872,6 +895,13 @@ const NO_SECURITY = tr(
   'if [ -z "$pk" ]; then echo "No security updates"; exit 0; fi',
 );
 
+/**
+ * Finishes an interrupted dpkg run, only when there is one: a bare `dpkg --configure -a`
+ * fails at once while unattended-upgrades holds the lock (dpkg doesn't wait, apt-get does).
+ */
+const DPKG_FINISH =
+  'if [ -n "$(dpkg --audit 2>/dev/null)" ]; then i=0; until dpkg --configure -a; do i=$((i + 1)); [ $i -lt 60 ] || exit 1; sleep 5; done; fi';
+
 function upgradeSteps(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind): string {
   const all = kind === 'upgrade-all';
   switch (pm) {
@@ -922,10 +952,10 @@ function upgradeSteps(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind): string {
       ].join('\n');
     default:
       return all
-        ? ['dpkg --configure -a', '$APT update', '$APT upgrade --with-new-pkgs'].join('\n')
+        ? ['$APT update', DPKG_FINISH, '$APT upgrade --with-new-pkgs'].join('\n')
         : [
-            'dpkg --configure -a',
             '$APT update',
+            DPKG_FINISH,
             "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
             NO_SECURITY,
             tr('echo "Пакеты: $pk"', 'echo "Packages: $pk"'),
@@ -994,7 +1024,8 @@ function rollbackSteps(pm: Exclude<UpdPm, 'winupdate'>) {
 
 function jobScript(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind, safe: boolean) {
   const env = pmEnv(pm);
-  if (kind === 'refresh') return [env, waitForPm(pm), refreshSteps(pm)].join('\n');
+  if (kind === 'refresh')
+    return [env, waitForPm(pm), 'set -e', refreshSteps(pm), `touch ${CHECKED}`].join('\n');
   if (kind === 'rollback') {
     return [
       env,
