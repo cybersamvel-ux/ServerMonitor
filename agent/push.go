@@ -9,14 +9,54 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"time"
+	_ "time/tzdata" // quiet hours in the phone's time zone on servers without tzdata
 )
 
 const expoPushURL = "https://exp.host/--/api/v2/push/send"
 
 type pushFile struct {
 	Tokens []string `json:"tokens"`
+	// Maintenance: no pushes until this unix time (s); events are still recorded.
+	MuteUntil int64 `json:"muteUntil,omitempty"`
+	// Quiet hours per phone token: only critical alerts make a sound.
+	Quiet map[string]quietHours `json:"quiet,omitempty"`
 }
+
+// quietHours: minutes since midnight in TZ (IANA name, or a fixed offset
+// in minutes like "+180"); Start > End wraps past midnight (23:00–08:00).
+type quietHours struct {
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+	TZ    string `json:"tz"`
+}
+
+func (q quietHours) location() *time.Location {
+	if loc, err := time.LoadLocation(q.TZ); err == nil && q.TZ != "" {
+		return loc
+	}
+	if off, err := strconv.Atoi(q.TZ); err == nil && off >= -14*60 && off <= 14*60 {
+		return time.FixedZone("", off*60)
+	}
+	return time.UTC
+}
+
+func (q quietHours) active(now time.Time) bool {
+	t := now.In(q.location())
+	m := t.Hour()*60 + t.Minute()
+	if q.Start == q.End {
+		return false
+	}
+	if q.Start < q.End {
+		return m >= q.Start && m < q.End
+	}
+	return m >= q.Start || m < q.End
+}
+
+// criticalMetrics still ring during quiet hours.
+var criticalMetrics = map[string]bool{"disk": true, "memory": true, "container_down": true, "service_down": true}
 
 type pushData struct {
 	ServerHostname string `json:"serverHostname"`
@@ -28,7 +68,9 @@ type pushMessage struct {
 	Title string   `json:"title"`
 	Body  string   `json:"body"`
 	Data  pushData `json:"data"`
-	Sound string   `json:"sound"`
+	Sound string   `json:"sound,omitempty"` // omitted = silent
+	// iOS: "passive" lands in the list without lighting the screen.
+	InterruptionLevel string `json:"interruptionLevel,omitempty"`
 }
 
 type pushTicket struct {
@@ -51,32 +93,63 @@ var httpClient = &http.Client{Timeout: 10 * time.Second}
 // pushEndpoint is a variable so tests can point it at httptest.
 var pushEndpoint = expoPushURL
 
-func loadTokens() ([]string, error) {
+func loadPush() (pushFile, error) {
+	var f pushFile
 	b, err := os.ReadFile(pushPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return []string{}, nil
+		return pushFile{Tokens: []string{}}, nil
 	}
 	if err != nil {
-		return nil, err
+		return f, err
 	}
-	var f pushFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("повреждён %s: %v", pushPath(), err)
+		return f, fmt.Errorf("повреждён %s: %v", pushPath(), err)
 	}
 	if f.Tokens == nil {
 		f.Tokens = []string{}
 	}
-	return f.Tokens, nil
+	return f, nil
 }
 
-func saveTokens(tokens []string) error {
+func savePush(f pushFile) error {
 	if err := ensureConfigDir(); err != nil {
 		return err
 	}
-	if tokens == nil {
-		tokens = []string{}
+	if f.Tokens == nil {
+		f.Tokens = []string{}
 	}
-	return writeJSONAtomic(pushPath(), pushFile{Tokens: tokens}, 0o600)
+	// Quiet hours of tokens that are gone.
+	for t := range f.Quiet {
+		found := false
+		for _, x := range f.Tokens {
+			found = found || x == t
+		}
+		if !found {
+			delete(f.Quiet, t)
+		}
+	}
+	if len(f.Quiet) == 0 {
+		f.Quiet = nil
+	}
+	return writeJSONAtomic(pushPath(), f, 0o600)
+}
+
+func loadTokens() ([]string, error) {
+	f, err := loadPush()
+	if err != nil {
+		return nil, err
+	}
+	return f.Tokens, nil
+}
+
+// saveTokens replaces the token list, keeping mute and quiet settings.
+func saveTokens(tokens []string) error {
+	f, err := loadPush()
+	if err != nil {
+		f = pushFile{}
+	}
+	f.Tokens = tokens
+	return savePush(f)
 }
 
 func addToken(tokens []string, t string) []string {
@@ -179,6 +252,29 @@ func buildMessages(tokens []string, title, body, ruleID string) []pushMessage {
 	return msgs
 }
 
+// alertMessages: one message per phone; during that phone's quiet hours a
+// non-critical alert arrives silently (no sound, iOS "passive").
+func alertMessages(f pushFile, now time.Time, title, body, ruleID string, critical bool) []pushMessage {
+	msgs := buildMessages(f.Tokens, title, body, ruleID)
+	if critical {
+		return msgs
+	}
+	for i := range msgs {
+		if q, ok := f.Quiet[msgs[i].To]; ok && q.active(now) {
+			msgs[i].Sound = ""
+			msgs[i].InterruptionLevel = "passive"
+		}
+	}
+	return msgs
+}
+
+var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$`)
+
+type pushStatus struct {
+	MuteUntil int64       `json:"muteUntil"`
+	Quiet     *quietHours `json:"quiet,omitempty"`
+}
+
 func cmdPush(sub string, args []string) (any, error) {
 	switch sub {
 	case "add", "remove":
@@ -205,6 +301,88 @@ func cmdPush(sub string, args []string) (any, error) {
 			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
 		}
 		return empty{}, nil
+	case "mute":
+		// smagent push mute <seconds>: maintenance mode; 0 ends it.
+		if len(args) != 1 {
+			return nil, badArgs("Использование: smagent push mute <секунды, 0 — выключить>")
+		}
+		sec, err := strconv.ParseInt(args[0], 10, 64)
+		if err != nil || sec < 0 || sec > 30*86400 {
+			return nil, badArgs("Длительность — от 0 до 2592000 секунд")
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		f.MuteUntil = 0
+		if sec > 0 {
+			f.MuteUntil = time.Now().Unix() + sec
+		}
+		if err := savePush(f); err != nil {
+			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+		}
+		return pushStatus{MuteUntil: f.MuteUntil}, nil
+	case "quiet":
+		// smagent push quiet <token> <HH:MM-HH:MM|off> [tz]
+		if len(args) < 2 || len(args) > 3 {
+			return nil, badArgs("Использование: smagent push quiet <token> <ЧЧ:ММ-ЧЧ:ММ|off> [часовой пояс]")
+		}
+		tok := args[0]
+		if !rePushToken.MatchString(tok) {
+			return nil, badArgs("Некорректный push-токен")
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if args[1] == "off" {
+			delete(f.Quiet, tok)
+		} else {
+			m := reHHMM.FindStringSubmatch(args[1])
+			if m == nil {
+				return nil, badArgs("Время в виде 23:00-08:00")
+			}
+			atoi := func(s string) int { n, _ := strconv.Atoi(s); return n }
+			q := quietHours{Start: atoi(m[1])*60 + atoi(m[2]), End: atoi(m[3])*60 + atoi(m[4])}
+			if len(args) == 3 {
+				q.TZ = args[2]
+				if _, err := time.LoadLocation(q.TZ); err != nil {
+					if off, err := strconv.Atoi(q.TZ); err != nil || off < -14*60 || off > 14*60 {
+						return nil, badArgs("Неизвестный часовой пояс %q", q.TZ)
+					}
+				}
+			}
+			if f.Quiet == nil {
+				f.Quiet = map[string]quietHours{}
+			}
+			f.Quiet[tok] = q
+		}
+		if err := savePush(f); err != nil {
+			return nil, failed("Не удалось записать %s: %v", pushPath(), err)
+		}
+		return empty{}, nil
+	case "status":
+		// smagent push status [token]
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		st := pushStatus{MuteUntil: f.MuteUntil}
+		if st.MuteUntil <= time.Now().Unix() {
+			st.MuteUntil = 0
+		}
+		if len(args) == 1 {
+			if q, ok := f.Quiet[args[0]]; ok {
+				st.Quiet = &q
+			}
+		}
+		return st, nil
 	case "test":
 		if len(args) != 0 {
 			return nil, badArgs("Лишние аргументы")
