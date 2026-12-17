@@ -34,42 +34,89 @@ export default function TunnelScreen() {
   const [reload, setReload] = useState(0);
   const current = useRef<LocalForward | null>(null);
 
+  const [reconnecting, setReconnecting] = useState(false);
+  /** What the user opened; null once they closed it or left the screen. */
+  const wanted = useRef<{ port: number; https: boolean; title: string } | null>(null);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Close the tunnel when leaving the screen.
   useEffect(
     () => () => {
+      wanted.current = null;
+      if (retry.current) clearTimeout(retry.current);
       current.current?.close().catch(() => {});
     },
     [],
   );
+
+  /** Opens the forward; when it drops on its own (network change), reopens it. */
+  const connect = async (attempt: number): Promise<boolean> => {
+    const s = getServer(id);
+    const w = wanted.current;
+    if (!s || !w) return false;
+    try {
+      const fwd = await openTunnel(s, w.port, '127.0.0.1', (reason) => {
+        if (current.current !== fwd) return;
+        current.current = null;
+        if (!wanted.current) return;
+        // Dropped under us: the phone changed network or the connection broke.
+        setReconnecting(true);
+        retry.current = setTimeout(() => void reopen(0, reason), 800);
+      });
+      if (wanted.current !== w) {
+        fwd.close().catch(() => {});
+        return false;
+      }
+      current.current = fwd;
+      setOpen({ ...w, fwd });
+      setReconnecting(false);
+      return true;
+    } catch (e) {
+      if (attempt === 0 && !open)
+        Alert.alert('Туннель не открыт', e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  };
+
+  const reopen = async (attempt: number, reason: string | undefined) => {
+    retry.current = null;
+    if (!wanted.current) return;
+    if (await connect(attempt + 1)) return;
+    if (attempt < 4 && wanted.current) {
+      retry.current = setTimeout(
+        () => void reopen(attempt + 1, reason),
+        [1500, 3000, 5000, 8000][attempt],
+      );
+      return;
+    }
+    wanted.current = null;
+    setReconnecting(false);
+    setOpen(null);
+    setClosed(reason ?? 'соединение пропало');
+  };
 
   const start = async (p: number, secure: boolean, title: string) => {
     const s = getServer(id);
     if (!s) return;
     setConnecting(p);
     setClosed(null);
-    try {
-      await current.current?.close().catch(() => {});
-      const fwd = await openTunnel(s, p, '127.0.0.1', (reason) => {
-        if (current.current === fwd) {
-          current.current = null;
-          setOpen(null);
-          if (reason) setClosed(reason);
-        }
-      });
-      current.current = fwd;
-      setOpen({ port: p, https: secure, title, fwd });
-      logAction(s, `Туннель к порту ${p}`, { detail: title, ok: true });
-    } catch (e) {
-      Alert.alert('Туннель не открыт', e instanceof Error ? e.message : String(e));
-    } finally {
-      setConnecting(null);
-    }
+    if (retry.current) clearTimeout(retry.current);
+    const prev = current.current;
+    current.current = null;
+    await prev?.close().catch(() => {});
+    wanted.current = { port: p, https: secure, title };
+    if (await connect(0)) logAction(s, `Туннель к порту ${p}`, { detail: title, ok: true });
+    else wanted.current = null;
+    setConnecting(null);
   };
 
   const stop = async () => {
+    wanted.current = null;
+    if (retry.current) clearTimeout(retry.current);
     const f = current.current;
     current.current = null;
     setOpen(null);
+    setReconnecting(false);
     await f?.close().catch(() => {});
   };
 
@@ -94,8 +141,16 @@ export default function TunnelScreen() {
             ),
           }}
         />
+        {reconnecting && (
+          <View style={[styles.banner, { backgroundColor: theme.warning }]}>
+            <ActivityIndicator color="#fff" />
+            <ThemedText style={styles.bannerText}>
+              Сеть сменилась — переподключаю туннель…
+            </ThemedText>
+          </View>
+        )}
         <WebView
-          key={reload}
+          key={`${reload}-${open.fwd.localPort}`}
           source={{ uri }}
           style={styles.fill}
           startInLoadingState
@@ -199,7 +254,8 @@ export default function TunnelScreen() {
         </View>
       </ListSection>
       <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-        Туннель живёт, пока открыт этот экран и приложение на переднем плане.
+        Туннель живёт, пока открыт этот экран и приложение на переднем плане. При смене сети (Wi-Fi
+        ↔ мобильная) он переподключится сам.
       </ThemedText>
     </Screen>
   );
@@ -216,5 +272,13 @@ const styles = StyleSheet.create({
   webLoader: { position: 'absolute', top: 40, left: 0, right: 0 },
   webError: { flex: 1, padding: 24, gap: 14, justifyContent: 'center' },
   small: { fontSize: 13, lineHeight: 18 },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  bannerText: { color: '#fff', fontSize: 13, fontWeight: '600' },
   center: { textAlign: 'center' },
 });

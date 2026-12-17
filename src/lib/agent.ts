@@ -4,6 +4,7 @@ import { AppState } from 'react-native';
 import { setBusy } from './reboot-state';
 import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
+import { onNetworkChange } from './network-watch';
 import { exec } from './ssh/connection-manager';
 import { describeAgentArgs, logged } from './action-log';
 
@@ -284,6 +285,9 @@ export function useAgentQuery<T>(
     setState((s) => ({ ...s, loading: true }));
     setNonce((n) => n + 1);
   }, []);
+
+  // The phone's network changed: whatever was in flight died with the old connection.
+  useEffect(() => (serverId ? onNetworkChange(refresh) : undefined), [serverId, refresh]);
 
   return { ...state, refresh };
 }

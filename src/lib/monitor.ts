@@ -4,6 +4,7 @@ import { AppState } from 'react-native';
 import { recordDisk } from './disk-history';
 import { metricsCommand, parseMetrics, percent, type CpuSample, type Metrics } from './metrics';
 import { levelOf, type Severity } from './levels';
+import { onNetworkChange } from './network-watch';
 import { connectionKey, getServer, onServerChange } from './servers';
 import { acquire, closeServer, exec } from './ssh/connection-manager';
 import { SshClientError, type SshErrorCode } from './ssh/types';
@@ -55,6 +56,8 @@ class Monitor {
   private release: (() => void) | null = null;
   private prevCpu: CpuSample | null = null;
   private failures = 0;
+  /** Bumped to abandon a poll stuck on a dead connection. */
+  private gen = 0;
   key: string | null = null;
 
   constructor(private serverId: string) {}
@@ -106,6 +109,24 @@ class Monitor {
     await this.tick();
   }
 
+  /**
+   * The phone's network changed and old connections were closed: forget the
+   * backoff and any poll stuck on the dead socket, reconnect and poll now.
+   */
+  kick() {
+    const server = getServer(this.serverId);
+    if (!server || !this.release) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.failures = 0;
+    this.gen++;
+    this.inFlight = false;
+    // The old pool entry is gone: hold the new one.
+    this.release();
+    this.release = acquire(server);
+    void this.tick();
+  }
+
   private interval() {
     return Math.min(...this.intervals.values());
   }
@@ -128,9 +149,11 @@ class Monitor {
     const server = getServer(this.serverId);
     if (!server || this.inFlight || !this.release) return;
     this.inFlight = true;
+    const gen = this.gen;
     const started = Date.now();
     try {
       const res = await exec(server, metricsCommand(this.prevCpu == null));
+      if (gen !== this.gen) return;
       if (!res.stdout.trim()) throw new SshClientError('UNKNOWN', res.stderr || 'Пустой ответ');
       const { metrics, cpuSample } = parseMetrics(res.stdout, this.prevCpu);
       this.prevCpu = cpuSample;
@@ -154,6 +177,7 @@ class Monitor {
         ),
       });
     } catch (e) {
+      if (gen !== this.gen) return;
       this.failures++;
       this.prevCpu = null;
       const message = e instanceof Error ? e.message : 'Ошибка подключения';
@@ -169,8 +193,10 @@ class Monitor {
         this.failures = Math.max(this.failures, 5);
       }
     } finally {
-      this.inFlight = false;
-      this.schedule();
+      if (gen === this.gen) {
+        this.inFlight = false;
+        this.schedule();
+      }
     }
   }
 }
@@ -270,6 +296,8 @@ onServerChange((id, kind) => {
   m.reset();
   if (m.active) m.start();
 });
+
+onNetworkChange(() => monitors.forEach((m) => m.kick()));
 
 AppState.addEventListener('change', (state) => {
   monitors.forEach((m) => {
