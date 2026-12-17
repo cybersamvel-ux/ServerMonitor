@@ -115,7 +115,12 @@ func (d *daemon) tick() {
 		logf("чтение правил: %v", err)
 		return
 	}
-	d.tracker.Prune(rules)
+	// Closed silently (no push): the user turned the rule off themselves.
+	var offEvents []Event
+	for _, key := range d.tracker.Prune(rules) {
+		offEvents = append(offEvents, ruleOffEvent(key, d.firing[key], now))
+	}
+	d.track(offEvents, now)
 	snap := collectSnapshot(rules, usage)
 
 	var newEvents []Event
@@ -130,14 +135,14 @@ func (d *daemon) tick() {
 	d.track(newEvents, now)
 	d.remind(rules, time.Now())
 	d.digestTick(time.Now())
-	if len(newEvents) == 0 {
+	if len(newEvents) == 0 && len(offEvents) == 0 {
 		return
 	}
 	ev, err := loadEvents()
 	if err != nil {
 		ev = []Event{}
 	}
-	if err := saveEvents(appendEvents(ev, newEvents)); err != nil {
+	if err := saveEvents(appendEvents(ev, append(offEvents, newEvents...))); err != nil {
 		logf("запись событий: %v", err)
 	}
 	d.notify(newEvents, rules)

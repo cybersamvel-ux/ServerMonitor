@@ -419,7 +419,11 @@ export default function AlertsScreen() {
     const k = `${e.ruleId}|${e.subject ?? ''}`;
     if (!lastByKey.has(k)) lastByKey.set(k, e);
   }
-  const firing = [...lastByKey.values()].filter((e) => e.state === 'firing');
+  // A rule turned off or deleted while firing never resolves (agents before 0.3.6): not firing.
+  const savedOn = q.data ? new Set(q.data.rules.filter((r) => r.enabled).map((r) => r.id)) : null;
+  const firing = [...lastByKey.values()].filter(
+    (e) => e.state === 'firing' && (!savedOn || savedOn.has(e.ruleId)),
+  );
   const daemonDown = !!info.data && !info.data.daemonRunning;
   const statusColor =
     daemonDown || firing.length ? theme.danger : muted ? theme.textSecondary : theme.success;

@@ -317,13 +317,23 @@ func loadEvents() ([]Event, error) {
 	return ev, nil
 }
 
-// appendEvents appends and keeps the last maxEvents.
+// appendEvents appends and keeps the last maxEvents, plus the firing event of
+// every alert still firing: a long outage must not scroll out of the log under
+// a flapping rule (the app would stop showing it, a restart would re-notify).
 func appendEvents(existing, add []Event) []Event {
 	all := append(existing, add...)
-	if len(all) > maxEvents {
-		all = all[len(all)-maxEvents:]
+	if len(all) <= maxEvents {
+		return all
 	}
-	return all
+	cut := len(all) - maxEvents
+	last := lastStates(all)
+	var keep []Event
+	for _, e := range all[:cut] {
+		if l, ok := last[ruleKey(e.RuleID, e.Subject)]; ok && e.State == "firing" && l.ID == e.ID {
+			keep = append(keep, e)
+		}
+	}
+	return append(keep, all[cut:]...)
 }
 
 func saveEvents(ev []Event) error {
@@ -722,19 +732,39 @@ func (t *Tracker) StepKey(key string, forSeconds int, cond bool, now int64) stri
 // SetFiring marks a rule as already firing (used to restore state after restart).
 func (t *Tracker) SetFiring(id string) { t.states[id] = &ruleState{Firing: true} }
 
-// Prune drops state for rules that no longer exist or are disabled.
-func (t *Tracker) Prune(rules []Rule) {
+// Prune drops state for rules that no longer exist or are disabled and
+// returns the keys that were firing: their alerts are over.
+func (t *Tracker) Prune(rules []Rule) []string {
 	keep := map[string]bool{}
 	for _, r := range rules {
 		if r.Enabled {
 			keep[r.ID] = true
 		}
 	}
-	for key := range t.states {
+	var gone []string
+	for key, st := range t.states {
 		if !keep[keyRuleID(key)] {
+			if st.Firing {
+				gone = append(gone, key)
+			}
 			delete(t.states, key)
 		}
 	}
+	sort.Strings(gone)
+	return gone
+}
+
+// ruleOffEvent closes the alert of a rule turned off or deleted while firing.
+func ruleOffEvent(key string, prev *firingAlert, now int64) Event {
+	e := Event{ID: newEventID(now), RuleID: keyRuleID(key), State: "resolved", TS: now,
+		Message: "Правило выключено", MessageEn: "Rule turned off"}
+	if i := strings.IndexByte(key, '|'); i >= 0 {
+		e.Subject = key[i+1:]
+	}
+	if prev != nil {
+		e.RuleName = prev.Event.RuleName
+	}
+	return e
 }
 
 func (t *Tracker) IsFiring(id string) bool {
