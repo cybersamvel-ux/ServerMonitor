@@ -31,7 +31,26 @@ export type Server = {
   deviceKeyInstalled?: number;
   /** History before this moment is hidden (for agents that can't clear it). */
   eventsClearedAt?: number;
+  /** Groups: «прод», «тест», «клиент X». */
+  tags?: string[];
+  /** Shown first on the home screen. */
+  pinned?: boolean;
+  /** Connect through this server (jump host / bastion). */
+  jumpId?: string;
+  notes?: ServerNotes;
   createdAt: number;
+};
+
+export type ServerNotes = {
+  provider?: string;
+  plan?: string;
+  price?: string;
+  /** Day of the month the bill is due (1–31). */
+  payDay?: number;
+  /** A local notification the day before payDay. */
+  payReminder?: boolean;
+  owner?: string;
+  text?: string;
 };
 
 /** Alerts from this server are silenced right now (forever or until a time). */
@@ -144,6 +163,37 @@ export function serverAddress(s: Pick<Server, 'host' | 'port' | 'username'>) {
 }
 
 /** Settings that require a fresh SSH connection when changed. */
-export function connectionKey(s: Pick<Server, 'host' | 'port' | 'username' | 'authType'>) {
-  return `${s.host}|${s.port}|${s.username}|${s.authType}`;
+export function connectionKey(
+  s: Pick<Server, 'host' | 'port' | 'username' | 'authType'> & { jumpId?: string },
+) {
+  return `${s.host}|${s.port}|${s.username}|${s.authType}|${s.jumpId ?? ''}`;
+}
+
+// ---------- order, pins, groups ----------
+
+/** Pinned first; otherwise the stored order (which the user can change). */
+export function ordered(list: Server[]) {
+  return [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)];
+}
+
+/** New order of all servers by id (from the reorder screen). */
+export function setServerOrder(ids: string[]) {
+  const byId = new Map(servers.map((s) => [s.id, s]));
+  const next = ids.map((id) => byId.get(id)).filter((s): s is Server => !!s);
+  // Anything not in the list (added meanwhile) keeps its place at the end.
+  for (const s of servers) if (!ids.includes(s.id)) next.push(s);
+  servers = next;
+  emit();
+  persist();
+}
+
+export function allTags(list = servers) {
+  const set = new Set<string>();
+  for (const s of list) for (const t of s.tags ?? []) set.add(t);
+  return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
+}
+
+/** Servers that may serve as a jump host for `id`: not itself, not chained. */
+export function jumpCandidates(id: string | undefined) {
+  return servers.filter((s) => s.id !== id && !s.jumpId && s.host !== 'demo');
 }

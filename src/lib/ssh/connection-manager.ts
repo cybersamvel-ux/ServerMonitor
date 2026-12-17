@@ -105,22 +105,77 @@ export async function connectTo(
     if (!key) throw new SshClientError('NO_CREDENTIALS', 'Ключ этого телефона не найден');
     secret = { ...secret, privateKey: key.privateKey, passphrase: undefined };
   }
-  return openConnection({
-    host: server.host,
-    port: server.port,
-    username: server.username,
-    auth: toAuth(server, secret),
-    verifyHostKey: (key) => {
-      // Trust on first use: remember the fingerprint, then require it to match.
-      if (server.hostKeyFingerprint && server.hostKeyFingerprint !== key.fingerprint) {
-        opts.onHostKeyMismatch?.(key.fingerprint, key.algorithm);
-        return false;
+  // Jump host: forward a local port through the bastion's own pooled connection
+  // to host:port as the bastion sees it, then log in to the target over it.
+  let fwd: LocalForward | null = null;
+  if (server.jumpId) {
+    const jump = getServer(server.jumpId);
+    if (!jump)
+      throw new SshClientError(
+        'NO_CREDENTIALS',
+        'Сервер-посредник (jump-хост) удалён из приложения',
+      );
+    if (jump.jumpId)
+      throw new SshClientError(
+        'UNKNOWN',
+        'Цепочки jump-хостов не поддерживаются — только один посредник',
+      );
+    try {
+      fwd = await openTunnel(jump, server.port, server.host);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new SshClientError(
+        e instanceof SshClientError ? e.code : 'UNKNOWN',
+        `Через «${jump.name}»: ${msg}`,
+      );
+    }
+  }
+  const viaJump = fwd;
+  let conn: Connection;
+  try {
+    conn = await openConnection({
+      host: viaJump ? '127.0.0.1' : server.host,
+      port: viaJump ? viaJump.localPort : server.port,
+      username: server.username,
+      auth: toAuth(server, secret),
+      verifyHostKey: (key) => {
+        // Trust on first use: remember the fingerprint, then require it to match.
+        if (server.hostKeyFingerprint && server.hostKeyFingerprint !== key.fingerprint) {
+          opts.onHostKeyMismatch?.(key.fingerprint, key.algorithm);
+          return false;
+        }
+        opts.onHostKey?.(key.fingerprint, key.algorithm);
+        return true;
+      },
+      onDisconnected: () => {
+        viaJump?.close().catch(() => {});
+        opts.onDisconnected?.();
+      },
+    });
+  } catch (e) {
+    viaJump?.close().catch(() => {});
+    throw e;
+  }
+  if (!viaJump) return conn;
+  // A wrapper (the native object may not take new properties): closing the
+  // connection also closes its port forward on the jump host.
+  const inner = conn;
+  return {
+    exec: (command) => inner.exec(command),
+    forwardLocal: inner.forwardLocal
+      ? (options, events) => inner.forwardLocal!(options, events)
+      : undefined,
+    disconnect: async () => {
+      try {
+        await inner.disconnect();
+      } finally {
+        await viaJump.close().catch(() => {});
       }
-      opts.onHostKey?.(key.fingerprint, key.algorithm);
-      return true;
     },
-    onDisconnected: () => opts.onDisconnected?.(),
-  });
+    get isConnected() {
+      return inner.isConnected;
+    },
+  };
 }
 
 async function getConnection(server: Server): Promise<Connection> {

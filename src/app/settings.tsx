@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { TransferSection } from '@/components/transfer-section';
 import { PinFlow, type PinFlowMode } from '@/components/pin-flow';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, notify } from '@/components/ui';
@@ -272,6 +273,7 @@ export default function SettingsScreen() {
         )}
       </ListSection>
 
+      <TransferSection />
       <QuietHoursSection />
       <RemindersSection />
       <DigestSection />

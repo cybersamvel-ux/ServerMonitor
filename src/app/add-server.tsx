@@ -24,6 +24,7 @@ import { createDeviceKey, useDeviceKey } from '@/lib/device-key';
 import { loadSecret, saveSecret, type SshSecret } from '@/lib/secrets';
 import {
   addServer,
+  jumpCandidates,
   newServerId,
   updateServer,
   useServer,
@@ -31,6 +32,7 @@ import {
   type NewServer,
 } from '@/lib/servers';
 import { connectTo } from '@/lib/ssh/connection-manager';
+import { showSheet } from '@/lib/action-sheet';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -96,6 +98,9 @@ export default function AddServerScreen() {
   const [creatingKey, setCreatingKey] = useState(false);
   const [fingerprint, setFingerprint] = useState(existing?.hostKeyFingerprint);
   const [saving, setSaving] = useState(false);
+  const [jumpId, setJumpId] = useState(existing?.jumpId);
+  const jumps = jumpCandidates(existing?.id);
+  const jump = jumps.find((s) => s.id === jumpId);
   const [test, setTest] = useState<Test>({ state: 'idle' });
 
   // Prefill secrets when editing.
@@ -148,6 +153,7 @@ export default function AddServerScreen() {
     port: portValid ? portNum : 22,
     username: username.trim(),
     authType,
+    jumpId: jump?.id,
     hostKeyFingerprint: fingerprint,
     // Key reset or re-learned here: the old mismatch no longer applies.
     ...(fingerprint !== existing?.hostKeyFingerprint
@@ -295,7 +301,29 @@ export default function AddServerScreen() {
             />
           </FormRow>
         )}
+        {!isDemo && jumps.length > 0 && (
+          <Pressable
+            onPress={() =>
+              showSheet('Подключаться через', 'Сервер-посредник (jump-хост, бастион)', [
+                { text: 'Напрямую', run: () => setJumpId(undefined) },
+                ...jumps.map((s) => ({ text: s.name, run: () => setJumpId(s.id) })),
+              ])
+            }>
+            <FormRow label="Через">
+              <ThemedText
+                style={[styles.input, { color: jump ? theme.text : theme.textSecondary }]}
+                numberOfLines={1}>
+                {jump ? jump.name : 'напрямую'}
+              </ThemedText>
+            </FormRow>
+          </Pressable>
+        )}
       </Section>
+      {!isDemo && jump && (
+        <ThemedText style={[styles.small, styles.jumpNote, { color: theme.textSecondary }]}>
+          {`Приложение зайдёт на «${jump.name}», а оттуда — на ${trimmedHost || 'этот адрес'}:${portValid ? portNum : 22}. Адрес указывается так, как его видит посредник: например, внутренний 10.0.0.5. Ключ этого сервера проверяется как обычно.`}
+        </ThemedText>
+      )}
 
       {/* Login */}
       {!isDemo && (
@@ -666,6 +694,7 @@ function IconButton({
 }
 
 const styles = StyleSheet.create({
+  jumpNote: { marginTop: -12, marginBottom: 8, paddingHorizontal: 16 },
   createKey: { height: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1 },
   bold: { fontWeight: '600' },

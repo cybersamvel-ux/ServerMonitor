@@ -312,3 +312,11 @@ export function installDeviceKey(server: Server) {
 export function switchToDeviceKey(server: Server) {
   return logged(server, 'Вход по ключу телефона', () => switchToDeviceKeyRaw(server));
 }
+
+/** Import from another phone: only when this phone has no key of its own yet. */
+export async function adoptDeviceKey(key: DeviceKey) {
+  if (await loadDeviceKey()) return false;
+  if (!key?.privateKey || !key.publicKey) return false;
+  await storeDeviceKey(key);
+  return true;
+}

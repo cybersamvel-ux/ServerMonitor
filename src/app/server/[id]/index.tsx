@@ -50,6 +50,13 @@ const BASIC_TOOLS: {
   icon: SymbolViewProps['name'];
 }[] = [
   {
+    path: 'notes',
+    title: 'Заметки и группы',
+    hint: 'Провайдер, тариф, день оплаты',
+    color: '#FFCC00',
+    icon: { ios: 'note.text', android: 'sticky_note_2', web: 'sticky_note_2' },
+  },
+  {
     path: 'syslog',
     title: 'Логи сервера',
     hint: 'Журнал системы, входы, ядро',
@@ -487,11 +494,19 @@ export default function ServerDashboard() {
             iconColor={t.color}
             title={t.title}
             subtitle={
-              t.path === 'updates' && m?.rebootRequired
-                ? 'Нужна перезагрузка'
-                : t.path === 'disk' && disk != null && disk >= 85
-                  ? `Занято ${Math.round(disk)}% — пора почистить`
-                  : t.hint
+              t.path === 'notes' && (server?.tags?.length || server?.notes?.provider)
+                ? [
+                    server?.tags?.join(', '),
+                    server?.notes?.provider,
+                    server?.notes?.payDay ? `оплата ${server.notes.payDay}-го` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : t.path === 'updates' && m?.rebootRequired
+                  ? 'Нужна перезагрузка'
+                  : t.path === 'disk' && disk != null && disk >= 85
+                    ? `Занято ${Math.round(disk)}% — пора почистить`
+                    : t.hint
             }
             chevron
             onPress={() =>

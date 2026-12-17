@@ -163,3 +163,17 @@ export async function runOn(
   });
   return { ...res, ms: Date.now() - started };
 }
+
+/** For the transfer file. */
+export async function allSnippets() {
+  return load();
+}
+
+/** Import: adds snippets with ids we don't have yet; returns how many. */
+export async function mergeSnippets(add: Snippet[]) {
+  const cur = await load();
+  const have = new Set(cur.map((s) => s.id));
+  const fresh = add.filter((s) => s && s.id && s.command && !have.has(s.id));
+  if (fresh.length) set([...cur, ...fresh]);
+  return fresh.length;
+}

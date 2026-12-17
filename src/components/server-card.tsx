@@ -22,7 +22,7 @@ import { formatCores, formatNumber } from '@/lib/format';
 import { formatUptime, percent } from '@/lib/metrics';
 import { useServerMonitor, type ConnectionStatus } from '@/lib/monitor';
 import { deleteSecret } from '@/lib/secrets';
-import { removeServer, type Server } from '@/lib/servers';
+import { removeServer, updateServer, type Server } from '@/lib/servers';
 import { useSettings } from '@/lib/settings';
 import { usePrivacy } from '@/lib/privacy';
 
@@ -83,6 +83,15 @@ export function ServerCard({
         onPress: () => router.push({ pathname: '/add-server', params: { id: server.id } }),
       },
       {
+        text: server.pinned ? 'Открепить' : 'Закрепить сверху',
+        onPress: () => updateServer(server.id, { pinned: server.pinned ? undefined : true }),
+      },
+      {
+        text: 'Заметки и группы',
+        onPress: () => router.push({ pathname: '/server/[id]/notes', params: { id: server.id } }),
+      },
+      { text: 'Изменить порядок', onPress: () => router.push('/reorder') },
+      {
         text: 'Удалить',
         style: 'destructive',
         onPress: () => {
@@ -138,6 +147,13 @@ export function ServerCard({
               <ThemedText style={[styles.name, styles.shrink]} numberOfLines={1}>
                 {server.name}
               </ThemedText>
+              {server.pinned && (
+                <SymbolView
+                  name={{ ios: 'pin.fill', android: 'push_pin', web: 'push_pin' }}
+                  size={12}
+                  tintColor={theme.textSecondary}
+                />
+              )}
               {agentOutdated(m?.agentVersion, latestAgent) && (
                 <SymbolView
                   name={{

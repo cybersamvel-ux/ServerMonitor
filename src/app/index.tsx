@@ -10,6 +10,7 @@ import {
   Platform,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
@@ -32,6 +33,7 @@ import { FleetSummary } from '@/components/fleet-summary';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
+import { Chip } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -51,7 +53,14 @@ import {
   switchManyToDeviceKey,
 } from '@/lib/device-key';
 import { deleteSecret } from '@/lib/secrets';
-import { removeServer, serversReady, useServers, type Server } from '@/lib/servers';
+import {
+  allTags,
+  ordered,
+  removeServer,
+  serversReady,
+  useServers,
+  type Server,
+} from '@/lib/servers';
 import { getSettings, settingsReady, useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 import { describeBulk, upgradeMany } from '@/lib/updates';
@@ -79,6 +88,9 @@ export default function ServersScreen() {
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
+  const [tag, setTag] = useState<string | null>(null);
+  const tagList = allTags(servers);
+  const activeTag = tag && tagList.includes(tag) ? tag : null;
   const [refreshing, setRefreshing] = useState(false);
   // null = normal mode; a set = bulk selection.
   const [selected, setSelected] = useState<Set<string> | null>(null);
@@ -294,9 +306,10 @@ export default function ServersScreen() {
   );
   const showTools = servers.length >= TOOLS_FROM;
   const q = query.trim().toLowerCase();
-  const visible = servers.filter(
+  const visible = ordered(servers).filter(
     (s) =>
       (!showTools || filter === 'all' || problemIds.has(s.id)) &&
+      (!activeTag || !!s.tags?.includes(activeTag)) &&
       (!q || `${s.name} ${s.host} ${s.username}`.toLowerCase().includes(q)),
   );
 
@@ -359,6 +372,23 @@ export default function ServersScreen() {
             ]}
           />
         </>
+      )}
+
+      {tagList.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tags}>
+          <Chip label="Все группы" active={!activeTag} onPress={() => setTag(null)} />
+          {tagList.map((t) => (
+            <Chip
+              key={t}
+              label={`${t} · ${servers.filter((s) => s.tags?.includes(t)).length}`}
+              active={activeTag === t}
+              onPress={() => setTag(activeTag === t ? null : t)}
+            />
+          ))}
+        </ScrollView>
       )}
 
       {servers.length > 0 && !showTools && (
@@ -567,6 +597,7 @@ function Separator() {
 }
 
 const styles = StyleSheet.create({
+  tags: { gap: 6, paddingVertical: 2 },
   compareLink: { alignSelf: 'flex-start', paddingVertical: 2 },
   content: {
     width: '100%',
