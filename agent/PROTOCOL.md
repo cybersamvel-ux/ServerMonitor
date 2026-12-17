@@ -153,6 +153,28 @@ CPU > 90% 5 мин, RAM > 90% 5 мин, диск > 90%, любой контей�
 - Демон проверяет каждый сайт раз в минуту (таймаут 10 с, до 5 перенаправлений, при ошибке повтор через 3 с). Рабочий = код < 400 и `keyword` (без учёта регистра) есть в первых 2 МБ страницы. Результаты — `/var/lib/smagent/sites.json`.
 - Метрика алертов `site_down`: `target` = `"*"` (каждый сайт, `exclude` — имена) или имя сайта. Правило по умолчанию `default-site-down` (`*`, 120 с). Событие несёт `subject` = имя сайта.
 
+### Входы по SSH (с 0.2.9)
+
+- Метрика `login_new`: демон раз в 30 с читает успешные входы sshd (journald `_COMM=sshd`/`sshd-session`, иначе `/var/log/auth.log` или `/var/log/secure`) и пишет событие со `state: "info"`, если адреса ещё не было. `threshold`: `0` — сравнивать IP, `1` — подсеть /24 (IPv6 — /64). `exclude`: отпечатки ключей `SHA256:…` (входы ими не тревожат — так приложение исключает свой ключ) и адреса / CIDR.
+- Первый запуск и перерыв дольше часа — только запоминание (за 30 дней), без событий. Адреса, не встречавшиеся 180 дней, забываются. Состояние — `/var/lib/smagent/logins.json`.
+- Событие: `ruleName` = имя правила, `subject` = `user@ip`, `message` вида «Вход sam с нового адреса 203.0.113.8, по ключу «sam@laptop»». Push без «решено».
+- Правило по умолчанию `default-login-new` выключено (включается из приложения вместе с исключением ключа телефона).
+- `smagent logins status` → `{ "known": N, "updated": unix }`; `smagent logins forget` (root) — забыть все адреса (следующий запуск снова молча учится).
+
+### Обновления безопасности (с 0.2.9)
+
+- Метрика `security_updates`: демон раз в 6 ч смотрит ожидающие обновления безопасности (`apt list --upgradable` с источником `*-security`, `dnf -C updateinfo list --security`), сам списки не обновляет и ничего не ставит. Для каждого пакета помнит, когда его увидел впервые (`security-updates.json`).
+- `threshold` — дни (1–365). Событие `firing`, когда хотя бы одно обновление ждёт дольше `threshold` дней; `resolved`, когда таких не осталось. Повторно не шлёт, пока не решится.
+- Правило по умолчанию `default-security-updates`: 7 дней, включено.
+- `smagent secupdates status` → `{ "checked": unix, "firing": bool, "packages": [{ "name", "firstSeen" }] }`.
+
+### Диск и бэкапы (с 0.2.9)
+
+- `smagent disk history` → `{"points":[{"ts":unix,"used":байт,"total":байт}],"daysLeft":N}` — использование `/`, демон пишет раз в час (30 дней, `disk-history.json`). `daysLeft` — линейный прогноз по последним 7 дням, `-1`, если данных меньше суток или диск не растёт (меньше 50 МБ в день).
+- `smagent disk health` → `{"problems":[...],"checked":[...]}` — RAID (`/proc/mdstat`, `[U_]`), `zpool status -x`, `smartctl -H` по `smartctl --scan`. Кэш 30 минут.
+- `smagent backups status` (root) → `{"now":unix,"backups":[{"id","name","target","enabled","hours","last":unix|0,"detail"}]}` по правилам `backup_age`.
+- Метрики алертов: `inodes` (% занятых inode на `/`, правило `default-inodes` > 90), `disk_days` (дней до заполнения, `default-disk-days` < 7), `disk_health` (без порога, `default-disk-health`), `backup_age` (часы с последнего бэкапа, порог 1–8760; `target` = `file:/путь` — самое новое mtime файла или записи в папке, или `unit:имя.service` — последний успешный запуск; результат по сервису запоминается в `backups.json`, переживает перезагрузку).
+
 ### Демон
 `smagent daemon` (systemd unit `smagent.service`, `Restart=always`):
 каждые 15 с — сэмпл CPU (пишет `cpu.json`), оценка правил с учётом `forSeconds`, на переходах

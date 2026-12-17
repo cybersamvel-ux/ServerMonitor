@@ -95,6 +95,7 @@ func (d *daemon) tick() {
 
 	trafficTick(time.Now())
 	sitesTick(time.Now())
+	diskHistoryTick(time.Now())
 
 	rules, err := loadRules()
 	if err != nil {
@@ -111,6 +112,8 @@ func (d *daemon) tick() {
 		}
 		newEvents = append(newEvents, stepRule(d.tracker, r, snap, now)...)
 	}
+	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
+	newEvents = append(newEvents, secUpdatesTick(rules, time.Now())...)
 	if len(newEvents) == 0 {
 		return
 	}
@@ -146,6 +149,9 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 		title := d.host + ": " + e.RuleName
 		if e.State == "resolved" {
 			title = d.host + ": решено — " + e.RuleName
+		}
+		if e.State == "info" {
+			title = d.host + ": " + e.RuleName
 		}
 		critical := e.State == "firing" && criticalMetrics[metric[e.RuleID]]
 		msgs = append(msgs, alertMessages(f, now, title, e.Message, ruleKey(e.RuleID, e.Subject), critical)...)

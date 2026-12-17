@@ -55,13 +55,13 @@ type Event struct {
 	Subject string `json:"subject,omitempty"`
 }
 
-var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "swap": true, "net_usage": true, "traffic_quota": true}
+var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "inodes": true, "swap": true, "net_usage": true, "traffic_quota": true}
 
 // netMetrics come from the daemon's traffic accounting (traffic.go).
 var netMetrics = map[string]bool{"net_in": true, "net_out": true, "net_usage": true, "traffic_quota": true}
 
 func isNumericMetric(m string) bool {
-	return percentMetrics[m] || m == "load1" || netMetrics[m] || m == "ssl_days"
+	return percentMetrics[m] || m == "load1" || netMetrics[m] || m == "ssl_days" || m == "disk_days"
 }
 
 // Container rules take a container name/id in Target, or "*" for every container.
@@ -82,6 +82,11 @@ func defaultRules() []Rule {
 		{ID: "default-traffic-quota", Name: "Заканчивается трафик", Enabled: true, Metric: "traffic_quota", Op: ">", Threshold: 90},
 		{ID: "default-container-unhealthy", Name: "Контейнер нездоров", Enabled: true, Metric: "container_unhealthy", Target: AnyContainer, ForSeconds: 120},
 		{ID: "default-ssl", Name: "Истекает SSL-сертификат", Enabled: true, Metric: "ssl_days", Op: "<", Threshold: 14},
+		{ID: "default-login-new", Name: "Вход с нового адреса", Enabled: false, Metric: "login_new", Threshold: 1},
+		{ID: "default-security-updates", Name: "Обновления безопасности не установлены", Enabled: true, Metric: "security_updates", Threshold: 7},
+		{ID: "default-inodes", Name: "Заканчиваются inode", Enabled: true, Metric: "inodes", Op: ">", Threshold: 90},
+		{ID: "default-disk-days", Name: "Диск скоро заполнится", Enabled: true, Metric: "disk_days", Op: "<", Threshold: 7},
+		{ID: "default-disk-health", Name: "Проблема с дисками", Enabled: true, Metric: "disk_health"},
 		{ID: "default-site-down", Name: "Сайт не отвечает", Enabled: true, Metric: "site_down", Target: AnyContainer, ForSeconds: 120},
 	}
 }
@@ -144,6 +149,30 @@ func validateRules(rules []Rule) error {
 		case r.Metric == "service_down":
 			if !validService(r.Target) {
 				return badArgs("%s: укажите корректное имя сервиса в target", where)
+			}
+		case r.Metric == "login_new":
+			if r.Threshold != 0 && r.Threshold != 1 {
+				return badArgs("%s: threshold — 0 (адрес) или 1 (подсеть)", where)
+			}
+			if len(r.Exclude) > 100 {
+				return badArgs("%s: слишком много исключений", where)
+			}
+			for _, x := range r.Exclude {
+				if len(x) > 100 || strings.ContainsAny(x, " \n\r") {
+					return badArgs("%s: некорректное исключение %q", where, x)
+				}
+			}
+		case r.Metric == "disk_health":
+		case r.Metric == "backup_age":
+			if !validBackupTarget(r.Target) {
+				return badArgs("%s: target — file:/путь или unit:имя.service", where)
+			}
+			if math.IsNaN(r.Threshold) || r.Threshold < 1 || r.Threshold > 24*365 {
+				return badArgs("%s: порог — от 1 до 8760 часов", where)
+			}
+		case r.Metric == "security_updates":
+			if math.IsNaN(r.Threshold) || r.Threshold < 1 || r.Threshold > 365 {
+				return badArgs("%s: число дней — от 1 до 365", where)
 			}
 		case r.Metric == "site_down":
 			if r.Target == "" || len(r.Target) > 200 || strings.ContainsAny(r.Target, "\n\r") {
@@ -266,6 +295,10 @@ func newEventID(ts int64) string {
 // Snapshot is the input for rule evaluation. Nil maps mean "unknown" (rule is skipped).
 type Snapshot struct {
 	CPU, Memory, Disk, Swap, Load1 float64
+	Inodes                         float64 // -1 = no inode limit (btrfs) or unknown
+	DiskDays                       float64 // days until "/" fills; -1 = not growing / unknown
+	Health                         *healthSnap
+	Backups                        map[string]backupState
 	Containers                     map[string]string         // name and short id -> state
 	Services                       map[string]string         // normalized unit name -> active state
 	Docker                         []container               // all containers; nil = unknown
@@ -401,6 +434,32 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 		v = s.Disk
 	case "swap":
 		v = s.Swap
+	case "inodes":
+		if s.Inodes < 0 {
+			return evalResult{}
+		}
+		v = s.Inodes
+	case "disk_days":
+		if s.DiskDays < 0 {
+			return evalResult{Known: true, Cond: false, Value: -1}
+		}
+		return evalResult{Known: true, Cond: compare(r.Op, s.DiskDays, r.Threshold), Value: math.Floor(s.DiskDays)}
+	case "disk_health":
+		if s.Health == nil {
+			return evalResult{}
+		}
+		bad := len(s.Health.Problems) > 0
+		return evalResult{Known: true, Cond: bad, Value: b2f(bad), Detail: strings.Join(s.Health.Problems, "; ")}
+	case "backup_age":
+		st, ok := s.Backups[r.ID]
+		if !ok {
+			return evalResult{}
+		}
+		if st.Last == 0 {
+			return evalResult{Known: true, Cond: true, Value: -1, Detail: st.Detail}
+		}
+		age := float64(time.Now().Unix()-st.Last) / 3600
+		return evalResult{Known: true, Cond: age > r.Threshold, Value: math.Floor(age), Detail: st.Detail}
 	case "load1":
 		v = s.Load1
 	case "net_in", "net_out", "net_usage", "traffic_quota":
@@ -607,7 +666,7 @@ func lastStates(ev []Event) map[string]Event {
 }
 
 var metricLabels = map[string]string{
-	"cpu": "CPU", "memory": "RAM", "disk": "Диск", "swap": "Swap", "load1": "Нагрузка",
+	"cpu": "CPU", "memory": "RAM", "disk": "Диск", "inodes": "Inode на /", "swap": "Swap", "load1": "Нагрузка",
 	"container_cpu": "CPU", "container_memory": "RAM",
 	"net_in": "Входящий трафик", "net_out": "Исходящий трафик", "net_usage": "Канал загружен на",
 	"traffic_quota": "Израсходовано трафика",
@@ -639,6 +698,30 @@ func formatValue(metric string, v float64) string {
 // eventMessage builds a human-readable Russian message, e.g. "CPU 93% > 90% уже 2 мин".
 func eventMessage(r Rule, state string, res evalResult) string {
 	switch r.Metric {
+	case "disk_days":
+		if state == "firing" {
+			if res.Value < 1 {
+				return "Диск / заполнится меньше чем через сутки при нынешнем росте"
+			}
+			return fmt.Sprintf("Диск / заполнится примерно через %d дн. при нынешнем росте", int(res.Value))
+		}
+		return fmt.Sprintf("Рост диска замедлился — до заполнения больше %g дн.", r.Threshold)
+	case "disk_health":
+		if state == "firing" {
+			return res.Detail
+		}
+		return "С дисками снова всё в порядке"
+	case "backup_age":
+		if state == "firing" {
+			if res.Value < 0 {
+				if res.Detail != "" {
+					return fmt.Sprintf("Бэкап «%s»: %s", r.Name, res.Detail)
+				}
+				return fmt.Sprintf("Бэкап «%s» ещё ни разу не прошёл успешно", r.Name)
+			}
+			return fmt.Sprintf("Бэкап «%s» не делался %s (ожидается раз в %s)", r.Name, ageText(int64(res.Value)*3600), ageText(int64(r.Threshold)*3600))
+		}
+		return fmt.Sprintf("Бэкап «%s» снова свежий", r.Name)
 	case "ssl_days":
 		days := int(math.Floor(res.Value))
 		if state == "firing" {
@@ -794,6 +877,21 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 	}
 	if need["ssl_days"] {
 		s.SSL = freshSSL(time.Now())
+	}
+	s.Inodes, s.DiskDays = -1, -1
+	if need["inodes"] {
+		if p, ok := inodePercent("/"); ok {
+			s.Inodes = p
+		}
+	}
+	if need["disk_days"] {
+		s.DiskDays = diskDaysLeft(loadDiskHistory())
+	}
+	if need["disk_health"] {
+		s.Health = freshDiskHealth(time.Now())
+	}
+	if need["backup_age"] {
+		s.Backups = backupsSnapshot(rules)
 	}
 	if need["site_down"] {
 		s.Sites = sitesSnapshot(time.Now())
