@@ -11,10 +11,20 @@ import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { getServer } from '@/lib/servers';
-import { parseWebDetect, WEB_DETECT } from '@/lib/docker-extras';
+import {
+  parseWebDetect,
+  removeSmProxy,
+  SM_CADDY,
+  SM_TRAEFIK,
+  WEB_DETECT,
+} from '@/lib/docker-extras';
 import { useShellQuery } from '@/lib/shell-query';
 import {
+  configGroup,
   errorLogCommand,
+  MAIN_CONFIGS_COMMAND,
+  parseMainConfigs,
+  uninstallWebServer,
   parseWeb,
   reloadWeb,
   restartWeb,
@@ -32,6 +42,10 @@ import { tr } from '@/lib/i18n';
 const parse = (r: { stdout: string }) => parseWeb(r.stdout);
 const text = (r: { stdout: string }) => r.stdout;
 const detect = (r: { stdout: string }) => parseWebDetect(r.stdout);
+const confs = (r: { stdout: string }) => parseMainConfigs(r.stdout);
+
+const baseName = (f: string) => f.split('/').pop() ?? f;
+const dirName = (f: string) => f.slice(0, f.lastIndexOf('/')) || '/';
 
 const DOCKER_NAMES = { caddy: 'Caddy', traefik: 'Traefik', npm: 'Nginx Proxy Manager' } as const;
 
@@ -45,6 +59,52 @@ export default function WebServerScreen() {
   const info = q.data;
   const det = useShellQuery(id, WEB_DETECT, detect, { root: true });
   const proxies = det.data?.docker ?? [];
+  const cf = useShellQuery(id, MAIN_CONFIGS_COMMAND, confs, { root: true });
+  const refreshAll = () => {
+    q.refresh();
+    det.refresh();
+    cf.refresh();
+  };
+
+  const openConfig = (path: string) =>
+    router.push({ pathname: '/server/[id]/edit-file', params: { id, path, root: '1' } });
+
+  /** Remove a web server: host package (keep or drop configs) or our Docker container. */
+  const askRemove = (
+    title: string,
+    keepText: string,
+    dropText: string,
+    dropWarn: string,
+    key: string,
+    fn: (withData: boolean) => Promise<unknown>,
+  ) =>
+    showSheet(
+      tr(`Удалить ${title}?`, `Remove ${title}?`),
+      tr(
+        'Сайты, которые он обслуживает, перестанут открываться. Файлы сайтов (/var/www и т. п.) не трогаю.',
+        'The sites it serves will stop opening. Site files (/var/www etc.) are not touched.',
+      ),
+      [
+        {
+          text: keepText,
+          destructive: true,
+          run: () => run(key, () => fn(false), tr('Удалено', 'Removed')).then(refreshAll),
+        },
+        {
+          text: dropText,
+          destructive: true,
+          run: () =>
+            Alert.alert(tr('Точно удалить всё?', 'Remove everything?'), dropWarn, [
+              { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+              {
+                text: tr('Удалить', 'Remove'),
+                style: 'destructive',
+                onPress: () => run(key, () => fn(true), tr('Удалено', 'Removed')).then(refreshAll),
+              },
+            ]),
+        },
+      ],
+    );
   const main = info?.servers.find((s) => s.active) ?? info?.servers[0];
   const kind = main?.kind;
   const log = useShellQuery(id, kind ? errorLogCommand(kind, logLines) : '', text, { root: true });
@@ -163,6 +223,7 @@ export default function WebServerScreen() {
         q.refresh();
         log.refresh();
         det.refresh();
+        cf.refresh();
       }}>
       <ErrorText error={q.error} />
       {q.loading && !info && <ActivityIndicator style={styles.loader} />}
@@ -185,7 +246,7 @@ export default function WebServerScreen() {
               'Не знаете, что выбрать, — берите nginx: с ним работают все функции приложения.',
               'Not sure? Pick nginx: every feature of the app works with it.',
             )}
-            onDone={() => q.refresh()}
+            onDone={refreshAll}
           />
         </>
       )}
@@ -283,6 +344,39 @@ export default function WebServerScreen() {
               </ThemedText>
             </Pressable>
           )}
+          {(cf.data?.[configGroup(w.kind)] ?? []).map((f) => (
+            <ListRow
+              key={f}
+              icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
+              iconColor="#007AFF"
+              title={tr(`Конфиг: ${baseName(f)}`, `Config: ${baseName(f)}`)}
+              subtitle={dirName(f)}
+              chevron
+              onPress={() => openConfig(f)}
+            />
+          ))}
+          <ListRow
+            icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+            iconColor="#FF3B30"
+            title={tr(`Удалить ${WEB_NAMES[w.kind]}`, `Remove ${WEB_NAMES[w.kind]}`)}
+            titleColor="#FF3B30"
+            right={busy === `rm-${w.kind}` ? <ActivityIndicator /> : undefined}
+            onPress={() => {
+              const s = getServer(id);
+              if (!s || busy) return;
+              askRemove(
+                WEB_NAMES[w.kind],
+                tr('Удалить, конфиги оставить', 'Remove, keep configs'),
+                tr('Удалить вместе с конфигами и журналами', 'Remove with configs and logs'),
+                tr(
+                  'Все конфиги сайтов и журналы веб-сервера удалятся без возможности вернуть.',
+                  'All site configs and web server logs are deleted for good.',
+                ),
+                `rm-${w.kind}`,
+                (all) => uninstallWebServer(s, w.kind, all, w.service),
+              );
+            }}
+          />
         </ListSection>
       ))}
 
@@ -290,22 +384,88 @@ export default function WebServerScreen() {
         <ListSection
           header={tr('Прокси в Docker', 'Proxies in Docker')}
           footer={tr(
-            'Эти контейнеры принимают сайты сами и сами получают HTTPS. Сайты в них добавляются через «Добавить сайт» ниже или в их собственной панели.',
-            'These containers serve sites and get HTTPS themselves. Add sites to them with “Add a site” below or in their own panel.',
+            'Эти контейнеры принимают сайты сами и сами получают HTTPS. Сайты в них добавляются через «Добавить сайт» ниже или в их собственной панели. Чужие контейнеры удаляются на экране контейнера.',
+            'These containers serve sites and get HTTPS themselves. Add sites to them with “Add a site” below or in their own panel. Other containers are removed on the container screen.',
           )}>
-          {proxies.map((c) => (
-            <ListRow
-              key={c.name}
-              icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
-              iconColor="#0db7ed"
-              title={DOCKER_NAMES[c.kind]}
-              subtitle={tr(`контейнер ${c.name}`, `container ${c.name}`)}
-              chevron
-              onPress={() =>
-                router.push({ pathname: '/server/[id]/container', params: { id, cid: c.name } })
-              }
-            />
-          ))}
+          {proxies.map((c) => {
+            const ours = c.name === SM_CADDY || c.name === SM_TRAEFIK;
+            const files = ours ? (cf.data?.[c.name as 'sm-caddy' | 'sm-traefik'] ?? []) : [];
+            return (
+              <View key={c.name}>
+                <ListRow
+                  icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
+                  iconColor="#0db7ed"
+                  title={DOCKER_NAMES[c.kind]}
+                  subtitle={
+                    ours
+                      ? tr(
+                          `контейнер ${c.name} · настроен приложением`,
+                          `container ${c.name} · set up by the app`,
+                        )
+                      : tr(
+                          `контейнер ${c.name} · настраивается в своей панели или compose-файле`,
+                          `container ${c.name} · configured in its own panel or compose file`,
+                        )
+                  }
+                  chevron
+                  onPress={() =>
+                    router.push({ pathname: '/server/[id]/container', params: { id, cid: c.name } })
+                  }
+                />
+                {files.map((f) => (
+                  <ListRow
+                    key={f}
+                    icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
+                    iconColor="#007AFF"
+                    title={
+                      f.includes('/dynamic/')
+                        ? tr(
+                            `Маршрут: ${baseName(f).replace(/^sm-|\.yml$/g, '')}`,
+                            `Route: ${baseName(f).replace(/^sm-|\.yml$/g, '')}`,
+                          )
+                        : tr(`Конфиг: ${baseName(f)}`, `Config: ${baseName(f)}`)
+                    }
+                    subtitle={dirName(f)}
+                    chevron
+                    onPress={() => openConfig(f)}
+                  />
+                ))}
+                {ours && (
+                  <ListRow
+                    icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+                    iconColor="#FF3B30"
+                    title={tr(`Удалить ${DOCKER_NAMES[c.kind]}`, `Remove ${DOCKER_NAMES[c.kind]}`)}
+                    titleColor="#FF3B30"
+                    right={busy === `rm-${c.name}` ? <ActivityIndicator /> : undefined}
+                    onPress={() => {
+                      const s = getServer(id);
+                      if (!s || busy) return;
+                      const which = c.name === SM_CADDY ? 'caddy' : 'traefik';
+                      askRemove(
+                        DOCKER_NAMES[c.kind],
+                        tr(
+                          'Удалить контейнер, настройки оставить',
+                          'Remove the container, keep settings',
+                        ),
+                        tr(`Удалить вместе с /opt/${which}`, `Remove together with /opt/${which}`),
+                        which === 'traefik'
+                          ? tr(
+                              'Удалятся все маршруты и выпущенные сертификаты (acme.json).',
+                              'All routes and issued certificates (acme.json) are deleted.',
+                            )
+                          : tr(
+                              'Удалится Caddyfile со всеми сайтами.',
+                              'The Caddyfile with all sites is deleted.',
+                            ),
+                        `rm-${c.name}`,
+                        (all) => removeSmProxy(s, which, all),
+                      );
+                    }}
+                  />
+                )}
+              </View>
+            );
+          })}
         </ListSection>
       )}
 

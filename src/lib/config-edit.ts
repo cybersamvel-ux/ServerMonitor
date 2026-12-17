@@ -85,6 +85,35 @@ export function checkerFor(path: string): Checker | null {
       reloadLabel: tr('Перезагрузить Caddy', 'Reload Caddy'),
       reload: reloadSvc('caddy'),
     };
+  // Our Caddy container: /opt/caddy is mounted as /etc/caddy.
+  if (/^\/opt\/caddy\//.test(path))
+    return {
+      label: 'caddy validate (Docker)',
+      check:
+        'docker exec sm-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile',
+      reloadLabel: tr('Перезагрузить Caddy', 'Reload Caddy'),
+      reload: 'docker exec sm-caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile',
+    };
+  // Our Traefik container: routes in dynamic/ are picked up live; traefik.yml needs a restart.
+  if (/^\/opt\/traefik\/dynamic\//.test(path))
+    return {
+      label: 'Traefik',
+      warning: tr(
+        'Traefik подхватывает маршруты из этой папки сам, через пару секунд после сохранения. Ошибку покажет журнал контейнера sm-traefik.',
+        'Traefik picks up routes from this folder by itself a few seconds after saving. Errors show up in the sm-traefik container log.',
+      ),
+    };
+  if (path === '/opt/traefik/traefik.yml')
+    return {
+      label: 'Traefik',
+      reloadLabel: tr('Перезапустить Traefik', 'Restart Traefik'),
+      reload:
+        'docker restart sm-traefik >/dev/null && sleep 2 && docker ps --format "{{.Names}}" | grep -qx sm-traefik',
+      warning: tr(
+        'Основные настройки Traefik применяются перезапуском контейнера — сайты пропадут на пару секунд.',
+        'Traefik’s main settings apply on a container restart — sites go down for a couple of seconds.',
+      ),
+    };
   if (/^\/etc\/haproxy\//.test(path))
     return {
       label: 'haproxy -c',

@@ -472,3 +472,85 @@ export function installWebServer(server: Server, web: Exclude<InstallableWeb, 't
     },
   );
 }
+
+// ---------- main configs, removal ----------
+
+/** Main config files that exist, per kind: "kind\tpath". Docker ones: sm-caddy, sm-traefik. */
+export const MAIN_CONFIGS_COMMAND = String.raw`for f in /etc/nginx/nginx.conf /usr/local/etc/nginx/nginx.conf; do [ -f "$f" ] && echo "nginx	$f"; done
+for f in /etc/apache2/apache2.conf /etc/apache2/ports.conf /etc/apache2/httpd.conf /etc/httpd/conf/httpd.conf /usr/local/etc/apache24/httpd.conf; do [ -f "$f" ] && echo "apache	$f"; done
+for f in /etc/caddy/Caddyfile /usr/local/etc/caddy/Caddyfile; do [ -f "$f" ] && echo "caddy	$f"; done
+[ -f /opt/caddy/Caddyfile ] && echo "sm-caddy	/opt/caddy/Caddyfile"
+if [ -f /opt/traefik/traefik.yml ]; then echo "sm-traefik	/opt/traefik/traefik.yml"; for f in /opt/traefik/dynamic/*.yml; do [ -f "$f" ] && echo "sm-traefik	$f"; done; fi
+echo __CONF_OK__`;
+
+export type ConfigGroup = 'nginx' | 'apache' | 'caddy' | 'sm-caddy' | 'sm-traefik';
+
+export function parseMainConfigs(stdout: string): Record<ConfigGroup, string[]> {
+  if (!stdout.includes('__CONF_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const out: Record<ConfigGroup, string[]> = {
+    nginx: [],
+    apache: [],
+    caddy: [],
+    'sm-caddy': [],
+    'sm-traefik': [],
+  };
+  for (const line of stdout.split('\n')) {
+    const [k, f] = line.trim().split('\t');
+    if (f && k in out) out[k as ConfigGroup].push(f);
+  }
+  return out;
+}
+
+/** Which config group a host web server uses. */
+export const configGroup = (k: WebKind): ConfigGroup =>
+  k === 'apache2' || k === 'httpd' ? 'apache' : k;
+
+const RM_PKGS: Record<'nginx' | 'apache' | 'caddy', string> = {
+  nginx: 'nginx nginx-common nginx-core nginx-full nginx-light nginx-extras nginx-mainline',
+  apache: 'apache2 apache2-bin apache2-data apache2-utils httpd httpd-tools apache apache24',
+  caddy: 'caddy',
+};
+const CONF_DIRS: Record<'nginx' | 'apache' | 'caddy', string> = {
+  nginx: '/etc/nginx /usr/local/etc/nginx /var/log/nginx',
+  apache: '/etc/apache2 /etc/httpd /usr/local/etc/apache24 /var/log/apache2 /var/log/httpd',
+  caddy: '/etc/caddy /usr/local/etc/caddy /var/lib/caddy',
+};
+
+/**
+ * Removes a host web server: stops it, removes its packages, optionally its
+ * configs and logs. Site files (/var/www…) are never touched.
+ */
+export function uninstallWebServer(
+  server: Server,
+  kind: WebKind,
+  withConfig: boolean,
+  service?: string,
+) {
+  const g = configGroup(kind) as 'nginx' | 'apache' | 'caddy';
+  const bin =
+    g === 'apache'
+      ? '{ command -v apache2 || command -v httpd || [ -x /usr/sbin/apache2 ] || [ -x /usr/sbin/httpd ]; }'
+      : `command -v ${g}`;
+  return logged(server, tr(`${WEB_NAMES[kind]} удалён`, `${WEB_NAMES[kind]} removed`), async () => {
+    const p = (await ensurePlatform(server)) ?? undefined;
+    const name = webService(p, kind, service);
+    const cmd = `{ ${svc(p, 'stop', name)}; } >/dev/null 2>&1; { ${svc(p, 'disable', name)}; } >/dev/null 2>&1
+for p in ${RM_PKGS[g]}; do
+  if command -v dpkg >/dev/null 2>&1 && dpkg -s $p >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get ${withConfig ? 'purge' : 'remove'} -y -qq $p >/dev/null 2>&1
+  elif command -v rpm >/dev/null 2>&1 && rpm -q $p >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf remove -y -q $p; elif command -v yum >/dev/null 2>&1; then yum remove -y -q $p; else zypper -n rm $p; fi >/dev/null 2>&1
+  elif command -v apk >/dev/null 2>&1 && apk info -e $p >/dev/null 2>&1; then apk del -q $p
+  elif command -v pacman >/dev/null 2>&1 && pacman -Q $p >/dev/null 2>&1; then pacman -R --noconfirm $p >/dev/null
+  elif command -v pkg >/dev/null 2>&1 && pkg info -e $p >/dev/null 2>&1; then pkg delete -y $p >/dev/null; fi
+done
+${withConfig ? `rm -rf ${CONF_DIRS[g]}` : ''}
+if ${bin} >/dev/null 2>&1; then echo "${tr('Программа осталась на сервере — возможно, поставлена не из пакета', 'Still on the server — maybe not installed from a package')}"; exit 1; fi
+echo __RM_OK__`;
+    const r = await runShell(server, cmd, { root: true });
+    if (!r.stdout.includes('__RM_OK__'))
+      throw new Error(
+        r.stdout.trim().split('\n').slice(-3).join('\n') ||
+          tr('Не удалось удалить', 'Could not remove'),
+      );
+  });
+}

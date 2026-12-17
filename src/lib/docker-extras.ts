@@ -781,3 +781,18 @@ export function installTraefik(server: Server) {
       throw new Error(r.stdout.trim() || tr('Traefik не запустился', 'Traefik didn’t start'));
   });
 }
+
+/** Removes our Caddy / Traefik container; with data also its folder (Caddyfile or routes and acme.json). */
+export function removeSmProxy(server: Server, which: 'caddy' | 'traefik', withData: boolean) {
+  const name = which === 'caddy' ? SM_CADDY : SM_TRAEFIK;
+  const dir = which === 'caddy' ? '/opt/caddy' : '/opt/traefik';
+  return logged(server, tr(`Удалён ${name}`, `Removed ${name}`), async () => {
+    const r = await runShell(
+      server,
+      `docker rm -f ${name} >/dev/null 2>&1; ${withData ? `rm -rf ${dir}; ` : ''}docker ps -a --format '{{.Names}}' | grep -qx ${name} && { echo "${tr('Контейнер не удалился', 'The container was not removed')}"; exit 1; }; echo __RM_OK__`,
+      { root: true },
+    );
+    if (!r.stdout.includes('__RM_OK__'))
+      throw new Error(r.stdout.trim() || tr('Не удалось удалить', 'Could not remove'));
+  });
+}
