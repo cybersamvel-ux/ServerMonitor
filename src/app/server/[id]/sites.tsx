@@ -31,6 +31,14 @@ import {
 import { setSiteRule, siteRule, type AlertRule } from '@/lib/alerts';
 import { pl, tr } from '@/lib/i18n';
 import { useNow } from '@/lib/maintenance';
+import { isWindows, useServerPlatform } from '@/lib/platform';
+import { useShellQuery } from '@/lib/shell-query';
+import {
+  DISCOVER_SITES_COMMAND,
+  parseFoundSites,
+  urlHost,
+  type FoundSite,
+} from '@/lib/site-discovery';
 import { getServer } from '@/lib/servers';
 import {
   SITES_MIN_AGENT,
@@ -74,6 +82,15 @@ export default function SitesScreen() {
   const [checks, setChecks] = useState<Record<string, SiteResult>>({});
 
   const sites = q.data?.sites ?? [];
+  const platform = useServerPlatform(id);
+  const found = useShellQuery(
+    ok && !isWindows(platform) ? id : undefined,
+    DISCOVER_SITES_COMMAND,
+    (r) => parseFoundSites(r.stdout),
+    { root: true },
+  );
+  const watched = new Set(sites.map((x) => urlHost(x.url)));
+  const fresh = q.data ? (found.data ?? []).filter((f) => !watched.has(urlHost(f.url))) : [];
   const rule = rulesQ.data ? siteRule(rulesQ.data.rules) : undefined;
   const alertOn = !!rule?.enabled;
   const down = sites.filter((s) => s.result && !s.result.ok);
@@ -208,6 +225,36 @@ export default function SitesScreen() {
     );
   };
 
+  const addFound = async (list: FoundSite[]) => {
+    const server = getServer(id);
+    if (!server || !list.length) return;
+    setBusy(list.length === 1 ? `found:${list[0].host}` : 'found:all');
+    try {
+      await saveSites(server, [
+        ...plain(sites),
+        ...list.map((f) => ({ id: newSiteId(), url: f.url })),
+      ]);
+      if (sites.length === 0 && rulesQ.data && !rule) {
+        await runAgent(
+          server,
+          [
+            'alerts',
+            'set',
+            base64Encode(JSON.stringify({ rules: setSiteRule(rulesQ.data.rules, {}) })),
+          ],
+          { root: true },
+        ).catch(() => {});
+        rulesQ.refresh();
+      }
+      haptic(Haptics.NotificationFeedbackType.Success);
+      q.refresh();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const checkNow = async (s: SiteView) => {
     const server = getServer(id);
     if (!server) return;
@@ -315,7 +362,7 @@ export default function SitesScreen() {
   }
 
   return (
-    <Screen refreshing={false} onRefresh={() => (q.refresh(), rulesQ.refresh())}>
+    <Screen refreshing={false} onRefresh={() => (q.refresh(), rulesQ.refresh(), found.refresh())}>
       {/* Summary */}
       {sites.length > 0 && (
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -413,6 +460,71 @@ export default function SitesScreen() {
             />
           ))}
         </View>
+      )}
+
+      {/* Found in web server configs */}
+      {fresh.length > 0 && (
+        <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+          <View style={styles.row}>
+            <View style={styles.flex}>
+              <ThemedText style={styles.label}>
+                {tr('Найдено на сервере', 'Found on the server')}
+              </ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {tr(
+                  'Из настроек nginx, Apache, Caddy и Traefik',
+                  'From the nginx, Apache, Caddy and Traefik config',
+                )}
+              </ThemedText>
+            </View>
+            {fresh.length > 1 &&
+              (busy === 'found:all' ? (
+                <ActivityIndicator />
+              ) : (
+                <Pressable onPress={busy ? undefined : () => addFound(fresh)} hitSlop={8}>
+                  <ThemedText style={[styles.label, { color: theme.accent }]}>
+                    {tr('Добавить все', 'Add all')}
+                  </ThemedText>
+                </Pressable>
+              ))}
+          </View>
+          {fresh.map((f) => (
+            <Pressable
+              key={f.host}
+              onPress={busy ? undefined : () => addFound([f])}
+              style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+              <SymbolView
+                name={
+                  f.url.startsWith('https')
+                    ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
+                    : { ios: 'globe', android: 'public', web: 'public' }
+                }
+                size={18}
+                tintColor={theme.textSecondary}
+              />
+              <View style={styles.flex}>
+                <ThemedText numberOfLines={1}>{f.host}</ThemedText>
+                <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                  {f.url.replace(/^(https?):\/\/.*$/, '$1')} · {f.source}
+                </ThemedText>
+              </View>
+              {busy === `found:${f.host}` ? (
+                <ActivityIndicator />
+              ) : (
+                <SymbolView
+                  name={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+                  size={24}
+                  tintColor={theme.accent}
+                />
+              )}
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {found.loading && !found.data && q.data && (
+        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+          {tr('Ищу сайты в настройках веб-сервера…', 'Looking for sites in the web server config…')}
+        </ThemedText>
       )}
 
       {/* Add / edit */}
