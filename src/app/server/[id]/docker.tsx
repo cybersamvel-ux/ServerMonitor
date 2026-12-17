@@ -104,9 +104,8 @@ export default function DockerScreen() {
             </ThemedText>
             {running.length > 0 && (
               <ThemedText type="small" themeColor="textSecondary" style={styles.summaryText}>
-                Вместе: CPU {formatNumber(totalCpu, totalCpu < 10 ? 1 : 0)}% · память{' '}
+                Вместе: CPU {formatNumber(totalCpu, totalCpu < 10 ? 1 : 0)}%, память{' '}
                 {formatBytes(totalMem)}
-                {hostMem ? ` (${Math.round(percent(totalMem, hostMem))}% сервера)` : ''}
               </ThemedText>
             )}
           </View>
@@ -423,28 +422,33 @@ function Usage({
       <View style={styles.usageRow}>
         <MiniStat
           label="Сеть с запуска"
-          value={`↓ ${formatBytes(stats.netRx)}  ↑ ${formatBytes(stats.netTx)}`}
+          lines={[`↓ ${formatBytes(stats.netRx)}`, `↑ ${formatBytes(stats.netTx)}`]}
         />
         <MiniStat
           label="Диск с запуска"
-          value={`чт ${formatBytes(stats.blockRead)}  зп ${formatBytes(stats.blockWrite)}`}
+          lines={[
+            `чтение ${formatBytes(stats.blockRead)}`,
+            `запись ${formatBytes(stats.blockWrite)}`,
+          ]}
         />
-        <MiniStat label="Процессы" value={String(stats.pids)} narrow />
+        <MiniStat label="Процессы" lines={[String(stats.pids)]} narrow />
       </View>
     </View>
   );
 }
 
-function MiniStat({ label, value, narrow }: { label: string; value: string; narrow?: boolean }) {
+function MiniStat({ label, lines, narrow }: { label: string; lines: string[]; narrow?: boolean }) {
   const theme = useTheme();
   return (
     <View style={narrow ? styles.miniNarrow : styles.usageCol}>
       <ThemedText style={[styles.usageNote, { color: theme.textSecondary }]} numberOfLines={1}>
         {label}
       </ThemedText>
-      <ThemedText style={styles.miniValue} numberOfLines={1}>
-        {value}
-      </ThemedText>
+      {lines.map((line) => (
+        <ThemedText key={line} style={styles.miniValue} numberOfLines={1}>
+          {line}
+        </ThemedText>
+      ))}
     </View>
   );
 }
