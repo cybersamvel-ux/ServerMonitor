@@ -167,22 +167,24 @@ export function HomeHeader({
         </View>
       ) : (
         <View style={[styles.bar, { marginTop: insets.top }]} pointerEvents="box-none">
-          <HeaderButton
-            label={tr('Настройки', 'Settings')}
-            icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
-            onPress={onSettings}
-          />
-          <Animated.View style={[styles.centerTitle, titleStyle]} pointerEvents="none">
-            <ThemedText style={styles.smallTitle}>{title}</ThemedText>
-          </Animated.View>
-          <View style={styles.right}>
+          <View style={styles.side}>
+            <HeaderButton
+              label={tr('Настройки', 'Settings')}
+              icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
+              onPress={onSettings}
+            />
             {onSelect && (
               <HeaderButton
                 label={tr('Выбрать несколько', 'Select multiple')}
-                icon={{ ios: 'checkmark.circle', android: 'checklist', web: 'checklist' }}
+                icon={{ ios: 'checklist', android: 'checklist', web: 'checklist' }}
                 onPress={onSelect}
               />
             )}
+          </View>
+          <Animated.View style={[styles.centerTitle, titleStyle]} pointerEvents="none">
+            <ThemedText style={styles.smallTitle}>{title}</ThemedText>
+          </Animated.View>
+          <View style={styles.side}>
             {search && (
               <HeaderButton
                 label={tr('Поиск', 'Search')}
@@ -278,7 +280,7 @@ const styles = StyleSheet.create({
   },
   pressed: { opacity: 0.6 },
   centerTitle: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
-  right: { flexDirection: 'row', gap: 10 },
+  side: { flexDirection: 'row', gap: 10 },
   field: {
     flex: 1,
     flexDirection: 'row',
