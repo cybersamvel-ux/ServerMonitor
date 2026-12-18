@@ -65,7 +65,12 @@ export const panelsOwning = (panels: Panel[] | null | undefined, area: PanelArea
  * Only reads files; versions come from the panels' own version files.
  */
 export const PANELS_COMMAND = String.raw`export LC_ALL=C
-listening() { (ss -ltnH 2>/dev/null || netstat -ltn 2>/dev/null) | awk '{print $4}' | grep -qE "[:.]$1$"; }
+listening() {
+  if command -v ss >/dev/null 2>&1; then ss -ltnH | awk '{print $4}' | grep -qE "[:.]$1$"
+  elif command -v netstat >/dev/null 2>&1; then netstat -ltn | awk '{print $4}' | grep -qE "[:.]$1$"
+  else h=$(printf ':%04X' "$1"); cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v h="$h" '$4 == "0A" && substr($2, length($2) - 4) == h' | grep -q .
+  fi
+}
 out() { r=0; listening "$3" && r=1; printf 'panel=%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$r"; }
 cfg() { sed -n "s/^$2=['\"]\{0,1\}\([^'\"]*\)['\"]\{0,1\}$/\1/p" "$1" 2>/dev/null | head -n 1; }
 if [ -x /usr/local/mgr5/sbin/mgrctl ] && [ -e /usr/local/mgr5/etc/ispmgr.conf -o -d /usr/local/mgr5/etc/ispmgr.conf.d -o -x /usr/local/mgr5/bin/core ]; then

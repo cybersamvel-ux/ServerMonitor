@@ -10,7 +10,14 @@
 import { logged } from './action-log';
 import { shq } from './agent';
 import { tr } from './i18n';
-import { join, sh, type ItemAction, type PanelItem, type PanelSection } from './panel-adapters';
+import {
+  join,
+  sh,
+  tailed,
+  type ItemAction,
+  type PanelItem,
+  type PanelSection,
+} from './panel-adapters';
 import type { Server } from './servers';
 
 export type RuntimeId =
@@ -1144,12 +1151,12 @@ const DOKKU: RuntimeAdapter = {
                 act(
                   tr('Перезапустить', 'Restart'),
                   `Dokku: restart ${app}`,
-                  `dokku ps:restart ${shq(app)} 2>&1 | tail -n 5`,
+                  tailed(`dokku ps:restart ${shq(app)}`, 5),
                 ),
                 act(
                   tr('Пересобрать и задеплоить', 'Rebuild and deploy'),
                   `Dokku: rebuild ${app}`,
-                  `dokku ps:rebuild ${shq(app)} 2>&1 | tail -n 8`,
+                  tailed(`dokku ps:rebuild ${shq(app)}`, 8),
                   {
                     confirm: tr(
                       `Пересобрать ${app} из последнего кода? Это может занять несколько минут.`,
@@ -1161,18 +1168,18 @@ const DOKKU: RuntimeAdapter = {
                   ? act(
                       tr('Остановить', 'Stop'),
                       `Dokku: stop ${app}`,
-                      `dokku ps:stop ${shq(app)} 2>&1 | tail -n 3`,
+                      tailed(`dokku ps:stop ${shq(app)}`, 3),
                       { destructive: true, confirm: tr(`Остановить ${app}?`, `Stop ${app}?`) },
                     )
                   : act(
                       tr('Запустить', 'Start'),
                       `Dokku: start ${app}`,
-                      `dokku ps:start ${shq(app)} 2>&1 | tail -n 3`,
+                      tailed(`dokku ps:start ${shq(app)}`, 3),
                     ),
                 act(
                   tr("Включить Let's Encrypt", "Enable Let's Encrypt"),
                   `Dokku: letsencrypt ${app}`,
-                  `dokku letsencrypt:enable ${shq(app)} 2>&1 | tail -n 6`,
+                  tailed(`dokku letsencrypt:enable ${shq(app)}`, 6),
                 ),
                 view(
                   tr('Отчёт', 'Report'),

@@ -245,7 +245,7 @@
 - [x] FastPanel / Hestia (CLI `v-*`) / aaPanel — сайты, базы, SSL, бэкапы на базовом уровне **(Hestia проверена на живой установке; FastPanel — списки и новый сайт по документации `mogwai`; у aaPanel нет CLI для сайтов — только данные входа `bt 14`)**
 - [x] cPanel/WHM (`whmapi1`/`uapi`) и Plesk (`plesk bin`) — аккаунты, домены, SSL, бэкапы **(по документации, не проверено — нужны лицензии)**; также CyberPanel и Virtualmin
 - [x] Вход в панель с телефона — открыть веб-интерфейс через SSH-туннель (без открытия порта наружу), одноразовая ссылка входа, где панель её даёт
-- [x] 💡 Установка панели на чистый сервер (ISPmanager/FastPanel/Hestia) **(Hestia проверена; ISPmanager — по ключу активации, FastPanel — по документации)**
+- [x] 💡 Установка панели на чистый сервер: Hestia, FASTPANEL, aaPanel, CyberPanel, Virtualmin, Webmin, ISPmanager, Plesk, cPanel **(проверены установкой: Hestia, aaPanel, Virtualmin, Webmin, Plesk, CyberPanel; ISPmanager — по ключу активации, FASTPANEL и cPanel — по документации; Vesta не предлагается — заброшена)**
 
 ## 18. Другие среды запуска
 

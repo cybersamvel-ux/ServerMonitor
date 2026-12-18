@@ -89,6 +89,13 @@ export async function sh(server: Server, cmd: string): Promise<string> {
   const out = r.stdout.replace(/\r/g, '');
   const rc = Number(out.match(/__RC__(\d+)\s*$/)?.[1] ?? 1);
   const text = out.replace(/__RC__\d+\s*$/, '').trim();
+  if (rc !== 0 && /Plesk is not configured/.test(text + r.stderr))
+    throw new Error(
+      tr(
+        'Plesk ещё не настроен. Нажмите «Войти без пароля» на экране панели и пройдите первичную настройку: пароль администратора, e-mail и лицензия.',
+        'Plesk isn’t set up yet. Tap “Log in without a password” on the panel screen and finish the first-run setup: admin password, e-mail and license.',
+      ),
+    );
   if (rc !== 0)
     throw new Error(
       (text + '\n' + r.stderr)
@@ -110,6 +117,17 @@ const LOGIN = /^[a-z_][a-z0-9_.-]{0,31}$/i;
 const DBNAME = /^[a-zA-Z0-9_]{1,64}$/;
 const EMAIL = /^[^\s@'"]+@[^\s@'"]+\.[^\s@'"]+$/;
 
+/**
+ * Runs a command, keeps its exit status, and shows only a few lines: the last ones,
+ * or on failure the lines that say why (CLIs often print their usage after the error).
+ */
+export const tailed = (cmd: string, n = 4) =>
+  `out=$(${cmd} 2>&1); rc=$?
+if [ $rc -ne 0 ] && printf '%s\n' "$out" | grep -qiE 'fail|error|already|cannot|invalid|not found|does not'; then
+  printf '%s\n' "$out" | grep -iE 'fail|error|already|cannot|invalid|not found|does not' | grep -v '^ *\\[' | head -n ${n}
+else printf '%s\n' "$out" | tail -n ${n}; fi
+(exit $rc)`;
+
 function need(ok: boolean, what: string) {
   if (!ok) throw new Error(tr(`Проверьте поле: ${what}`, `Check the field: ${what}`));
 }
@@ -125,7 +143,8 @@ const F = {
   password: { key: 'password', label: tr('Пароль', 'Password'), secret: true },
 };
 
-export const join = (...parts: (string | number | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
+export const join = (...parts: (string | number | null | undefined | false)[]) =>
+  parts.filter(Boolean).join(' · ');
 
 /** A text table (FastPanel, Plesk): header + rows, split on | or runs of spaces. */
 export function parseTable(text: string): Record<string, string>[] {
@@ -926,9 +945,32 @@ const aapanel: Adapter = {
     'У aaPanel нет входа по ссылке. Кнопка «Данные для входа» покажет адрес, логин и пароль по умолчанию (команда bt 14). Сайты и базы aaPanel меняет только через свой веб-интерфейс.',
     'aaPanel has no login link. “Login details” shows the address, login and default password (bt 14). aaPanel changes sites and databases only through its web UI.',
   ),
-  login: async (server) => ({
-    info: (await sh(server, 'bt 14 2>&1 | sed "s/\\x1b\\[[0-9;]*m//g"')).trim(),
-  }),
+  login: async (server) => {
+    const out = (await sh(server, 'bt 14 2>&1 | sed "s/\\x1b\\[[0-9;]*m//g"')).trim();
+    // Only the login and password: its addresses are the server's public ones,
+    // the app opens the panel through the tunnel instead.
+    const keep = out
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^(username|password):/i.test(l))
+      .map((l) =>
+        l
+          .replace(/^username:/i, tr('Логин:', 'Login:'))
+          .replace(/^password:/i, tr('Пароль:', 'Password:')),
+      );
+    return {
+      info: keep.length
+        ? [
+            ...keep,
+            '',
+            tr(
+              'Если пароль меняли в панели, здесь будет старый — новый можно задать командой bt 5 на сервере.',
+              'If the password was changed in the panel, this one is outdated; set a new one with bt 5 on the server.',
+            ),
+          ].join('\n')
+        : out,
+    };
+  },
   sections: [],
 };
 
@@ -1165,26 +1207,45 @@ const cyberpanel: Adapter = {
             {
               label: tr("Выпустить Let's Encrypt", "Issue Let's Encrypt"),
               run: async (srv: Server) => {
-                await logged(
+                const out = await logged(
                   srv,
                   tr(`CyberPanel: сертификат ${w.domain}`, `CyberPanel: certificate ${w.domain}`),
-                  () => sh(srv, `cyberpanel issueSSL --domainName ${shq(w.domain)}`),
+                  () =>
+                    sh(srv, `cyberpanel issueSSL --domainName ${shq(w.domain)} 2>&1 | tail -n 40`),
                 );
+                // The CLI says "success": 1 even when issuance failed; SSL_RESULT tells the truth.
+                const res = out.match(/^SSL_RESULT=(\{.*\})\s*$/m)?.[1];
+                let r: { SSL?: number; error_message?: string } = {};
+                try {
+                  r = res ? JSON.parse(res) : {};
+                } catch {}
+                const dns = out.match(/DNS problem: [^;\n]*/)?.[0];
+                if (r.SSL !== 1 && (res || /fail/i.test(out)))
+                  throw new Error(
+                    [r.error_message ?? tr('Сертификат не выпущен', 'No certificate issued'), dns]
+                      .filter(Boolean)
+                      .join('\n'),
+                  );
                 return tr('Сертификат выпущен.', 'Certificate issued.');
               },
             },
             {
               label: tr('Сделать бэкап сайта', 'Back up the site'),
               run: async (srv: Server) => {
-                await logged(
+                const d = shq(`/home/${w.domain}/backup`);
+                const out = await logged(
                   srv,
                   tr(`CyberPanel: бэкап ${w.domain}`, `CyberPanel: backup ${w.domain}`),
-                  () => sh(srv, `cyberpanel createBackup --domainName ${shq(w.domain)}`),
+                  () =>
+                    sh(
+                      srv,
+                      `cyberpanel createBackup --domainName ${shq(w.domain)} >/dev/null 2>&1
+st=$(cat ${d}/status 2>/dev/null)
+f=$(ls -t ${d}/backup-*.tar.gz 2>/dev/null | head -n 1)
+if [ -n "$f" ] && printf '%s' "$st" | grep -q Completed; then ls -lh "$f" | awk '{print $5, $9}'; else echo "$st"; false; fi`,
+                    ),
                 );
-                return tr(
-                  'Бэкап создан (в /home/<домен>/backup).',
-                  'Backup created (in /home/<domain>/backup).',
-                );
+                return tr(`Бэкап готов: ${out.trim()}`, `Backup done: ${out.trim()}`);
               },
             },
           ],
@@ -1270,7 +1331,67 @@ const webmin: Adapter = {
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => DOMAIN.test(l))
-          .map((d) => ({ id: d, title: d })),
+          .map((d) => ({
+            id: d,
+            title: d,
+            actions: [
+              {
+                label: tr("Выпустить Let's Encrypt", "Issue Let's Encrypt"),
+                run: (srv: Server) =>
+                  logged(srv, `Virtualmin: Let's Encrypt ${d}`, () =>
+                    sh(srv, tailed(`virtualmin generate-letsencrypt-cert --domain ${shq(d)}`)),
+                  ),
+              },
+              {
+                label: tr('Сделать бэкап', 'Back up'),
+                run: async (srv: Server) => {
+                  const file = `/backup/virtualmin/${d}-$(date +%Y%m%d-%H%M).tar.gz`;
+                  const out = await logged(srv, `Virtualmin: backup ${d}`, () =>
+                    sh(
+                      srv,
+                      `mkdir -p /backup/virtualmin && chmod 700 /backup/virtualmin && F="${file}" && virtualmin backup-domain --domain ${shq(d)} --all-features --dest "$F" >/dev/null 2>&1 && ls -lh "$F" | awk '{print $5, $9}'`,
+                    ),
+                  );
+                  return tr(`Бэкап готов: ${out.trim()}`, `Backup done: ${out.trim()}`);
+                },
+              },
+              {
+                label: tr('Удалить домен', 'Delete the domain'),
+                destructive: true,
+                confirm: tr(
+                  `Удалить ${d} вместе с сайтом, базами, почтой и пользователем домена? Это не отменить — сначала сделайте бэкап.`,
+                  `Delete ${d} with its site, databases, mail and domain user? This can’t be undone — back up first.`,
+                ),
+                run: (srv: Server) =>
+                  logged(srv, `Virtualmin: delete ${d}`, () =>
+                    sh(srv, tailed(`virtualmin delete-domain --domain ${shq(d)}`)),
+                  ),
+              },
+            ],
+          })),
+      add: {
+        label: tr('Новый домен', 'New domain'),
+        fields: [
+          F.domain,
+          {
+            ...F.password,
+            label: tr('Пароль владельца домена', 'Domain owner password'),
+          },
+        ],
+        run: async (srv, v) => {
+          need(DOMAIN.test(v.domain ?? ''), tr('домен', 'domain'));
+          need(
+            (v.password ?? '').length >= 8,
+            tr('пароль (от 8 символов)', 'password (8+ characters)'),
+          );
+          return logged(srv, `Virtualmin: create ${v.domain}`, () =>
+            sh(
+              srv,
+              `${secretVar('P', v.password)}\n${tailed(`virtualmin create-domain --domain ${shq(v.domain)} --pass "$P" --default-features`)}`,
+            ),
+          );
+        },
+      },
     },
   ],
 };
@@ -1288,4 +1409,9 @@ export const ADAPTERS: Record<PanelId, Adapter> = {
 };
 
 /** Panels whose commands were run against a live install (the others follow their docs). */
-export const TESTED: Partial<Record<PanelId, true>> = { hestia: true };
+export const TESTED: Partial<Record<PanelId, true>> = {
+  hestia: true,
+  webmin: true,
+  aapanel: true,
+  cyberpanel: true,
+};
