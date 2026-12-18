@@ -18,6 +18,7 @@ import { formatCores } from '@/lib/format';
 import { formatBytes, percent } from '@/lib/metrics';
 import { serverHealth, type MonitorState } from '@/lib/monitor';
 import type { Server } from '@/lib/servers';
+import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 
 type Issue = { server: Server; text: string; severity: 'offline' | 'critical' | 'warn' };
@@ -49,6 +50,7 @@ export function FleetSummary({
   onCompare,
   onFleet,
   onImport,
+  onShowIssues,
 }: {
   servers: Server[];
   states: MonitorState[];
@@ -59,6 +61,8 @@ export function FleetSummary({
   onFleet?: () => void;
   /** Shows the "add many servers" row. */
   onImport?: () => void;
+  /** "All issues" (more than 3): shows only the problem servers in the list below. */
+  onShowIssues?: () => void;
 }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
@@ -205,12 +209,32 @@ export function FleetSummary({
               </Pressable>
             ))}
             {issues.length > 3 && (
-              <ThemedText type="small" themeColor="textSecondary" style={styles.more}>
-                {tr(
-                  `и ещё ${issues.length - 3}: фильтр «Проблемы» ниже`,
-                  `and ${issues.length - 3} more: see the Issues filter below`,
-                )}
-              </ThemedText>
+              <Pressable
+                onPress={() =>
+                  onShowIssues
+                    ? onShowIssues()
+                    : showSheet(
+                        tr(`Проблемы: ${issues.length}`, `Issues: ${issues.length}`),
+                        undefined,
+                        issues.map((it) => ({
+                          text: `${it.server.name} — ${it.text}`,
+                          run: () =>
+                            router.push({ pathname: '/server/[id]', params: { id: it.server.id } }),
+                        })),
+                      )
+                }
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.issue, pressed && { opacity: 0.6 }]}>
+                <ThemedText style={[styles.issueName, { color: theme.accent }]} numberOfLines={1}>
+                  {tr(`Все проблемные · ${issues.length}`, `All issues · ${issues.length}`)}
+                </ThemedText>
+                <View style={styles.issueText} />
+                <SymbolView
+                  name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+                  size={13}
+                  tintColor={theme.accent}
+                />
+              </Pressable>
             )}
           </View>
         </>

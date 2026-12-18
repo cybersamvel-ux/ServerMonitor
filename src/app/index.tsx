@@ -666,6 +666,7 @@ export default function ServersScreen() {
               ? () => router.push('/compare')
               : undefined
           }
+          onShowIssues={showTools ? () => setFilter('problems') : undefined}
           onImport={!selecting ? () => router.push('/import-servers') : undefined}
           onFleet={
             servers.filter((s) => s.host !== 'demo').length > 1 && !selecting
