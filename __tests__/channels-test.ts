@@ -1,6 +1,13 @@
 /// <reference types="jest" />
 import { agentPayloadCommand } from '@/lib/agent';
-import { channelPayload, channelTarget, formOf, formProblem, type Channel } from '@/lib/channels';
+import {
+  botLink,
+  channelPayload,
+  channelTarget,
+  formOf,
+  formProblem,
+  type Channel,
+} from '@/lib/channels';
 import { loadSecret } from '@/lib/secrets';
 import { getServer, type Server } from '@/lib/servers';
 
@@ -50,6 +57,17 @@ describe('agentPayloadCommand keeps the payload out of the sudo command line', (
 });
 
 describe('channel form', () => {
+  it('A-chat: the same fields as Telegram, its own links', () => {
+    const f = { ...formOf('achat'), chat: '-7000000099', thread: '5', token: '7000000123:x' };
+    expect(formProblem(f)).toBeNull();
+    expect(channelPayload(f, 'c')).toMatchObject({ kind: 'achat', chat: '-7000000099', thread: 5 });
+    expect(botLink('achat', 'ops_bot', 'chat')).toBe('https://a-chat.app/b/ops_bot?start=alerts');
+    expect(botLink('achat', 'ops_bot', 'channel')).toBe(
+      'https://a-chat.app/b/ops_bot?startchannel=alerts&admin=can_post_messages',
+    );
+    expect(botLink('telegram', 'ops_bot', 'group')).toBe('https://t.me/ops_bot?startgroup=alerts');
+  });
+
   it('asks for a token only until one is saved', () => {
     const f = { ...formOf('telegram'), chat: '42' };
     expect(formProblem(f)).toBeTruthy();

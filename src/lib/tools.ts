@@ -136,7 +136,7 @@ export const ALL_TOOLS: Tool[] = [
     section: 'watch',
     agent: true,
     title: tr('Алерты', 'Alerts'),
-    hint: tr('Правила, push, Telegram, почта', 'Rules, push, Telegram, e-mail'),
+    hint: tr('Правила, push, A-chat, Telegram', 'Rules, push, A-chat, Telegram'),
     color: '#FF3B30',
     icon: { ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' },
   },

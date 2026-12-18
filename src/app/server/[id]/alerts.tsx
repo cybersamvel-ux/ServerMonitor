@@ -1335,13 +1335,10 @@ export default function AlertsScreen() {
           <Pressable
             onPress={() => router.push({ pathname: '/server/[id]/channels', params: { id } })}
             style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
-            <IconBox
-              icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
-              color="#0A84FF"
-            />
+            <IconBox icon={{ ios: 'message.fill', android: 'chat', web: 'chat' }} color="#1A62F2" />
             <View style={styles.flex}>
               <ThemedText style={styles.title}>
-                {tr('Telegram, ntfy, почта, вебхук', 'Telegram, ntfy, e-mail, webhook')}
+                {tr('A-chat, Telegram, почта и другие', 'A-chat, Telegram, e-mail and more')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {tr(

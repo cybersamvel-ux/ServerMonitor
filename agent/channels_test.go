@@ -275,6 +275,69 @@ func TestDaemonNotifiesChannelsWithoutPhones(t *testing.T) {
 	}
 }
 
+func TestAchat(t *testing.T) {
+	tempDirs(t)
+	tok := "7000000123:" + strings.Repeat("aB3_-", 8) + "xyz"
+	c, err := channel{Kind: "achat", Token: tok, Chat: "-7000000099"}.normalize()
+	if err != nil || c.botURL("getMe") != "https://api.a-chat.app/bot"+tok+"/getMe" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := (channel{Kind: "achat", Token: "x", Chat: "1"}).normalize(); err == nil || !strings.Contains(err.Error(), "@achatbot") {
+		t.Fatalf("bad token: %v", err)
+	}
+
+	hook := false
+	var sent map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/bot"+tok+"/") {
+		case "getMe":
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":7000000123,"is_bot":true,"username":"ops_bot"}}`))
+		case "getUpdates":
+			if hook {
+				w.WriteHeader(409)
+				_, _ = w.Write([]byte(`{"ok":false,"error_code":409,"description":"Conflict: can't use getUpdates method while webhook is active"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"result":[
+				{"update_id":1,"message":{"chat":{"id":7000000042,"type":"private","first_name":"Ann"},"text":"/start"}},
+				{"update_id":2,"my_chat_member":{"chat":{"id":-7000000098,"type":"supergroup","title":"Old"},"new_chat_member":{"status":"member"}}},
+				{"update_id":3,"my_chat_member":{"chat":{"id":-7000000098,"type":"supergroup","title":"Old"},"new_chat_member":{"status":"left"}}},
+				{"update_id":4,"my_chat_member":{"chat":{"id":-7000000099,"type":"supergroup","title":"Ops","is_forum":true},"new_chat_member":{"status":"member"}}}]}`))
+		case "getForumTopics":
+			_, _ = w.Write([]byte(`{"ok":true,"result":[{"message_thread_id":5,"name":"Alerts"},{"message_thread_id":6,"name":"Shut","is_closed":true}]}`))
+		case "sendMessage":
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := botChats(channel{Kind: "achat", URL: srv.URL, Token: tok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.(map[string]any)
+	chats := got["chats"].([]botChat)
+	if got["bot"] != "ops_bot" || len(chats) != 3 || chats[0].Name != "Ops" || chats[1].Thread != 5 || chats[1].Topic != "Alerts" || chats[2].ID != "7000000042" {
+		t.Fatalf("%+v", got)
+	}
+	hook = true
+	if res, err = botChats(channel{Kind: "achat", URL: srv.URL, Token: tok}); err != nil || res.(map[string]any)["webhook"] != true || res.(map[string]any)["bot"] != "ops_bot" {
+		t.Fatalf("webhook: %+v %v", res, err)
+	}
+
+	m := firing()
+	m.Title, m.Body = "web1: <Диск>", "a & b"
+	if err := sendChannel(channel{Kind: "achat", URL: srv.URL, Token: tok, Chat: "-7000000099", Thread: 5}, m); err != nil {
+		t.Fatal(err)
+	}
+	if sent["text"] != "🔴 <b>web1: &lt;Диск&gt;</b>\na &amp; b" || sent["parse_mode"] != "HTML" || sent["message_thread_id"] != 5.0 {
+		t.Fatalf("sent: %v", sent)
+	}
+}
+
 func TestTelegramChats(t *testing.T) {
 	raw := []byte(`{"ok":true,"result":[
 		{"message":{"chat":{"id":11,"type":"private","first_name":"Ann","last_name":"Lee"}}},
@@ -282,7 +345,7 @@ func TestTelegramChats(t *testing.T) {
 		{"message":{"chat":{"id":11,"type":"private","first_name":"Ann"}}},
 		{"channel_post":{"chat":{"id":-100,"type":"channel","title":"News"}}},
 		{"callback_query":{}}]}`)
-	got := parseTelegramChats(raw)
+	got := parseBotChats(raw)
 	if len(got) != 3 || got[0].Name != "News" || got[1].ID != "11" || got[2].ID != "-1002233445566" || got[2].Name != "Ops" {
 		t.Fatalf("%+v", got)
 	}

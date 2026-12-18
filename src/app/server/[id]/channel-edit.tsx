@@ -1,6 +1,6 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { StyleSheet, Switch, View } from 'react-native';
+import { Linking, StyleSheet, Switch, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListSection } from '@/components/grouped-list';
@@ -9,13 +9,14 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText, Field, Input, notify } from '@/components/ui';
+import { Chip, ErrorText, Field, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
-import { showSheet } from '@/lib/action-sheet';
 import { useAgentQuery } from '@/lib/agent';
 import {
+  BOT_MAKER,
+  botLink,
   CHANNELS_ARGS,
-  findTelegramChats,
+  findBotChats,
   formOf,
   formProblem,
   KIND_LABEL,
@@ -23,6 +24,7 @@ import {
   newChannelId,
   saveChannel,
   testChannel,
+  type BotChat,
   type Channel,
   type ChannelForm,
   type ChannelKind,
@@ -32,6 +34,18 @@ import { tr } from '@/lib/i18n';
 import { getServer, useServers } from '@/lib/servers';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const open = (url: string) => void Linking.openURL(url).catch(() => {});
+
+const chatName = (c: BotChat) => [c.name, c.topic].filter(Boolean).join(' · ');
+
+function chatLabel(c: BotChat) {
+  const name = c.name || c.id;
+  if (c.topic) return `${name} → ${c.topic}`;
+  if (c.type === 'private') return name;
+  return c.type === 'channel'
+    ? tr(`${name} (канал)`, `${name} (channel)`)
+    : tr(`${name} (группа)`, `${name} (group)`);
+}
 
 /** Adds or edits one alert channel; loads the saved one first when editing. */
 export default function ChannelEditScreen() {
@@ -69,6 +83,10 @@ function Form({ id, kind, saved }: { id: string; kind: ChannelKind; saved?: Chan
   const [everywhere, setEverywhere] = useState(false);
   const [busy, setBusy] = useState<'save' | 'chats' | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // The bot's @name, known once its token has answered.
+  const [bot, setBot] = useState<string | null>(null);
+  const [chats, setChats] = useState<BotChat[]>([]);
+  const achat = kind === 'achat';
   const [results, setResults] = useState<BulkRow[]>([]);
   const set = (patch: Partial<ChannelForm>) => setF((x) => ({ ...x, ...patch }));
   const problem = formProblem(f, saved);
@@ -133,23 +151,29 @@ function Form({ id, kind, saved }: { id: string; kind: ChannelKind; saved?: Chan
     setBusy('chats');
     setError(null);
     try {
-      const chats = await findTelegramChats(server, f, saved?.id);
-      if (!chats.length)
+      const r = await findBotChats(server, f, saved?.id);
+      setBot(r.bot ?? null);
+      setChats(r.chats);
+      if (r.webhook)
+        notify(
+          tr('Чаты не видны', "Chats can't be listed"),
+          achat
+            ? tr(
+                'У бота включён вебхук. Номер чата можно скопировать в A-chat: страница группы или канала → «Ещё» → «Копировать ID», либо команда /chats у @achatbot.',
+                'The bot has a webhook. Copy the chat number in A-chat: the group or channel page → More → Copy ID, or send /chats to @achatbot.',
+              )
+            : tr(
+                'У бота включён вебхук или его читает другая программа. Введите номер чата вручную.',
+                'The bot has a webhook or another program reads it. Enter the chat number by hand.',
+              ),
+        );
+      else if (!r.chats.length)
         notify(
           tr('Чатов пока нет', 'No chats yet'),
           tr(
-            'Откройте бота в Telegram и нажмите «Старт», или добавьте его в группу и напишите там /start. Затем нажмите «Найти чат» ещё раз.',
-            'Open the bot in Telegram and tap Start, or add it to a group and write /start there. Then tap “Find chat” again.',
+            'Нажмите «Написать боту» и «Старт», либо добавьте бота в группу или канал кнопками ниже. Затем снова «Найти чат».',
+            'Tap “Write to the bot” and Start, or add it to a group or channel with the buttons below. Then “Find chat” again.',
           ),
-        );
-      else
-        showSheet(
-          tr('Куда писать?', 'Where to write?'),
-          undefined,
-          chats.slice(0, 12).map((c) => ({
-            text: `${c.name || c.id}${c.type === 'private' ? '' : c.type === 'channel' ? tr(' (канал)', ' (channel)') : tr(' (группа)', ' (group)')}`,
-            run: () => set({ chat: c.id, name: f.name || c.name }),
-          })),
         );
     } catch (e) {
       setError(e);
@@ -162,54 +186,132 @@ function Form({ id, kind, saved }: { id: string; kind: ChannelKind; saved?: Chan
     <>
       <ListSection>
         <View style={styles.form}>
-          {kind === 'telegram' && (
+          {(kind === 'achat' || kind === 'telegram') && (
             <>
               <Field
                 label={tr('Токен бота', 'Bot token')}
-                hint={tr(
-                  'Создайте бота у @BotFather командой /newbot — он пришлёт токен.',
-                  'Create a bot with /newbot at @BotFather, it sends you the token.',
-                )}>
+                hint={
+                  achat
+                    ? tr(
+                        'Отправьте @achatbot команду /newbot, затем нажмите у токена «Показать и скопировать».',
+                        'Send /newbot to @achatbot, then tap Show and copy on the token card.',
+                      )
+                    : tr(
+                        'Создайте бота у @BotFather командой /newbot — он пришлёт токен.',
+                        'Create a bot with /newbot at @BotFather, it sends you the token.',
+                      )
+                }>
                 <Input
                   value={f.token}
-                  onChangeText={(token) => set({ token })}
-                  placeholder={saved?.hasToken ? kept : '123456789:AAE…'}
+                  onChangeText={(token) => {
+                    set({ token });
+                    setBot(null);
+                    setChats([]);
+                  }}
+                  placeholder={
+                    saved?.hasToken ? kept : achat ? '7000000123:AbC…' : '123456789:AAE…'
+                  }
                   secureTextEntry
                   textContentType="none"
                 />
               </Field>
+              {!saved && !f.token && (
+                <Button
+                  title={tr(`Открыть ${BOT_MAKER[kind].name}`, `Open ${BOT_MAKER[kind].name}`)}
+                  variant="secondary"
+                  onPress={() => open(BOT_MAKER[kind].url)}
+                />
+              )}
               <Field
                 label={tr('Чат', 'Chat')}
                 hint={tr(
-                  'Напишите боту /start (в группе — добавьте его туда) и нажмите «Найти чат».',
-                  'Send the bot /start (for a group, add it there first) and tap “Find chat”.',
+                  'Найдётся сам: напишите боту или добавьте его в группу или канал.',
+                  'Found for you: write to the bot, or add it to a group or channel.',
                 )}>
                 <Input
                   value={f.chat}
                   onChangeText={(chat) => set({ chat })}
-                  placeholder="-1001234567890"
+                  placeholder={achat ? '-7000000099' : '-1001234567890'}
                   keyboardType="numbers-and-punctuation"
                 />
               </Field>
               <Button
                 title={tr('Найти чат', 'Find chat')}
-                variant="secondary"
+                variant={f.chat.trim() ? 'secondary' : 'primary'}
                 loading={busy === 'chats'}
                 disabled={!!busy || (!f.token.trim() && !saved?.hasToken)}
                 onPress={findChats}
               />
+              {chats.length > 0 && (
+                <Field label={tr('Куда писать?', 'Where to write?')}>
+                  <View style={styles.links}>
+                    {chats.slice(0, 20).map((c) => {
+                      const thread = c.thread ? String(c.thread) : '';
+                      return (
+                        <Chip
+                          key={`${c.id}/${thread}`}
+                          label={chatLabel(c)}
+                          active={f.chat === c.id && f.thread === thread}
+                          onPress={() =>
+                            set({
+                              chat: c.id,
+                              thread,
+                              // A name typed by hand stays.
+                              name:
+                                !f.name || chats.some((o) => chatName(o) === f.name)
+                                  ? chatName(c)
+                                  : f.name,
+                            })
+                          }
+                        />
+                      );
+                    })}
+                  </View>
+                </Field>
+              )}
+              {bot && (
+                <View style={styles.links}>
+                  <Chip
+                    label={tr('Написать боту', 'Write to the bot')}
+                    tone="accent"
+                    onPress={() => open(botLink(kind, bot, 'chat'))}
+                  />
+                  <Chip
+                    label={tr('Добавить в группу', 'Add to a group')}
+                    tone="accent"
+                    onPress={() => open(botLink(kind, bot, 'group'))}
+                  />
+                  <Chip
+                    label={tr('Добавить в канал', 'Add to a channel')}
+                    tone="accent"
+                    onPress={() => open(botLink(kind, bot, 'channel'))}
+                  />
+                </View>
+              )}
               <Field
                 label={tr('Тема группы (необязательно)', 'Group topic (optional)')}
-                hint={tr(
-                  'Номер темы, если в группе включены темы.',
-                  'The topic number, if the group uses topics.',
-                )}>
+                hint={
+                  achat
+                    ? tr(
+                        'Подставится сама, если выбрать тему в «Найти чат».',
+                        'Filled in when you pick a topic in “Find chat”.',
+                      )
+                    : tr(
+                        'Номер темы, если в группе включены темы.',
+                        'The topic number, if the group uses topics.',
+                      )
+                }>
                 <Input
                   value={f.thread}
                   onChangeText={(thread) => set({ thread })}
                   keyboardType="number-pad"
                 />
               </Field>
+            </>
+          )}
+
+          {kind === 'telegram' && (
+            <>
               <Field
                 label={tr('Свой Bot API (необязательно)', 'Own Bot API (optional)')}
                 hint={tr(
@@ -428,6 +530,7 @@ function Form({ id, kind, saved }: { id: string; kind: ChannelKind; saved?: Chan
 const styles = StyleSheet.create({
   form: { padding: Spacing.three, gap: Spacing.three },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  links: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   flex: { flex: 1 },
   pad: { paddingHorizontal: Spacing.three },
 });

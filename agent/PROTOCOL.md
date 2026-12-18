@@ -47,15 +47,16 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 иначе меряем два сэмпла `/proc/stat` с паузой 300 мс. `memory.used = MemTotal - MemAvailable`. `disk` — для `/`.
 
 ### `smagent push channel ...` (root, с 0.4.1)
-Дополнительные каналы алертов: Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
+Дополнительные каналы алертов: A-chat, Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
 - `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error } } ] }`.
   Сами токены, пароли и адреса вебхуков не возвращаются.
 - `set <base64(JSON)|->` — создать или изменить. Пустой секрет у существующего `id` остаётся прежним, пока не изменён адрес сервера.
-  `kind`: `telegram` (token, chat, thread?, url? — свой Bot API), `ntfy` (url?, topic, token?),
+  `kind`: `achat` (token, chat, thread? — бот A-chat, https://a-chat.app/bots/api/), `telegram` (token, chat, thread?, url? — свой Bot API), `ntfy` (url?, topic, token?),
   `email` (host, port, security `tls|starttls|none`, user, pass, from, to), `webhook` (url, secret?).
   `level`: `all` или `critical` (диск, память, упавший контейнер, сервис, сервер или сайт, состояние дисков).
 - `remove <id>`, `test <id>` — удалить, отправить проверку.
-- `chats <base64({token, url?, id?})|->` → `{ "chats": [ { id, name, type } ] }` — кто недавно писал боту.
+- `chats <base64({kind, token, url?, id?})|->` → `{ bot, webhook, chats: [ { id, name, type, thread?, topic? } ] }` — имя бота и чаты, где его
+  недавно видели (у A-chat — с темами групп). `webhook: true` — обновления бота уходят на вебхук, чаты так не найти.
 
 Вебхук получает POST с JSON `{ text, title, body, host, state: firing|resolved|info|test, ruleId, metric, target, critical, ts }`;
 с `secret` — заголовок `X-ServerMonitor-Signature: sha256=<HMAC-SHA256 тела>`. Slack и Discord узнаются по адресу и получают свой формат.

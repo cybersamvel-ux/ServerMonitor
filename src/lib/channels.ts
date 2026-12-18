@@ -1,15 +1,17 @@
 /**
- * Extra alert channels of a server's agent: Telegram, ntfy, e-mail, webhook
+ * Extra alert channels of a server's agent: A-chat, Telegram, ntfy, e-mail, webhook
  * (agent 0.4.1+). Tokens and passwords live only on the server; the app sends
  * them once and afterwards sees just that they are set.
  */
+import { Platform } from 'react-native';
+
 import { base64Encode, runAgent, runAgentPayload } from './agent';
 import { isEn, tr } from './i18n';
 import type { Server } from './servers';
 
 export const CHANNELS_MIN_AGENT = '0.4.1';
 
-export type ChannelKind = 'telegram' | 'ntfy' | 'email' | 'webhook';
+export type ChannelKind = 'achat' | 'telegram' | 'ntfy' | 'email' | 'webhook';
 export type MailSecurity = 'tls' | 'starttls' | 'none';
 
 export type Channel = {
@@ -58,6 +60,7 @@ export type ChannelForm = {
 };
 
 export const KIND_LABEL: Record<ChannelKind, string> = {
+  achat: 'A-chat',
   telegram: 'Telegram',
   ntfy: 'ntfy',
   email: tr('Почта', 'E-mail'),
@@ -95,6 +98,7 @@ export function formProblem(f: ChannelForm, saved?: Channel): string | null {
   if (url && !/^https?:\/\/[^\s/]+/i.test(url))
     return tr('Адрес начинается с https://', 'The address starts with https://');
   switch (f.kind) {
+    case 'achat':
     case 'telegram':
       if (!f.token.trim() && !saved?.hasToken)
         return tr('Вставьте токен бота', 'Paste the bot token');
@@ -130,6 +134,7 @@ export function channelPayload(f: ChannelForm, id: string) {
     lang: isEn ? 'en' : 'ru',
   };
   switch (f.kind) {
+    case 'achat':
     case 'telegram':
       return {
         ...base,
@@ -162,6 +167,7 @@ export const newChannelId = () =>
 /** Where the alerts go, in one line. */
 export function channelTarget(c: Channel) {
   switch (c.kind) {
+    case 'achat':
     case 'telegram':
       return tr(`чат ${c.chat ?? ''}`, `chat ${c.chat ?? ''}`);
     case 'ntfy':
@@ -198,14 +204,45 @@ export function testChannel(server: Server, id: string) {
   return runAgent(server, ['push', 'channel', 'test', id], { root: true });
 }
 
-export type TelegramChat = { id: string; name: string; type: string };
+export type BotKind = 'achat' | 'telegram';
+export type BotChat = { id: string; name: string; type: string; thread?: number; topic?: string };
+export type BotChats = {
+  /** The bot's @name without @. */
+  bot?: string;
+  /** Its updates go to a webhook, so chats can't be found this way. */
+  webhook?: boolean;
+  chats: BotChat[];
+};
 
-/** Chats that wrote to the bot lately; a blank token = the saved channel's one. */
-export async function findTelegramChats(server: Server, f: ChannelForm, id?: string) {
-  const r = await runAgentPayload<{ chats: TelegramChat[] }>(
+/** Chats the bot was seen in lately; a blank token = the saved channel's one. */
+export function findBotChats(server: Server, f: ChannelForm, id?: string) {
+  return runAgentPayload<BotChats>(
     server,
     ['push', 'channel', 'chats'],
-    encode({ id, token: f.token.trim() || undefined, url: f.url.trim() || undefined }),
+    encode({
+      id,
+      kind: f.kind,
+      token: f.token.trim() || undefined,
+      url: f.url.trim() || undefined,
+    }),
   );
-  return r.chats;
 }
+
+/** Opens the bot's chat, or the app's own picker of a group or channel to add it to. */
+export function botLink(kind: BotKind, bot: string, where: 'chat' | 'group' | 'channel') {
+  const name = encodeURIComponent(bot);
+  const base = kind === 'achat' ? `https://a-chat.app/b/${name}` : `https://t.me/${name}`;
+  const right = kind === 'achat' ? 'can_post_messages' : 'post_messages';
+  if (where === 'group') return `${base}?startgroup=alerts`;
+  if (where === 'channel') return `${base}?startchannel=alerts&admin=${right}`;
+  return `${base}?start=alerts`;
+}
+
+/** Where a new bot is made. */
+export const BOT_MAKER: Record<BotKind, { name: string; url: string }> = {
+  achat: { name: '@achatbot', url: 'https://a-chat.app/b/achatbot' },
+  telegram: { name: '@BotFather', url: 'https://t.me/BotFather' },
+};
+
+export const ACHAT_INSTALL =
+  Platform.OS === 'ios' ? 'https://apps.apple.com/app/id6832158157' : 'https://a-chat.app/';

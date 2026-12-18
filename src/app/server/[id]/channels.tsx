@@ -1,16 +1,20 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import type { SymbolViewProps } from 'expo-symbols';
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Switch } from 'react-native';
+import { ActivityIndicator, Linking, StyleSheet, Switch, View } from 'react-native';
 
+import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ScreenSkeleton } from '@/components/skeleton';
+import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import {
+  ACHAT_INSTALL,
   CHANNELS_ARGS,
   CHANNELS_MIN_AGENT,
   channelTarget,
@@ -25,6 +29,12 @@ import { tr } from '@/lib/i18n';
 import { getServer, type Server } from '@/lib/servers';
 
 const KINDS: { kind: ChannelKind; icon: SymbolViewProps['name']; color: string; hint: string }[] = [
+  {
+    kind: 'achat',
+    icon: { ios: 'message.fill', android: 'chat', web: 'chat' },
+    color: '#1A62F2',
+    hint: tr('Личный чат, группа, тема или канал', 'A private chat, group, topic or channel'),
+  },
   {
     kind: 'telegram',
     icon: { ios: 'paperplane.fill', android: 'send', web: 'send' },
@@ -50,9 +60,9 @@ const KINDS: { kind: ChannelKind; icon: SymbolViewProps['name']; color: string; 
     hint: tr('Slack, Discord, Mattermost или свой адрес', 'Slack, Discord, Mattermost or your own'),
   },
 ];
-const kindOf = (k: ChannelKind) => KINDS.find((x) => x.kind === k) ?? KINDS[3];
+const kindOf = (k: ChannelKind) => KINDS.find((x) => x.kind === k) ?? KINDS[0];
 
-/** Telegram, ntfy, e-mail and webhooks the agent sends alerts to besides the phone. */
+/** A-chat, Telegram, ntfy, e-mail and webhooks the agent sends alerts to besides the phone. */
 export default function ChannelsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
@@ -150,10 +160,46 @@ export default function ChannelsScreen() {
     );
 
   const list = q.data?.channels;
+  const hasAchat = !!list?.some((c) => c.kind === 'achat');
   return (
     <Screen refreshing={q.loading && !!list} onRefresh={refresh}>
       <ErrorText error={version.error ?? q.error} />
       {!list && !version.error && !q.error && <ScreenSkeleton sections={[2, 4]} />}
+      {list && !hasAchat && (
+        <ListSection>
+          <View style={styles.promo}>
+            <View style={styles.promoHead}>
+              <View style={styles.promoIcon}>
+                <SymbolView
+                  name={{ ios: 'message.fill', android: 'chat', web: 'chat' }}
+                  size={24}
+                  tintColor="#ffffff"
+                />
+              </View>
+              <View style={styles.flex}>
+                <ThemedText type="smallBold" style={styles.promoTitle}>
+                  {tr('Алерты в A-chat', 'Alerts in A-chat')}
+                </ThemedText>
+                <ThemedText type="small" themeColor="textSecondary">
+                  {tr(
+                    'Себе, в группу команды или в канал. Бот настраивается за минуту.',
+                    'To yourself, a team group or a channel. The bot takes a minute to set up.',
+                  )}
+                </ThemedText>
+              </View>
+            </View>
+            <Button
+              title={tr('Подключить A-chat', 'Connect A-chat')}
+              onPress={() => edit('achat')}
+            />
+            <Button
+              title={tr('Скачать A-chat', 'Get A-chat')}
+              variant="secondary"
+              onPress={() => Linking.openURL(ACHAT_INSTALL).catch(() => {})}
+            />
+          </View>
+        </ListSection>
+      )}
       {!!list?.length && (
         <ListSection
           header={tr('Куда приходят алерты', 'Where alerts go')}
@@ -186,12 +232,12 @@ export default function ChannelsScreen() {
       )}
       {list && (
         <ListSection
-          header={tr('Добавить', 'Add')}
+          header={hasAchat ? tr('Добавить', 'Add') : tr('Другие каналы', 'Other channels')}
           footer={tr(
             'Сообщения отправляет сам сервер, телефон может быть выключен. Токены и пароли хранятся только на сервере.',
             'The server sends the messages itself, the phone may be off. Tokens and passwords are kept only on the server.',
           )}>
-          {KINDS.map((k) => (
+          {KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
             <ListRow
               key={k.kind}
               icon={k.icon}
@@ -207,3 +253,23 @@ export default function ChannelsScreen() {
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  promo: { padding: Spacing.three, gap: Spacing.two },
+  promoHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    marginBottom: Spacing.one,
+  },
+  promoIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#1A62F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  promoTitle: { fontSize: 17, lineHeight: 22 },
+  flex: { flex: 1 },
+});

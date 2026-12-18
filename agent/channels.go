@@ -1,6 +1,6 @@
 package main
 
-// Extra alert channels next to phone pushes: Telegram, ntfy, e-mail, webhook.
+// Extra alert channels next to phone pushes: A-chat, Telegram, ntfy, e-mail, webhook.
 // For several people watching a server, or when pushes don't get through.
 //
 // The daemon puts messages into an on-disk queue (channels_queue.go) and a
@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
@@ -29,7 +30,7 @@ import (
 
 type channel struct {
 	ID      string `json:"id"`
-	Kind    string `json:"kind"` // telegram | ntfy | email | webhook
+	Kind    string `json:"kind"` // achat | telegram | ntfy | email | webhook
 	Name    string `json:"name,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Level   string `json:"level"` // all | critical
@@ -37,9 +38,9 @@ type channel struct {
 
 	// telegram: bot API address (empty = api.telegram.org); ntfy: server; webhook: where to.
 	URL    string `json:"url,omitempty"`
-	Token  string `json:"token,omitempty"`  // telegram bot, ntfy access token
-	Chat   string `json:"chat,omitempty"`   // telegram
-	Thread int64  `json:"thread,omitempty"` // telegram forum topic
+	Token  string `json:"token,omitempty"`  // bot of achat or telegram, ntfy access token
+	Chat   string `json:"chat,omitempty"`   // achat, telegram
+	Thread int64  `json:"thread,omitempty"` // achat, telegram: topic of a group
 	Topic  string `json:"topic,omitempty"`  // ntfy
 	Secret string `json:"secret,omitempty"` // webhook: signs the body
 
@@ -82,6 +83,7 @@ const (
 	maxChannels       = 20
 	ntfyDefaultServer = "https://ntfy.sh"
 	telegramAPI       = "https://api.telegram.org"
+	achatAPI          = "https://api.a-chat.app"
 )
 
 // channelCriticalMetrics: what a "critical only" channel gets.
@@ -185,13 +187,17 @@ func (c channel) normalize() (channel, error) {
 	n := channel{ID: c.ID, Kind: c.Kind, Name: c.Name, Enabled: c.Enabled, Level: c.Level, Lang: string(parseLang(c.Lang))}
 	badURL := badArgs("%s", T("Адрес должен начинаться с https:// или http://", "The address must start with https:// or http://"))
 	switch c.Kind {
-	case "telegram":
+	case "achat", "telegram":
 		n.URL, n.Token, n.Chat, n.Thread = strings.TrimRight(c.URL, "/"), c.Token, c.Chat, c.Thread
 		if n.URL != "" && !validHTTPURL(n.URL) {
 			return n, badURL
 		}
 		if !reTgToken.MatchString(n.Token) {
-			return n, badArgs("%s", T("Токен бота выглядит как 123456789:AAE… — его выдаёт @BotFather", "A bot token looks like 123456789:AAE… and comes from @BotFather"))
+			from := "@BotFather"
+			if c.Kind == "achat" {
+				from = "@achatbot"
+			}
+			return n, badArgs("%s", T("Токен бота выглядит как 7000000123:AbC… — бота создаёт ", "A bot token looks like 7000000123:AbC…; the bot is made with ")+from)
 		}
 		if !reTgChat.MatchString(n.Chat) {
 			return n, badArgs("%s", T("Чат — число (например -1001234567890) или @имя_канала", "The chat is a number (like -1001234567890) or @channel_name"))
@@ -262,7 +268,7 @@ func (c channel) inherit(old channel) channel {
 		if c.Secret == "" && c.URL == old.URL {
 			c.Secret = old.Secret
 		}
-	case "telegram", "ntfy":
+	case "achat", "telegram", "ntfy":
 		if c.Token == "" && (trim(c.URL) == old.URL || (trim(c.URL) == "" && old.URL == ntfyDefaultServer)) {
 			c.Token = old.Token
 		}
@@ -331,7 +337,7 @@ func channelPost(addr string, payload any, bearer, sign string) ([]byte, error) 
 // replyText: the service's own explanation, if it gave one.
 func replyText(raw []byte) string {
 	var r struct {
-		Description string `json:"description"` // Telegram
+		Description string `json:"description"` // A-chat, Telegram
 		Message     string `json:"message"`     // Discord
 		Error       any    `json:"error"`       // ntfy
 	}
@@ -373,16 +379,32 @@ func (m channelMsg) icon() string {
 	return "ℹ️"
 }
 
-func (c channel) telegramURL(method string) string {
+// botURL: A-chat's bot API has the same shape as Telegram's.
+func (c channel) botURL(method string) string {
 	base := c.URL
 	if base == "" {
 		base = telegramAPI
+		if c.Kind == "achat" {
+			base = achatAPI
+		}
 	}
 	return base + "/bot" + c.Token + "/" + method
 }
 
 func sendChannel(c channel, m channelMsg) error {
 	switch c.Kind {
+	case "achat":
+		p := map[string]any{
+			"chat_id":              c.Chat,
+			"text":                 m.icon() + " <b>" + html.EscapeString(cutRunes(m.Title, 300)) + "</b>\n" + html.EscapeString(cutRunes(m.Body, 1700)),
+			"parse_mode":           "HTML",
+			"disable_notification": m.State == "info",
+		}
+		if c.Thread != 0 {
+			p["message_thread_id"] = c.Thread
+		}
+		_, err := channelPost(c.botURL("sendMessage"), p, "", "")
+		return err
 	case "telegram":
 		p := map[string]any{
 			"chat_id":                  c.Chat,
@@ -393,7 +415,7 @@ func sendChannel(c channel, m channelMsg) error {
 		if c.Thread != 0 {
 			p["message_thread_id"] = c.Thread
 		}
-		_, err := channelPost(c.telegramURL("sendMessage"), p, "", "")
+		_, err := channelPost(c.botURL("sendMessage"), p, "", "")
 		return err
 	case "ntfy":
 		prio, tag := 3, "information_source"

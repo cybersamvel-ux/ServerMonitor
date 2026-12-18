@@ -19,12 +19,18 @@ export function showSheet(title: string, message: string | undefined, options: S
     );
     return;
   }
-  Alert.alert(title, message, [
-    ...options.map((o) => ({
-      text: o.text,
-      style: o.destructive ? ('destructive' as const) : ('default' as const),
-      onPress: o.run,
-    })),
-    { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-  ]);
+  // Android shows three buttons at most: with more, Cancel is the tap outside.
+  Alert.alert(
+    title,
+    message,
+    [
+      ...options.map((o) => ({
+        text: o.text,
+        style: o.destructive ? ('destructive' as const) : ('default' as const),
+        onPress: o.run,
+      })),
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
+    ],
+    { cancelable: true },
+  );
 }

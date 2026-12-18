@@ -62,7 +62,7 @@ func cmdChannel(args []string) (any, error) {
 		if err := channelPayload(args[1], os.Stdin, &c); err != nil {
 			return nil, err
 		}
-		return telegramChats(c)
+		return botChats(c)
 	}
 	return nil, usage
 }
@@ -157,16 +157,22 @@ func testChannel(id string) (any, error) {
 	return nil, newErr(codeNotFound, "%s", T("Такого канала нет", "No such channel"))
 }
 
-type telegramChat struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Type string `json:"type"`
+type botChat struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Thread int64  `json:"thread,omitempty"`
+	Topic  string `json:"topic,omitempty"`
+	forum  bool
 }
 
-// telegramChats lists chats that wrote to the bot lately, so nobody has to look
-// up a chat id by hand. The token comes from the form, or from a saved channel.
-func telegramChats(c channel) (any, error) {
-	c.Kind = "telegram"
+// botChats lists chats that wrote to the A-chat or Telegram bot lately or that it
+// was added to, so nobody has to look up a chat id by hand, and the bot's name for
+// links to it. The token comes from the form, or from a saved channel.
+func botChats(c channel) (any, error) {
+	if c.Kind != "achat" {
+		c.Kind = "telegram"
+	}
 	if c.ID != "" {
 		list, err := loadChannels()
 		if err != nil {
@@ -183,14 +189,67 @@ func telegramChats(c channel) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := channelPost(c.telegramURL("getUpdates"), map[string]any{"timeout": 0, "limit": 100}, "", "")
+	raw, err := channelPost(c.botURL("getMe"), map[string]any{}, "", "")
 	if err != nil {
-		return nil, failed(T("Telegram не ответил: %v", "Telegram didn't answer: %v"), err)
+		return nil, failed(T("Бот не ответил: %v", "The bot didn't answer: %v"), err)
 	}
-	return map[string]any{"chats": parseTelegramChats(raw)}, nil
+	var me struct {
+		Result struct {
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &me)
+	// Without an offset nothing is confirmed: the bot's own program still gets it all.
+	raw, err = channelPost(c.botURL("getUpdates"), map[string]any{"timeout": 0, "limit": 100}, "", "")
+	// 409: the updates go to a webhook (or another program), the rest still works.
+	webhook := err != nil && strings.HasPrefix(err.Error(), "HTTP 409")
+	if err != nil && !webhook {
+		return nil, failed(T("Бот не ответил: %v", "The bot didn't answer: %v"), err)
+	}
+	chats := []botChat{}
+	if !webhook {
+		chats = parseBotChats(raw)
+	}
+	if c.Kind == "achat" {
+		chats = withTopics(c, chats)
+	}
+	return map[string]any{"bot": me.Result.Username, "webhook": webhook, "chats": chats}, nil
 }
 
-func parseTelegramChats(raw []byte) []telegramChat {
+// withTopics adds the topics of groups that have them (A-chat can list them).
+func withTopics(c channel, chats []botChat) []botChat {
+	out := []botChat{}
+	asked := 0
+	for _, ch := range chats {
+		out = append(out, ch)
+		if !ch.forum || asked >= 5 {
+			continue
+		}
+		asked++
+		raw, err := channelPost(c.botURL("getForumTopics"), map[string]any{"chat_id": ch.ID, "limit": 20}, "", "")
+		if err != nil {
+			continue
+		}
+		var r struct {
+			Result []struct {
+				ID     int64  `json:"message_thread_id"`
+				Name   string `json:"name"`
+				Closed bool   `json:"is_closed"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		for _, t := range r.Result {
+			if !t.Closed && t.ID != 0 {
+				x := ch
+				x.Thread, x.Topic = t.ID, t.Name
+				out = append(out, x)
+			}
+		}
+	}
+	return out
+}
+
+func parseBotChats(raw []byte) []botChat {
 	type holder struct {
 		Chat struct {
 			ID        int64  `json:"id"`
@@ -199,26 +258,34 @@ func parseTelegramChats(raw []byte) []telegramChat {
 			FirstName string `json:"first_name"`
 			LastName  string `json:"last_name"`
 			Username  string `json:"username"`
+			IsForum   bool   `json:"is_forum"`
 		} `json:"chat"`
+		New struct {
+			Status string `json:"status"`
+		} `json:"new_chat_member"`
 	}
 	var r struct {
 		Result []struct {
-			Message      *holder `json:"message"`
-			ChannelPost  *holder `json:"channel_post"`
-			MyChatMember *holder `json:"my_chat_member"`
+			Message     json.RawMessage `json:"message"`
+			ChannelPost json.RawMessage `json:"channel_post"`
+			MyMember    json.RawMessage `json:"my_chat_member"`
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(raw, &r)
-	out := []telegramChat{}
+	out := []botChat{}
 	seen := map[int64]bool{}
 	// Newest first.
 	for i := len(r.Result) - 1; i >= 0; i-- {
 		u := r.Result[i]
-		for _, h := range []*holder{u.Message, u.ChannelPost, u.MyChatMember} {
-			if h == nil || h.Chat.ID == 0 || seen[h.Chat.ID] {
+		for _, b := range []json.RawMessage{u.Message, u.ChannelPost, u.MyMember} {
+			var h holder
+			if len(b) == 0 || json.Unmarshal(b, &h) != nil || h.Chat.ID == 0 || seen[h.Chat.ID] {
 				continue
 			}
 			seen[h.Chat.ID] = true
+			if h.New.Status == "left" || h.New.Status == "kicked" {
+				continue // removed from the group, or blocked
+			}
 			name := h.Chat.Title
 			if name == "" {
 				name = strings.TrimSpace(h.Chat.FirstName + " " + h.Chat.LastName)
@@ -226,7 +293,7 @@ func parseTelegramChats(raw []byte) []telegramChat {
 			if name == "" {
 				name = h.Chat.Username
 			}
-			out = append(out, telegramChat{ID: fmt.Sprint(h.Chat.ID), Name: name, Type: h.Chat.Type})
+			out = append(out, botChat{ID: fmt.Sprint(h.Chat.ID), Name: name, Type: h.Chat.Type, forum: h.Chat.IsForum})
 		}
 	}
 	return out
