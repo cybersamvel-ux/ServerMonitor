@@ -24,6 +24,7 @@ import { ScreenSkeleton } from '@/components/skeleton';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { ScreenGateContext, type ScreenGate } from '@/lib/screen-ready';
+import { dockSessions, isDockHidden, useSessionsVersion } from '@/lib/terminal/sessions';
 
 type Props = {
   children: ReactNode;
@@ -167,6 +168,9 @@ export function Screen({
 }: Props) {
   const theme = useTheme();
   const inset = useHeaderInset(!opaqueHeader);
+  // Room for the terminal dock so it never covers the last row.
+  useSessionsVersion();
+  const dock = dockSessions().length > 0 && !isDockHidden();
   const pull = usePullRefresh(refreshing, onRefresh);
   const { gate, ready } = useGate(skeleton !== false);
   const reduceMotion = useReducedMotion();
@@ -209,7 +213,7 @@ export function Screen({
       }>
       {/* Rows and sections already there when the screen opens appear at once; only what
           arrives or leaves later (after loading, after an action) fades and slides. */}
-      <View style={styles.inner}>
+      <View style={[styles.inner, dock && styles.dockRoom]}>
         {/* Until the first answers are in, the content is laid out but hidden under a
             skeleton, so its blocks come in together, not one by one. */}
         {!ready && (skeleton || <ScreenSkeleton sections={[4, 3]} />)}
@@ -237,5 +241,6 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.five,
   },
   body: { gap: Spacing.three },
+  dockRoom: { paddingBottom: Spacing.five + 56 },
   hidden: { position: 'absolute', top: 0, left: Spacing.three, right: Spacing.three },
 });

@@ -376,12 +376,14 @@ export default function TerminalScreen() {
     <View style={[styles.fill, { backgroundColor: colors.background }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={[styles.header, { paddingTop: insets.top }]}>
+        {/* Minimise: the session keeps running; the dock at the bottom brings it back. */}
         <Pressable
           onPress={() => router.back()}
           hitSlop={8}
+          accessibilityLabel={tr('Свернуть терминал', 'Minimise terminal')}
           style={({ pressed }) => [styles.headBtn, pressed && styles.pressed]}>
           <SymbolView
-            name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }}
+            name={{ ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }}
             size={18}
             weight="semibold"
             tintColor={CHROME.text}

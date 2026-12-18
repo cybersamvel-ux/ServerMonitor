@@ -76,6 +76,7 @@ import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-
 import { rebootMany, rebootPreflightMany } from '@/lib/power';
 import { describeBulk, upgradeMany } from '@/lib/updates';
 import { pl, tr } from '@/lib/i18n';
+import { dockSessions, setDockHidden, useSessionsVersion } from '@/lib/terminal/sessions';
 import { showSheet } from '@/lib/action-sheet';
 import {
   deleteGroup,
@@ -136,6 +137,13 @@ export default function ServersScreen() {
   const [bulk, setBulk] = useState<string | null>(null);
   const insets = useSafeAreaInsets();
   const selecting = selected != null;
+  // The bulk action bar takes the bottom of the screen: the terminal dock steps aside.
+  useEffect(() => {
+    setDockHidden(selecting);
+    return () => setDockHidden(false);
+  }, [selecting]);
+  useSessionsVersion();
+  const dockOn = dockSessions().length > 0;
 
   // Automatic agent update (if on in settings): on launch and when the app comes back.
   useEffect(() => {
@@ -845,12 +853,17 @@ export default function ServersScreen() {
             selecting ? (
               <View style={styles.barSpace} />
             ) : visible.length > 0 && Platform.OS !== 'web' ? (
-              <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
+              <ThemedText
+                type="small"
+                themeColor="textSecondary"
+                style={[styles.footer, dockOn && styles.dockRoom]}>
                 {tr(
                   'Удерживайте карточку, чтобы изменить или удалить сервер',
                   'Press and hold a card to edit or delete a server',
                 )}
               </ThemedText>
+            ) : dockOn ? (
+              <View style={styles.barSpace} />
             ) : undefined
           }
           refreshControl={
@@ -1139,6 +1152,7 @@ const styles = StyleSheet.create({
   nothing: { paddingVertical: Spacing.five },
   center: { textAlign: 'center' },
   barSpace: { height: 90 },
+  dockRoom: { paddingBottom: 64 },
   actionBar: {
     position: 'absolute',
     left: 16,

@@ -339,3 +339,34 @@ export const KEYS = {
   ctrlC: '\x03',
   ctrlD: '\x04',
 } as const;
+
+/** Route params that open the terminal screen on this session's target. */
+export function targetParams(serverId: string, t: TermTarget): Record<string, string> {
+  if (t.kind === 'docker') return { id: serverId, kind: 'docker', cid: t.id, cname: t.name };
+  if (t.kind === 'k8s')
+    return {
+      id: serverId,
+      kind: 'k8s',
+      ns: t.ns,
+      pod: t.pod,
+      ...(t.context ? { ctx: t.context } : {}),
+      ...(t.container ? { c: t.container } : {}),
+    };
+  return { id: serverId, kind: 'host', ...(t.root ? { root: '1' } : {}) };
+}
+
+/** Sessions worth reopening from the dock: running, or in tmux (comes back after a drop). */
+export function dockSessions() {
+  return [...sessions.values()].filter((s) => s.state !== 'closed' || s.tmux);
+}
+
+let dockHidden = false;
+/** Hides the terminal dock (a bottom bar of the current screen would sit under it). */
+export function setDockHidden(v: boolean) {
+  if (dockHidden === v) return;
+  dockHidden = v;
+  changed();
+}
+export function isDockHidden() {
+  return dockHidden;
+}

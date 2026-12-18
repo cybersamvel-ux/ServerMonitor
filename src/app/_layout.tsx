@@ -6,6 +6,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { AppLock } from '@/components/app-lock';
+import { TerminalDock } from '@/components/terminal-dock';
 import { TextPromptHost } from '@/components/text-prompt';
 import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
@@ -191,6 +192,7 @@ export default function RootLayout() {
         </Stack>
         <SiriIntents />
         <AnimatedSplashOverlay />
+        <TerminalDock />
         <TextPromptHost />
         <AppLock />
       </ThemeProvider>
