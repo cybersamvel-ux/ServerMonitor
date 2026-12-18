@@ -176,6 +176,14 @@ export function screenItems(): SearchItem[] {
       '#0A84FF',
     ),
     x(
+      'fleet',
+      tr('Массовые операции', 'Bulk operations'),
+      '/fleet',
+      'ip адреса домены dns службы nginx apache php mysql перезапуск restart domains services',
+      ic('square.stack.3d.up.fill', 'layers'),
+      '#5856D6',
+    ),
+    x(
       'groups',
       tr('Группы серверов', 'Server groups'),
       '/groups',

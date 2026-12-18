@@ -666,6 +666,11 @@ export default function ServersScreen() {
               ? () => router.push('/compare')
               : undefined
           }
+          onFleet={
+            servers.filter((s) => s.host !== 'demo').length > 1 && !selecting
+              ? () => router.push('/fleet')
+              : undefined
+          }
         />
       )}
 

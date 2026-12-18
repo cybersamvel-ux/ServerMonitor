@@ -47,12 +47,15 @@ export function FleetSummary({
   states,
   connections,
   onCompare,
+  onFleet,
 }: {
   servers: Server[];
   states: MonitorState[];
   connections: number;
   /** Shows the "compare over the week" row at the bottom of the card. */
   onCompare?: () => void;
+  /** Shows the "bulk operations" row. */
+  onFleet?: () => void;
 }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
@@ -231,6 +234,40 @@ export function FleetSummary({
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
                 {tr('Нагрузка за неделю на одном графике', 'Load over the week on one chart')}
+              </ThemedText>
+            </View>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
+        </>
+      )}
+      {onFleet && (
+        <>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <Pressable
+            onPress={onFleet}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
+            <View style={[styles.compareIcon, { backgroundColor: '#5856D6' }]}>
+              <SymbolView
+                name={{ ios: 'square.stack.3d.up.fill', android: 'layers', web: 'layers' }}
+                size={15}
+                weight="semibold"
+                tintColor="#fff"
+              />
+            </View>
+            <View style={styles.compareText}>
+              <ThemedText style={styles.compareTitle}>
+                {tr('Массовые операции', 'Bulk operations')}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
+                {tr(
+                  'IP-адреса, домены и службы на всех серверах',
+                  'IPs, domains and services on every server',
+                )}
               </ThemedText>
             </View>
             <SymbolView
