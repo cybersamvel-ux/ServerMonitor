@@ -712,9 +712,13 @@ function Action({
         { backgroundColor: theme.backgroundSelected },
         (pressed || disabled) && styles.dim,
       ]}>
-      <SymbolView name={icon} size={compact ? 18 : 15} weight="semibold" tintColor={color} />
+      <SymbolView name={icon} size={compact ? 20 : 17} weight="semibold" tintColor={color} />
       {!compact && (
-        <ThemedText style={[styles.actionText, { color }]} numberOfLines={1}>
+        <ThemedText
+          style={[styles.actionText, { color }]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}>
           {label}
         </ThemedText>
       )}
@@ -802,17 +806,17 @@ const styles = StyleSheet.create({
   miniValue: { fontSize: 12, lineHeight: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth, marginTop: 2 },
   actions: { flexDirection: 'row', gap: 6 },
+  // Icon over the label: five buttons share the row, side by side "Рестарт" didn't fit.
   action: {
     flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
-    height: 34,
+    gap: 3,
+    height: 50,
     borderRadius: 10,
-    paddingHorizontal: 6,
+    paddingHorizontal: 2,
   },
-  actionText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  actionText: { fontSize: 12, lineHeight: 15, fontWeight: '600' },
   actionCompact: { flex: 0, width: 44, paddingHorizontal: 0 },
   dim: { opacity: 0.5 },
 });
