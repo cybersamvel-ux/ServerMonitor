@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,8 +8,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { RefreshControl, StyleSheet, View } from 'react-native';
+import { HeaderHeightContext } from 'expo-router/react-navigation';
+import { Platform, RefreshControl, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   LayoutAnimationConfig,
   useAnimatedStyle,
@@ -34,6 +37,8 @@ type Props = {
    * skeleton). `false`: show the content at once, each block with its own placeholder.
    */
   skeleton?: ReactNode | false;
+  /** The screen's header is opaque (content starts below it): no inset for it. */
+  opaqueHeader?: boolean;
 };
 
 /** The longest a screen waits for all its blocks before showing what it has. */
@@ -123,11 +128,45 @@ export function usePullRefresh(refreshing: boolean | undefined, onRefresh?: () =
 }
 
 /**
+ * Scroll view props that keep content below the translucent header.
+ *
+ * iOS's automatic insets (contentInsetAdjustmentBehavior="automatic") get recomputed when
+ * the app returns from the background or a full-screen cover goes away, and the content
+ * then sat under the header. A fixed inset of the header's height doesn't move. On
+ * Android the header height goes into the top padding instead.
+ */
+export function useHeaderInset(enabled = true) {
+  const header = useContext(HeaderHeightContext) ?? 0;
+  const insets = useSafeAreaInsets();
+  const top = enabled ? header : 0;
+  const ios = Platform.OS === 'ios';
+  return {
+    padTop: ios ? 0 : top,
+    scrollProps: ios
+      ? {
+          contentInsetAdjustmentBehavior: 'never' as const,
+          contentInset: { top, bottom: insets.bottom },
+          contentOffset: { x: 0, y: -top },
+          scrollIndicatorInsets: { top, bottom: insets.bottom },
+        }
+      : { contentInsetAdjustmentBehavior: 'never' as const },
+  };
+}
+
+/**
  * Standard scrollable screen body. Uses keyboard-controller so focused inputs
  * glide above the keyboard smoothly (frame-synced with the keyboard animation).
  */
-export function Screen({ children, refreshing, onRefresh, onEndReached, skeleton }: Props) {
+export function Screen({
+  children,
+  refreshing,
+  onRefresh,
+  onEndReached,
+  skeleton,
+  opaqueHeader,
+}: Props) {
   const theme = useTheme();
+  const inset = useHeaderInset(!opaqueHeader);
   const pull = usePullRefresh(refreshing, onRefresh);
   const { gate, ready } = useGate(skeleton !== false);
   const reduceMotion = useReducedMotion();
@@ -148,7 +187,10 @@ export function Screen({ children, refreshing, onRefresh, onEndReached, skeleton
     <KeyboardAwareScrollView
       bottomOffset={Spacing.five}
       style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[
+        styles.content,
+        inset.padTop ? { paddingTop: inset.padTop + Spacing.three } : null,
+      ]}
       keyboardShouldPersistTaps="handled"
       scrollEventThrottle={onEndReached ? 200 : undefined}
       onScroll={
@@ -159,8 +201,7 @@ export function Screen({ children, refreshing, onRefresh, onEndReached, skeleton
             }
           : undefined
       }
-      contentInsetAdjustmentBehavior="automatic"
-      automaticallyAdjustsScrollIndicatorInsets
+      {...inset.scrollProps}
       refreshControl={
         onRefresh ? (
           <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} />

@@ -54,6 +54,7 @@ import {
 } from '@/lib/settings';
 import { closeAll, openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 import { useBusyState } from '@/lib/refresh-tracker';
+import { useHeaderInset } from '@/components/screen';
 
 const THEMES: [ThemeMode, string][] = [
   ['auto', tr('Авто', 'Auto')],
@@ -63,6 +64,7 @@ const THEMES: [ThemeMode, string][] = [
 
 export default function SettingsScreen() {
   const theme = useTheme();
+  const inset = useHeaderInset();
   const settings = useSettings();
   const { servers } = useServers();
   const connections = useSyncExternalStore(
@@ -182,8 +184,8 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
-      contentInsetAdjustmentBehavior="automatic">
+      contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
+      {...inset.scrollProps}>
       {/* App card */}
       <View style={[styles.appCard, { backgroundColor: theme.backgroundElement }]}>
         <View style={styles.appIcon}>

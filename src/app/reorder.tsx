@@ -19,12 +19,14 @@ import {
   type Server,
 } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
+import { useHeaderInset } from '@/components/screen';
 
 const ROW = 60;
 
 /** Server order on the home screen: drag by the handle, pin to keep on top. */
 export default function ReorderScreen() {
   const theme = useTheme();
+  const inset = useHeaderInset();
   const { servers } = useServers();
   const list = ordered(servers);
   const [drag, setDragState] = useState<Drag | null>(null);
@@ -56,9 +58,9 @@ export default function ReorderScreen() {
     <GestureHandlerRootView style={styles.flex}>
       <ScrollView
         style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
         scrollEnabled={!drag}
-        contentInsetAdjustmentBehavior="automatic">
+        {...inset.scrollProps}>
         <ThemedText style={[styles.hint, { color: theme.textSecondary }]}>
           {tr(
             'Перетащите сервер за ≡. Закреплённые всегда сверху и двигаются только между собой.',
