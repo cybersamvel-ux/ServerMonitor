@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { ALL_ORIENTATIONS } from '@/constants/theme';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -51,12 +51,15 @@ import {
   listenSession,
   resizeSession,
   startSession,
-  targetKey,
+  nextTab,
+  serverTabs,
+  sessionKey,
   targetTitle,
   useSessionsVersion,
   writeSession,
   type TermTarget,
 } from '@/lib/terminal/sessions';
+import { showSheet } from '@/lib/action-sheet';
 
 type Params = {
   id: string;
@@ -69,6 +72,8 @@ type Params = {
   ns?: string;
   pod?: string;
   c?: string;
+  /** Tab number (second and later tabs of the same target). */
+  tab?: string;
 };
 
 function targetOf(p: Params): TermTarget {
@@ -110,21 +115,14 @@ export default function TerminalScreen() {
   };
   useSessionsVersion();
 
-  const target = useMemo(
-    () => targetOf(params),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      params.kind,
-      params.root,
-      params.cid,
-      params.cname,
-      params.ctx,
-      params.ns,
-      params.pod,
-      params.c,
-    ],
-  );
-  const key = targetKey(id, target);
+  // The tab on screen. Every session of this server is a tab; switching keeps the others running.
+  const [active, setActive] = useState(() => ({
+    target: targetOf(params),
+    tab: Number(params.tab) || 0,
+  }));
+  const target = active.target;
+  const key = sessionKey(id, target, active.tab);
+  const tabs = serverTabs(id);
   const session = getSession(key);
   const web = useRef<WebView<object>>(null);
   // Bumped each time the page (re)loads: a fresh page gets the output replayed.
@@ -167,12 +165,16 @@ export default function TerminalScreen() {
 
   const connect = useCallback(() => {
     const s = getServer(id);
-    if (s) void startSession(s, target, size.current);
-  }, [id, target]);
+    if (s) void startSession(s, target, size.current, active.tab);
+  }, [id, target, active.tab]);
 
   // Page ready: replay what the session already showed, then follow it.
   useEffect(() => {
     if (!page) return;
+    // A tab switch: the page starts clean and shows this session's output.
+    pending.current = [];
+    web.current?.injectJavaScript('window.smReset();true;');
+    resizeSession(key, size.current.cols, size.current.rows);
     const off = listenSession(key, push);
     const s = getSession(key);
     if (s && s.state !== 'closed') {
@@ -253,10 +255,47 @@ export default function TerminalScreen() {
     connect();
   };
 
-  /** Ends the session and closes the screen. */
-  const leave = () => {
-    void closeSession(key);
-    if (router.canGoBack()) router.back();
+  /** Ends a tab's session: the screen moves to a neighbouring tab, or closes with the last. */
+  const closeTab = (k: string) => {
+    const i = tabs.findIndex((t) => t.key === k);
+    const rest = tabs.filter((t) => t.key !== k);
+    void closeSession(k);
+    if (k !== key) return;
+    const next = rest[Math.min(Math.max(i, 0), rest.length - 1)];
+    if (next) setActive({ target: next.target, tab: next.tab });
+    else if (router.canGoBack()) router.back();
+  };
+
+  /** Ends the session and closes the screen (or moves to another tab). */
+  const leave = () => closeTab(key);
+
+  const openTab = (t: TermTarget) => {
+    setSelected('');
+    setScrolledUp(false);
+    setActive({ target: t, tab: nextTab(id, t) });
+  };
+
+  const newTabMenu = () => {
+    const rootOk = server && server.username !== 'root';
+    showSheet(tr('Новая вкладка', 'New tab'), undefined, [
+      { text: tr('Терминал', 'Terminal'), run: () => openTab({ kind: 'host' }) },
+      ...(rootOk
+        ? [
+            {
+              text: tr('Терминал (root)', 'Terminal (root)'),
+              run: () => openTab({ kind: 'host', root: true }),
+            },
+          ]
+        : []),
+      ...(target.kind !== 'host'
+        ? [
+            {
+              text: tr(`Ещё: ${targetTitle(target)}`, `Another: ${targetTitle(target)}`),
+              run: () => openTab(target),
+            },
+          ]
+        : []),
+    ]);
   };
 
   const end = () =>
@@ -314,7 +353,7 @@ export default function TerminalScreen() {
     if (target.kind === 'host' && !target.root && server && server.username !== 'root')
       items.push({
         title: tr('Открыть как root', 'Open as root'),
-        run: () => router.push({ pathname: '/server/[id]/terminal', params: { id, root: '1' } }),
+        run: () => openTab({ kind: 'host', root: true }),
       });
     items.push({ title: tr('Начать заново', 'Start over'), run: restart });
     if (session)
@@ -344,12 +383,12 @@ export default function TerminalScreen() {
   // The shell ended normally (exit, Ctrl+D): close the screen like a terminal window.
   // Only a shell this screen saw running: one that ended earlier gets a fresh start instead.
   const exited = state === 'closed' && session?.exitCode === 0 && !session.error;
-  const sawOpen = useRef(false);
+  const sawOpen = useRef('');
   useEffect(() => {
-    if (state === 'open') sawOpen.current = true;
-    if (exited && sawOpen.current) leave();
+    if (state === 'open') sawOpen.current = key;
+    if (exited && sawOpen.current === key) leave();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, exited]);
+  }, [state, exited, key]);
   const title =
     target.kind === 'host'
       ? `${server?.name ?? ''}${target.root ? ' · root' : ''}`
@@ -434,6 +473,74 @@ export default function TerminalScreen() {
           <SymbolView
             name={{ ios: 'ellipsis', android: 'more_vert', web: 'more_vert' }}
             size={18}
+            weight="semibold"
+            tintColor={CHROME.text}
+          />
+        </Pressable>
+      </View>
+      {/* Tabs: every terminal of this server, like browser tabs. */}
+      <View
+        style={[
+          styles.tabBar,
+          { paddingLeft: Math.max(6, insets.left), paddingRight: Math.max(6, insets.right) },
+        ]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabRow}
+          keyboardShouldPersistTaps="always">
+          {(tabs.some((t) => t.key === key) ? tabs : [...tabs, null]).map((t) => {
+            const k = t?.key ?? key;
+            const on = k === key;
+            const st = t?.state ?? 'connecting';
+            return (
+              <Pressable
+                key={k}
+                onPress={() => {
+                  if (!t || on) return;
+                  setSelected('');
+                  setScrolledUp(false);
+                  setActive({ target: t.target, tab: t.tab });
+                }}
+                onLongPress={() => t && closeTab(t.key)}
+                style={[styles.tab, on && styles.tabOn]}>
+                <View
+                  style={[
+                    styles.tabDot,
+                    {
+                      backgroundColor:
+                        st === 'open' ? '#30D158' : st === 'connecting' ? '#FFD60A' : '#FF453A',
+                    },
+                  ]}
+                />
+                <Text style={[styles.tabText, on && styles.tabTextOn]} numberOfLines={1}>
+                  {t?.title ?? targetTitle(target)}
+                </Text>
+                {t && (
+                  <Pressable
+                    onPress={() => closeTab(t.key)}
+                    hitSlop={8}
+                    accessibilityLabel={tr('Закрыть вкладку', 'Close tab')}>
+                    <SymbolView
+                      name={{ ios: 'xmark', android: 'close', web: 'close' }}
+                      size={10}
+                      weight="bold"
+                      tintColor={on ? CHROME.text : CHROME.hint}
+                    />
+                  </Pressable>
+                )}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        <Pressable
+          onPress={newTabMenu}
+          hitSlop={6}
+          accessibilityLabel={tr('Новая вкладка', 'New tab')}
+          style={({ pressed }) => [styles.tabAdd, pressed && styles.pressed]}>
+          <SymbolView
+            name={{ ios: 'plus', android: 'add', web: 'add' }}
+            size={15}
             weight="semibold"
             tintColor={CHROME.text}
           />
@@ -865,6 +972,38 @@ const styles = StyleSheet.create({
   dots: { flexDirection: 'row', gap: 5 },
   swDot: { width: 10, height: 10, borderRadius: 5 },
   themeName: { fontSize: 13, fontWeight: '600', color: CHROME.text, padding: 8 },
+  tabBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 5,
+    backgroundColor: CHROME.bar,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#ffffff1a',
+  },
+  tabRow: { gap: 6, alignItems: 'center' },
+  tab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 30,
+    maxWidth: 200,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: 'transparent',
+  },
+  tabOn: { backgroundColor: CHROME.key },
+  tabDot: { width: 6, height: 6, borderRadius: 3 },
+  tabText: { fontSize: 13, fontWeight: '600', color: CHROME.hint, flexShrink: 1 },
+  tabTextOn: { color: CHROME.text },
+  tabAdd: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CHROME.key,
+  },
   toEnd: {
     position: 'absolute',
     right: 12,

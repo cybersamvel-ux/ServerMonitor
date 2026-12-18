@@ -72,3 +72,27 @@ describe('terminal input and bytes', () => {
     );
   });
 });
+
+describe('terminal tabs', () => {
+  const { sessionKey, terminalCommand, targetParams } =
+    jest.requireActual('@/lib/terminal/sessions');
+  it('keys the second and later tabs apart, the first keeps the old key', () => {
+    expect(sessionKey('s1', { kind: 'host' })).toBe('s1|host');
+    expect(sessionKey('s1', { kind: 'host' }, 2)).toBe('s1|host#2');
+  });
+  it('gives each tab its own tmux session', () => {
+    const o = { needSudo: false, doas: false, windows: false, tmux: true };
+    expect(terminalCommand({ kind: 'host' }, o)).toBe('tmux new -A -s servermonitor');
+    expect(terminalCommand({ kind: 'host' }, { ...o, tab: 1 })).toBe(
+      'tmux new -A -s servermonitor-2',
+    );
+  });
+  it('reopens a tab from the dock with its number', () => {
+    expect(targetParams('s1', { kind: 'host', root: true }, 1)).toEqual({
+      id: 's1',
+      kind: 'host',
+      root: '1',
+      tab: '1',
+    });
+  });
+});

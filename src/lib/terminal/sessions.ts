@@ -37,6 +37,11 @@ export function targetKey(serverId: string, t: TermTarget) {
   }
 }
 
+/** A session's key: its target, plus the tab number for the second and later tabs. */
+export function sessionKey(serverId: string, t: TermTarget, tab = 0) {
+  return tab ? `${targetKey(serverId, t)}#${tab}` : targetKey(serverId, t);
+}
+
 export function targetTitle(t: TermTarget) {
   switch (t.kind) {
     case 'host':
@@ -54,6 +59,8 @@ export type CommandOpts = {
   doas: boolean;
   windows: boolean;
   tmux: boolean;
+  /** Tab number: tabs after the first get their own tmux session. */
+  tab?: number;
 };
 
 /** What the PTY runs for a target; undefined = the login shell. */
@@ -61,7 +68,9 @@ export function terminalCommand(t: TermTarget, o: CommandOpts): string | undefin
   const sudo = !o.needSudo || o.windows ? '' : o.doas ? 'doas ' : `sudo -p ${shq(SUDO_MARK)} `;
   if (t.kind === 'host') {
     const tmux =
-      o.tmux && !o.windows ? `tmux new -A -s ${TMUX_SESSION}${t.root ? '-root' : ''}` : '';
+      o.tmux && !o.windows
+        ? `tmux new -A -s ${TMUX_SESSION}${o.tab ? `-${o.tab + 1}` : ''}${t.root ? '-root' : ''}`
+        : '';
     if (!t.root || !sudo) return tmux || undefined;
     if (o.doas) return tmux ? `doas ${tmux}` : 'doas -s';
     return `sudo -p ${shq(SUDO_MARK)} -i${tmux ? ` ${tmux}` : ''}`;
@@ -84,6 +93,10 @@ export type Session = {
   key: string;
   serverId: string;
   target: TermTarget;
+  /** Tab number among sessions of the same target (0 = the first). */
+  tab: number;
+  /** When the tab was opened: tabs are listed in this order. */
+  openedAt: number;
   title: string;
   state: SessionState;
   error?: string;
@@ -145,15 +158,18 @@ export async function startSession(
   server: Server,
   target: TermTarget,
   size: { cols: number; rows: number },
+  tab = 0,
 ): Promise<Session> {
-  const key = targetKey(server.id, target);
+  const key = sessionKey(server.id, target, tab);
   const old = sessions.get(key);
   if (old && old.state !== 'closed') return old;
   const s: Session = old ?? {
     key,
     serverId: server.id,
     target,
-    title: targetTitle(target),
+    tab,
+    openedAt: Date.now(),
+    title: tab ? `${targetTitle(target)} ${tab + 1}` : targetTitle(target),
     state: 'connecting',
     tmux: false,
     chunks: [],
@@ -185,6 +201,7 @@ export async function startSession(
       doas: p?.sudo === 'doas',
       windows,
       tmux,
+      tab,
     });
     // The saved password answers sudo's prompt, but only when sudo really asks for one
     // (no NOPASSWD rule) and only as the session's very first output: a program inside
@@ -341,7 +358,11 @@ export const KEYS = {
 } as const;
 
 /** Route params that open the terminal screen on this session's target. */
-export function targetParams(serverId: string, t: TermTarget): Record<string, string> {
+export function targetParams(serverId: string, t: TermTarget, tab = 0): Record<string, string> {
+  return { ...baseParams(serverId, t), ...(tab ? { tab: String(tab) } : {}) };
+}
+
+function baseParams(serverId: string, t: TermTarget): Record<string, string> {
   if (t.kind === 'docker') return { id: serverId, kind: 'docker', cid: t.id, cname: t.name };
   if (t.kind === 'k8s')
     return {
@@ -353,6 +374,18 @@ export function targetParams(serverId: string, t: TermTarget): Record<string, st
       ...(t.container ? { c: t.container } : {}),
     };
   return { id: serverId, kind: 'host', ...(t.root ? { root: '1' } : {}) };
+}
+
+/** The first free tab number for another session on the same target. */
+export function nextTab(serverId: string, t: TermTarget) {
+  let n = 0;
+  while (sessions.has(sessionKey(serverId, t, n))) n++;
+  return n;
+}
+
+/** A server's sessions in the order their tabs were opened. */
+export function serverTabs(serverId: string) {
+  return openSessions(serverId).sort((a, b) => a.openedAt - b.openedAt);
 }
 
 /** Sessions worth reopening from the dock: running, or in tmux (comes back after a drop). */

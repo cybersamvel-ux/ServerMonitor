@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Switch,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,6 +18,7 @@ import { HostWatch } from '@/components/host-watch';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, notify } from '@/components/ui';
+import { MaxContentWidth } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import {
@@ -215,6 +217,7 @@ export default function AlertsScreen() {
   const server = useServer(id);
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const { width: winWidth } = useWindowDimensions();
   const q = useAgentQuery<{ rules: AlertRule[]; default?: boolean }>(id, ['alerts', 'get'], {
     root: true,
   });
@@ -1411,7 +1414,13 @@ export default function AlertsScreen() {
         <View
           style={[
             styles.saveBar,
-            { backgroundColor: theme.backgroundElement, bottom: insets.bottom + 10 },
+            {
+              backgroundColor: theme.backgroundElement,
+              bottom: insets.bottom + 10,
+              // Clear the notch in landscape; on iPad/Mac as wide as the content, not the window.
+              left: Math.max(16, insets.left, (winWidth - MaxContentWidth) / 2 + 16),
+              right: Math.max(16, insets.right, (winWidth - MaxContentWidth) / 2 + 16),
+            },
           ]}>
           <View style={styles.flex}>
             <ThemedText style={[styles.title, styles.bold]}>

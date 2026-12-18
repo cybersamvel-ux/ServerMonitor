@@ -34,7 +34,10 @@ export function TerminalDock() {
       : `${server} · ${s.title}`;
   };
   const open = (s: Session) =>
-    router.push({ pathname: '/server/[id]/terminal', params: targetParams(s.serverId, s.target) });
+    router.push({
+      pathname: '/server/[id]/terminal',
+      params: targetParams(s.serverId, s.target, s.tab),
+    });
   const onPress = () =>
     list.length === 1
       ? open(list[0])
