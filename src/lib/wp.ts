@@ -1047,12 +1047,12 @@ if command -v php >/dev/null 2>&1 && ! php -m 2>/dev/null | grep -qi '^zip$'; th
 fi
 # mysqli: WP-CLI (config create, core install) and the site both need it. PHP that was
 # already on the server (a panel, several versions) may lack it for the version in use.
-FV=$(echo "$SOCK" | sed -n 's#.*/php\([0-9][0-9.]*\)-fpm\.sock$#\1#p')
+FV=$(echo "$SOCK" | sed -n 's#.*/php\\([0-9][0-9.]*\\)-fpm\\.sock$#\\1#p')
 if command -v php >/dev/null 2>&1 && ! php -m 2>/dev/null | grep -qi '^mysqli$' || { [ -n "$FV" ] && [ -d "/etc/php/$FV" ] && [ ! -e "/etc/php/$FV/mods-available/mysqli.ini" ]; }; then
   echo "==> ${tr('PHP-модуль mysqli', 'PHP mysqli module')}"
   V=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null)
   if command -v apt-get >/dev/null 2>&1; then
-    for v in $(printf '%s\n' "$V" "$FV" | sort -u); do [ -n "$v" ] && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "php$v-mysql" >/dev/null 2>&1; done
+    for v in $(printf '%s\\n' "$V" "$FV" | sort -u); do [ -n "$v" ] && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "php$v-mysql" >/dev/null 2>&1; done
     php -m 2>/dev/null | grep -qi '^mysqli$' || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-mysql >/dev/null 2>&1
   else PM=$(command -v dnf || command -v yum); $PM install -y -q php-mysqlnd >/dev/null 2>&1; fi
   for s in $(systemctl list-units 'php*-fpm.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl restart "$s" >/dev/null 2>&1; done
