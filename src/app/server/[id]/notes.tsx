@@ -5,8 +5,10 @@ import { StyleSheet, Switch, View } from 'react-native';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
+import { askText } from '@/components/text-prompt';
 import { Chip, Field, Input, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
+import { groupNames, setServersGroup, useGroupsState } from '@/lib/groups';
 import { reminderDay, syncPayReminder } from '@/lib/pay-reminder';
 import {
   allTags,
@@ -20,7 +22,7 @@ import { isEn, tr } from '@/lib/i18n';
 
 const SUGGESTED = isEn ? ['prod', 'test', 'personal'] : ['прод', 'тест', 'личное'];
 
-/** Groups and notes: provider, plan, billing day, who is responsible. */
+/** Group, tags and notes: provider, plan, billing day, who is responsible. */
 export default function NotesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
@@ -28,6 +30,8 @@ export default function NotesScreen() {
   const { servers } = useServers();
   const [n, setN] = useState<ServerNotes>(() => server?.notes ?? {});
   const [newTag, setNewTag] = useState('');
+  const gs = useGroupsState();
+  const groups = groupNames(servers, gs);
   const tags = server?.tags ?? [];
   const known = [...new Set([...allTags(servers), ...SUGGESTED])].filter((t) => !tags.includes(t));
 
@@ -97,10 +101,43 @@ export default function NotesScreen() {
   return (
     <Screen>
       <ListSection
-        header={tr('Группы', 'Groups')}
+        header={tr('Группа', 'Group')}
         footer={tr(
-          'По группам фильтруются серверы на главном экране; «Выбрать все» в отфильтрованном списке — массовые действия для всей группы.',
-          'Groups filter servers on the home screen; "Select all" in a filtered list gives bulk actions for the whole group.',
+          'Папка на главном экране: у сервера одна группа. Группы, их цвет и порядок — в «Вид списка» → «Управлять группами».',
+          'A folder on the home screen, one per server. Groups, their colour and order: list view → Manage groups.',
+        )}>
+        <View style={styles.pad}>
+          <View style={styles.chips}>
+            <Chip
+              label={tr('Без группы', 'None')}
+              active={!server.group}
+              onPress={() => setServersGroup([id], null)}
+            />
+            {groups.map((g) => (
+              <Chip
+                key={g}
+                label={g}
+                active={server.group === g}
+                onPress={() => setServersGroup([id], g)}
+              />
+            ))}
+            <Chip
+              label={tr('+ Новая', '+ New')}
+              tone="accent"
+              onPress={async () => {
+                const name = await askText({ title: tr('Новая группа', 'New group') });
+                if (name) setServersGroup([id], name);
+              }}
+            />
+          </View>
+        </View>
+      </ListSection>
+
+      <ListSection
+        header={tr('Метки', 'Tags')}
+        footer={tr(
+          'Ярлыки, их может быть несколько. По ним фильтруется главный экран, а в виде «По меткам» серверы разложены по секциям.',
+          'Labels, a server can have several. They filter the home screen, and the "By tag" view splits servers by them.',
         )}>
         <View style={styles.pad}>
           <View style={styles.chips}>
@@ -119,10 +156,7 @@ export default function NotesScreen() {
           <Input
             value={newTag}
             onChangeText={setNewTag}
-            placeholder={tr(
-              'Новая группа, например «клиент Альфа»',
-              'New group, e.g. "client Alpha"',
-            )}
+            placeholder={tr('Новая метка, например «клиент Альфа»', 'New tag, e.g. "client Alpha"')}
             autoCapitalize="sentences"
             onSubmitEditing={() => addTag(newTag)}
             returnKeyType="done"

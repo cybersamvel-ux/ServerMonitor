@@ -32,8 +32,10 @@ export type Server = {
   deviceKeyInstalled?: number;
   /** History before this moment is hidden (for agents that can't clear it). */
   eventsClearedAt?: number;
-  /** Groups: «прод», «тест», «клиент X». */
+  /** Tags (labels, several per server): «прод», «тест», «клиент X». */
   tags?: string[];
+  /** Group folder on the home screen (one per server; see groups.ts). */
+  group?: string;
   /** Shown first on the home screen. */
   pinned?: boolean;
   /** Connect through this server (jump host / bastion). */

@@ -63,8 +63,8 @@ export default function ReorderScreen() {
         {...inset.scrollProps}>
         <ThemedText style={[styles.hint, { color: theme.textSecondary }]}>
           {tr(
-            'Перетащите сервер за ≡. Закреплённые всегда сверху и двигаются только между собой.',
-            'Drag a server by ≡. Pinned servers always stay on top and move only among themselves.',
+            'Перетащите сервер за ≡. Закреплённые всегда сверху и двигаются только между собой. Внутри групп на главном экране серверы идут в этом же порядке.',
+            'Drag a server by ≡. Pinned servers always stay on top and move only among themselves. Within home-screen groups servers keep this order.',
           )}
         </ThemedText>
         <View style={[styles.group, { backgroundColor: theme.backgroundElement }]}>
@@ -172,9 +172,11 @@ function Row({
         <ThemedText style={styles.name} numberOfLines={1}>
           {server.name}
         </ThemedText>
-        {!!server.tags?.length && (
+        {!!(server.group || server.tags?.length) && (
           <ThemedText style={[styles.tags, { color: theme.textSecondary }]} numberOfLines={1}>
-            {server.tags.join(', ')}
+            {[server.group && `📁 ${server.group}`, server.tags?.join(', ')]
+              .filter(Boolean)
+              .join(' · ')}
           </ThemedText>
         )}
       </View>

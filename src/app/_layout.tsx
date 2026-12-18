@@ -6,6 +6,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { AppLock } from '@/components/app-lock';
+import { TextPromptHost } from '@/components/text-prompt';
 import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
@@ -133,7 +134,7 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="server/[id]/notes"
-            options={{ title: tr('Заметки и группы', 'Notes & groups') }}
+            options={{ title: tr('Группа и заметки', 'Group & notes') }}
           />
           <Stack.Screen
             name="server/[id]/docker-images"
@@ -186,9 +187,11 @@ export default function RootLayout() {
             options={{ title: tr('Состояние дисков', 'Disk health') }}
           />
           <Stack.Screen name="server/[id]/backups" options={{ title: tr('Бэкапы', 'Backups') }} />
+          <Stack.Screen name="groups" options={{ title: tr('Группы', 'Groups') }} />
         </Stack>
         <SiriIntents />
         <AnimatedSplashOverlay />
+        <TextPromptHost />
         <AppLock />
       </ThemeProvider>
     </KeyboardProvider>

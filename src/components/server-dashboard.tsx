@@ -56,7 +56,7 @@ const BASIC_TOOLS: {
 }[] = [
   {
     path: 'notes',
-    title: tr('Заметки и группы', 'Notes & groups'),
+    title: tr('Группа, метки, заметки', 'Group, tags, notes'),
     hint: tr('Провайдер, тариф, день оплаты', 'Provider, plan, billing day'),
     color: '#FFCC00',
     icon: { ios: 'note.text', android: 'sticky_note_2', web: 'sticky_note_2' },
@@ -652,8 +652,10 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
               iconColor={t.color}
               title={t.title}
               subtitle={
-                t.path === 'notes' && (server?.tags?.length || server?.notes?.provider)
+                t.path === 'notes' &&
+                (server?.group || server?.tags?.length || server?.notes?.provider)
                   ? [
+                      server?.group,
                       server?.tags?.join(', '),
                       server?.notes?.provider,
                       server?.notes?.payDay

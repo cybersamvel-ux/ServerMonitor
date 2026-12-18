@@ -41,6 +41,7 @@ import { FleetSummary } from '@/components/fleet-summary';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
+import { askText } from '@/components/text-prompt';
 import { Chip } from '@/components/ui';
 import { SkeletonCard } from '@/components/skeleton';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
@@ -75,11 +76,34 @@ import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-
 import { rebootMany, rebootPreflightMany } from '@/lib/power';
 import { describeBulk, upgradeMany } from '@/lib/updates';
 import { pl, tr } from '@/lib/i18n';
+import { showSheet } from '@/lib/action-sheet';
+import {
+  deleteGroup,
+  groupNames,
+  homeSections,
+  renameGroup,
+  setHomeView,
+  setServersGroup,
+  toggleCollapsed,
+  useGroupsState,
+  type HomeSection,
+  type HomeView,
+} from '@/lib/groups';
 
 /** Search and the problems filter appear once the list stops fitting on one screen. */
 const TOOLS_FROM = 4;
 
 type Filter = 'all' | 'problems';
+
+/** A row of the home list: a section header or a server card. */
+type Row =
+  { kind: 'head'; key: string; sec: HomeSection } | { kind: 'server'; key: string; server: Server };
+
+const VIEW_LABEL: Record<HomeView, () => string> = {
+  groups: () => tr('По группам', 'By group'),
+  tags: () => tr('По меткам', 'By tag'),
+  list: () => tr('Списком', 'As a list'),
+};
 
 const isIOS = Platform.OS === 'ios';
 
@@ -102,8 +126,10 @@ export default function ServersScreen() {
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [tag, setTag] = useState<string | null>(null);
+  const groupsState = useGroupsState();
+  const view = groupsState.view;
   const tagList = allTags(servers);
-  const activeTag = tag && tagList.includes(tag) ? tag : null;
+  const activeTag = view !== 'tags' && tag && tagList.includes(tag) ? tag : null;
   const [refreshing, setRefreshing] = useState(false);
   // null = normal mode; a set = bulk selection.
   const [selected, setSelected] = useState<Set<string> | null>(null);
@@ -463,6 +489,125 @@ export default function ServersScreen() {
       (!activeTag || !!s.tags?.includes(activeTag)) &&
       (!q || `${s.name} ${s.host} ${s.username}`.toLowerCase().includes(q)),
   );
+  const sections = homeSections(view, visible, servers, groupsState);
+  const rows: Row[] = sections
+    ? sections.flatMap((sec) => [
+        { kind: 'head' as const, key: `h:${sec.key}`, sec },
+        ...(sec.collapsed && !q
+          ? []
+          : sec.servers.map((server) => ({
+              kind: 'server' as const,
+              key: `${sec.key}|${server.id}`,
+              server,
+            }))),
+      ])
+    : visible.map((server) => ({ kind: 'server' as const, key: server.id, server }));
+
+  const chooseView = () =>
+    showSheet(tr('Вид списка', 'List view'), undefined, [
+      ...(['groups', 'tags', 'list'] as const).map((v) => ({
+        text: `${VIEW_LABEL[v]()}${v === view ? '  ✓' : ''}`,
+        run: () => setHomeView(v),
+      })),
+      { text: tr('Управлять группами…', 'Manage groups…'), run: () => router.push('/groups') },
+    ]);
+
+  const moveToGroup = (ids: string[], after?: () => void) => {
+    const names = groupNames(servers);
+    const newGroup = async () => {
+      const name = await askText({
+        title: tr('Новая группа', 'New group'),
+        message: tr(
+          'Например «Прод», «Клиенты», «Домашние»',
+          'E.g. "Production", "Clients", "Home"',
+        ),
+      });
+      if (name) {
+        setServersGroup(ids, name);
+        after?.();
+      }
+    };
+    showSheet(
+      tr('Переместить в группу', 'Move to group'),
+      `${ids.length} ${pl(ids.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+      [
+        ...names.map((g) => ({
+          text: g,
+          run: () => {
+            setServersGroup(ids, g);
+            after?.();
+          },
+        })),
+        { text: tr('Новая группа…', 'New group…'), run: () => void newGroup() },
+        ...(servers.some((x) => ids.includes(x.id) && x.group)
+          ? [
+              {
+                text: tr('Убрать из группы', 'Remove from group'),
+                destructive: true,
+                run: () => {
+                  setServersGroup(ids, null);
+                  after?.();
+                },
+              },
+            ]
+          : []),
+      ],
+    );
+  };
+
+  const sectionMenu = (sec: HomeSection) => {
+    const ids = sec.servers.map((x) => x.id);
+    const g = sec.group;
+    showSheet(sec.title, undefined, [
+      {
+        text: tr('Выбрать серверы', 'Select servers'),
+        run: () => {
+          if (Platform.OS !== 'web') Haptics.selectionAsync();
+          setSelected(new Set(ids));
+        },
+      },
+      {
+        text: sec.collapsed ? tr('Развернуть', 'Expand') : tr('Свернуть', 'Collapse'),
+        run: () => toggleCollapsed(sec.key),
+      },
+      ...(g
+        ? [
+            {
+              text: tr('Переименовать', 'Rename'),
+              run: async () => {
+                const name = await askText({
+                  title: tr('Название группы', 'Group name'),
+                  value: g,
+                });
+                if (name) renameGroup(g, name);
+              },
+            },
+            { text: tr('Цвет и порядок…', 'Colour and order…'), run: () => router.push('/groups') },
+            {
+              text: tr('Удалить группу', 'Delete group'),
+              destructive: true,
+              run: () =>
+                Alert.alert(
+                  tr(`Удалить группу «${g}»?`, `Delete group "${g}"?`),
+                  tr(
+                    'Серверы останутся, просто без группы.',
+                    'The servers stay, just without a group.',
+                  ),
+                  [
+                    { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+                    {
+                      text: tr('Удалить', 'Delete'),
+                      style: 'destructive',
+                      onPress: () => deleteGroup(g),
+                    },
+                  ],
+                ),
+            },
+          ]
+        : []),
+    ]);
+  };
+
   const firstVisible = visible[0]?.id;
   useEffect(() => {
     // Wide layout: the right column is never empty while there are servers.
@@ -529,10 +674,10 @@ export default function ServersScreen() {
         </>
       )}
 
-      {tagList.length > 0 && (
+      {tagList.length > 0 && view !== 'tags' && (
         <EdgeScroll contentContainerStyle={styles.tags}>
           <Chip
-            label={tr('Все группы', 'All groups')}
+            label={tr('Все метки', 'All tags')}
             active={!activeTag}
             onPress={() => setTag(null)}
           />
@@ -547,10 +692,40 @@ export default function ServersScreen() {
         </EdgeScroll>
       )}
 
-      {servers.length > 0 && !showTools && (
-        <ThemedText type="small" themeColor="textSecondary" style={styles.sectionHeader}>
-          {tr('МОИ СЕРВЕРЫ', 'MY SERVERS')}
-        </ThemedText>
+      {servers.length > 0 && (
+        <View style={styles.listHead}>
+          <ThemedText type="small" themeColor="textSecondary" style={styles.sectionHeader}>
+            {tr('МОИ СЕРВЕРЫ', 'MY SERVERS')}
+          </ThemedText>
+          {servers.length > 1 && !selecting && (
+            <Pressable
+              onPress={chooseView}
+              hitSlop={8}
+              style={({ pressed }) => [styles.viewBtn, pressed && { opacity: 0.6 }]}>
+              <SymbolView
+                name={{
+                  ios: view === 'list' ? 'list.bullet' : view === 'tags' ? 'tag' : 'folder',
+                  android: 'view_list',
+                  web: 'view_list',
+                }}
+                size={14}
+                tintColor={theme.accent}
+              />
+              <ThemedText type="small" style={[styles.viewText, { color: theme.accent }]}>
+                {VIEW_LABEL[view]()}
+              </ThemedText>
+              <SymbolView
+                name={{
+                  ios: 'chevron.up.chevron.down',
+                  android: 'unfold_more',
+                  web: 'unfold_more',
+                }}
+                size={11}
+                tintColor={theme.accent}
+              />
+            </Pressable>
+          )}
+        </View>
       )}
     </View>
   );
@@ -592,7 +767,7 @@ export default function ServersScreen() {
       />
       {/* Cards present at first render don't fade in; later ones (filter, scroll) do. */}
       <LayoutAnimationConfig skipEntering>
-        <Animated.FlatList<Server>
+        <Animated.FlatList<Row>
           style={{ backgroundColor: theme.background }}
           contentContainerStyle={[styles.content, !isIOS && { paddingTop: headerHeight }]}
           contentInsetAdjustmentBehavior="never"
@@ -604,19 +779,42 @@ export default function ServersScreen() {
           scrollEventThrottle={16}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          data={loaded ? visible : []}
-          keyExtractor={(s) => s.id}
-          renderItem={({ item }) => (
-            <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(150)}>
-              <ServerCard
-                server={item}
+          data={loaded ? rows : []}
+          keyExtractor={(r) => r.key}
+          renderItem={({ item }) =>
+            item.kind === 'head' ? (
+              <SectionHead
+                sec={item.sec}
+                problems={item.sec.servers.filter((x) => problemIds.has(x.id)).length}
                 selecting={selecting}
-                selected={!!selected?.has(item.id)}
-                onToggleSelect={() => toggleSelect(item.id)}
-                onStartSelect={servers.length > 1 ? () => startSelect(item.id) : undefined}
+                allSelected={item.sec.servers.every((x) => selected?.has(x.id))}
+                onPress={() => {
+                  if (!selecting) return toggleCollapsed(item.sec.key);
+                  const ids = item.sec.servers.map((x) => x.id);
+                  setSelected((cur) => {
+                    const next = new Set(cur ?? []);
+                    const all = ids.every((id) => next.has(id));
+                    for (const id of ids) {
+                      if (all) next.delete(id);
+                      else next.add(id);
+                    }
+                    return next;
+                  });
+                }}
+                onLongPress={() => sectionMenu(item.sec)}
               />
-            </Animated.View>
-          )}
+            ) : (
+              <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(150)}>
+                <ServerCard
+                  server={item.server}
+                  selecting={selecting}
+                  selected={!!selected?.has(item.server.id)}
+                  onToggleSelect={() => toggleSelect(item.server.id)}
+                  onStartSelect={servers.length > 1 ? () => startSelect(item.server.id) : undefined}
+                />
+              </Animated.View>
+            )
+          }
           // Cards that stay slide to their new place instead of jumping.
           itemLayoutAnimation={LinearTransition.duration(260)}
           ItemSeparatorComponent={Separator}
@@ -710,6 +908,12 @@ export default function ServersScreen() {
                 }
               />
               <BarAction
+                icon={{ ios: 'folder', android: 'folder', web: 'folder' }}
+                label={tr('Группа', 'Group')}
+                disabled={!n}
+                onPress={() => moveToGroup(chosen.map((s) => s.id))}
+              />
+              <BarAction
                 icon={{ ios: 'moon', android: 'bedtime', web: 'bedtime' }}
                 label={tr('Тишина', 'Mute')}
                 disabled={!n}
@@ -792,6 +996,71 @@ function BarAction({
   );
 }
 
+function SectionHead({
+  sec,
+  problems,
+  selecting,
+  allSelected,
+  onPress,
+  onLongPress,
+}: {
+  sec: HomeSection;
+  problems: number;
+  selecting: boolean;
+  allSelected: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: !sec.collapsed }}
+      style={({ pressed }) => [styles.secHead, pressed && { opacity: 0.6 }]}>
+      {sec.color ? (
+        <View style={[styles.secDot, { backgroundColor: sec.color }]} />
+      ) : (
+        <SymbolView
+          name={
+            sec.key.startsWith('t:')
+              ? { ios: 'tag', android: 'label', web: 'label' }
+              : { ios: 'tray', android: 'inbox', web: 'inbox' }
+          }
+          size={13}
+          tintColor={theme.textSecondary}
+        />
+      )}
+      <ThemedText style={styles.secTitle} numberOfLines={1}>
+        {sec.title}
+      </ThemedText>
+      <ThemedText type="small" themeColor="textSecondary" style={styles.secCount}>
+        {sec.servers.length}
+      </ThemedText>
+      {problems > 0 && (
+        <View style={[styles.secBadge, { backgroundColor: theme.danger }]}>
+          <ThemedText style={styles.secBadgeText}>{problems}</ThemedText>
+        </View>
+      )}
+      <View style={styles.flex1} />
+      {selecting ? (
+        <ThemedText type="small" style={[styles.secAction, { color: theme.accent }]}>
+          {allSelected ? tr('Снять', 'Deselect') : tr('Выбрать', 'Select')}
+        </ThemedText>
+      ) : (
+        <SymbolView
+          name={{ ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }}
+          size={13}
+          weight="semibold"
+          tintColor={theme.textSecondary}
+          style={{ transform: [{ rotate: sec.collapsed ? '-90deg' : '0deg' }] }}
+        />
+      )}
+    </Pressable>
+  );
+}
+
 function Separator() {
   return <View style={styles.separator} />;
 }
@@ -826,14 +1095,45 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.6 },
-  sectionHeader: {
-    fontSize: 13,
-    lineHeight: 18,
+  sectionHeader: { fontSize: 13, lineHeight: 18 },
+  separator: { height: Spacing.two + 4 },
+  listHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: Spacing.three,
     marginTop: Spacing.two,
     marginBottom: -Spacing.two,
   },
-  separator: { height: Spacing.two + 4 },
+  viewBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 2 },
+  viewText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  secHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 6,
+    paddingHorizontal: 4,
+    minHeight: 30,
+  },
+  secDot: { width: 10, height: 10, borderRadius: 5 },
+  secTitle: { fontSize: 15, lineHeight: 20, fontWeight: '700', flexShrink: 1 },
+  secCount: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
+  secBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    justifyContent: 'center',
+  },
+  secBadgeText: {
+    color: '#fff',
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  secAction: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  flex1: { flex: 1 },
   loader: { marginTop: Spacing.five },
   skeleton: { gap: Spacing.three },
   nothing: { paddingVertical: Spacing.five },
