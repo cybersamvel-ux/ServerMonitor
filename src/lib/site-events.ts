@@ -1,5 +1,5 @@
 /** Sites or projects changed on a server: screens that list them reload. */
-type Topic = 'sites' | 'apps';
+type Topic = 'sites' | 'apps' | 'langs';
 const listeners = new Set<(topic: Topic, serverId: string) => void>();
 
 export function onServerChanged(topic: Topic, fn: (serverId: string) => void) {

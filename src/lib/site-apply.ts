@@ -140,7 +140,10 @@ function hashLines(web: SiteWeb, password: string) {
 
 function phpLines(p: ServerPlatform | undefined) {
   return [
-    'SOCK=$(ls /run/php/php*-fpm.sock /run/php-fpm/www.sock 2>/dev/null | sort -V | tail -n 1)',
+    // The main PHP (Languages screen) first, else the newest FPM.
+    'PV=$(php -r \'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;\' 2>/dev/null)',
+    'SOCK=""; [ -n "$PV" ] && [ -S "/run/php/php$PV-fpm.sock" ] && SOCK=/run/php/php$PV-fpm.sock',
+    '[ -n "$SOCK" ] || SOCK=$(ls /run/php/php*-fpm.sock /run/php-fpm/www.sock 2>/dev/null | sort -V | tail -n 1)',
     `if [ -z "$SOCK" ]; then echo "==> PHP-FPM"; ${installScript(p, PHP_FPM, { what: 'PHP-FPM', epel: true })} || exit 1`,
     "  for s in $(systemctl list-unit-files 'php*-fpm.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl enable --now \"$s\" >/dev/null 2>&1; done",
     '  [ -d /run/systemd/system ] || for s in /etc/init.d/php*-fpm; do [ -x "$s" ] && "$s" start >/dev/null 2>&1; done; sleep 1',

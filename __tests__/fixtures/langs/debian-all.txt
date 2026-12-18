@@ -1,0 +1,25 @@
+arch=x86_64
+apt=1
+__LANGS_OK__
+M	node	24.24.0	0	
+M	node	26.15.1	1	
+M	python	3.13.18	1	
+M	go	1.27.5	1	
+M	java	21.0.13.1	1	
+M	bun	1.4.5	1	
+M	deno	2.9.9	1	
+M	rust	1.100.1	1	1.100.1-x86_64-unknown-linux-gnu
+M	dotnet	10.0.405	0	
+P	/usr/bin/php8.4	8.4.29
+C	node	/usr/local/bin/node	/opt/sm-lang/node/26.15.1/bin/node	v26.15.1
+C	python	/usr/local/bin/python3	/opt/sm-lang/python/.uv/cpython-3.13.18-linux-x86_64-gnu/bin/python3.13	Python 3.13.18
+C	go	/usr/local/bin/go	/opt/sm-lang/go/1.27.5/bin/go	go version go1.27.5 linux/amd64
+C	rust	/usr/local/bin/rustc	/usr/local/bin/rustc	rustc 1.100.1 (20ddd0171 2026-11-25)
+C	java	/usr/local/bin/java	/opt/sm-lang/java/21.0.13.1/bin/java	openjdk version "21.0.13.1" 2026-11-17 LTS
+C	dotnet	/usr/local/bin/dotnet	/opt/sm-lang/dotnet/dotnet	10.0.405
+C	bun	/usr/local/bin/bun	/opt/sm-lang/bun/1.4.5/bin/bun	1.4.5
+C	deno	/usr/local/bin/deno	/opt/sm-lang/deno/2.9.9/bin/deno	deno 2.9.9 (stable, release, x86_64-unknown-linux-gnu)
+C	php	/usr/bin/php	/usr/bin/php8.4	8.4.29
+T	uv	/usr/local/bin/uv
+T	uvx	/usr/local/bin/uvx
+T	poetry	/usr/local/bin/poetry

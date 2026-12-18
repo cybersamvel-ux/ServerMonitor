@@ -1,0 +1,18 @@
+arch=x86_64
+apt=1
+P	/usr/bin/php8.2	8.2.37
+C	node	/usr/bin/node	/usr/bin/node	v18.20.4
+C	python	/usr/bin/python3	/usr/bin/python3.11	Python 3.11.2
+C	go	/usr/bin/go	/usr/lib/go-1.19/bin/go	go version go1.19.8 linux/amd64
+C	java	/usr/bin/java	/usr/lib/jvm/java-17-openjdk-amd64/bin/java	openjdk version "17.0.21.1" 2026-11-17
+C	php	/usr/bin/php	/usr/bin/php8.2	8.2.37
+O	node	system	/usr/bin/node	v18.20.4
+O	node	system	/usr/bin/nodejs	v18.20.4
+O	python	system	/usr/bin/python3	Python 3.11.2
+O	python	system	/usr/bin/python3.11	Python 3.11.2
+O	go	system	/usr/bin/go	go version go1.19.8 linux/amd64
+O	go	system	/usr/lib/go-1.19/bin/go	go version go1.19.8 linux/amd64
+O	java	system	/usr/lib/jvm/java-1.17.0-openjdk-amd64/bin/java	openjdk version "17.0.21.1" 2026-11-17
+O	java	system	/usr/lib/jvm/java-17-openjdk-amd64/bin/java	openjdk version "17.0.21.1" 2026-11-17
+O	node	nvm:deploy	/home/deploy/.nvm/versions/node/v20.11.0/bin/node	v18.20.4
+__LANGS_OK__

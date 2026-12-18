@@ -114,6 +114,29 @@ export default function RuntimesScreen() {
           </ListSection>
         );
       })}
+      {q.data && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'chevron.left.forwardslash.chevron.right', android: 'code', web: 'code' }}
+            iconColor="#FF2D55"
+            title={tr('Языки и версии', 'Languages')}
+            subtitle={tr(
+              'Node, Python, Go, Rust, Java, .NET, PHP',
+              'Node, Python, Go, Rust, Java, .NET, PHP',
+            )}
+            chevron
+            onPress={() => router.push({ pathname: '/server/[id]/langs', params: { id } })}
+          />
+          <ListRow
+            icon={{ ios: 'shippingbox.fill', android: 'deployed_code', web: 'deployed_code' }}
+            iconColor="#AF52DE"
+            title={tr('Проекты', 'Projects')}
+            subtitle={tr('Свои приложения как службы на портах', 'Your apps as services on ports')}
+            chevron
+            onPress={() => router.push({ pathname: '/server/[id]/apps', params: { id } })}
+          />
+        </ListSection>
+      )}
     </Screen>
   );
 }

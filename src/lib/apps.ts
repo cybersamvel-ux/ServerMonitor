@@ -133,7 +133,9 @@ export function startScript(s: AppSpec) {
 # ServerMonitor app ${s.name}: started by sm-app-${s.name}.service
 H=$(getent passwd ${shq(s.user)} | cut -d: -f6); [ -n "$H" ] || H=/root
 N=$(ls -d "$H"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1)
-export HOME="$H" PATH="$N:$H/.local/bin:$H/.bun/bin:$H/.deno/bin:$H/.cargo/bin:$H/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+[ -d /opt/sm-lang/java/current ] && export JAVA_HOME=/opt/sm-lang/java/current
+[ -x /opt/sm-lang/dotnet/dotnet ] && export DOTNET_ROOT=/opt/sm-lang/dotnet DOTNET_CLI_TELEMETRY_OPTOUT=1
+export HOME="$H" PATH="$N:$H/.local/bin:$H/.bun/bin:$H/.deno/bin:$H/.cargo/bin:$H/go/bin:/opt/sm-lang/node/current/bin:/opt/sm-lang/go/current/bin:/opt/sm-lang/java/current/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 cd ${shq(s.dir)} || exit 1
 exec ${s.cmd}
 `;

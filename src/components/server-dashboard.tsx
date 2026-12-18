@@ -155,6 +155,16 @@ const BASIC_TOOLS: {
     icon: { ios: 'shippingbox.fill', android: 'deployed_code', web: 'deployed_code' },
   },
   {
+    path: 'langs',
+    title: tr('Языки и версии', 'Languages'),
+    hint: tr(
+      'Node, Python, Go, Rust, Java, .NET, PHP: версии и основная',
+      'Node, Python, Go, Rust, Java, .NET, PHP: versions and the main one',
+    ),
+    color: '#FF2D55',
+    icon: { ios: 'chevron.left.forwardslash.chevron.right', android: 'code', web: 'code' },
+  },
+  {
     path: 'ports',
     title: tr('Карта портов', 'Port map'),
     hint: tr('Кто слушает порты, домены, доступ снаружи', 'Who listens, domains, outside access'),
