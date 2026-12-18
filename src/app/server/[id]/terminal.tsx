@@ -508,8 +508,13 @@ export default function TerminalScreen() {
                   style={[
                     styles.tabDot,
                     {
-                      backgroundColor:
-                        st === 'open' ? '#30D158' : st === 'connecting' ? '#FFD60A' : '#FF453A',
+                      backgroundColor: t?.restored
+                        ? CHROME.hint
+                        : st === 'open'
+                          ? '#30D158'
+                          : st === 'connecting'
+                            ? '#FFD60A'
+                            : '#FF453A',
                     },
                   ]}
                 />

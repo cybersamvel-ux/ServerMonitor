@@ -2,7 +2,7 @@ import { tr } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
-import { Animated, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -42,6 +42,12 @@ export function PinPad({
   footer,
 }: Props) {
   const theme = useTheme();
+  const { width, height } = useWindowDimensions();
+  // A phone on its side: text left, keypad right, keys sized to the height.
+  const side = width > height && height < 600;
+  const key = side ? Math.max(48, Math.min(KEY, Math.floor((height - 60 - 3 * 10) / 4))) : KEY;
+  const gap = side ? 10 : 16;
+  const keyStyle = { width: key, height: key };
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [shake] = useState(() => new Animated.Value(0));
@@ -76,8 +82,8 @@ export function PinPad({
   };
 
   return (
-    <View style={styles.wrap}>
-      <View style={styles.top}>
+    <View style={[styles.wrap, side && styles.wrapSide]}>
+      <View style={[styles.top, side && styles.topSide]}>
         <ThemedText style={styles.title}>{title}</ThemedText>
         <Animated.View style={[styles.dots, { transform: [{ translateX: shake }] }]}>
           {Array.from({ length: PIN_LENGTH }, (_, i) => (
@@ -96,53 +102,71 @@ export function PinPad({
           style={[styles.message, { color: error ? theme.danger : theme.textSecondary }]}>
           {message ?? ' '}
         </ThemedText>
-      </View>
-
-      <View style={styles.grid}>
-        {KEYS.map((k) => (
-          <Key key={k} label={k} onPress={() => press(k)} disabled={disabled} />
-        ))}
-        {biometric ? (
-          <Pressable
-            style={styles.key}
-            onPress={biometric.onPress}
-            accessibilityLabel={tr('Биометрия', 'Biometrics')}>
-            <SymbolView name={biometric.icon} size={30} tintColor={theme.text} />
+        {side && footer && (
+          <Pressable onPress={footer.onPress} hitSlop={10}>
+            <ThemedText style={[styles.footer, { color: theme.accent }]}>{footer.label}</ThemedText>
           </Pressable>
-        ) : onCancel ? (
-          <Pressable style={styles.key} onPress={onCancel}>
-            <ThemedText style={styles.textKey}>{tr('Отмена', 'Cancel')}</ThemedText>
-          </Pressable>
-        ) : (
-          <View style={styles.key} />
         )}
-        <Key label="0" onPress={() => press('0')} disabled={disabled} />
-        <Pressable style={styles.key} onPress={erase} accessibilityLabel={tr('Стереть', 'Delete')}>
-          {pin.length > 0 && (
-            <SymbolView
-              name={{ ios: 'delete.left', android: 'backspace', web: 'backspace' }}
-              size={26}
-              tintColor={theme.text}
-            />
-          )}
-        </Pressable>
       </View>
 
-      <Pressable onPress={footer?.onPress} disabled={!footer} hitSlop={10}>
-        <ThemedText style={[styles.footer, { color: theme.accent }]}>
-          {footer?.label ?? ' '}
-        </ThemedText>
-      </Pressable>
+      <View style={side ? styles.sideRight : undefined}>
+        <View
+          style={[
+            styles.grid,
+            { width: key * 3 + gap * 1.5 * 2, rowGap: gap, columnGap: gap * 1.5 },
+          ]}>
+          {KEYS.map((k) => (
+            <Key key={k} label={k} size={key} onPress={() => press(k)} disabled={disabled} />
+          ))}
+          {biometric ? (
+            <Pressable
+              style={[styles.key, keyStyle]}
+              onPress={biometric.onPress}
+              accessibilityLabel={tr('Биометрия', 'Biometrics')}>
+              <SymbolView name={biometric.icon} size={30} tintColor={theme.text} />
+            </Pressable>
+          ) : onCancel ? (
+            <Pressable style={[styles.key, keyStyle]} onPress={onCancel}>
+              <ThemedText style={styles.textKey}>{tr('Отмена', 'Cancel')}</ThemedText>
+            </Pressable>
+          ) : (
+            <View style={[styles.key, keyStyle]} />
+          )}
+          <Key label="0" size={key} onPress={() => press('0')} disabled={disabled} />
+          <Pressable
+            style={[styles.key, keyStyle]}
+            onPress={erase}
+            accessibilityLabel={tr('Стереть', 'Delete')}>
+            {pin.length > 0 && (
+              <SymbolView
+                name={{ ios: 'delete.left', android: 'backspace', web: 'backspace' }}
+                size={26}
+                tintColor={theme.text}
+              />
+            )}
+          </Pressable>
+        </View>
+      </View>
+
+      {!side && (
+        <Pressable onPress={footer?.onPress} disabled={!footer} hitSlop={10}>
+          <ThemedText style={[styles.footer, { color: theme.accent }]}>
+            {footer?.label ?? ' '}
+          </ThemedText>
+        </Pressable>
+      )}
     </View>
   );
 }
 
 function Key({
   label,
+  size,
   onPress,
   disabled,
 }: {
   label: string;
+  size: number;
   onPress: () => void;
   disabled?: boolean;
 }) {
@@ -154,10 +178,11 @@ function Key({
       style={({ pressed }) => [
         styles.key,
         styles.digitKey,
+        { width: size, height: size, borderRadius: size / 2 },
         { backgroundColor: pressed ? theme.border : theme.backgroundSelected },
         disabled && styles.dim,
       ]}>
-      <ThemedText style={styles.digit}>{label}</ThemedText>
+      <ThemedText style={[styles.digit, size < 64 && styles.digitSmall]}>{label}</ThemedText>
     </Pressable>
   );
 }
@@ -166,6 +191,10 @@ const KEY = 78;
 
 const styles = StyleSheet.create({
   wrap: { alignItems: 'center', gap: Spacing.four },
+  wrapSide: { flexDirection: 'row', gap: 56 },
+  topSide: { maxWidth: 260 },
+  sideRight: { alignItems: 'center' },
+  digitSmall: { fontSize: 26, lineHeight: 32 },
   top: { alignItems: 'center', gap: Spacing.three },
   title: { fontSize: 20, lineHeight: 26, fontWeight: '600', textAlign: 'center' },
   dots: { flexDirection: 'row', gap: 20 },

@@ -199,8 +199,8 @@ export const ALL_TOOLS: Tool[] = [
     section: 'apps',
     title: tr('Среды запуска', 'Runtimes'),
     hint: tr(
-      'PM2, Supervisor, Podman, LXD, Proxmox, Laravel, Django…',
-      'PM2, Supervisor, Podman, LXD, Proxmox, Laravel, Django…',
+      'Coolify, CapRover, Dokku, PM2, Supervisor, Proxmox, LXD, Laravel, Django…',
+      'Coolify, CapRover, Dokku, PM2, Supervisor, Proxmox, LXD, Laravel, Django…',
     ),
     color: '#2B037A',
     icon: { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' },

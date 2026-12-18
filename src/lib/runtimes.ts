@@ -1205,24 +1205,160 @@ const DOKKU: RuntimeAdapter = {
   ],
 };
 
+/** Containers as list items with logs, restart and start/stop (Docker CLI). */
+function containerItems(out: string, label: (name: string, extra: string[]) => string) {
+  return out
+    .split('\n')
+    .filter((l) => l.includes('\t'))
+    .map((l) => {
+      const [name, state, status, ...extra] = l.split('\t');
+      const running = state === 'running';
+      const title = label(name, extra);
+      return {
+        id: name,
+        title,
+        subtitle: join(status, title !== name && name),
+        tone: running ? ('ok' as const) : ('bad' as const),
+        actions: [
+          view(tr('Логи', 'Logs'), `docker logs --tail 200 ${shq(name)} 2>&1`),
+          act(
+            tr('Перезапустить', 'Restart'),
+            `Docker: restart ${name}`,
+            tailed(`docker restart ${shq(name)}`, 3),
+          ),
+          running
+            ? act(
+                tr('Остановить', 'Stop'),
+                `Docker: stop ${name}`,
+                tailed(`docker stop ${shq(name)}`, 3),
+                { destructive: true, confirm: tr(`Остановить ${name}?`, `Stop ${name}?`) },
+              )
+            : act(
+                tr('Запустить', 'Start'),
+                `Docker: start ${name}`,
+                tailed(`docker start ${shq(name)}`, 3),
+              ),
+        ],
+      };
+    });
+}
+
+const PS_FMT = `'{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Label "coolify.projectName"}}\t{{.Label "coolify.resourceName"}}'`;
+
 const COOLIFY: RuntimeAdapter = {
   name: 'Coolify',
   about: tr(
-    'Приложения и деплои — в веб-интерфейсе Coolify; их контейнеры видны в разделе Docker.',
-    'Apps and deploys live in the Coolify web UI; their containers show in the Docker section.',
+    'Приложения, базы и сервисы Coolify. Деплой, переменные и домены — в веб-интерфейсе Coolify.',
+    'Coolify apps, databases and services. Deploys, variables and domains live in the Coolify web UI.',
   ),
   ui: { port: 8000, https: false },
-  sections: [],
+  sections: [
+    {
+      key: 'apps',
+      title: tr('Приложения и базы', 'Apps and databases'),
+      icon: ICON.app,
+      color: '#6B16ED',
+      load: async (s) =>
+        containerItems(
+          await sh(s, `docker ps -a --filter label=coolify.managed=true --format ${PS_FMT}`),
+          (name, [project, resource]) =>
+            resource ? (project ? `${project} / ${resource}` : resource) : name,
+        ).filter((it) => !/^coolify(-|$)/.test(it.id)),
+    },
+    {
+      key: 'system',
+      title: tr('Сам Coolify', 'Coolify itself'),
+      icon: ICON.proc,
+      color: '#8E8E93',
+      footer: tr(
+        'Служебные контейнеры: панель, её база, Redis, realtime и прокси.',
+        'Its own containers: the panel, its database, Redis, realtime and the proxy.',
+      ),
+      load: async (s) =>
+        containerItems(
+          await sh(s, `docker ps -a --filter name=^coolify --format ${PS_FMT}`),
+          (name) => name,
+        ),
+    },
+  ],
 };
+
+/** CapRover apps are swarm services named srv-captain--<app>. */
+function serviceItems(out: string, strip: string) {
+  return out
+    .split('\n')
+    .filter((l) => l.includes('\t'))
+    .map((l) => {
+      const [name, replicas, image] = l.split('\t');
+      const [up, want] = replicas.split('/').map((x) => parseInt(x, 10));
+      const app = name.startsWith(strip) ? name.slice(strip.length) : name;
+      return {
+        id: name,
+        title: app,
+        subtitle: join(
+          want === 0
+            ? tr('остановлено', 'stopped')
+            : tr(`экземпляров ${replicas}`, `instances ${replicas}`),
+          image,
+        ),
+        tone: want === 0 ? undefined : up >= want ? ('ok' as const) : ('bad' as const),
+        actions: [
+          view(tr('Логи', 'Logs'), `docker service logs --tail 200 --raw ${shq(name)} 2>&1`),
+          act(
+            tr('Перезапустить', 'Restart'),
+            `CapRover: restart ${app}`,
+            tailed(`docker service update --force --detach ${shq(name)}`, 3),
+          ),
+          want === 0
+            ? act(
+                tr('Запустить', 'Start'),
+                `CapRover: start ${app}`,
+                tailed(`docker service scale --detach ${shq(name)}=1`, 3),
+              )
+            : act(
+                tr('Остановить', 'Stop'),
+                `CapRover: stop ${app}`,
+                tailed(`docker service scale --detach ${shq(name)}=0`, 3),
+                { destructive: true, confirm: tr(`Остановить ${app}?`, `Stop ${app}?`) },
+              ),
+        ],
+      };
+    });
+}
+
+const SVC_FMT = `'{{.Name}}\t{{.Replicas}}\t{{.Image}}'`;
 
 const CAPROVER: RuntimeAdapter = {
   name: 'CapRover',
   about: tr(
-    'Приложения и деплои — в веб-интерфейсе CapRover; сервисы видны в разделе Docker.',
-    'Apps and deploys live in the CapRover web UI; services show in the Docker section.',
+    'Приложения CapRover. Деплой, домены и HTTPS — в веб-интерфейсе CapRover.',
+    'CapRover apps. Deploys, domains and HTTPS live in the CapRover web UI.',
   ),
   ui: { port: 3000, https: false },
-  sections: [],
+  sections: [
+    {
+      key: 'apps',
+      title: tr('Приложения', 'Apps'),
+      icon: ICON.app,
+      color: '#1C7CD6',
+      load: async (s) =>
+        serviceItems(
+          await sh(s, `docker service ls --filter name=srv-captain-- --format ${SVC_FMT}`),
+          'srv-captain--',
+        ),
+    },
+    {
+      key: 'system',
+      title: tr('Сам CapRover', 'CapRover itself'),
+      icon: ICON.proc,
+      color: '#8E8E93',
+      load: async (s) =>
+        serviceItems(
+          await sh(s, `docker service ls --filter name=captain- --format ${SVC_FMT}`),
+          'captain-',
+        ),
+    },
+  ],
 };
 
 export const RUNTIMES: Record<RuntimeId, RuntimeAdapter> = {
@@ -1249,3 +1385,39 @@ export const RUNTIMES_TESTED: Partial<Record<RuntimeId, true>> = {
   laravel: true,
   django: true,
 };
+
+// ---------- installing a PaaS ----------
+
+export type PaasId = 'coolify' | 'caprover';
+
+export const PAAS: Record<PaasId, { name: string; text: string; minutes: number; script: string }> =
+  {
+    coolify: {
+      name: 'Coolify',
+      text: tr(
+        'Бесплатный self-hosted аналог Heroku/Vercel: деплой из Git, базы, HTTPS. Ставит Docker и свой прокси на порты 80 и 443. Нужны 2 ГБ памяти и чистый сервер (без nginx и Apache).',
+        'A free self-hosted Heroku/Vercel: deploys from Git, databases, HTTPS. Installs Docker and its own proxy on ports 80 and 443. Needs 2 GB memory and a clean server (no nginx or Apache).',
+      ),
+      minutes: 10,
+      // The official installer (coolify.io/docs/get-started/installation).
+      script: `set -e
+curl -fsSL https://cdn.coollabs.io/coolify/install.sh -o /tmp/coolify-install.sh
+bash /tmp/coolify-install.sh
+rm -f /tmp/coolify-install.sh`,
+    },
+    caprover: {
+      name: 'CapRover',
+      text: tr(
+        'Бесплатная PaaS на Docker Swarm: приложения в один клик, деплой из Git, HTTPS. Занимает порты 80, 443 и 3000. Нужен чистый сервер (без nginx и Apache). Пароль по умолчанию — captain42, смените его сразу.',
+        'A free PaaS on Docker Swarm: one-click apps, deploys from Git, HTTPS. Takes ports 80, 443 and 3000. Needs a clean server (no nginx or Apache). The default password is captain42, change it right away.',
+      ),
+      minutes: 5,
+      // The official one-liner (caprover.com/docs/get-started.html); Docker first if missing.
+      script: `set -e
+if ! command -v docker >/dev/null 2>&1; then curl -fsSL https://get.docker.com -o /tmp/get-docker.sh && sh /tmp/get-docker.sh && rm -f /tmp/get-docker.sh; fi
+docker run -d -p 80:80 -p 443:443 -p 3000:3000 -e ACCEPTED_TERMS=true -v /var/run/docker.sock:/var/run/docker.sock -v /captain:/captain caprover/caprover
+echo "Waiting for CapRover to start…"
+for i in $(seq 1 60); do docker service ls --format '{{.Name}}' 2>/dev/null | grep -q '^captain-captain$' && break; sleep 5; done
+docker service ls --filter name=captain- --format '{{.Name}} {{.Replicas}}'`,
+    },
+  };

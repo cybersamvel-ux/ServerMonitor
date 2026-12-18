@@ -967,16 +967,19 @@ const styles = StyleSheet.create({
   sub: { fontSize: 13, lineHeight: 18 },
   small: { fontSize: 12, lineHeight: 16 },
   link: { fontSize: 15, lineHeight: 20, fontWeight: '500' },
-  actions: { flexDirection: 'row', gap: 8 },
+  // Side by side while both fit, one under the other on a narrow screen.
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   button: {
-    flex: 1,
-    height: 44,
+    flexGrow: 1,
+    flexBasis: 160,
+    minHeight: 44,
     paddingHorizontal: 12,
+    paddingVertical: 10,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
+  buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600', textAlign: 'center' },
   log: { height: 220, borderRadius: 10 },
   logContent: { padding: 10 },
   safeRow: {

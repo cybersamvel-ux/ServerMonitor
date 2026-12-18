@@ -1,7 +1,7 @@
 import { tr } from '@/lib/i18n';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
-import { AppState, Modal, StyleSheet, View } from 'react-native';
+import { AppState, Modal, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { PinPad } from '@/components/pin-pad';
@@ -68,6 +68,8 @@ function PrivacyCover() {
 
 function LockScreen() {
   const theme = useTheme();
+  const win = useWindowDimensions();
+  const landscape = win.width > win.height && win.height < 600;
   const { biometrics, pinEnabled } = useSettings();
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState(false);
@@ -139,7 +141,7 @@ function LockScreen() {
       presentationStyle="fullScreen"
       onRequestClose={() => {}}>
       <SafeAreaView style={[styles.screen, { backgroundColor: theme.background }]}>
-        <View style={styles.brand}>
+        <View style={[styles.brand, landscape && styles.hidden]}>
           <SymbolView
             name={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
             size={22}
@@ -221,4 +223,5 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.three,
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  hidden: { display: 'none' },
 });

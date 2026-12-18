@@ -92,6 +92,8 @@ export type SessionState = 'connecting' | 'open' | 'closed';
 
 export type Session = {
   key: string;
+  /** Left from the last run: no shell yet, opening it reattaches to tmux. */
+  restored?: true;
   serverId: string;
   target: TermTarget;
   /** Tab number among sessions of the same target (0 = the first). */
@@ -170,6 +172,7 @@ void loadItem(RESTORE_KEY)
 function placeholder(r: Saved): Session {
   return {
     ...r,
+    restored: true,
     state: 'closed',
     tmux: true,
     chunks: [],
@@ -458,13 +461,19 @@ function baseParams(serverId: string, t: TermTarget): Record<string, string> {
 /** The first free tab number for another session on the same target. */
 export function nextTab(serverId: string, t: TermTarget) {
   let n = 0;
-  while (sessions.has(sessionKey(serverId, t, n))) n++;
+  while (sessions.has(sessionKey(serverId, t, n)) || restorable.has(sessionKey(serverId, t, n)))
+    n++;
   return n;
 }
 
 /** A server's sessions in the order their tabs were opened. */
 export function serverTabs(serverId: string) {
-  return openSessions(serverId).sort((a, b) => a.openedAt - b.openedAt);
+  return [
+    ...openSessions(serverId),
+    ...[...restorable.values()]
+      .filter((r) => r.serverId === serverId && !sessions.has(r.key))
+      .map(placeholder),
+  ].sort((a, b) => a.openedAt - b.openedAt);
 }
 
 /** Sessions worth reopening from the dock: running, or in tmux (comes back after a drop). */

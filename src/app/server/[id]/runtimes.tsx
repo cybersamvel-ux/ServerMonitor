@@ -1,11 +1,17 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { StyleSheet } from 'react-native';
+import { useState } from 'react';
+import { Alert, StyleSheet } from 'react-native';
+
+import { JobLog } from '@/components/job-log';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { confirmAction, ErrorText } from '@/components/ui';
+import { runJob, type JobProgress } from '@/lib/jobs';
+import { busyServer } from '@/lib/panel-install';
+import { getServer } from '@/lib/servers';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
 import { isWindows, useServerPlatform } from '@/lib/platform';
@@ -13,12 +19,110 @@ import {
   RUNTIMES,
   RUNTIMES_COMMAND,
   RUNTIMES_TESTED,
+  PAAS,
   parseRuntimes,
+  type PaasId,
   type Runtime,
 } from '@/lib/runtimes';
 import { useShellQuery } from '@/lib/shell-query';
 
 const parse = (r: { stdout: string }) => parseRuntimes(r.stdout);
+
+/** Coolify / CapRover, when the server has neither: installs one with its own installer. */
+function PaasInstall({
+  id,
+  missing,
+  onDone,
+}: {
+  id: string;
+  missing: PaasId[];
+  onDone: () => void;
+}) {
+  const [job, setJob] = useState<JobProgress | null>(null);
+  const [running, setRunning] = useState<PaasId | null>(null);
+  if (!missing.length) return null;
+  const install = async (x: PaasId) => {
+    const s = getServer(id);
+    if (!s) return;
+    const busy = (await busyServer(s).catch(() => [] as string[])).filter((b) =>
+      ['nginx', 'apache2', 'httpd'].includes(b),
+    );
+    const info = PAAS[x];
+    if (
+      !(await confirmAction(
+        tr(`Установить ${info.name}?`, `Install ${info.name}?`),
+        [
+          info.text,
+          busy.length &&
+            tr(
+              `На сервере уже есть ${busy.join(', ')} — порты 80 и 443 заняты, ${info.name} может не запуститься.`,
+              `The server already has ${busy.join(', ')}: ports 80 and 443 are taken, ${info.name} may not start.`,
+            ),
+          x === 'caprover' &&
+            tr(
+              'Установка принимает условия использования CapRover (caprover.com).',
+              'Installing accepts the CapRover terms of use (caprover.com).',
+            ),
+          tr(`Займёт около ${info.minutes} мин.`, `Takes about ${info.minutes} min.`),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        tr('Установить', 'Install'),
+      ))
+    )
+      return;
+    setRunning(x);
+    setJob(null);
+    try {
+      const r = await runJob(
+        s,
+        tr(`Установка ${info.name}`, `Installing ${info.name}`),
+        info.script,
+        setJob,
+        {
+          maxMinutes: 40,
+        },
+      );
+      Alert.alert(
+        info.name,
+        r.rc === 0
+          ? tr(
+              'Установлено. Откройте веб-интерфейс ниже и создайте администратора.',
+              'Installed. Open the web UI below and create the admin.',
+            )
+          : r.lines.slice(-6).join('\n'),
+      );
+      onDone();
+    } catch (e) {
+      Alert.alert(info.name, e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunning(null);
+    }
+  };
+  return (
+    <>
+      <ListSection header={tr('Установить PaaS', 'Install a PaaS')}>
+        {missing.map((x) => (
+          <ListRow
+            key={x}
+            icon={{ ios: 'square.and.arrow.down.fill', android: 'download', web: 'download' }}
+            iconColor={x === 'coolify' ? '#6B16ED' : '#1C7CD6'}
+            title={PAAS[x].name}
+            subtitle={PAAS[x].text.split('. ')[0]}
+            onPress={running ? undefined : () => install(x)}
+          />
+        ))}
+      </ListSection>
+      {running && (
+        <JobLog
+          title={tr(`Ставлю ${PAAS[running].name}…`, `Installing ${PAAS[running].name}…`)}
+          job={job}
+          running
+        />
+      )}
+    </>
+  );
+}
 
 function detailText(r: Runtime) {
   if (r.id === 'pm2') return r.detail === '0' ? tr('демон не запущен', 'daemon not running') : '';
@@ -114,6 +218,15 @@ export default function RuntimesScreen() {
           </ListSection>
         );
       })}
+      {q.data && (
+        <PaasInstall
+          id={id}
+          missing={(['coolify', 'caprover'] as PaasId[]).filter(
+            (x) => !q.data!.some((r) => r.id === x),
+          )}
+          onDone={q.refresh}
+        />
+      )}
       {q.data && (
         <ListSection>
           <ListRow
