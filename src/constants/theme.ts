@@ -74,3 +74,8 @@ export const Spacing = {
 
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
+
+/** Modals follow the device in every orientation (iOS defaults to portrait only). */
+export const ALL_ORIENTATIONS: (
+  'portrait' | 'portrait-upside-down' | 'landscape' | 'landscape-left' | 'landscape-right'
+)[] = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];

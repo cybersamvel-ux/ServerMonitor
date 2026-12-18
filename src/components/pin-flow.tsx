@@ -1,5 +1,6 @@
 import { tr } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import { AppState, Modal, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -97,6 +98,7 @@ export function PinFlow({ mode, onClose }: { mode: PinFlowMode | null; onClose: 
 
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={mode != null}
       animationType="slide"
       presentationStyle="fullScreen"

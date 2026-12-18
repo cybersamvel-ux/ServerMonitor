@@ -1,5 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import {
@@ -391,6 +393,7 @@ export default function ScheduleScreen() {
       />
 
       <Modal
+        supportedOrientations={ALL_ORIENTATIONS}
         visible={!!output}
         animationType="slide"
         presentationStyle="pageSheet"
@@ -459,11 +462,13 @@ function AddJobModal({
 
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={saving ? () => {} : onClose}>
-      <ScrollView
+      <KeyboardAwareScrollView
+        bottomOffset={24}
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.sheet}
         keyboardShouldPersistTaps="handled">
@@ -572,7 +577,7 @@ function AddJobModal({
             /var/backups/servermonitor/crontab-{user || '…'}.bak
           </ThemedText>
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </Modal>
   );
 }

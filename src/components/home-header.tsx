@@ -1,5 +1,6 @@
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { useSideInsets } from '@/hooks/use-side-insets';
 import { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, useColorScheme, View } from 'react-native';
 import Animated, {
@@ -67,6 +68,7 @@ export function HomeHeader({
   const theme = useTheme();
   const scheme = useColorScheme();
   const insets = useSafeAreaInsets();
+  const side = useSideInsets(Spacing.three);
   const fieldBg = scheme === 'dark' ? 'rgba(118,118,128,0.24)' : 'rgba(118,118,128,0.12)';
   // Glass can't be faded with opacity, so its style switches (natively animated).
   const [scrolled, setScrolled] = useState(false);
@@ -118,7 +120,7 @@ export function HomeHeader({
       )}
       <Animated.View style={[styles.hairline, { backgroundColor: theme.border }, bgStyle]} />
       {selection ? (
-        <View style={[styles.bar, { marginTop: insets.top }]}>
+        <View style={[styles.bar, side, { marginTop: insets.top }]}>
           <Pressable onPress={selection.onToggleAll} hitSlop={8} style={styles.textBtn}>
             <ThemedText style={[styles.cancel, styles.noMargin, { color: theme.accent }]}>
               {selection.count === selection.total
@@ -139,7 +141,7 @@ export function HomeHeader({
           </Pressable>
         </View>
       ) : search?.active ? (
-        <View style={[styles.bar, { marginTop: insets.top }]}>
+        <View style={[styles.bar, side, { marginTop: insets.top }]}>
           <View style={[styles.field, { backgroundColor: fieldBg }]}>
             <SymbolView
               name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
@@ -166,7 +168,7 @@ export function HomeHeader({
           </Pressable>
         </View>
       ) : (
-        <View style={[styles.bar, { marginTop: insets.top }]} pointerEvents="box-none">
+        <View style={[styles.bar, side, { marginTop: insets.top }]} pointerEvents="box-none">
           <View style={styles.side}>
             <HeaderButton
               label={tr('Настройки', 'Settings')}

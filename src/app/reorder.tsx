@@ -20,6 +20,7 @@ import {
 } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
 import { useHeaderInset } from '@/components/screen';
+import { MaxContentWidth } from '@/constants/theme';
 
 const ROW = 60;
 
@@ -195,7 +196,7 @@ function Row({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { padding: 16, gap: 10 },
+  content: { padding: 16, gap: 10, width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center' },
   hint: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
   group: { borderRadius: 14, overflow: 'visible' },
   row: {

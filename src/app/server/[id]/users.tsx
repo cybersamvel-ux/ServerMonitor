@@ -1,5 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import {
@@ -8,7 +10,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   TextInput,
@@ -322,6 +323,7 @@ function PromptModal({
   const [saving, setSaving] = useBusyState(false, 'PromptModal.saving');
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={!!prompt}
       animationType="slide"
       presentationStyle="pageSheet"
@@ -420,11 +422,13 @@ function AddUserModal({
 
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={saving ? () => {} : onClose}>
-      <ScrollView
+      <KeyboardAwareScrollView
+        bottomOffset={24}
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.sheet}
         keyboardShouldPersistTaps="handled">
@@ -558,7 +562,7 @@ function AddUserModal({
             )}
           </ThemedText>
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </Modal>
   );
 }

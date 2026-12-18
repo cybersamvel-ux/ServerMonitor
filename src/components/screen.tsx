@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
+import { useSideInsets } from '@/hooks/use-side-insets';
 import { Platform, RefreshControl, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -168,6 +169,7 @@ export function Screen({
 }: Props) {
   const theme = useTheme();
   const inset = useHeaderInset(!opaqueHeader);
+  const side = useSideInsets(Spacing.three);
   // Room for the terminal dock so it never covers the last row.
   useSessionsVersion();
   const dock = dockSessions().length > 0 && !isDockHidden();
@@ -213,7 +215,7 @@ export function Screen({
       }>
       {/* Rows and sections already there when the screen opens appear at once; only what
           arrives or leaves later (after loading, after an action) fades and slides. */}
-      <View style={[styles.inner, dock && styles.dockRoom]}>
+      <View style={[styles.inner, side, dock && styles.dockRoom]}>
         {/* Until the first answers are in, the content is laid out but hidden under a
             skeleton, so its blocks come in together, not one by one. */}
         {!ready && (skeleton || <ScreenSkeleton sections={[4, 3]} />)}

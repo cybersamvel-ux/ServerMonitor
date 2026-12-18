@@ -192,7 +192,16 @@ export default function EditFileScreen() {
   );
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: headerHeight }]}>
+    <View
+      style={[
+        styles.flex,
+        {
+          backgroundColor: theme.background,
+          paddingTop: headerHeight,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+        },
+      ]}>
       <Stack.Screen options={{ title: name }} />
 
       {/* File: folder, facts, warnings */}

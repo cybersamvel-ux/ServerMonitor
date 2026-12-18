@@ -1,5 +1,6 @@
 import { EdgeScroll } from '@/components/edge-scroll';
 import { ServerDashboard } from '@/components/server-dashboard';
+import { useSideInsets } from '@/hooks/use-side-insets';
 import {
   LIST_COLUMN_WIDTH,
   selectServer,
@@ -9,8 +10,9 @@ import {
 import { withActivity } from '@/lib/live-activity';
 import * as Haptics from 'expo-haptics';
 import { router, Stack } from 'expo-router';
+import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -20,6 +22,7 @@ import {
   Pressable,
   RefreshControl,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -136,6 +139,10 @@ export default function ServersScreen() {
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [bulk, setBulk] = useState<string | null>(null);
   const insets = useSafeAreaInsets();
+  const side = useSideInsets(Spacing.three);
+  // The bulk bar stays as wide as the list column, not the whole iPad/Mac window.
+  const { width: winWidth } = useWindowDimensions();
+  const barGutter = ((wide ? LIST_COLUMN_WIDTH : winWidth) - (MaxContentWidth - 32)) / 2;
   const selecting = selected != null;
   // The bulk action bar takes the bottom of the screen: the terminal dock steps aside.
   useEffect(() => {
@@ -616,6 +623,15 @@ export default function ServersScreen() {
     ]);
   };
 
+  // Window narrowed (iPad Split View, Mac window, folded phone): the server that was open
+  // on the right keeps showing, as its own screen.
+  const wasWide = useRef(wide);
+  useEffect(() => {
+    if (wasWide.current && !wide && selectedId && getServer(selectedId))
+      router.push({ pathname: '/server/[id]', params: { id: selectedId } });
+    wasWide.current = wide;
+  }, [wide, selectedId]);
+
   const firstVisible = visible[0]?.id;
   useEffect(() => {
     // Wide layout: the right column is never empty while there are servers.
@@ -777,7 +793,7 @@ export default function ServersScreen() {
       <LayoutAnimationConfig skipEntering>
         <Animated.FlatList<Row>
           style={{ backgroundColor: theme.background }}
-          contentContainerStyle={[styles.content, !isIOS && { paddingTop: headerHeight }]}
+          contentContainerStyle={[styles.content, side, !isIOS && { paddingTop: headerHeight }]}
           contentInsetAdjustmentBehavior="never"
           // iOS: inset keeps pull-to-refresh below the bar; Android uses padding instead.
           contentInset={isIOS ? { top: headerHeight } : undefined}
@@ -886,7 +902,12 @@ export default function ServersScreen() {
         <View
           style={[
             styles.actionBar,
-            { backgroundColor: theme.backgroundElement, bottom: insets.bottom + 10 },
+            {
+              backgroundColor: theme.backgroundElement,
+              bottom: insets.bottom + 10,
+              left: Math.max(16, insets.left, barGutter),
+              right: Math.max(16, insets.right, barGutter),
+            },
           ]}>
           {bulk ? (
             <View style={styles.bulkRow}>
@@ -962,7 +983,10 @@ export default function ServersScreen() {
       </View>
       <View style={styles.detailColumn}>
         {shown ? (
-          <ServerDashboard key={shown} id={shown} embedded />
+          // The right column starts under the same bar as the list (status bar + home bar).
+          <HeaderHeightContext.Provider value={headerHeight}>
+            <ServerDashboard key={shown} id={shown} embedded />
+          </HeaderHeightContext.Provider>
         ) : (
           <View style={styles.detailEmpty}>
             <ThemedText themeColor="textSecondary" style={styles.center}>

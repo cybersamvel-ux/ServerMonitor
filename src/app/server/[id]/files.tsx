@@ -1,5 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import * as Haptics from 'expo-haptics';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
@@ -613,7 +615,11 @@ export default function FilesScreen() {
         }}
       />
 
-      <Modal visible={!!transfer} transparent animationType="fade">
+      <Modal
+        supportedOrientations={ALL_ORIENTATIONS}
+        visible={!!transfer}
+        transparent
+        animationType="fade">
         <View style={styles.overlay}>
           <View style={[styles.progressBox, { backgroundColor: theme.backgroundElement }]}>
             <ThemedText style={styles.body} numberOfLines={2}>
@@ -681,6 +687,7 @@ function NameModal({
   const problem = value ? nameProblem(value) : null;
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={!!state}
       transparent
       animationType="fade"
@@ -688,7 +695,7 @@ function NameModal({
         if (!saving) setValue(state?.initial ?? '');
       }}
       onRequestClose={saving ? () => {} : onClose}>
-      <View style={styles.overlay}>
+      <KeyboardAvoidingView behavior="padding" style={styles.overlay}>
         <View style={[styles.progressBox, { backgroundColor: theme.backgroundElement }]}>
           <ThemedText style={styles.title}>{state?.title}</ThemedText>
           <TextInput
@@ -736,7 +743,7 @@ function NameModal({
             </View>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -755,7 +762,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
-  progressBox: { alignSelf: 'stretch', borderRadius: 18, padding: 20, gap: 12 },
+  progressBox: { width: '100%', maxWidth: 420, borderRadius: 18, padding: 20, gap: 12 },
   title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
   body: { fontSize: 16, lineHeight: 21 },
   small: { fontSize: 13, lineHeight: 18 },

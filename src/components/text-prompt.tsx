@@ -1,5 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { Alert, Modal, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
@@ -61,8 +63,13 @@ function PromptDialog({ ask }: { ask: Ask }) {
     ask.done(result);
   };
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={() => close(null)}>
-      <View style={styles.backdrop}>
+    <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
+      visible
+      transparent
+      animationType="fade"
+      onRequestClose={() => close(null)}>
+      <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
         <View style={[styles.box, { backgroundColor: theme.backgroundElement }]}>
           <ThemedText style={styles.title}>{ask.title}</ThemedText>
           {!!ask.message && (
@@ -91,7 +98,7 @@ function PromptDialog({ ask }: { ask: Ask }) {
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -103,7 +110,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 32,
   },
-  box: { borderRadius: 16, padding: 20, gap: 12 },
+  box: {
+    borderRadius: 16,
+    padding: 20,
+    gap: 12,
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+  },
   title: { fontSize: 17, fontWeight: '600' },
   input: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   row: { flexDirection: 'row', justifyContent: 'flex-end', gap: 24 },

@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { File, Paths } from 'expo-file-system';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
@@ -60,6 +61,7 @@ export default function SystemLogsScreen() {
   const { id, unit } = useLocalSearchParams<{ id: string; unit?: string }>();
   const server = useServer(id);
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const privacy = usePrivacy();
 
   // Opened for one unit (a timer's service, a cron run): that unit only.
@@ -150,7 +152,15 @@ export default function SystemLogsScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
+    <View
+      style={[
+        styles.screen,
+        {
+          backgroundColor: theme.background,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+        },
+      ]}>
       <Stack.Screen
         options={{
           headerTransparent: false,
@@ -322,7 +332,10 @@ export default function SystemLogsScreen() {
             setScrolledUp(false);
             listRef.current?.scrollToEnd({ animated: true });
           }}
-          style={[styles.jump, { backgroundColor: theme.text }]}>
+          style={[
+            styles.jump,
+            { backgroundColor: theme.text, bottom: Math.max(insets.bottom, 12) + 70 },
+          ]}>
           <SymbolView
             name={{ ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }}
             size={13}
@@ -339,7 +352,11 @@ export default function SystemLogsScreen() {
         <View
           style={[
             styles.status,
-            { borderTopColor: theme.border, backgroundColor: theme.backgroundElement },
+            {
+              borderTopColor: theme.border,
+              backgroundColor: theme.backgroundElement,
+              paddingBottom: Math.max(insets.bottom, 12) + 4,
+            },
           ]}>
           <Pressable
             onPress={() => setLive((v) => !v)}

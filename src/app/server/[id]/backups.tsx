@@ -1,11 +1,12 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import {
   ActivityIndicator,
   Alert,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
@@ -310,11 +311,13 @@ export default function BackupsScreen() {
       <ErrorText error={detect.error} />
 
       <Modal
+        supportedOrientations={ALL_ORIENTATIONS}
         visible={!!adding}
         animationType="slide"
         presentationStyle="pageSheet"
         onRequestClose={() => setAdding(null)}>
-        <ScrollView
+        <KeyboardAwareScrollView
+          bottomOffset={24}
           style={{ backgroundColor: theme.background }}
           contentContainerStyle={styles.sheet}
           keyboardShouldPersistTaps="handled">
@@ -369,7 +372,7 @@ export default function BackupsScreen() {
               />
             </>
           )}
-        </ScrollView>
+        </KeyboardAwareScrollView>
       </Modal>
     </Screen>
   );

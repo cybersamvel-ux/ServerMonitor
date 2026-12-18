@@ -7,7 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { PinPad } from '@/components/pin-pad';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { Spacing, ALL_ORIENTATIONS } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
   eraseAllAndUnlock,
@@ -49,7 +49,12 @@ export function AppLock() {
 function PrivacyCover() {
   const theme = useTheme();
   return (
-    <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+    <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
+      visible
+      animationType="none"
+      presentationStyle="fullScreen"
+      onRequestClose={() => {}}>
       <View style={[styles.center, { backgroundColor: theme.background }]}>
         <SymbolView
           name={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
@@ -127,7 +132,12 @@ function LockScreen() {
       : tr(`${wait} с`, `${wait} s`);
 
   return (
-    <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+    <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
+      visible
+      animationType="none"
+      presentationStyle="fullScreen"
+      onRequestClose={() => {}}>
       <SafeAreaView style={[styles.screen, { backgroundColor: theme.background }]}>
         <View style={styles.brand}>
           <SymbolView

@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -375,7 +376,15 @@ export default function TerminalScreen() {
   return (
     <View style={[styles.fill, { backgroundColor: colors.background }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <View style={[styles.header, { paddingTop: insets.top }]}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: insets.top,
+            paddingLeft: Math.max(10, insets.left),
+            paddingRight: Math.max(10, insets.right),
+          },
+        ]}>
         {/* Minimise: the session keeps running; the dock at the bottom brings it back. */}
         <Pressable
           onPress={() => router.back()}
@@ -459,68 +468,77 @@ export default function TerminalScreen() {
           )}
         </View>
       )}
-      <WebView
-        ref={web}
-        source={{ html }}
-        originWhitelist={['*']}
-        style={[styles.fill, { backgroundColor: colors.background }]}
-        onMessage={onMessage}
-        keyboardDisplayRequiresUserAction={false}
-        hideKeyboardAccessoryView
-        scrollEnabled={false}
-        bounces={false}
-        automaticallyAdjustContentInsets={false}
-        contentInsetAdjustmentBehavior="never"
-        setSupportMultipleWindows={false}
-        javaScriptEnabled
-        onContentProcessDidTerminate={() => web.current?.reload()}
-      />
-      {!!selected && (
-        <View style={[styles.selBar, { top: insets.top + 60 }]}>
+      {/* Terminal area: overlays (copy bar, scroll-to-end) are placed within it, so they
+          follow the header, banner, key bar and keyboard instead of fixed offsets. */}
+      <View style={[styles.fill, { paddingLeft: insets.left, paddingRight: insets.right }]}>
+        <WebView
+          ref={web}
+          source={{ html }}
+          originWhitelist={['*']}
+          style={[styles.fill, { backgroundColor: colors.background }]}
+          onMessage={onMessage}
+          keyboardDisplayRequiresUserAction={false}
+          hideKeyboardAccessoryView
+          scrollEnabled={false}
+          bounces={false}
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          setSupportMultipleWindows={false}
+          javaScriptEnabled
+          onContentProcessDidTerminate={() => web.current?.reload()}
+        />
+        {!!selected && (
+          <View style={[styles.selBar, { top: 10 }]}>
+            <Pressable
+              onPress={() => {
+                void Clipboard.setStringAsync(selected);
+                js('window.smClearSel()');
+                setSelected('');
+                if (Platform.OS !== 'web')
+                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+                    () => {},
+                  );
+              }}
+              style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
+              <Text style={styles.selText}>{tr('Копировать', 'Copy')}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => js('window.smSelAll()')}
+              style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
+              <Text style={styles.selText}>{tr('Всё', 'All')}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                js('window.smClearSel()');
+                setSelected('');
+              }}
+              style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
+              <Text style={[styles.selText, { color: CHROME.hint }]}>{tr('Отмена', 'Cancel')}</Text>
+            </Pressable>
+          </View>
+        )}
+        {scrolledUp && (
           <Pressable
-            onPress={() => {
-              void Clipboard.setStringAsync(selected);
-              js('window.smClearSel()');
-              setSelected('');
-              if (Platform.OS !== 'web')
-                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-                  () => {},
-                );
-            }}
-            style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
-            <Text style={styles.selText}>{tr('Копировать', 'Copy')}</Text>
+            onPress={() => js('window.smBottom()')}
+            style={({ pressed }) => [styles.toEnd, pressed && styles.pressed]}>
+            <SymbolView
+              name={{
+                ios: 'arrow.down.to.line',
+                android: 'vertical_align_bottom',
+                web: 'vertical_align_bottom',
+              }}
+              size={16}
+              tintColor={CHROME.text}
+            />
           </Pressable>
-          <Pressable
-            onPress={() => js('window.smSelAll()')}
-            style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
-            <Text style={styles.selText}>{tr('Всё', 'All')}</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              js('window.smClearSel()');
-              setSelected('');
-            }}
-            style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
-            <Text style={[styles.selText, { color: CHROME.hint }]}>{tr('Отмена', 'Cancel')}</Text>
-          </Pressable>
-        </View>
-      )}
-      {scrolledUp && (
-        <Pressable
-          onPress={() => js('window.smBottom()')}
-          style={({ pressed }) => [styles.toEnd, pressed && styles.pressed]}>
-          <SymbolView
-            name={{
-              ios: 'arrow.down.to.line',
-              android: 'vertical_align_bottom',
-              web: 'vertical_align_bottom',
-            }}
-            size={16}
-            tintColor={CHROME.text}
-          />
-        </Pressable>
-      )}
-      <Animated.View style={[styles.bottom, barStyle]}>
+        )}
+      </View>
+      <Animated.View
+        style={[
+          styles.bottom,
+          { paddingLeft: Math.max(4, insets.left), paddingRight: Math.max(4, insets.right) },
+          barStyle,
+        ]}>
         {combos && (
           <View style={styles.combos}>
             {COMBOS.map((c) => (
@@ -602,6 +620,7 @@ export default function TerminalScreen() {
         </View>
       </Animated.View>
       <Modal
+        supportedOrientations={ALL_ORIENTATIONS}
         visible={looks}
         transparent
         animationType="slide"
@@ -796,6 +815,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 14,
     maxHeight: '75%',
+    width: '100%',
+    maxWidth: 600,
+    alignSelf: 'center',
   },
   sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   sheetTitle: { fontSize: 17, fontWeight: '700', color: CHROME.text },
@@ -846,7 +868,7 @@ const styles = StyleSheet.create({
   toEnd: {
     position: 'absolute',
     right: 12,
-    bottom: 150,
+    bottom: 12,
     width: 36,
     height: 36,
     borderRadius: 18,
@@ -872,7 +894,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: '#ffffff1a',
   },
-  keyRow: { flexDirection: 'row', gap: 5 },
+  keyRow: { flexDirection: 'row', gap: 5, width: '100%', maxWidth: 680, alignSelf: 'center' },
   key: {
     flex: 1,
     height: 36,
@@ -883,7 +905,15 @@ const styles = StyleSheet.create({
   },
   keyText: { fontSize: 15, fontWeight: '600', color: CHROME.text },
   keySmall: { fontSize: 12 },
-  combos: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingBottom: 2 },
+  combos: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    paddingBottom: 2,
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
+  },
   combo: {
     width: '32.4%',
     flexGrow: 1,
@@ -895,7 +925,14 @@ const styles = StyleSheet.create({
   comboKey: { fontSize: 14, fontWeight: '700', color: CHROME.text, fontFamily: 'Menlo' },
   comboHint: { fontSize: 11, color: CHROME.hint, marginTop: 1 },
   pressed: { opacity: 0.6 },
-  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
+  },
   input: {
     flex: 1,
     height: 38,

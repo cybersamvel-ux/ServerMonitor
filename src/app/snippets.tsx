@@ -1,5 +1,7 @@
 import { tr } from '@/lib/i18n';
 import * as Clipboard from 'expo-clipboard';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { ALL_ORIENTATIONS } from '@/constants/theme';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
@@ -285,12 +287,14 @@ function EditModal({
   const ok = d.command.trim().length > 0;
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={!!draft}
       animationType="slide"
       presentationStyle="pageSheet"
       onShow={() => setD(draft ?? EMPTY)}
       onRequestClose={onClose}>
-      <ScrollView
+      <KeyboardAwareScrollView
+        bottomOffset={24}
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.sheet}
         keyboardShouldPersistTaps="handled">
@@ -371,7 +375,7 @@ function EditModal({
           disabled={!ok || !canRun}
           onPress={() => onRun({ ...d, command: d.command.trim() })}
         />
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </Modal>
   );
 }
@@ -383,6 +387,7 @@ function ResultsModal({ run, onClose }: { run: Run | null; onClose: () => void }
   const failed = entries.filter(([, r]) => r.status === 'failed' || r.status === 'error').length;
   return (
     <Modal
+      supportedOrientations={ALL_ORIENTATIONS}
       visible={!!run}
       animationType="slide"
       presentationStyle="pageSheet"
