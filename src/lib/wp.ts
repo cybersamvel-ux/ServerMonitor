@@ -1045,6 +1045,19 @@ if command -v php >/dev/null 2>&1 && ! php -m 2>/dev/null | grep -qi '^zip$'; th
   php -m 2>/dev/null | grep -qi '^zip$' && for s in $(systemctl list-units 'php*-fpm.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl restart "$s" >/dev/null 2>&1; done
   php -m 2>/dev/null | grep -qi '^zip$' || echo "${tr('Модуль zip не поставился — распакую архив через tar', 'The zip module did not install — will unpack with tar')}"
 fi
+# mysqli: WP-CLI (config create, core install) and the site both need it. PHP that was
+# already on the server (a panel, several versions) may lack it for the version in use.
+FV=$(echo "$SOCK" | sed -n 's#.*/php\([0-9][0-9.]*\)-fpm\.sock$#\1#p')
+if command -v php >/dev/null 2>&1 && ! php -m 2>/dev/null | grep -qi '^mysqli$' || { [ -n "$FV" ] && [ -d "/etc/php/$FV" ] && [ ! -e "/etc/php/$FV/mods-available/mysqli.ini" ]; }; then
+  echo "==> ${tr('PHP-модуль mysqli', 'PHP mysqli module')}"
+  V=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null)
+  if command -v apt-get >/dev/null 2>&1; then
+    for v in $(printf '%s\n' "$V" "$FV" | sort -u); do [ -n "$v" ] && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "php$v-mysql" >/dev/null 2>&1; done
+    php -m 2>/dev/null | grep -qi '^mysqli$' || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-mysql >/dev/null 2>&1
+  else PM=$(command -v dnf || command -v yum); $PM install -y -q php-mysqlnd >/dev/null 2>&1; fi
+  for s in $(systemctl list-units 'php*-fpm.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl restart "$s" >/dev/null 2>&1; done
+  php -m 2>/dev/null | grep -qi '^mysqli$' || { echo "${tr('В PHP нет модуля mysqli, и он не поставился — без него WordPress не работает с базой', 'PHP has no mysqli module and it did not install — WordPress cannot reach its database without it')}"; exit 1; }
+fi
 ${wpCliInstallLines(p)}
 echo "==> ${tr('База данных', 'Database')}"
 if ! command -v mysql >/dev/null 2>&1 && ! command -v mariadb >/dev/null 2>&1; then ${installScript(p, MARIADB, { what: 'MariaDB', epel: true })} || exit 1; fi
@@ -1078,7 +1091,12 @@ if [ ! -f "$P/wp-includes/version.php" ]; then
   cp -a "$T/wordpress/." "$P/" && chown -R "$WU:$WU" "$P"; rm -rf "$T"
 fi
 [ -f "$P/wp-includes/version.php" ] || { echo "${tr('Файлы WordPress не появились в папке сайта', 'WordPress files did not appear in the site folder')}"; exit 1; }
-printf '%s' "$DBP" | AS config create --dbname="$DB" --dbuser="$DB" --dbhost=localhost --prompt=dbpass 2>&1 | tail -n 1
+# --prompt echoes the whole command with the password: that line never reaches the log.
+printf '%s' "$DBP" | AS config create --dbname="$DB" --dbuser="$DB" --dbhost=localhost --prompt=dbpass > /tmp/sm-wpcfg.$$ 2>&1
+# Its own connection test can fail where WordPress would connect fine (no mysql client
+# binary, socket path): the database was just checked, so try once more without it.
+[ -f "$P/wp-config.php" ] || printf '%s' "$DBP" | AS config create --dbname="$DB" --dbuser="$DB" --dbhost=localhost --skip-check --prompt=dbpass >> /tmp/sm-wpcfg.$$ 2>&1
+grep -v -e '--dbpass=' /tmp/sm-wpcfg.$$ | grep -v '^[[:space:]]*$' | tail -n 4; rm -f /tmp/sm-wpcfg.$$
 [ -f "$P/wp-config.php" ] || { echo "wp-config.php ${tr('не создан', 'was not created')}"; exit 1; }
 chmod 640 "$P/wp-config.php"
 PASS=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\\n' | cut -c1-20)
