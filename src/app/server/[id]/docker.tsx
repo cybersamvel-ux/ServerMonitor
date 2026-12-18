@@ -10,7 +10,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
-import { ScreenSkeleton } from '@/components/skeleton';
+import { ScreenSkeleton, Skeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
@@ -293,6 +293,7 @@ export default function DockerScreen() {
           label={d.label}
           detail={d.detail}
           stats={isUp(d.kind) ? statOf(c) : undefined}
+          statsPending={isUp(d.kind) && !statOf(c) && !statsError}
           cores={cores}
           hostMem={hostMem}
           working={!!busy?.includes(c.id)}
@@ -320,6 +321,7 @@ function ContainerCard({
   label,
   detail,
   stats,
+  statsPending,
   cores,
   hostMem,
   working,
@@ -336,6 +338,8 @@ function ContainerCard({
   label: string;
   detail: string;
   stats?: ContainerStats;
+  /** Running, but its first usage sample hasn't arrived yet. */
+  statsPending?: boolean;
   cores: number;
   hostMem: number;
   working: boolean;
@@ -449,7 +453,11 @@ function ContainerCard({
         </View>
       )}
 
-      {stats && <Usage stats={stats} cores={cores} hostMem={hostMem} />}
+      {stats ? (
+        <Usage stats={stats} cores={cores} hostMem={hostMem} />
+      ) : statsPending ? (
+        <UsageSkeleton />
+      ) : null}
 
       <View style={[styles.divider, { backgroundColor: theme.border }]} />
       <View style={styles.actions}>
@@ -619,6 +627,45 @@ function Usage({
   );
 }
 
+/** Same box as Usage, while the first `docker stats` sample is on its way. */
+function UsageSkeleton() {
+  const theme = useTheme();
+  return (
+    <View style={[styles.usage, { backgroundColor: theme.backgroundSelected }]}>
+      <View style={styles.usageRow}>
+        <View style={styles.usageCol}>
+          <View style={styles.usageHead}>
+            <Skeleton width={32} height={12} style={styles.sk3} />
+            <Skeleton width={40} height={14} style={styles.sk3} />
+          </View>
+          <Skeleton height={26} radius={4} />
+        </View>
+        <View style={styles.usageCol}>
+          <View style={styles.usageHead}>
+            <Skeleton width={52} height={12} style={styles.sk3} />
+            <Skeleton width={56} height={14} style={styles.sk3} />
+          </View>
+          <Skeleton height={6} radius={3} style={styles.skTrack} />
+          <Skeleton width="70%" height={10} style={styles.sk2} />
+        </View>
+      </View>
+      <View style={styles.usageRow}>
+        {[0, 1].map((i) => (
+          <View key={i} style={styles.usageCol}>
+            <Skeleton width="80%" height={10} style={styles.sk2} />
+            <Skeleton width="55%" height={12} style={styles.sk2} />
+            <Skeleton width="60%" height={12} style={styles.sk2} />
+          </View>
+        ))}
+        <View style={styles.miniNarrow}>
+          <Skeleton width="80%" height={10} style={styles.sk2} />
+          <Skeleton width="40%" height={12} style={styles.sk2} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
 function MiniStat({ label, lines, narrow }: { label: string; lines: string[]; narrow?: boolean }) {
   const theme = useTheme();
   return (
@@ -739,6 +786,10 @@ const styles = StyleSheet.create({
   },
   portText: { fontSize: 12, lineHeight: 16, fontFamily: 'Menlo' },
   usage: { borderRadius: 12, padding: 10, gap: 10 },
+  skTrack: { marginTop: 4 },
+  // Bars sized to the text lines they stand for (line height minus the bar).
+  sk2: { marginVertical: 2 },
+  sk3: { marginVertical: 3 },
   usageRow: { flexDirection: 'row', gap: 12 },
   usageCol: { flex: 1, gap: 4 },
   usageHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },

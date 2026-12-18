@@ -53,6 +53,7 @@ import {
   type ThemeMode,
 } from '@/lib/settings';
 import { closeAll, openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const THEMES: [ThemeMode, string][] = [
   ['auto', tr('Авто', 'Auto')],
@@ -730,8 +731,8 @@ function PhoneKeySection() {
   const theme = useTheme();
   const { key, ready } = useDeviceKey();
   const { servers } = useServers();
-  const [creating, setCreating] = useState(false);
-  const [working, setWorking] = useState<string | null>(null);
+  const [creating, setCreating] = useBusyState(false);
+  const [working, setWorking] = useBusyState<string | null>(null);
   const [usage, setUsage] = useState<{ login: number; installed: number } | null>(null);
 
   useEffect(() => {
@@ -1127,7 +1128,7 @@ function DigestSection() {
   const theme = useTheme();
   const { digest: d } = useSettings();
   const { syncing, apply } = useNotifySync();
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useBusyState(false);
   const change = (patch: Partial<typeof d>) =>
     apply({ digest: { ...d, ...patch } }, tr('Сводка', 'Digest'));
 

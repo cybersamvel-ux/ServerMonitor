@@ -1,10 +1,10 @@
 import { tr } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
 import { Platform } from 'react-native';
 
 import { confirmAction, notify } from '@/components/ui';
 import { runAgent } from '@/lib/agent';
+import { useBusyState } from '@/lib/refresh-tracker';
 import { getServer } from '@/lib/servers';
 
 type RunOptions = {
@@ -15,7 +15,8 @@ type RunOptions = {
 
 /** Runs a root-level agent command with confirmation, busy state and haptics. */
 export function useAgentAction(serverId: string | undefined) {
-  const [busy, setBusy] = useState<string | null>(null);
+  // Stays on until the screen has reloaded after the action (see useBusyState).
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const run = async (args: string[], opts: RunOptions = {}) => {
     const server = serverId ? getServer(serverId) : undefined;

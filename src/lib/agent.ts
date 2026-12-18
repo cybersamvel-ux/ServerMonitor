@@ -10,6 +10,7 @@ import { exec } from './ssh/connection-manager';
 import { agentAsset, agentBinPath, ensurePlatform, isWindows, psCommand } from './platform';
 import { latestVerifiedRelease, releaseUrl } from './release';
 import { describeAgentArgs, logged } from './action-log';
+import { useRefreshTracking } from './refresh-tracker';
 
 /** GitHub repo that publishes agent releases (install.sh + binaries). */
 export const AGENT_REPO = 'cybersamvel-ux/ServerMonitor';
@@ -374,6 +375,7 @@ export function useAgentQuery<T>(
   const key = args.join('\u0000');
   const root = !!opts.root;
   const pollMs = opts.pollMs ?? 0;
+  const tracking = useRefreshTracking();
 
   // Agent installed/updated elsewhere: fetch again right away.
   useEffect(() => {
@@ -383,12 +385,12 @@ export function useAgentQuery<T>(
 
   useEffect(() => {
     const server = serverId ? getServer(serverId) : undefined;
-    if (!server) return;
+    if (!server) return tracking.finish();
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
       const s = getServer(server.id);
-      if (!s) return;
+      if (!s) return tracking.finish();
       runAgent<T>(s, key.split('\u0000'), { root })
         .then(
           (data) =>
@@ -396,6 +398,7 @@ export function useAgentQuery<T>(
           (error: Error) => !cancelled && setState((st) => ({ ...st, error, loading: false })),
         )
         .finally(() => {
+          if (!cancelled) tracking.finish();
           if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);
         });
     };
@@ -409,12 +412,13 @@ export function useAgentQuery<T>(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [serverId, key, root, nonce, pollMs]);
+  }, [serverId, key, root, nonce, pollMs, tracking]);
 
   const refresh = useCallback(() => {
+    tracking.start();
     setState((s) => ({ ...s, loading: true }));
     setNonce((n) => n + 1);
-  }, []);
+  }, [tracking]);
 
   // The phone's network changed: whatever was in flight died with the old connection.
   useEffect(() => (serverId ? onNetworkChange(refresh) : undefined), [serverId, refresh]);

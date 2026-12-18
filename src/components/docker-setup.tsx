@@ -18,6 +18,7 @@ import type { JobProgress } from '@/lib/jobs';
 import { distroFamily, isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseState(r.stdout);
 
@@ -43,7 +44,7 @@ export function DockerSetup({
   const ownRepo = !platform || fam === 'debian' || fam === 'rhel';
   const q = useShellQuery(id, stateCommand(platform), parse, { root: true });
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [running, setRunning] = useState<'install' | 'compose' | 'start' | null>(null);
+  const [running, setRunning] = useBusyState<'install' | 'compose' | 'start' | null>(null);
   const st = q.data;
   const needs = !!running || (!!st && (!st.installed || !st.running));
   useEffect(() => {

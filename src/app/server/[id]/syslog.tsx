@@ -42,6 +42,7 @@ import { isWindows, useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const RANGES = [
   { key: '300', label: tr('300 строк', '300 lines'), lines: 300 },
@@ -460,7 +461,7 @@ function KeepingBanner({
     (r) => parseLogStatus(r.stdout),
     { root: true },
   );
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const k: LogKeeping | null = st.data;
   if (!k || (k.kind !== 'volatile' && k.kind !== 'none')) return null;
   const sinceText =

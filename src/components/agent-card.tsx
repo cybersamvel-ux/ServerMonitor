@@ -21,6 +21,7 @@ import { isWindows, useServerPlatform } from '@/lib/platform';
 import { refreshServer } from '@/lib/monitor';
 import { usePrivacy } from '@/lib/privacy';
 import { updateServer, type Server } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -48,7 +49,7 @@ export function AgentCard({
   const latest = useLatestAgentVersion();
   const platform = useServerPlatform(server.id);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<'install' | 'remove' | null>(null);
+  const [busy, setBusy] = useBusyState<'install' | 'remove' | null>(null);
   const [log, setLog] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
   const [nonce, setNonce] = useState(0);

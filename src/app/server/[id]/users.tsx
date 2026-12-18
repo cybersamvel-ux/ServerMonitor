@@ -42,6 +42,7 @@ import { showSheet } from '@/lib/action-sheet';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { locale, pl, tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseUsers(r.stdout);
 
@@ -70,7 +71,7 @@ export default function UsersScreen() {
   const theme = useTheme();
   const now = useNow(60_000);
   const q = useShellQuery(id, USERS_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const info = q.data;
@@ -318,7 +319,7 @@ function PromptModal({
 }) {
   const theme = useTheme();
   const [value, setValue] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
   return (
     <Modal
       visible={!!prompt}
@@ -397,7 +398,7 @@ function AddUserModal({
   const [usePhoneKey, setUsePhoneKey] = useState(true);
   const [key, setKey] = useState('');
   const [password, setPw] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
   const problem = name
     ? nameProblem(
         name,

@@ -22,6 +22,7 @@ import {
   securityCommand,
   type MaintenanceAction,
 } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const OK = { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' } as const;
 const BAD = { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' } as const;
@@ -46,7 +47,7 @@ export default function WpSecurityScreen() {
   const [vulns, setVulns] = useState<{ name: string; title: string; fixedIn: string }[] | null>(
     null,
   );
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const key = det.data
     ? [

@@ -1,6 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -47,6 +46,7 @@ import { formatBytes } from '@/lib/metrics';
 import { useTheme } from '@/hooks/use-theme';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseDatabases(r.stdout);
 
@@ -130,7 +130,7 @@ export default function DatabasesScreen() {
   const theme = useTheme();
   const q = useShellQuery(id, DB_COMMAND, parse, { root: true });
   const dumps = useShellQuery(id, DUMPS_COMMAND, parseD, { root: true });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const dbs = q.data ?? [];
   const conf = useShellQuery(id, DB_CONFIGS_COMMAND, parseC, { root: true });
   const panels = useShellQuery(id, DB_PANELS_COMMAND, parseP, { root: true });

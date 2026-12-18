@@ -1,5 +1,4 @@
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
 import { ActionSheetIOS, ActivityIndicator, Alert, Platform } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -8,6 +7,7 @@ import { setServerMuted } from '@/lib/agent-update';
 import { nextMorning, setMaintenanceMany, untilText, useNow } from '@/lib/maintenance';
 import { isMuted, useServer, type Server } from '@/lib/servers';
 import { pl, tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Choice = { label: string; until: number | 'forever' | null };
 
@@ -101,7 +101,7 @@ export function MaintenanceSection({ serverId }: { serverId: string }) {
   const theme = useTheme();
   const server = useServer(serverId);
   const label = useMuteLabel(server);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   if (!server || server.host === 'demo') return null;
   return (
     <ListSection header={tr('Уведомления', 'Notifications')}>

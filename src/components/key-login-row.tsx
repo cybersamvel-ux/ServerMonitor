@@ -11,6 +11,7 @@ import { keysFileLabel } from '@/lib/authorized-keys';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { loadSecret } from '@/lib/secrets';
 import type { Server } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const ICON_KEY = { ios: 'key.fill', android: 'key', web: 'key' } as const;
 
@@ -32,7 +33,7 @@ export function KeyLoginSection({ server }: { server: Server }) {
   const theme = useTheme();
   const { key } = useDeviceKey();
   const [usesPhoneKey, setUsesPhoneKey] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const platform = useServerPlatform(server.id);
   const win = isWindows(platform);
   const keysFile = win

@@ -55,6 +55,7 @@ import {
   type SiteResult,
   type SiteView,
 } from '@/lib/sites';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const DELAYS = [
   { value: 0, label: tr('Сразу', 'Instantly') },
@@ -78,8 +79,8 @@ export default function SitesScreen() {
   const [url, setUrl] = useState('');
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [saving, setSaving] = useBusyState(false);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [checks, setChecks] = useState<Record<string, SiteResult>>({});
 
   const sites = q.data?.sites ?? [];

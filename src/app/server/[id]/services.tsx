@@ -28,6 +28,7 @@ import {
   type Service,
   type ServiceKind as Kind,
 } from '@/lib/services';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Filter = 'all' | 'running' | 'stopped' | 'failed';
 
@@ -68,7 +69,7 @@ export default function ServicesScreen() {
   const auto = useShellQuery(id, windows ? null : AUTOSTART_COMMAND, (r) =>
     parseAutostart(r.stdout),
   );
-  const [autoBusy, setAutoBusy] = useState<string | null>(null);
+  const [autoBusy, setAutoBusy] = useBusyState<string | null>(null);
   const autoOf = (name: string) =>
     auto.data?.get(name) ?? auto.data?.get(`${name}.service`) ?? auto.data?.get(short(name));
   const [query, setQuery] = useState('');

@@ -28,6 +28,7 @@ import {
   WP_BACKUPS,
   type WpBackup,
 } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const KIND: Record<WpBackup['kind'], () => string> = {
   full: () => tr('Полный', 'Full'),
@@ -42,7 +43,7 @@ export default function WpBackupsScreen() {
     root: true,
   });
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const make = async () => {
     const s = getServer(id);

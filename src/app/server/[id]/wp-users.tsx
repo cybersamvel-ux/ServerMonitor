@@ -21,6 +21,7 @@ import {
   validLogin,
   type WpUser,
 } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Shows a generated password once, with a copy button. */
 function showPassword(login: string, pass: string) {
@@ -40,7 +41,7 @@ export default function WpUsersScreen() {
   const q = useShellQuery(id, path ? detailsCommand(path) : null, (r) => parseDetails(r.stdout), {
     root: true,
   });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [login, setLogin] = useState('');
   const [email, setEmail] = useState('');

@@ -25,6 +25,7 @@ import {
 } from '@/lib/k8s';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** One pod: containers, logs (also of the previous run), events, delete. */
 export default function KubePodScreen() {
@@ -50,7 +51,7 @@ export default function KubePodScreen() {
       root: true,
     },
   );
-  const [deleting, setDeleting] = useState(false);
+  const [deleting, setDeleting] = useBusyState(false);
 
   const refresh = () => {
     q.refresh();

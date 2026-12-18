@@ -26,6 +26,7 @@ import { tr } from '@/lib/i18n';
 import { useLevelColor } from '@/lib/levels';
 import { formatBytes, percent } from '@/lib/metrics';
 import { useServerMonitor } from '@/lib/monitor';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Swap = {
   total: number;
@@ -77,7 +78,7 @@ export default function SwapScreen() {
   const boot = useShellQuery(id, SWAP_BOOT_COMMAND, (r) => parseSwapBoot(r.stdout), {
     root: true,
   });
-  const [fixing, setFixing] = useState(false);
+  const [fixing, setFixing] = useBusyState(false);
   /** Makes the current swap and swappiness the boot state; quiet = after our own action. */
   const fixBoot = async (quiet: boolean) => {
     const srv = getServer(id);

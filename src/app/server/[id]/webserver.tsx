@@ -40,6 +40,7 @@ import {
   type WebSite,
 } from '@/lib/webserver';
 import { tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseWeb(r.stdout);
 const text = (r: { stdout: string }) => r.stdout;
@@ -55,7 +56,7 @@ export default function WebServerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const q = useShellQuery(id, WEB_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [test, setTest] = useState<{ kind: WebKind; ok: boolean; output: string } | null>(null);
   const [logLines, setLogLines] = useState(40);
   const info = q.data;

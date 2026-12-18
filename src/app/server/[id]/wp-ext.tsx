@@ -23,6 +23,7 @@ import {
   type Vuln,
   type WpPlugin,
 } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const COLORS = { active: '#34C759', inactive: '#8E8E93', parent: '#0A84FF', vuln: '#FF3B30' };
 
@@ -38,7 +39,7 @@ export default function WpExtScreen() {
   });
   const list = (kind === 'theme' ? q.data?.themes : q.data?.plugins) ?? [];
   const [vulns, setVulns] = useState<Record<string, Vuln[]>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [job, setJob] = useState<JobProgress | null>(null);
 
   // Known vulnerabilities for the installed versions (wpvulnerability.net).

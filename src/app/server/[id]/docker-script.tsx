@@ -19,6 +19,7 @@ import {
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { saveSnippet } from '@/lib/snippets';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const IMAGES = ['alpine', 'ubuntu', 'python:3-alpine', 'node:lts-alpine', 'curlimages/curl'];
 
@@ -31,7 +32,7 @@ export default function DockerScriptScreen() {
   const [script, setScript] = useState('');
   const [mount, setMount] = useState('');
   const [network, setNetwork] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const [out, setOut] = useState<ScriptRun | null>(null);
   const [error, setError] = useState<unknown>(null);
 

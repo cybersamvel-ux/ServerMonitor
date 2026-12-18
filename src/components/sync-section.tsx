@@ -7,6 +7,7 @@ import { Input, notify } from '@/components/ui';
 import { locale, tr } from '@/lib/i18n';
 import { showSheet } from '@/lib/action-sheet';
 import { disableSync, enableSync, syncAvailable, syncNow, useSyncStatus } from '@/lib/sync';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Settings: keep servers in step across the user's iPhones/iPads through iCloud. */
 export function SyncSection() {
@@ -14,7 +15,7 @@ export function SyncSection() {
   const [open, setOpen] = useState(false);
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
 
   if (Platform.OS !== 'ios') return null;
 

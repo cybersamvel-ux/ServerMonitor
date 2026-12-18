@@ -46,6 +46,7 @@ import {
   updateSite,
   WP_BLUE,
 } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Nav = 'wp-ext' | 'wp-security' | 'wp-users' | 'wp-tools' | 'wp-backups';
 
@@ -56,7 +57,7 @@ export default function WpSiteScreen() {
     root: true,
   });
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const version = useAgentQuery<AgentVersion>(id, ['version']);
   const wpAlertsOk = agentAtLeast(version.data?.version, WP_MIN_AGENT);
   const rulesQ = useAgentQuery<{ rules: AlertRule[] }>(

@@ -1,6 +1,7 @@
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { Children, type ReactNode } from 'react';
+import { Children, isValidElement, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -21,16 +22,27 @@ export function ListSection({
 }) {
   const theme = useTheme();
   const rows = Children.toArray(children);
+  // Long lists (files, processes) change in bulk: animating every row there costs more than
+  // it gives, so they update in place.
+  const animate = rows.length <= ANIMATED_ROWS_MAX;
   return (
-    <View style={styles.section}>
+    <Animated.View style={styles.section} layout={SECTION_LAYOUT}>
       {header && (
         <ThemedText type="small" themeColor="textSecondary" style={styles.header}>
           {header.toUpperCase()}
         </ThemedText>
       )}
-      <View style={[styles.group, { backgroundColor: theme.backgroundElement }]}>
+      <Animated.View
+        style={[styles.group, { backgroundColor: theme.backgroundElement }]}
+        layout={SECTION_LAYOUT}>
         {rows.map((row, i) => (
-          <View key={i}>
+          // Keyed by the row's own key, so a removed or added item doesn't repaint its
+          // neighbours: the row itself fades in or out and the rest slide into place.
+          <Animated.View
+            key={isValidElement(row) && row.key != null ? row.key : i}
+            entering={animate ? ROW_IN : undefined}
+            exiting={animate ? ROW_OUT : undefined}
+            layout={animate ? SECTION_LAYOUT : undefined}>
             {i > 0 && (
               <View
                 style={[
@@ -41,17 +53,22 @@ export function ListSection({
               />
             )}
             {row}
-          </View>
+          </Animated.View>
         ))}
-      </View>
+      </Animated.View>
       {footer && (
         <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
           {footer}
         </ThemedText>
       )}
-    </View>
+    </Animated.View>
   );
 }
+
+const ANIMATED_ROWS_MAX = 40;
+const SECTION_LAYOUT = LinearTransition.duration(220);
+const ROW_IN = FadeIn.duration(200);
+const ROW_OUT = FadeOut.duration(140);
 
 /** A row with a colored rounded-square icon, like in iOS Settings. */
 export function ListRow({

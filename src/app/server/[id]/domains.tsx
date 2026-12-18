@@ -33,6 +33,7 @@ import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
 import { DISCOVER_SITES_COMMAND, parseFoundSites } from '@/lib/site-discovery';
 import { isWindows, useServerPlatform } from '@/lib/platform';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const found = (r: { stdout: string }) => parseFoundSites(r.stdout);
 
@@ -63,7 +64,7 @@ export default function DomainsScreen() {
   const [dnsMap, setDnsMap] = useState<Record<string, DnsView>>({});
   const [reg, setReg] = useState<Record<string, RegState>>({});
   const [noWhois, setNoWhois] = useState(false);
-  const [installing, setInstalling] = useState(false);
+  const [installing, setInstalling] = useBusyState(false);
   const [round, setRound] = useState(0);
 
   useEffect(() => {

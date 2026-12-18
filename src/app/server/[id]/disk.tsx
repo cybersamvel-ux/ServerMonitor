@@ -7,7 +7,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
-import { SkeletonLines, skeletonRows } from '@/components/skeleton';
+import { Skeleton, SkeletonLines, skeletonRows } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   CLEANUP_SCAN,
@@ -26,6 +26,7 @@ import { formatBytes } from '@/lib/metrics';
 import { refreshServer } from '@/lib/monitor';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parseFs = (r: { stdout: string }) => parseFilesystems(r.stdout);
 const parseClean = (r: { stdout: string }) => parseCleanup(r.stdout);
@@ -62,7 +63,7 @@ export default function DiskScreen() {
   const [off, setOff] = useState<Set<string>>(new Set());
   // …and risky items the user ticked.
   const [on, setOn] = useState<Set<string>>(new Set());
-  const [cleaning, setCleaning] = useState(false);
+  const [cleaning, setCleaning] = useBusyState(false);
 
   const now = fs.updatedAt ?? 0;
   const root = fs.data?.find((f) => f.mount === '/') ?? fs.data?.[0];
@@ -194,45 +195,53 @@ export default function DiskScreen() {
                 `${formatBytes(root.used)} of ${formatBytes(root.total)} used · ${root.mount}`,
               )}
             </ThemedText>
-            {fc && (
+            {/* The agent's history decides the forecast: hold its line until it answered. */}
+            {agentHist.loading && !agentHist.data && !agentHist.error ? (
               <View style={[styles.subRow, { borderTopColor: theme.border }]}>
-                <SymbolView
-                  name={{
-                    ios: 'chart.line.uptrend.xyaxis',
-                    android: 'trending_up',
-                    web: 'trending_up',
-                  }}
-                  size={18}
-                  tintColor={
-                    fc.kind === 'filling' && fc.days < 14
-                      ? theme.danger
-                      : fc.kind === 'filling' && fc.days < 60
-                        ? theme.warning
-                        : theme.textSecondary
-                  }
-                />
-                <ThemedText style={[styles.flex, styles.small]}>
-                  {fc.kind === 'collecting'
-                    ? fromAgent
-                      ? tr(
-                          'Прогноз появится, когда агент понаблюдает за диском хотя бы сутки',
-                          'A forecast will appear once the agent has watched the disk for at least a day',
-                        )
-                      : tr(
-                          'Прогноз появится, когда приложение понаблюдает за диском хотя бы сутки',
-                          'A forecast will appear once the app has watched the disk for at least a day',
-                        )
-                    : fc.kind === 'stable'
-                      ? tr(
-                          'Место почти не убывает — заполнение не грозит',
-                          'Free space is barely shrinking — the disk won’t fill up',
-                        )
-                      : tr(
-                          `Закончится примерно через ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} в день`,
-                          `Full in about ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} per day`,
-                        )}
-                </ThemedText>
+                <Skeleton width={18} height={18} radius={5} />
+                <Skeleton width="70%" height={13} />
               </View>
+            ) : (
+              fc && (
+                <View style={[styles.subRow, { borderTopColor: theme.border }]}>
+                  <SymbolView
+                    name={{
+                      ios: 'chart.line.uptrend.xyaxis',
+                      android: 'trending_up',
+                      web: 'trending_up',
+                    }}
+                    size={18}
+                    tintColor={
+                      fc.kind === 'filling' && fc.days < 14
+                        ? theme.danger
+                        : fc.kind === 'filling' && fc.days < 60
+                          ? theme.warning
+                          : theme.textSecondary
+                    }
+                  />
+                  <ThemedText style={[styles.flex, styles.small]}>
+                    {fc.kind === 'collecting'
+                      ? fromAgent
+                        ? tr(
+                            'Прогноз появится, когда агент понаблюдает за диском хотя бы сутки',
+                            'A forecast will appear once the agent has watched the disk for at least a day',
+                          )
+                        : tr(
+                            'Прогноз появится, когда приложение понаблюдает за диском хотя бы сутки',
+                            'A forecast will appear once the app has watched the disk for at least a day',
+                          )
+                      : fc.kind === 'stable'
+                        ? tr(
+                            'Место почти не убывает — заполнение не грозит',
+                            'Free space is barely shrinking — the disk won’t fill up',
+                          )
+                        : tr(
+                            `Закончится примерно через ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} в день`,
+                            `Full in about ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} per day`,
+                          )}
+                  </ThemedText>
+                </View>
+              )
             )}
           </>
         ) : fs.loading ? (

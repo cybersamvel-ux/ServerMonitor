@@ -35,6 +35,7 @@ import { useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
 import type { Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -68,7 +69,7 @@ export function Fail2banCard({ server }: { server: Server }) {
   });
   const ipq = useShellQuery(server.id, CLIENT_IP_COMMAND, parseClientIp);
   const myIp = ipq.data ?? null;
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [extra, setExtra] = useState<string[]>([]);
   const [input, setInput] = useState('');

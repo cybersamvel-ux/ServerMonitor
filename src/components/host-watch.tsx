@@ -6,6 +6,7 @@ import { notify } from '@/components/ui';
 import { NOTIFY_MIN_AGENT, hostTarget, setWatch, watchersOf } from '@/lib/notify-extras';
 import { useServers, type Server } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Row = Awaited<ReturnType<typeof watchersOf>>[number];
 
@@ -18,7 +19,7 @@ export function HostWatch({ server }: { server: Server }) {
   const others = servers.filter((s) => s.id !== server.id && s.host !== 'demo');
   const key = others.map((s) => s.id).join(',');
   const [rows, setRows] = useState<Row[] | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   useEffect(() => {
     let alive = true;

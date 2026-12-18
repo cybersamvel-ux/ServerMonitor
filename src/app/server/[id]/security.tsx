@@ -1,7 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useState } from 'react';
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -32,6 +31,7 @@ import {
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 } as const;
 
@@ -70,7 +70,7 @@ export default function SecurityScreen() {
   const server = useServer(id);
   const theme = useTheme();
   const q = useShellQuery(id, AUDIT_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const audit = q.data;
   const score = audit ? auditScore(audit.checks) : null;

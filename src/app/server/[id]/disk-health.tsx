@@ -1,5 +1,4 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
 import { Alert } from 'react-native';
 
 import { Button } from '@/components/button';
@@ -12,6 +11,7 @@ import { HEALTH_COMMAND, installSmartmontools, parseHealth, type Drive } from '@
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseHealth(r.stdout);
 
@@ -48,7 +48,7 @@ export default function DiskHealthScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const q = useShellQuery(id, HEALTH_COMMAND, parse, { root: true });
-  const [installing, setInstalling] = useState(false);
+  const [installing, setInstalling] = useBusyState(false);
   const h = q.data;
 
   const install = async () => {

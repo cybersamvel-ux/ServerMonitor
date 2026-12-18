@@ -29,6 +29,7 @@ import {
 } from '@/lib/k8s';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const statusColor = (s: string) =>
   s === 'deployed'
@@ -57,7 +58,7 @@ export default function KubeHelmScreen() {
   const [version, setVersion] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const releases = (q.data ?? []).filter((r) => !ns || r.ns === ns);
 

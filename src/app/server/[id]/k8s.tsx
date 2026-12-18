@@ -31,6 +31,7 @@ import {
 import { runShell } from '@/lib/agent';
 import { getServer, updateServer, useServers } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Kubernetes on this server: cluster, nodes, and the way to everything else. */
 export default function KubeScreen() {
@@ -43,7 +44,7 @@ export default function KubeScreen() {
     root: true,
   });
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   // Back from a sub-screen: the namespace may have changed there.
   const seen = useRef(false);

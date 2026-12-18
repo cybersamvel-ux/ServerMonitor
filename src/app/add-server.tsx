@@ -34,6 +34,7 @@ import {
 } from '@/lib/servers';
 import { connectTo } from '@/lib/ssh/connection-manager';
 import { showSheet } from '@/lib/action-sheet';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -112,9 +113,9 @@ export default function AddServerScreen() {
   // SSH key: this phone's own (lib/device-key) or one pasted by the user.
   const [keySource, setKeySource] = useState<'phone' | 'own'>('phone');
   const { key: phoneKey } = useDeviceKey();
-  const [creatingKey, setCreatingKey] = useState(false);
+  const [creatingKey, setCreatingKey] = useBusyState(false);
   const [fingerprint, setFingerprint] = useState(existing?.hostKeyFingerprint);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
   const [jumpId, setJumpId] = useState(existing?.jumpId);
   const jumps = jumpCandidates(existing?.id);
   const jump = jumps.find((s) => s.id === jumpId);

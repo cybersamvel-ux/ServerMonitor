@@ -22,6 +22,7 @@ import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const DIRS = ['/opt', '/srv', '/var/www'];
 
@@ -39,7 +40,7 @@ export default function GitCloneScreen() {
   const [dir, setDir] = useState('/opt');
   const [target, setTarget] = useState('');
   const [branch, setBranch] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const [job, setJob] = useState<JobProgress | null>(null);
   const [done, setDone] = useState<{ path: string; compose: boolean } | null>(null);
 

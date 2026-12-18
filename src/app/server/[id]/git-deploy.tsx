@@ -25,6 +25,7 @@ import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const EVERY: DeployConfig['every'][] = [1, 5, 15, 60];
 
@@ -46,7 +47,7 @@ export default function GitDeployScreen() {
   );
   const [every, setEvery] = useState<DeployConfig['every'] | null>(null);
   const [command, setCommand] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [job, setJob] = useState<JobProgress | null>(null);
 
   const st = q.data;

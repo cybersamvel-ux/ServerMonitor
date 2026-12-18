@@ -21,6 +21,7 @@ import {
 } from '@/lib/k8s';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Keys of a ConfigMap or Secret; secret values stay hidden until tapped. */
 export default function KubeConfigItemScreen() {
@@ -45,7 +46,7 @@ export default function KubeConfigItemScreen() {
   const [editing, setEditing] = useState<{ key: string; value: string; isNew: boolean } | null>(
     null,
   );
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
 
   const save = async () => {
     const s = getServer(id);

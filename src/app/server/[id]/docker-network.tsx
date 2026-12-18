@@ -26,6 +26,7 @@ import { tr } from '@/lib/i18n';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseNetworks(r.stdout);
 const parseSt = (r: { stdout: string }) => parseState(r.stdout);
@@ -48,7 +49,7 @@ export default function DockerNetworkScreen() {
   const winCt = !!ov.data?.windowsContainers;
   const [newName, setNewName] = useState('');
   const [internal, setInternal] = useState(false);
-  const [working, setWorking] = useState<string | null>(null);
+  const [working, setWorking] = useBusyState<string | null>(null);
 
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setWorking(key);

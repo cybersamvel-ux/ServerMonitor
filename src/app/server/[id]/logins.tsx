@@ -37,6 +37,7 @@ import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { isWindows } from '@/lib/platform';
 import { usePlatformReady } from '@/lib/platform-ready';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseLogins(r.stdout);
 
@@ -112,7 +113,7 @@ export default function LoginsScreen() {
   const win = isWindows(platform);
   const q = useShellQuery(id, ready ? loginsCommand(platform) : null, parse, { root: true });
   const { key: deviceKey } = useDeviceKey();
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
 
   // sudo drops SSH_CLIENT, so the app's own address is also asked without it.

@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { ActivityIndicator, Alert } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -7,6 +6,7 @@ import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { installTraefik } from '@/lib/docker-extras';
 import { INSTALL_WEB_TEXT, installWebServer, type InstallableWeb } from '@/lib/webserver';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const ROWS: { web: InstallableWeb; color: string; about: string }[] = [
   {
@@ -52,7 +52,7 @@ export function InstallWebServer({
   footer?: string;
   onDone: (web: InstallableWeb) => void;
 }) {
-  const [busy, setBusy] = useState<InstallableWeb | null>(null);
+  const [busy, setBusy] = useBusyState<InstallableWeb | null>(null);
 
   const install = async (web: InstallableWeb) => {
     const s = getServer(serverId);

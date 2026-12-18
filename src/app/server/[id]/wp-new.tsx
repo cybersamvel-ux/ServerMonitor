@@ -18,6 +18,7 @@ import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
 import { createWpSite, validEmail, validLogin, type NewWpOpts } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Web = NewWpOpts['web'];
 const WEBS: { key: Web; label: string }[] = [
@@ -38,7 +39,7 @@ export default function WpNewScreen() {
   const [chosen, setChosen] = useState<Web | null>(null);
   const [https, setHttps] = useState(true);
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const [error, setError] = useState<string | null>(null);
 
   const d = detect.data;

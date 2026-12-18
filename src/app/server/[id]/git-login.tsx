@@ -19,6 +19,7 @@ import {
 } from '@/lib/git-forge';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Token login for gh / glab on the server. */
 export default function GitLoginScreen() {
@@ -26,7 +27,7 @@ export default function GitLoginScreen() {
   const [forge, setForge] = useState<Forge>(f === 'gitlab' ? 'gitlab' : 'github');
   const [host, setHost] = useState(DEFAULT_HOST[forge]);
   const [token, setToken] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
 
   const pick = (x: Forge) => {
     setForge(x);

@@ -25,6 +25,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { confirmAction } from '@/components/ui';
+import { Skeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { AgentStatus } from '@/lib/agent';
@@ -526,7 +527,24 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
           />
         </View>
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
-        {m && <LoadBlock load={m.load} cores={m.cpu.cores} />}
+        {m ? (
+          <LoadBlock load={m.load} cores={m.cpu.cores} />
+        ) : (
+          // First metrics on their way: keep the block's place.
+          <View style={styles.loadBlock}>
+            <Skeleton width="45%" height={14} />
+            <View style={styles.loadCols}>
+              {[0, 1, 2].map((i) => (
+                <View key={i} style={styles.loadCol}>
+                  <Skeleton width={44} height={20} />
+                  <Skeleton width={52} height={11} />
+                </View>
+              ))}
+            </View>
+            <Skeleton height={11} />
+            <Skeleton width="70%" height={11} />
+          </View>
+        )}
         {m?.swap && (
           <>
             <View style={[styles.divider, { backgroundColor: theme.border }]} />
@@ -761,6 +779,8 @@ function ChartCard({
   fullScale?: boolean;
 }) {
   const theme = useTheme();
+  // No sample yet: placeholders instead of an empty chart and a dash.
+  const waiting = value == null && values.length === 0;
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
       <View style={styles.chartHead}>
@@ -772,12 +792,28 @@ function ChartCard({
             {tr(`последние ${minutes} мин`, `last ${minutes} min`)}
           </ThemedText>
         </View>
-        <ThemedText style={[styles.chartValue, { color }]}>
-          {value == null ? '—' : `${Math.round(value)}%`}
-        </ThemedText>
+        {waiting ? (
+          <Skeleton width={46} height={22} />
+        ) : (
+          <ThemedText style={[styles.chartValue, { color }]}>
+            {value == null ? '—' : `${Math.round(value)}%`}
+          </ThemedText>
+        )}
       </View>
-      <LineChart values={values} slots={HISTORY} height={72} color={color} fullScale={fullScale} />
-      {caption ? (
+      {waiting ? (
+        <Skeleton height={72} radius={8} />
+      ) : (
+        <LineChart
+          values={values}
+          slots={HISTORY}
+          height={72}
+          color={color}
+          fullScale={fullScale}
+        />
+      )}
+      {waiting && caption === undefined ? (
+        <Skeleton width="55%" height={12} />
+      ) : caption ? (
         <ThemedText
           type="small"
           themeColor="textSecondary"

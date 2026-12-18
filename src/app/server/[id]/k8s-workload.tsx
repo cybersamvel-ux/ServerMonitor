@@ -1,5 +1,4 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
@@ -28,6 +27,7 @@ import {
 } from '@/lib/k8s';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** A Deployment / StatefulSet / DaemonSet: replicas, restart, history, roll back. */
 export default function KubeWorkloadScreen() {
@@ -60,7 +60,7 @@ export default function KubeWorkloadScreen() {
       root: true,
     },
   );
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const refresh = () => {
     q.refresh();

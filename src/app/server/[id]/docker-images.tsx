@@ -22,6 +22,7 @@ import type { JobProgress } from '@/lib/jobs';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parseU = (r: { stdout: string }) => parseUpdates(r.stdout);
 const parseC = (r: { stdout: string }) => parseCompose(r.stdout);
@@ -47,7 +48,7 @@ export default function DockerImagesScreen() {
   const q = useShellQuery(id, updatesCommand(platform), parseU, { root: true });
   const compose = useShellQuery(id, composeCommand(platform), parseC, { root: true });
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [running, setRunning] = useState<string | null>(null);
+  const [running, setRunning] = useBusyState<string | null>(null);
   const data = q.data === 'no-curl' ? null : q.data;
   const updates = (data ?? []).filter((i) => i.status === 'update');
   const rest = (data ?? []).filter((i) => i.status !== 'update');

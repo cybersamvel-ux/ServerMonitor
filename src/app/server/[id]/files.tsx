@@ -23,7 +23,7 @@ import { Screen } from '@/components/screen';
 import { PathBar } from '@/components/path-bar';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
-import { ScreenSkeleton } from '@/components/skeleton';
+import { ScreenSkeleton, SkeletonSection, skeletonRows } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { EXISTING_COMMAND, checkerFor } from '@/lib/config-edit';
 import {
@@ -47,6 +47,7 @@ import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { isWindows } from '@/lib/platform';
 import { usePlatformReady } from '@/lib/platform-ready';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Sort = 'name' | 'size' | 'date';
 type Transfer = { label: string; done: number; total: number; signal: { cancelled: boolean } };
@@ -167,7 +168,7 @@ export default function FilesScreen() {
   const [allConfigs, setAllConfigs] = useState(false);
   const [sort, setSort] = useState<Sort>('name');
   const [hidden, setHidden] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [naming, setNaming] = useState<{
     title: string;
@@ -435,9 +436,12 @@ export default function FilesScreen() {
               />
             );
           })}
+          {places.loading && !places.data && skeletonRows(3)}
         </ListSection>
       )}
 
+      {/* Holds the configs' place while they load, so the listing below doesn't jump. */}
+      {atTop && !win && !configs.data && !configs.error && <SkeletonSection rows={4} />}
       {atTop && (configs.data?.length ?? 0) > 0 && (
         <ListSection
           header={tr(`Конфиги · ${configs.data!.length}`, `Configs · ${configs.data!.length}`)}
@@ -673,7 +677,7 @@ function NameModal({
 }) {
   const theme = useTheme();
   const [value, setValue] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
   const problem = value ? nameProblem(value) : null;
   return (
     <Modal

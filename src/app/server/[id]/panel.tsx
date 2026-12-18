@@ -14,6 +14,7 @@ import { PANELS_COMMAND, parsePanels, type Panel } from '@/lib/panels';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parsePanels(r.stdout);
 
@@ -22,7 +23,7 @@ export default function PanelScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, isWindows(platform) ? null : PANELS_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [about, setAbout] = useState<Record<string, string[]>>({});
 
   const login = async (p: Panel) => {

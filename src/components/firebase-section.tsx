@@ -12,6 +12,7 @@ import {
 } from '@/lib/firebase-push';
 import { tr } from '@/lib/i18n';
 import { pushProvider } from '@/lib/notifications';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /**
  * Settings: how the servers deliver Firebase pushes. Shown only in builds
@@ -21,7 +22,7 @@ export function FirebaseSection() {
   const [mode, setMode] = useState<'relay' | null>(null);
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
 
   if (pushProvider !== 'fcm') return null;
 

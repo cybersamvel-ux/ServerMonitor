@@ -2,7 +2,6 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -27,6 +26,7 @@ import { getServer } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** One folder: its biggest folders and files; tap a folder to go inside. */
 export default function DiskUsageScreen() {
@@ -49,7 +49,7 @@ export default function DiskUsageScreen() {
       ? tr('Весь диск', 'Whole disk')
       : (path.replace(/\/+$/, '').split('/').pop() ?? path);
 
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleting, setDeleting] = useBusyState<string | null>(null);
 
   /** Parts of the system where deleting by size is a bad idea. */
   const risky = (p: string) =>

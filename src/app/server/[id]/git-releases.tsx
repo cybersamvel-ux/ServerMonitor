@@ -24,6 +24,7 @@ import type { JobProgress } from '@/lib/jobs';
 import { formatBytes } from '@/lib/metrics';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Releases of a GitHub / GitLab repository; download assets to the server. */
 export default function GitReleasesScreen() {
@@ -45,7 +46,7 @@ export default function GitReleasesScreen() {
   );
   const [open, setOpen] = useState<string | null>(null);
   const [dir, setDir] = useState(path ? `${path}/releases` : '/opt/downloads');
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [job, setJob] = useState<JobProgress | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [savedDir, setSavedDir] = useState(false);

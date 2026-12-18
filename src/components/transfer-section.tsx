@@ -7,6 +7,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Input, notify } from '@/components/ui';
 import { exportServers, importServers, pickExportFile } from '@/lib/transfer';
 import type { Sealed } from '@/lib/transfer-crypto';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Settings: export every server to a password-encrypted file and back. */
 export function TransferSection() {
@@ -15,7 +16,7 @@ export function TransferSection() {
   const [pw2, setPw2] = useState('');
   const [withKey, setWithKey] = useState(true);
   const [file, setFile] = useState<Sealed | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
 
   const reset = () => {
     setMode(null);

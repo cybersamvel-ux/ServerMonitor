@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshControl, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { LayoutAnimationConfig } from 'react-native-reanimated';
 
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -75,7 +76,11 @@ export function Screen({ children, refreshing, onRefresh, onEndReached }: Props)
           <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} />
         ) : undefined
       }>
-      <View style={styles.inner}>{children}</View>
+      {/* Rows and sections already there when the screen opens appear at once; only what
+          arrives or leaves later (after loading, after an action) fades and slides. */}
+      <LayoutAnimationConfig skipEntering skipExiting>
+        <View style={styles.inner}>{children}</View>
+      </LayoutAnimationConfig>
     </KeyboardAwareScrollView>
   );
 }

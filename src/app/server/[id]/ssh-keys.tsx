@@ -38,6 +38,7 @@ import { getServer, updateServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { usePlatformReady } from '@/lib/platform-ready';
 import { pl, tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -73,7 +74,7 @@ export default function SshKeysScreen() {
   const q = useShellQuery(id, ready ? readKeysCommand(platform) : null, parseKeys);
   const file = keysFileLabel(platform, q.data?.file);
   const [loginBlob, setLoginBlob] = useState<string | null | undefined>(undefined);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [input, setInput] = useState('');
 

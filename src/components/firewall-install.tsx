@@ -10,6 +10,7 @@ import type { Server } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
 import { installScript, packaged, svc, type PkgSpec } from '@/lib/os-packages';
 import { useServerPlatform, type ServerPlatform } from '@/lib/platform';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Opt = { port: number; proto: 'tcp' | 'udp'; label: string; locked?: boolean };
 
@@ -61,7 +62,7 @@ export function FirewallInstall({
 }) {
   const theme = useTheme();
   const platform = useServerPlatform(server.id);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const [error, setError] = useState<string | null>(null);
 
   // SSH (locked), the usual web ports, and whatever already listens publicly.

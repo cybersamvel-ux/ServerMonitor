@@ -23,13 +23,14 @@ import {
   WP_LIST_COMMAND,
   type WpSite,
 } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** WordPress sites found on the server. */
 export default function WordPressScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const q = useShellQuery(id, WP_LIST_COMMAND, (r) => parseWpList(r.stdout), { root: true });
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [installing, setInstalling] = useState(false);
+  const [installing, setInstalling] = useBusyState(false);
 
   const seen = useRef(false);
   const { refresh } = q;

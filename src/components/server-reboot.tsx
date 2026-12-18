@@ -17,6 +17,7 @@ import {
 import { useNow } from '@/lib/maintenance';
 import { isWindows, platformOf } from '@/lib/platform';
 import { getServer, type Server } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /**
  * Reboot with checks first: sshd config valid, SSH enabled at boot, the
@@ -191,7 +192,7 @@ function askShutdown(server: Server, setBusy: (b: boolean) => void) {
 export function RebootSection({ server }: { server: Server }) {
   const theme = useTheme();
   const { rebooting, reboot } = useServerReboot(server.id);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const now = useNow(15_000);
   if (server.host === 'demo') return null;
   const scheduled = server.poweredOffAt && server.poweredOffAt > now ? server.poweredOffAt : null;

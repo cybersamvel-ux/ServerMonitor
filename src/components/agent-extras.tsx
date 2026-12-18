@@ -8,6 +8,7 @@ import { AGENT_BIN, AgentError, agentAtLeast, runAgent, runShell, shq } from '@/
 import { tr } from '@/lib/i18n';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { updateServer, useServer, type Server } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Login names the sudoers/doas rule may contain. */
 const SAFE_USER = /^[a-z_][a-z0-9_.-]{0,31}$/;
@@ -21,7 +22,7 @@ export function AgentExtras({ server, version }: { server: Server; version: stri
   const platform = useServerPlatform(server.id);
   const live = useServer(server.id) ?? server;
   const [auto, setAuto] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const modern = agentAtLeast(version, '0.3.2');
 
   useEffect(() => {

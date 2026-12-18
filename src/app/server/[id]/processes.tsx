@@ -37,6 +37,7 @@ import {
 } from '@/lib/processes';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseProcs(r.stdout);
 const SHOWN = 60;
@@ -56,7 +57,7 @@ export default function ProcessesScreen() {
   const [sort, setSort] = useState<Sort>('cpu');
   const [query, setQuery] = useState('');
   const [showKernel, setShowKernel] = useState(false);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useBusyState<number | null>(null);
 
   const d = q.data;
   const needle = query.trim().toLowerCase();

@@ -19,6 +19,7 @@ import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useServerPlatform } from '@/lib/platform';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseLogins(r.stdout);
 
@@ -34,7 +35,7 @@ export default function DockerRegistryScreen() {
   const [registry, setRegistry] = useState('docker.io');
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const login = async () => {
     const s = id ? getServer(id) : undefined;

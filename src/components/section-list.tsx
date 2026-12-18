@@ -14,6 +14,7 @@ import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { ItemAction, LoginResult, PanelItem, PanelSection } from '@/lib/panel-adapters';
 import { getServer } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const TONE = { ok: '#34C759', warn: '#FF9500', bad: '#FF3B30' } as const;
 
@@ -38,7 +39,7 @@ export function SectionList({
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<{ item: PanelItem; action: ItemAction } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
 
   /** Fetches the list; state changes only once the panel answers. */
   const fetchItems = useCallback(() => {

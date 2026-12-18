@@ -32,6 +32,7 @@ import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseWebDetect(r.stdout);
 
@@ -102,14 +103,14 @@ export default function DockerSiteScreen() {
   const [https, setHttps] = useState(true);
   const [email, setEmail] = useState('');
   const [web, setWeb] = useState<ProxyWeb | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const [job, setJob] = useState<JobProgress | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<SiteResult | null>(null);
   const sites = useShellQuery(id, CONTAINER_SITES_COMMAND, (r) => parseContainerSites(r.stdout), {
     root: true,
   });
-  const [removing, setRemoving] = useState<string | null>(null);
+  const [removing, setRemoving] = useBusyState<string | null>(null);
 
   const removeSite = (x: ContainerSite) => {
     const s = id ? getServer(id) : undefined;

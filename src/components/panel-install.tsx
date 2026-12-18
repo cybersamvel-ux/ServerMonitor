@@ -20,6 +20,7 @@ import {
 } from '@/lib/panel-install';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 // Free ones first; Webmin last among them, as it hosts nothing.
 const ORDER: InstallablePanel[] = [
@@ -91,7 +92,7 @@ export function PanelInstall({
   const [key, setKey] = useState('');
   const [bundle, setBundle] = useState<'LAMP' | 'LEMP'>('LAMP');
   const [job, setJob] = useState<JobProgress | null>(null);
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useBusyState(false);
   const [error, setError] = useState<unknown>(null);
 
   const ok = panel && supportsInstall(panel, platform);

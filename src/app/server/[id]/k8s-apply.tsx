@@ -14,6 +14,7 @@ import { tr } from '@/lib/i18n';
 import { applyManifest, diffManifest, getManifestCommand, kubeSelection } from '@/lib/k8s';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const SAMPLE = `apiVersion: apps/v1
 kind: Deployment
@@ -52,7 +53,7 @@ export default function KubeApplyScreen() {
   const [edited, setYaml] = useState<string | null>(null);
   const [namespace, setNamespace] = useState(ns ?? selNs ?? '');
   const [diff, setDiff] = useState<string | null>(null);
-  const [busy, setBusy] = useState<'diff' | 'apply' | null>(null);
+  const [busy, setBusy] = useBusyState<'diff' | 'apply' | null>(null);
   const [error, setError] = useState<unknown>(null);
 
   // The resource's manifest fills the editor until the user changes it.

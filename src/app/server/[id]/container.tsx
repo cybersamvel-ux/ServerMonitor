@@ -18,6 +18,7 @@ import { tr } from '@/lib/i18n';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseInspect(r.stdout);
 
@@ -38,7 +39,7 @@ export default function ContainerScreen() {
   const q = useShellQuery(id, cid ? inspectCommand(cid, platform) : '', parse, { root: true });
   const [shown, setShown] = useState<Set<string>>(new Set());
   const [cmd, setCmd] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useBusyState(false);
   const [out, setOut] = useState<{ cmd: string; rc: number; text: string } | null>(null);
   const d = q.data;
 
@@ -56,7 +57,7 @@ export default function ContainerScreen() {
     }
   };
 
-  const [removing, setRemoving] = useState(false);
+  const [removing, setRemoving] = useBusyState(false);
   const removeAll = async () => {
     const s = getServer(id);
     if (!s || !d) return;

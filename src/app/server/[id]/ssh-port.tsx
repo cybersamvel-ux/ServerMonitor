@@ -32,6 +32,7 @@ import {
   validPort,
 } from '@/lib/ssh-port';
 import { tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parsePortInfo(r.stdout);
 const FW_LABEL = {
@@ -52,7 +53,7 @@ export default function SshPortScreen() {
   const q = useShellQuery(id, PORT_INFO_COMMAND, parse, { root: true });
   const [input, setInput] = useState(() => String(randomPort()));
   const [closeOld, setCloseOld] = useState(true);
-  const [progress, setProgress] = useState<string | null>(null);
+  const [progress, setProgress] = useBusyState<string | null>(null);
   const [result, setResult] = useState<{ port: number; warning: string | null } | null>(null);
 
   const info = q.data;

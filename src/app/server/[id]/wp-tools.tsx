@@ -11,6 +11,7 @@ import { Spacing } from '@/constants/theme';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { maintenance, MAINT_TITLES, searchReplace, type MaintenanceAction } from '@/lib/wp';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const ACTIONS: {
   a: MaintenanceAction;
@@ -59,7 +60,7 @@ const ACTIONS: {
 /** Cache, transients, maintenance mode, cron, debug, domain search-replace. */
 export default function WpToolsScreen() {
   const { id, path, maint } = useLocalSearchParams<{ id: string; path: string; maint?: string }>();
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [maintOn, setMaintOn] = useState(maint === '1');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');

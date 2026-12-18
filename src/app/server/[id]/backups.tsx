@@ -36,6 +36,7 @@ import { isWindowsPath } from '@/lib/os-packages';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const PERIODS = [
   { value: 26, label: tr('сутки', 'Day') },
@@ -60,7 +61,7 @@ export default function BackupsScreen() {
   const [status, setStatus] = useState<{ now: number; backups: BackupStatus[] } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [adding, setAdding] = useState<Candidate | null>(null);
   const [hours, setHours] = useState(26);
 

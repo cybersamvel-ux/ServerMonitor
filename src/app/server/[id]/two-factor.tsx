@@ -27,6 +27,7 @@ import {
   tfaBlocker,
 } from '@/lib/two-factor';
 import { tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseTfaStatus(r.stdout);
 
@@ -44,7 +45,7 @@ export default function TwoFactorScreen() {
   const q = useShellQuery(id, TFA_STATUS_COMMAND, parse, { root: true });
   const [step, setStep] = useState<Step>({ kind: 'idle' });
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
 
   const st = q.data;
   const blocker = server && st ? tfaBlocker(server, st) : null;

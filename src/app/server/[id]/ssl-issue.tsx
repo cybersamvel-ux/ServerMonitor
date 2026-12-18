@@ -35,6 +35,7 @@ import {
 } from '@/lib/ssl';
 import { parseWeb, WEB_COMMAND } from '@/lib/webserver';
 import { tr } from '@/lib/i18n';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const pre = (r: { stdout: string }) => parsePrecheck(r.stdout);
 const web = (r: { stdout: string }) => parseWeb(r.stdout);
@@ -69,7 +70,7 @@ export default function SslIssueScreen() {
   const [email, setEmail] = useState('');
   const [plugin, setPlugin] = useState<Method | null>(null);
   const [redirect, setRedirect] = useState(true);
-  const [busy, setBusy] = useState<'install' | 'issue' | null>(null);
+  const [busy, setBusy] = useBusyState<'install' | 'issue' | null>(null);
   const [dnsMap, setDnsMap] = useState<Record<string, DnsView>>({});
 
   const domains = input

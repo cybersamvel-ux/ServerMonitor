@@ -43,6 +43,7 @@ import { tr } from '@/lib/i18n';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseSchedule(r.stdout);
 
@@ -70,7 +71,7 @@ export default function ScheduleScreen() {
   const [tabState, setTab] = useState<Tab>(tabParam === 'timers' ? 'timers' : 'cron');
   const tab: Tab = hasTimers ? tabState : 'cron';
   const [showSystem, setShowSystem] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [output, setOutput] = useState<{ title: string; text: string; code: number } | null>(null);
 
@@ -451,7 +452,7 @@ function AddJobModal({
   const [schedule, setSchedule] = useState('0 3 * * *');
   const [command, setCommand] = useState('');
   const [asRoot, setAsRoot] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
   const ok = validCronSchedule(schedule) && command.trim().length > 0;
   const user = asRoot ? 'root' : me;
   const input = [styles.input, { color: theme.text, backgroundColor: theme.backgroundElement }];

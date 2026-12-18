@@ -27,6 +27,7 @@ import { CheckError, applyFile, checkerFor, fileStamp, saveFile } from '@/lib/co
 import { readText } from '@/lib/files';
 import { pl, tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
 
 type Loaded = { text: string; stamp: string };
 
@@ -51,7 +52,7 @@ export default function EditFileScreen() {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useBusyState(false);
   const [wrap, setWrap] = useState(true);
   const dirty = !!loaded && text !== loaded.text;
   const [leaving, setLeaving] = useState(false);

@@ -5,6 +5,7 @@ import { onAgentChanged, runShell } from './agent';
 import { onNetworkChange } from './network-watch';
 import { getServer } from './servers';
 import { tr } from './i18n';
+import { useRefreshTracking } from './refresh-tracker';
 
 export type ShellResult = { stdout: string; stderr: string; exitCode: number };
 
@@ -35,15 +36,17 @@ export function useShellQuery<T>(
   const [nonce, setNonce] = useState(0);
   const root = !!opts.root;
   const pollMs = opts.pollMs ?? 0;
+  const tracking = useRefreshTracking();
 
   useEffect(() => {
-    if (!serverId || !command) return;
+    if (!serverId || !command) return tracking.finish();
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
       const s = getServer(serverId);
-      if (!s) return;
+      if (!s) return tracking.finish();
       if (s.host === 'demo') {
+        tracking.finish();
         setState({
           data: null,
           error: new Error(tr('В демо-режиме недоступно', 'Not available in demo mode')),
@@ -60,6 +63,7 @@ export function useShellQuery<T>(
           (error: Error) => !cancelled && setState((st) => ({ ...st, error, loading: false })),
         )
         .finally(() => {
+          if (!cancelled) tracking.finish();
           if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);
         });
     };
@@ -74,12 +78,13 @@ export function useShellQuery<T>(
     };
     // parse is expected to be a stable module-level function
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverId, command, root, nonce, pollMs]);
+  }, [serverId, command, root, nonce, pollMs, tracking]);
 
   const refresh = useCallback(() => {
+    tracking.start();
     setState((s) => ({ ...s, loading: true }));
     setNonce((n) => n + 1);
-  }, []);
+  }, [tracking]);
 
   // The phone's network changed: whatever was in flight died with the old connection.
   useEffect(() => (serverId ? onNetworkChange(refresh) : undefined), [serverId, refresh]);
