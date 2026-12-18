@@ -11,6 +11,8 @@ import {
 } from 'react';
 import { NavigationRouteContext } from 'expo-router/react-navigation';
 
+import { noteBusy, noteJobLog } from './running-jobs';
+
 /**
  * Keeps an action's busy state on until the screen shows its result.
  *
@@ -100,6 +102,11 @@ function subscribe(key: string, f: () => void) {
   };
 }
 
+/** Sets a kept value from outside a screen (jobs resumed after a restart). */
+export function writeStored(key: string, value: unknown) {
+  write(key, value);
+}
+
 function write(key: string, value: unknown) {
   if (value === null || value === undefined || value === false || value === '') stored.delete(key);
   else stored.set(key, value);
@@ -141,6 +148,7 @@ function useStored<T>(key: string | null, initial: T): T {
 export function useTaskState<T>(label: string, initial: T): [T, Dispatch<SetStateAction<T>>] {
   const where = useScreenScope();
   const key = where ? `${where.scope}#${label}` : null;
+  const serverId = where?.serverId;
   const [local, setLocal] = useState(initial);
   const [init] = useState(initial);
   const kept = useStored(key, init);
@@ -148,9 +156,13 @@ export function useTaskState<T>(label: string, initial: T): [T, Dispatch<SetStat
     (next) => {
       if (!key) return setLocal(next);
       const cur = (stored.has(key) ? stored.get(key) : init) as T;
-      write(key, typeof next === 'function' ? (next as (v: T) => T)(cur) : next);
+      const value = typeof next === 'function' ? (next as (v: T) => T)(cur) : next;
+      write(key, value);
+      const log = value as { lines?: unknown } | null;
+      if (serverId && log && typeof log === 'object' && Array.isArray(log.lines))
+        noteJobLog(serverId, key);
     },
-    [key, init],
+    [key, init, serverId],
   );
   return [key ? kept : local, set];
 }
@@ -188,6 +200,7 @@ export function useBusyState<T>(initial: T, label?: string): [T, Dispatch<SetSta
             if (g !== latest()) return;
             if (key) {
               write(key, next);
+              if (serverId) noteBusy(serverId, key, null);
               // The screen that started it is gone: the one open now has stale data.
               if (!alive.current && serverId) orphanDone(serverId);
             } else if (alive.current) setLocal(next);
@@ -197,7 +210,9 @@ export function useBusyState<T>(initial: T, label?: string): [T, Dispatch<SetSta
       }
       if (key) {
         const cur = (stored.has(key) ? stored.get(key) : init) as T;
-        write(key, typeof next === 'function' ? (next as (v: T) => T)(cur) : next);
+        const value = typeof next === 'function' ? (next as (v: T) => T)(cur) : next;
+        write(key, value);
+        if (serverId) noteBusy(serverId, key, value);
       } else setLocal(next);
     },
     [key, serverId, init],

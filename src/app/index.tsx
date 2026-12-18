@@ -72,6 +72,7 @@ import {
 } from '@/lib/servers';
 import { getSettings, settingsReady, useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
+import { rebootMany, rebootPreflightMany } from '@/lib/power';
 import { describeBulk, upgradeMany } from '@/lib/updates';
 import { pl, tr } from '@/lib/i18n';
 
@@ -335,6 +336,93 @@ export default function ServersScreen() {
   };
 
   const bulkMute = () => showMaintenanceSheet(chosen, setBulk);
+
+  const bulkReboot = () => {
+    const list = chosen.filter((s) => s.host !== 'demo');
+    const m = list.length;
+    if (!m) return;
+    const what = `${m} ${pl(m, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
+    const run = async (targets: Server[], skipped: Server[]) => {
+      const k = targets.length;
+      setBulk(tr(`Перезагрузка: 0 из ${k}`, `Rebooting: 0 of ${k}`));
+      const results = await withActivity(
+        'bulk-reboot',
+        {
+          title: tr('Перезагрузка', 'Reboot'),
+          server: `${k} ${pl(k, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+          step: tr(`0 из ${k}`, `0 of ${k}`),
+          progress: 0,
+        },
+        (progress) =>
+          rebootMany(targets, (done, total) => {
+            setBulk(tr(`Перезагрузка: ${done} из ${total}`, `Rebooting: ${done} of ${total}`));
+            progress(tr(`${done} из ${total}`, `${done} of ${total}`), done / total);
+          }),
+      );
+      setBulk(null);
+      setSelected(null);
+      Alert.alert(
+        tr('Перезагрузка', 'Reboot'),
+        describeBulk([
+          ...results,
+          ...skipped.map((server) => ({
+            server,
+            state: 'skipped' as const,
+            message: tr('пропущен: проверка не прошла', 'skipped: checks failed'),
+          })),
+        ]) || tr('Готово', 'Done'),
+      );
+    };
+    Alert.alert(
+      tr(`Перезагрузить ${what}?`, `Reboot ${what}?`),
+      tr(
+        'По 3 сервера одновременно. Каждый будет недоступен обычно 30–90 секунд (Windows — 1–5 минут): сайты и контейнеры остановятся и запустятся снова. Сначала приложение проверит на каждом, что SSH поднимется, а после — дождётся серверов.',
+        '3 servers at a time. Each is usually unavailable for 30–90 seconds (Windows: 1–5 minutes): sites and containers stop and start again. First the app checks on each that SSH will come back, and afterwards waits for the servers.',
+      ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Перезагрузить', 'Reboot'),
+          style: 'destructive',
+          onPress: async () => {
+            setBulk(tr('Проверяю, что SSH поднимется…', 'Checking that SSH will come back…'));
+            const risky = await rebootPreflightMany(list);
+            if (!risky.length) return run(list, []);
+            setBulk(null);
+            const bad = new Set(risky.map((r) => r.server.id));
+            const safe = list.filter((s) => !bad.has(s.id));
+            Alert.alert(
+              tr('Перезагрузка опасна', 'Reboot is risky'),
+              `${risky.map((r) => `• ${r.server.name}: ${r.problems.join('; ')}`).join('\n')}\n\n${tr('На этих серверах можно потерять доступ.', 'You may lose access to these servers.')}`,
+              [
+                { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+                ...(safe.length
+                  ? [
+                      {
+                        text: tr(
+                          `Только остальные (${safe.length})`,
+                          `Only the others (${safe.length})`,
+                        ),
+                        onPress: () =>
+                          void run(
+                            safe,
+                            risky.map((r) => r.server),
+                          ),
+                      },
+                    ]
+                  : []),
+                {
+                  text: tr('Все равно все', 'All anyway'),
+                  style: 'destructive' as const,
+                  onPress: () => void run(list, []),
+                },
+              ],
+            );
+          },
+        },
+      ],
+    );
+  };
 
   const bulkDelete = () =>
     Alert.alert(
@@ -629,6 +717,13 @@ export default function ServersScreen() {
                 onPress={bulkMute}
               />
               <BarAction
+                icon={{ ios: 'arrow.clockwise', android: 'restart_alt', web: 'restart_alt' }}
+                label={tr('Перезапуск', 'Reboot')}
+                color={theme.warning}
+                disabled={!n}
+                onPress={bulkReboot}
+              />
+              <BarAction
                 icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
                 label={tr('Удалить', 'Delete')}
                 color={theme.danger}
@@ -687,7 +782,11 @@ function BarAction({
       disabled={disabled}
       style={({ pressed }) => [styles.barAction, { opacity: disabled ? 0.35 : pressed ? 0.6 : 1 }]}>
       <SymbolView name={icon} size={22} tintColor={c} />
-      <ThemedText style={[styles.barLabel, { color: c }]} numberOfLines={1}>
+      <ThemedText
+        style={[styles.barLabel, { color: c }]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}>
         {label}
       </ThemedText>
     </Pressable>

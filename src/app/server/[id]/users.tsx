@@ -319,18 +319,20 @@ function PromptModal({
 }) {
   const theme = useTheme();
   const [value, setValue] = useState('');
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'PromptModal.saving');
   return (
     <Modal
       visible={!!prompt}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}
-      onShow={() => setValue('')}>
+      onRequestClose={saving ? () => {} : onClose}
+      onShow={() => {
+        if (!saving) setValue('');
+      }}>
       <View style={[styles.sheet, { backgroundColor: theme.background }]}>
         <View style={styles.sheetHead}>
           <ThemedText style={[styles.title, styles.flex]}>{prompt?.title}</ThemedText>
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable onPress={onClose} disabled={saving} hitSlop={10}>
             <ThemedText style={[styles.link, { color: theme.accent }]}>
               {tr('Отмена', 'Cancel')}
             </ThemedText>
@@ -398,7 +400,7 @@ function AddUserModal({
   const [usePhoneKey, setUsePhoneKey] = useState(true);
   const [key, setKey] = useState('');
   const [password, setPw] = useState('');
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'AddUserModal.saving');
   const problem = name
     ? nameProblem(
         name,
@@ -421,7 +423,7 @@ function AddUserModal({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}>
+      onRequestClose={saving ? () => {} : onClose}>
       <ScrollView
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.sheet}
@@ -430,7 +432,7 @@ function AddUserModal({
           <ThemedText style={[styles.title, styles.flex]}>
             {tr('Новый пользователь', 'New user')}
           </ThemedText>
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable onPress={onClose} disabled={saving} hitSlop={10}>
             <ThemedText style={[styles.link, { color: theme.accent }]}>
               {tr('Отмена', 'Cancel')}
             </ThemedText>

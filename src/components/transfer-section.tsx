@@ -16,7 +16,7 @@ export function TransferSection() {
   const [pw2, setPw2] = useState('');
   const [withKey, setWithKey] = useState(true);
   const [file, setFile] = useState<Sealed | null>(null);
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'TransferSection.busy');
 
   const reset = () => {
     setMode(null);

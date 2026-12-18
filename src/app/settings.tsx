@@ -731,8 +731,8 @@ function PhoneKeySection() {
   const theme = useTheme();
   const { key, ready } = useDeviceKey();
   const { servers } = useServers();
-  const [creating, setCreating] = useBusyState(false);
-  const [working, setWorking] = useBusyState<string | null>(null);
+  const [creating, setCreating] = useBusyState(false, 'PhoneKey.creating');
+  const [working, setWorking] = useBusyState<string | null>(null, 'PhoneKey.working');
   const [usage, setUsage] = useState<{ login: number; installed: number } | null>(null);
 
   useEffect(() => {
@@ -1128,7 +1128,7 @@ function DigestSection() {
   const theme = useTheme();
   const { digest: d } = useSettings();
   const { syncing, apply } = useNotifySync();
-  const [sending, setSending] = useBusyState(false);
+  const [sending, setSending] = useBusyState(false, 'Digest.sending');
   const change = (patch: Partial<typeof d>) =>
     apply({ digest: { ...d, ...patch } }, tr('Сводка', 'Digest'));
 

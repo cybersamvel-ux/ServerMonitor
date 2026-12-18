@@ -677,15 +677,17 @@ function NameModal({
 }) {
   const theme = useTheme();
   const [value, setValue] = useState('');
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'NameModal.saving');
   const problem = value ? nameProblem(value) : null;
   return (
     <Modal
       visible={!!state}
       transparent
       animationType="fade"
-      onShow={() => setValue(state?.initial ?? '')}
-      onRequestClose={onClose}>
+      onShow={() => {
+        if (!saving) setValue(state?.initial ?? '');
+      }}
+      onRequestClose={saving ? () => {} : onClose}>
       <View style={styles.overlay}>
         <View style={[styles.progressBox, { backgroundColor: theme.backgroundElement }]}>
           <ThemedText style={styles.title}>{state?.title}</ThemedText>
@@ -703,7 +705,12 @@ function NameModal({
           )}
           <View style={styles.row}>
             <View style={styles.flex}>
-              <Button title={tr('Отмена', 'Cancel')} variant="secondary" onPress={onClose} />
+              <Button
+                title={tr('Отмена', 'Cancel')}
+                variant="secondary"
+                onPress={onClose}
+                disabled={saving}
+              />
             </View>
             <View style={styles.flex}>
               <Button

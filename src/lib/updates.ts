@@ -1311,7 +1311,7 @@ export type BulkResult = {
   reboot?: boolean;
 };
 
-async function eachLimited<T>(items: T[], fn: (item: T) => Promise<void>, limit = 3) {
+export async function eachLimited<T>(items: T[], fn: (item: T) => Promise<void>, limit = 3) {
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {

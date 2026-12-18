@@ -461,7 +461,7 @@ function KeepingBanner({
     (r) => parseLogStatus(r.stdout),
     { root: true },
   );
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'KeepingBanner.busy');
   const k: LogKeeping | null = st.data;
   if (!k || (k.kind !== 'volatile' && k.kind !== 'none')) return null;
   const sinceText =

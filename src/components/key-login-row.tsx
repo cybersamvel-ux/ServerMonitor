@@ -33,7 +33,7 @@ export function KeyLoginSection({ server }: { server: Server }) {
   const theme = useTheme();
   const { key } = useDeviceKey();
   const [usesPhoneKey, setUsesPhoneKey] = useState<boolean | null>(null);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, `KeyLogin.busy:${server.id}`);
   const platform = useServerPlatform(server.id);
   const win = isWindows(platform);
   const keysFile = win

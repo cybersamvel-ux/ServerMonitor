@@ -15,7 +15,7 @@ export function SyncSection() {
   const [open, setOpen] = useState(false);
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'SyncSection.busy');
 
   if (Platform.OS !== 'ios') return null;
 

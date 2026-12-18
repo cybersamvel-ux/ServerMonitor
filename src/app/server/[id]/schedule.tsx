@@ -452,7 +452,7 @@ function AddJobModal({
   const [schedule, setSchedule] = useState('0 3 * * *');
   const [command, setCommand] = useState('');
   const [asRoot, setAsRoot] = useState(false);
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'AddJobModal.saving');
   const ok = validCronSchedule(schedule) && command.trim().length > 0;
   const user = asRoot ? 'root' : me;
   const input = [styles.input, { color: theme.text, backgroundColor: theme.backgroundElement }];
@@ -462,7 +462,7 @@ function AddJobModal({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}>
+      onRequestClose={saving ? () => {} : onClose}>
       <ScrollView
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.sheet}
@@ -471,7 +471,7 @@ function AddJobModal({
           <ThemedText style={[styles.title, styles.flex]}>
             {tr('Новая задача', 'New job')}
           </ThemedText>
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable onPress={onClose} disabled={saving} hitSlop={10}>
             <ThemedText style={[styles.link, { color: theme.accent }]}>
               {tr('Отмена', 'Cancel')}
             </ThemedText>

@@ -13,7 +13,47 @@ import { ensurePlatform, isFreeBSD, isWindows, psCommand, type ServerPlatform } 
 import { setRebooting } from './reboot-state';
 import { getServer, updateServer, type Server } from './servers';
 import { closeServer } from './ssh/connection-manager';
-import { REBOOT_PREFLIGHT, parseRebootPreflight } from './updates';
+import { REBOOT_PREFLIGHT, eachLimited, parseRebootPreflight, type BulkResult } from './updates';
+
+/** Reboot pre-checks on several servers at once: the risky ones with their problems. */
+export async function rebootPreflightMany(servers: Server[]) {
+  const risky: { server: Server; problems: string[] }[] = [];
+  await eachLimited(
+    servers,
+    async (server) => {
+      try {
+        const problems = await rebootPreflight(server);
+        if (problems.length) risky.push({ server, problems });
+      } catch (e) {
+        risky.push({ server, problems: [e instanceof Error ? e.message : String(e)] });
+      }
+    },
+    5,
+  );
+  return risky;
+}
+
+/** Reboots servers 3 at a time and waits for each to come back. */
+export async function rebootMany(
+  servers: Server[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<BulkResult[]> {
+  const results: BulkResult[] = [];
+  await eachLimited(servers, async (server) => {
+    try {
+      const sec = await rebootAndWait(server);
+      results.push({
+        server,
+        state: 'ok',
+        message: tr(`снова в сети за ${sec} с`, `back in ${sec} s`),
+      });
+    } catch (e) {
+      results.push({ server, state: 'error', message: e instanceof Error ? e.message : String(e) });
+    }
+    onProgress?.(results.length, servers.length);
+  });
+  return results;
+}
 
 /** Minutes until power-off; 0 = right now. */
 export type ShutdownDelay = 0 | 5 | 15;

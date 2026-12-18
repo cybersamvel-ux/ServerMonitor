@@ -8,6 +8,7 @@ import { activityDone, activityProgress } from './live-activity';
 import { logAction } from './action-log';
 import { base64Encode, runShell } from './agent';
 import { tr } from './i18n';
+import { jobEnded, jobStarted, takeLeftoverJobs } from './running-jobs';
 import type { Server } from './servers';
 
 const DIR = '/var/log/servermonitor';
@@ -75,7 +76,25 @@ export async function runJob(
     activityDone(key, false);
     throw e;
   }
-  const until = Date.now() + (opts.maxMinutes ?? 30) * 60_000;
+  jobStarted(server.id, id, title);
+  try {
+    return await followJob(server, id, title, key, onProgress, opts.maxMinutes ?? 30);
+  } finally {
+    jobEnded(id);
+  }
+}
+
+/** Polls a started job to its end (see runJob). */
+async function followJob(
+  server: Server,
+  id: string,
+  title: string,
+  key: string,
+  onProgress: ((p: JobProgress) => void) | undefined,
+  maxMinutes: number,
+  started = Date.now(),
+): Promise<JobProgress> {
+  const until = started + maxMinutes * 60_000;
   let misses = 0;
   let last: JobProgress = { lines: [], done: false, rc: null };
   while (Date.now() < until) {
@@ -125,4 +144,40 @@ export async function runJob(
         tr(`Завершилась с кодом ${last.rc}`, `Exited with code ${last.rc}`),
     );
   return last;
+}
+
+/**
+ * Picks up jobs the app was following when it was closed: each screen that started one
+ * shows it running again, and its end updates that screen. Called once at start-up.
+ */
+export async function resumeJobs(hooks: {
+  getServer: (id: string) => Server | undefined;
+  write: (key: string, value: unknown) => void;
+  done: (serverId: string) => void;
+}) {
+  for (const job of await takeLeftoverJobs()) {
+    const server = hooks.getServer(job.serverId);
+    if (!server) {
+      jobEnded(job.id);
+      continue;
+    }
+    if (job.busy) hooks.write(job.busy.key, job.busy.value);
+    const key = `job:${server.id}:${job.title}`;
+    activityProgress(key, { title: job.title, server: server.name, serverId: server.id });
+    void followJob(
+      server,
+      job.id,
+      job.title,
+      key,
+      (p) => job.logKeys.forEach((k) => hooks.write(k, p)),
+      30,
+      job.started,
+    )
+      .catch(() => {})
+      .finally(() => {
+        jobEnded(job.id);
+        if (job.busy) hooks.write(job.busy.key, null);
+        hooks.done(server.id);
+      });
+  }
 }

@@ -39,7 +39,7 @@ export function SectionList({
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<{ item: PanelItem; action: ItemAction } | null>(null);
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, `SectionList.busy:${sec?.key ?? ''}`);
 
   /** Fetches the list; state changes only once the panel answers. */
   const fetchItems = useCallback(() => {

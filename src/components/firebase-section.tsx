@@ -22,7 +22,7 @@ export function FirebaseSection() {
   const [mode, setMode] = useState<'relay' | null>(null);
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState('');
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'FirebaseSection.busy');
 
   if (pushProvider !== 'fcm') return null;
 
