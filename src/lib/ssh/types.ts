@@ -15,6 +15,28 @@ export type ConnectParams = {
   onDisconnected: (reason: string) => void;
 };
 
+/** An interactive shell channel (PTY). */
+export type Shell = {
+  readonly isOpen: boolean;
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  close(): Promise<void>;
+};
+
+export type ShellOptions = {
+  term?: string;
+  cols?: number;
+  rows?: number;
+  env?: Record<string, string>;
+  /** Run this instead of the login shell (still with a PTY). */
+  command?: string;
+};
+
+export type ShellEvents = {
+  onData: (data: ArrayBuffer) => void;
+  onClosed?: (exitCode: number | undefined) => void;
+};
+
 /** One live SSH connection. Commands run as separate channels over it. */
 export type LocalForward = {
   readonly localPort: number;
@@ -25,6 +47,8 @@ export type LocalForward = {
 
 export interface Connection {
   exec(command: string): Promise<ExecResult>;
+  /** Interactive shell with a PTY (newer native builds only). */
+  openShell?(options: ShellOptions, events: ShellEvents): Promise<Shell>;
   /** Local port forward over this connection (newer native builds only). */
   forwardLocal?(
     options: { remoteHost: string; remotePort: number },

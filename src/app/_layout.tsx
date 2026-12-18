@@ -53,6 +53,10 @@ export default function RootLayout() {
           />
           <Stack.Screen name="server/[id]/index" options={{ title: tr('Сервер', 'Server') }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />
+          <Stack.Screen
+            name="server/[id]/terminal"
+            options={{ title: tr('Терминал', 'Terminal') }}
+          />
           <Stack.Screen name="server/[id]/logs" options={{ title: tr('Логи', 'Logs') }} />
           <Stack.Screen
             name="server/[id]/network"

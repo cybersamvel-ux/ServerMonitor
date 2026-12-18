@@ -25,6 +25,10 @@ export type AppSettings = {
   repeatMin: number;
   /** Daily / weekly digest push (agent 0.3.0+). */
   digest: DigestSettings;
+  /** Terminal font size, pt. */
+  terminalFont: number;
+  /** Terminal on the server runs inside tmux, so it survives dropped connections. */
+  terminalTmux: boolean;
 };
 
 export type DigestSettings = { every: 'off' | 'day' | 'week'; at: string; weekday: string };
@@ -47,6 +51,8 @@ const DEFAULTS: AppSettings = {
   quietHours: QUIET_DEFAULT,
   repeatMin: 0,
   digest: DIGEST_DEFAULT,
+  terminalFont: 13,
+  terminalTmux: false,
 };
 
 let current: AppSettings = DEFAULTS;

@@ -107,6 +107,13 @@ const BASIC_TOOLS: {
     icon: { ios: 'terminal.fill', android: 'terminal', web: 'terminal' },
   },
   {
+    path: 'terminal',
+    title: tr('Терминал', 'Terminal'),
+    hint: tr('Интерактивная консоль SSH', 'Interactive SSH console'),
+    color: '#1C1C1E',
+    icon: { ios: 'apple.terminal.fill', android: 'terminal', web: 'terminal' },
+  },
+  {
     path: 'schedule',
     title: tr('Расписание', 'Schedule'),
     hint: tr('Cron и таймеры systemd', 'Cron and systemd timers'),

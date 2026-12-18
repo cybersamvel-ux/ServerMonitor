@@ -9,6 +9,9 @@ import {
   type Connection,
   type ExecResult,
   type LocalForward,
+  type Shell,
+  type ShellEvents,
+  type ShellOptions,
   type SshAuth,
 } from './types';
 import { tr } from '../i18n';
@@ -485,6 +488,44 @@ export async function openTunnel(
       },
     );
     return fwd;
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+
+/**
+ * Opens an interactive shell (PTY) over the server's shared connection; keeps the
+ * connection in use until the shell closes.
+ */
+export async function openShell(
+  server: Server,
+  options: ShellOptions,
+  events: ShellEvents,
+): Promise<Shell> {
+  if (server.host === 'demo')
+    throw new SshClientError(
+      'UNAVAILABLE',
+      tr('В демо-режиме терминала нет', 'No terminal in demo mode'),
+    );
+  const release = acquire(server);
+  try {
+    const conn = await getConnection(server);
+    if (typeof conn.openShell !== 'function')
+      throw new SshClientError(
+        'UNAVAILABLE',
+        tr(
+          'Терминал заработает после обновления приложения (нужна новая сборка)',
+          'The terminal will work after an app update (a new build is required)',
+        ),
+      );
+    return await conn.openShell(options, {
+      onData: events.onData,
+      onClosed: (code) => {
+        release();
+        events.onClosed?.(code);
+      },
+    });
   } catch (e) {
     release();
     throw e;

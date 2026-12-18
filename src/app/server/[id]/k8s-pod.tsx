@@ -141,6 +141,18 @@ export default function KubePodScreen() {
             ))}
           </ListSection>
 
+          <Button
+            title={tr(`Терминал · ${c}`, `Terminal · ${c}`)}
+            variant="secondary"
+            disabled={!c}
+            onPress={() =>
+              router.push({
+                pathname: '/server/[id]/terminal',
+                params: { id, kind: 'k8s', ctx: context ?? '', ns: pod.ns, pod: pod.name, c },
+              })
+            }
+          />
+
           <View style={styles.logHead}>
             <ThemedText type="smallBold">{tr(`Логи · ${c}`, `Logs · ${c}`)}</ThemedText>
             <View style={styles.chips}>

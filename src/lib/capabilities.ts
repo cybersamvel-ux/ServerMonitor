@@ -50,7 +50,8 @@ export type Feature =
   | 'runtimes'
   | 'apps'
   | 'ports'
-  | 'langs';
+  | 'langs'
+  | 'terminal';
 
 type Rule = (p: ServerPlatform) => boolean;
 
@@ -67,6 +68,7 @@ const RULES: Record<Feature, Rule> = {
   apps: linux,
   ports: linux,
   langs: linux,
+  terminal: all,
   wp: linux,
   panel: linux,
   runtimes: linux,

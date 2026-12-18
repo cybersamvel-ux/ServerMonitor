@@ -271,10 +271,20 @@ export default function ContainerScreen() {
           <ListSection
             header={tr('Выполнить внутри', 'Run inside')}
             footer={tr(
-              'Одна команда через sh -c, до 60 секунд. Интерактивные программы (vim, top) здесь не работают.',
-              'One command via sh -c, up to 60 seconds. Interactive programs (vim, top) don’t work here.',
+              'Терминал — интерактивная оболочка в контейнере (bash или sh): vim, top, всё как обычно. Ниже — одна команда через sh -c, до 60 секунд.',
+              'The terminal is an interactive shell in the container (bash or sh): vim, top, everything as usual. Below: one command via sh -c, up to 60 seconds.',
             )}>
             <View style={styles.pad}>
+              <Button
+                title={tr('Открыть терминал', 'Open terminal')}
+                variant="secondary"
+                onPress={() =>
+                  router.push({
+                    pathname: '/server/[id]/terminal',
+                    params: { id, kind: 'docker', cid: d.id, cname: d.name },
+                  })
+                }
+              />
               <Input
                 value={cmd}
                 onChangeText={setCmd}
