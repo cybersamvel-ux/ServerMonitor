@@ -1,10 +1,10 @@
 import { getLanguageSetting, locale, pl, setLanguage, tr } from '@/lib/i18n';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,6 +17,7 @@ import {
   Switch,
   useColorScheme,
   View,
+  type ScrollViewInstance,
 } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -25,7 +26,8 @@ import { SyncSection } from '@/components/sync-section';
 import { TransferSection } from '@/components/transfer-section';
 import { PinFlow, type PinFlowMode } from '@/components/pin-flow';
 import { ThemedText } from '@/components/themed-text';
-import { confirmAction, notify } from '@/components/ui';
+import { confirmAction, Input, notify } from '@/components/ui';
+import { SearchResults } from '@/components/search-results';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { AGENT_REPO } from '@/lib/agent';
@@ -65,6 +67,27 @@ const THEMES: [ThemeMode, string][] = [
 export default function SettingsScreen() {
   const theme = useTheme();
   const inset = useHeaderInset();
+  const [query, setQuery] = useState('');
+  const { section } = useLocalSearchParams<{ section?: string }>();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const marks = useRef<Record<string, number>>({});
+  const anchor = (id: string) => (
+    <View
+      key={`a-${id}`}
+      onLayout={(e) => {
+        marks.current[id] = e.nativeEvent.layout.y;
+      }}
+    />
+  );
+  // Opened from search: scroll to the section once the layout is known.
+  useEffect(() => {
+    if (!section) return;
+    const t = setTimeout(() => {
+      const y = marks.current[section];
+      if (y != null) scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [section]);
   const settings = useSettings();
   const { servers } = useServers();
   const connections = useSyncExternalStore(
@@ -183,354 +206,400 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView
+      ref={scrollRef}
       style={{ backgroundColor: theme.background }}
       contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
+      keyboardShouldPersistTaps="handled"
       {...inset.scrollProps}>
-      {/* App card */}
-      <View style={[styles.appCard, { backgroundColor: theme.backgroundElement }]}>
-        <View style={styles.appIcon}>
-          <SymbolView
-            name={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
-            size={30}
-            tintColor="#fff"
-          />
-        </View>
-        <View style={styles.flex}>
-          <ThemedText style={styles.appName}>ServerMonitor</ThemedText>
-          <ThemedText style={[styles.appSub, { color: theme.textSecondary }]}>
-            {tr('Версия', 'Version')} {version} · {servers.length}{' '}
-            {pl(servers.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}
-          </ThemedText>
-          <View style={styles.tags}>
-            <Tag
-              icon={
-                settings.pinEnabled
-                  ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
-                  : { ios: 'lock.open', android: 'lock_open', web: 'lock_open' }
-              }
-              text={
-                settings.pinEnabled
-                  ? tr('Защищено', 'Protected')
-                  : tr('Без код-пароля', 'No passcode')
-              }
-              color={settings.pinEnabled ? theme.success : theme.warning}
-            />
-            <Tag
-              icon={
-                background
-                  ? { ios: 'bell.fill', android: 'notifications', web: 'notifications' }
-                  : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
-              }
-              text={
-                background ? tr('Фон вкл.', 'Background on') : tr('Фон выкл.', 'Background off')
-              }
-              color={background ? theme.success : theme.textSecondary}
-            />
-          </View>
-        </View>
-      </View>
-
-      <ListSection header={tr('Оформление', 'Appearance')}>
-        <View style={styles.themes}>
-          {THEMES.map(([mode, label]) => (
-            <ThemeTile
-              key={mode}
-              mode={mode}
-              label={label}
-              active={settings.theme === mode}
-              onPress={() => {
-                if (settings.theme !== mode && Platform.OS !== 'web') Haptics.selectionAsync();
-                updateSettings({ theme: mode });
-              }}
-            />
-          ))}
-        </View>
-      </ListSection>
-
-      <ListSection
-        header="Язык / Language"
-        footer={tr(
-          'Приложение перезапустится. Сообщения самого агента переводятся на английский начиная с агента 0.3.2.',
-          "The app will restart. The agent's own messages are in English starting with agent 0.3.2.",
-        )}>
-        <View style={styles.padded}>
-          <Segmented
-            value={getLanguageSetting()}
-            options={[
-              ['auto', tr('Как в системе', 'System')],
-              ['ru', 'Русский'],
-              ['en', 'English'],
-            ]}
-            onChange={(v) => {
-              if (v !== getLanguageSetting()) void setLanguage(v);
-            }}
-          />
-        </View>
-      </ListSection>
-
-      <ListSection
-        header={tr('Обновление данных', 'Data refresh')}
-        footer={tr(
-          'Как часто обновляются карточки серверов, которые видны на экране. Остальные проверяются реже, раз в 30 секунд. Меньше интервал — свежее данные, но больше трафика и заряда.',
-          'How often the server cards on screen refresh. Others are checked less often, every 30 seconds. A shorter interval means fresher data but more traffic and battery use.',
-        )}>
-        <View style={styles.padded}>
-          <Segmented
-            value={settings.refreshSeconds}
-            options={REFRESH_OPTIONS.map((s) => [s, tr(`${s} с`, `${s} s`)] as [number, string])}
-            onChange={(refreshSeconds) => updateSettings({ refreshSeconds })}
-          />
-        </View>
-      </ListSection>
-
-      <ListSection
-        header={tr('Уведомления', 'Notifications')}
-        footer={tr(
-          'Что именно присылать, настраивается для каждого сервера на экране «Алерты».',
-          'What to send is set up per server on the Alerts screen.',
-        )}>
-        <ListRow
-          icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
-          iconColor={theme.danger}
-          title={tr('Фоновая проверка', 'Background check')}
-          subtitle={tr(
-            'примерно раз в 15 мин, когда разрешит iOS',
-            'about every 15 min, when iOS allows',
-          )}
-          right={
-            <Switch
-              value={!!background}
-              disabled={background == null}
-              onValueChange={(v) => {
-                toggleBackground(v);
-              }}
-            />
-          }
-        />
-        <ListRow
-          icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
-          iconColor={theme.accent}
-          title={tr('Тестовое уведомление', 'Test notification')}
-          subtitle={tr('проверить, что уведомления приходят', 'check that notifications arrive')}
-          onPress={testNotification}
-        />
-        {muted > 0 && (
-          <ListRow
-            icon={{
-              ios: 'bell.slash.fill',
-              android: 'notifications_off',
-              web: 'notifications_off',
-            }}
-            iconColor="#8E8E93"
-            title={tr('Серверы без уведомлений', 'Servers without notifications')}
-            subtitle={tr('выключены или на обслуживании', 'muted or in maintenance')}
-            right={<Value text={String(muted)} />}
-          />
-        )}
-        {Platform.OS !== 'web' && (
-          <ListRow
-            icon={{ ios: 'gear', android: 'settings', web: 'settings' }}
-            iconColor="#8E8E93"
-            title={tr('Разрешения в настройках телефона', 'Permissions in phone settings')}
-            onPress={() => Linking.openSettings()}
-            chevron
-          />
-        )}
-      </ListSection>
-
-      <SyncSection />
-      <TransferSection />
-      <QuietHoursSection />
-      <RemindersSection />
-      <FirebaseSection />
-      <DigestSection />
-
-      {lockSupported && (
-        <ListSection
-          header={tr('Безопасность', 'Security')}
-          footer={
-            settings.pinEnabled
-              ? tr(
-                  'Приложение блокируется при запуске и когда уходит в фон.',
-                  'The app locks on launch and when it goes to the background.',
-                ) +
-                (lockLabel
-                  ? tr(
-                      ` ${lockLabel} — быстрый способ разблокировки, код-пароль работает всегда.`,
-                      ` ${lockLabel} is a quick way to unlock; the passcode always works.`,
-                    )
-                  : '')
-              : tr(
-                  'Код-пароль защищает доступ к серверам, если телефон окажется в чужих руках. Пароли и ключи серверов всегда хранятся в защищённом хранилище.',
-                  'A passcode protects access to your servers if the phone falls into the wrong hands. Server passwords and keys are always kept in secure storage.',
-                )
-          }>
-          <ListRow
-            icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
-            iconColor={theme.success}
-            title={tr('Код-пароль', 'Passcode')}
-            subtitle={
-              settings.pinEnabled
-                ? tr(
-                    'при запуске и возврате в приложение',
-                    'on launch and when returning to the app',
-                  )
-                : tr('выключен', 'off')
-            }
-            right={
-              <Switch
-                value={settings.pinEnabled}
-                onValueChange={(v) => setPinFlow(v ? 'enable' : 'disable')}
+      <Input
+        value={query}
+        onChangeText={setQuery}
+        placeholder={tr('Поиск по приложению', 'Search the app')}
+        returnKeyType="search"
+        clearButtonMode="while-editing"
+      />
+      {query.trim() ? (
+        <SearchResults query={query} onOpen={() => setQuery('')} />
+      ) : (
+        <>
+          {/* App card */}
+          <View style={[styles.appCard, { backgroundColor: theme.backgroundElement }]}>
+            <View style={styles.appIcon}>
+              <SymbolView
+                name={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
+                size={30}
+                tintColor="#fff"
               />
-            }
-          />
-          {settings.pinEnabled && lockLabel && (
+            </View>
+            <View style={styles.flex}>
+              <ThemedText style={styles.appName}>ServerMonitor</ThemedText>
+              <ThemedText style={[styles.appSub, { color: theme.textSecondary }]}>
+                {tr('Версия', 'Version')} {version} · {servers.length}{' '}
+                {pl(servers.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}
+              </ThemedText>
+              <View style={styles.tags}>
+                <Tag
+                  icon={
+                    settings.pinEnabled
+                      ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
+                      : { ios: 'lock.open', android: 'lock_open', web: 'lock_open' }
+                  }
+                  text={
+                    settings.pinEnabled
+                      ? tr('Защищено', 'Protected')
+                      : tr('Без код-пароля', 'No passcode')
+                  }
+                  color={settings.pinEnabled ? theme.success : theme.warning}
+                />
+                <Tag
+                  icon={
+                    background
+                      ? { ios: 'bell.fill', android: 'notifications', web: 'notifications' }
+                      : {
+                          ios: 'bell.slash',
+                          android: 'notifications_off',
+                          web: 'notifications_off',
+                        }
+                  }
+                  text={
+                    background ? tr('Фон вкл.', 'Background on') : tr('Фон выкл.', 'Background off')
+                  }
+                  color={background ? theme.success : theme.textSecondary}
+                />
+              </View>
+            </View>
+          </View>
+
+          {anchor('appearance')}
+          <ListSection header={tr('Оформление', 'Appearance')}>
+            <View style={styles.themes}>
+              {THEMES.map(([mode, label]) => (
+                <ThemeTile
+                  key={mode}
+                  mode={mode}
+                  label={label}
+                  active={settings.theme === mode}
+                  onPress={() => {
+                    if (settings.theme !== mode && Platform.OS !== 'web') Haptics.selectionAsync();
+                    updateSettings({ theme: mode });
+                  }}
+                />
+              ))}
+            </View>
+          </ListSection>
+
+          <ListSection
+            header="Язык / Language"
+            footer={tr(
+              'Приложение перезапустится. Сообщения самого агента переводятся на английский начиная с агента 0.3.2.',
+              "The app will restart. The agent's own messages are in English starting with agent 0.3.2.",
+            )}>
+            <View style={styles.padded}>
+              <Segmented
+                value={getLanguageSetting()}
+                options={[
+                  ['auto', tr('Как в системе', 'System')],
+                  ['ru', 'Русский'],
+                  ['en', 'English'],
+                ]}
+                onChange={(v) => {
+                  if (v !== getLanguageSetting()) void setLanguage(v);
+                }}
+              />
+            </View>
+          </ListSection>
+
+          {anchor('refresh')}
+          <ListSection
+            header={tr('Обновление данных', 'Data refresh')}
+            footer={tr(
+              'Как часто обновляются карточки серверов, которые видны на экране. Остальные проверяются реже, раз в 30 секунд. Меньше интервал — свежее данные, но больше трафика и заряда.',
+              'How often the server cards on screen refresh. Others are checked less often, every 30 seconds. A shorter interval means fresher data but more traffic and battery use.',
+            )}>
+            <View style={styles.padded}>
+              <Segmented
+                value={settings.refreshSeconds}
+                options={REFRESH_OPTIONS.map(
+                  (s) => [s, tr(`${s} с`, `${s} s`)] as [number, string],
+                )}
+                onChange={(refreshSeconds) => updateSettings({ refreshSeconds })}
+              />
+            </View>
+          </ListSection>
+
+          {anchor('notifications')}
+          <ListSection
+            header={tr('Уведомления', 'Notifications')}
+            footer={tr(
+              'Что именно присылать, настраивается для каждого сервера на экране «Алерты».',
+              'What to send is set up per server on the Alerts screen.',
+            )}>
             <ListRow
-              icon={{
-                ios: lockLabel === 'Touch ID' ? 'touchid' : 'faceid',
-                android: 'fingerprint',
-                web: 'fingerprint',
-              }}
-              iconColor={theme.success}
-              title={tr(`Разблокировка по ${lockLabel}`, `Unlock with ${lockLabel}`)}
+              icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
+              iconColor={theme.danger}
+              title={tr('Фоновая проверка', 'Background check')}
+              subtitle={tr(
+                'примерно раз в 15 мин, когда разрешит iOS',
+                'about every 15 min, when iOS allows',
+              )}
               right={
                 <Switch
-                  value={settings.biometrics}
+                  value={!!background}
+                  disabled={background == null}
                   onValueChange={(v) => {
-                    toggleBiometrics(v);
+                    toggleBackground(v);
                   }}
                 />
               }
             />
-          )}
-          {settings.pinEnabled && (
             <ListRow
-              icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
-              iconColor="#8E8E93"
-              title={tr('Сменить код-пароль', 'Change passcode')}
-              titleColor={theme.accent}
-              onPress={() => setPinFlow('change')}
+              icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
+              iconColor={theme.accent}
+              title={tr('Тестовое уведомление', 'Test notification')}
+              subtitle={tr(
+                'проверить, что уведомления приходят',
+                'check that notifications arrive',
+              )}
+              onPress={testNotification}
             />
+            {muted > 0 && (
+              <ListRow
+                icon={{
+                  ios: 'bell.slash.fill',
+                  android: 'notifications_off',
+                  web: 'notifications_off',
+                }}
+                iconColor="#8E8E93"
+                title={tr('Серверы без уведомлений', 'Servers without notifications')}
+                subtitle={tr('выключены или на обслуживании', 'muted or in maintenance')}
+                right={<Value text={String(muted)} />}
+              />
+            )}
+            {Platform.OS !== 'web' && (
+              <ListRow
+                icon={{ ios: 'gear', android: 'settings', web: 'settings' }}
+                iconColor="#8E8E93"
+                title={tr('Разрешения в настройках телефона', 'Permissions in phone settings')}
+                onPress={() => Linking.openSettings()}
+                chevron
+              />
+            )}
+          </ListSection>
+
+          {anchor('sync')}
+          <SyncSection />
+          {anchor('transfer')}
+          <TransferSection />
+          {anchor('quiet')}
+          <QuietHoursSection />
+          {anchor('reminders')}
+          <RemindersSection />
+          <FirebaseSection />
+          {anchor('digest')}
+          <DigestSection />
+
+          {anchor('security')}
+          {lockSupported && (
+            <ListSection
+              header={tr('Безопасность', 'Security')}
+              footer={
+                settings.pinEnabled
+                  ? tr(
+                      'Приложение блокируется при запуске и когда уходит в фон.',
+                      'The app locks on launch and when it goes to the background.',
+                    ) +
+                    (lockLabel
+                      ? tr(
+                          ` ${lockLabel} — быстрый способ разблокировки, код-пароль работает всегда.`,
+                          ` ${lockLabel} is a quick way to unlock; the passcode always works.`,
+                        )
+                      : '')
+                  : tr(
+                      'Код-пароль защищает доступ к серверам, если телефон окажется в чужих руках. Пароли и ключи серверов всегда хранятся в защищённом хранилище.',
+                      'A passcode protects access to your servers if the phone falls into the wrong hands. Server passwords and keys are always kept in secure storage.',
+                    )
+              }>
+              <ListRow
+                icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
+                iconColor={theme.success}
+                title={tr('Код-пароль', 'Passcode')}
+                subtitle={
+                  settings.pinEnabled
+                    ? tr(
+                        'при запуске и возврате в приложение',
+                        'on launch and when returning to the app',
+                      )
+                    : tr('выключен', 'off')
+                }
+                right={
+                  <Switch
+                    value={settings.pinEnabled}
+                    onValueChange={(v) => setPinFlow(v ? 'enable' : 'disable')}
+                  />
+                }
+              />
+              {settings.pinEnabled && lockLabel && (
+                <ListRow
+                  icon={{
+                    ios: lockLabel === 'Touch ID' ? 'touchid' : 'faceid',
+                    android: 'fingerprint',
+                    web: 'fingerprint',
+                  }}
+                  iconColor={theme.success}
+                  title={tr(`Разблокировка по ${lockLabel}`, `Unlock with ${lockLabel}`)}
+                  right={
+                    <Switch
+                      value={settings.biometrics}
+                      onValueChange={(v) => {
+                        toggleBiometrics(v);
+                      }}
+                    />
+                  }
+                />
+              )}
+              {settings.pinEnabled && (
+                <ListRow
+                  icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
+                  iconColor="#8E8E93"
+                  title={tr('Сменить код-пароль', 'Change passcode')}
+                  titleColor={theme.accent}
+                  onPress={() => setPinFlow('change')}
+                />
+              )}
+            </ListSection>
           )}
-        </ListSection>
+          <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
+
+          <ListSection
+            footer={tr(
+              'Что и когда делалось с этого телефона на серверах.',
+              'What was done on the servers from this phone, and when.',
+            )}>
+            <ListRow
+              icon={{ ios: 'terminal.fill', android: 'terminal', web: 'terminal' }}
+              iconColor="#34C759"
+              title={tr('Команды', 'Commands')}
+              subtitle={tr('сохранённые команды для серверов', 'saved commands for servers')}
+              chevron
+              onPress={() => router.push('/snippets')}
+            />
+            <ListRow
+              icon={{ ios: 'list.bullet.rectangle.fill', android: 'list_alt', web: 'list_alt' }}
+              iconColor="#5856D6"
+              title={tr('Журнал действий', 'Activity log')}
+              chevron
+              onPress={() => router.push('/action-log')}
+            />
+          </ListSection>
+
+          {anchor('agent')}
+          <ListSection
+            header={tr('Агент smagent', 'smagent agent')}
+            footer={tr(
+              'Агент — небольшая программа на сервере: алерты, Docker, файрвол. При автообновлении приложение раз в несколько часов проверяет GitHub и обновляет агент там, где он уже установлен. На сервер, где агента нет, он сам не ставится.',
+              'The agent is a small program on the server: alerts, Docker, firewall. With auto-update on, the app checks GitHub every few hours and updates the agent where it is already installed. It is never installed on a server that doesn’t have it.',
+            )}>
+            <ListRow
+              icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
+              iconColor="#34C759"
+              title={tr('Обновлять автоматически', 'Update automatically')}
+              subtitle={
+                latest
+                  ? tr(`последняя версия ${latest}`, `latest version ${latest}`)
+                  : tr('когда выходит новая версия', 'when a new version is released')
+              }
+              right={
+                <Switch
+                  value={settings.autoUpdateAgent}
+                  onValueChange={(autoUpdateAgent) => updateSettings({ autoUpdateAgent })}
+                />
+              }
+            />
+            <ListRow
+              icon={{
+                ios: 'arrow.down.circle.fill',
+                android: 'system_update',
+                web: 'system_update',
+              }}
+              iconColor="#007AFF"
+              title={tr('Обновить на всех серверах', 'Update on all servers')}
+              titleColor={theme.accent}
+              subtitle={
+                updating
+                  ? tr(`обновление: ${updating}`, `updating: ${updating}`)
+                  : tr('проверить и обновить сейчас', 'check and update now')
+              }
+              onPress={updating ? undefined : updateAll}
+              right={updating ? <ActivityIndicator /> : undefined}
+            />
+          </ListSection>
+
+          {anchor('phonekey')}
+          <PhoneKeySection />
+
+          {anchor('privacy')}
+          <ListSection
+            header={tr('Конфиденциальность', 'Privacy')}
+            footer={tr(
+              'Удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.',
+              'Handy for screenshots and screen sharing. The full address is still shown in the server edit form.',
+            )}>
+            <ListRow
+              icon={{ ios: 'eye.slash.fill', android: 'visibility_off', web: 'visibility_off' }}
+              iconColor="#5856D6"
+              title={tr('Скрывать IP и хосты', 'Hide IPs and hosts')}
+              subtitle={tr('•••.•••.•••.87 и w•••.com', '•••.•••.•••.87 and w•••.com')}
+              right={
+                <Switch
+                  value={settings.hideAddresses}
+                  onValueChange={(hideAddresses) => updateSettings({ hideAddresses })}
+                />
+              }
+            />
+          </ListSection>
+
+          {anchor('connections')}
+          <ListSection
+            header={tr('Подключения', 'Connections')}
+            footer={tr(
+              'На каждый сервер одно SSH-соединение, его используют все экраны. Закройте все, если что-то зависло — экраны переподключатся сами.',
+              'One SSH connection per server, shared by all screens. Close them all if something hangs — screens will reconnect on their own.',
+            )}>
+            <ListRow
+              icon={{ ios: 'network', android: 'lan', web: 'lan' }}
+              iconColor="#5856D6"
+              title={tr('Открыто SSH-соединений', 'Open SSH connections')}
+              right={<Value text={String(connections)} />}
+            />
+            <ListRow
+              icon={{ ios: 'xmark.circle.fill', android: 'link_off', web: 'link_off' }}
+              iconColor={theme.warning}
+              title={tr('Закрыть все соединения', 'Close all connections')}
+              titleColor={connections ? theme.danger : undefined}
+              onPress={connections ? resetConnections : undefined}
+            />
+          </ListSection>
+
+          {anchor('about')}
+          <ListSection header={tr('О приложении', 'About')}>
+            <ListRow
+              icon={{
+                ios: 'chevron.left.forwardslash.chevron.right',
+                android: 'code',
+                web: 'code',
+              }}
+              iconColor="#24292F"
+              title={tr('Исходный код на GitHub', 'Source code on GitHub')}
+              subtitle={tr('приложение и агент smagent', 'the app and the smagent agent')}
+              onPress={() => Linking.openURL(`https://github.com/${AGENT_REPO}`)}
+              chevron
+            />
+          </ListSection>
+          <ThemedText style={[styles.bottom, { color: theme.textSecondary }]}>
+            ServerMonitor {version}
+          </ThemedText>
+        </>
       )}
-      <PinFlow key={pinFlow ?? 'closed'} mode={pinFlow} onClose={() => setPinFlow(null)} />
-
-      <ListSection
-        footer={tr(
-          'Что и когда делалось с этого телефона на серверах.',
-          'What was done on the servers from this phone, and when.',
-        )}>
-        <ListRow
-          icon={{ ios: 'terminal.fill', android: 'terminal', web: 'terminal' }}
-          iconColor="#34C759"
-          title={tr('Команды', 'Commands')}
-          subtitle={tr('сохранённые команды для серверов', 'saved commands for servers')}
-          chevron
-          onPress={() => router.push('/snippets')}
-        />
-        <ListRow
-          icon={{ ios: 'list.bullet.rectangle.fill', android: 'list_alt', web: 'list_alt' }}
-          iconColor="#5856D6"
-          title={tr('Журнал действий', 'Activity log')}
-          chevron
-          onPress={() => router.push('/action-log')}
-        />
-      </ListSection>
-
-      <ListSection
-        header={tr('Агент smagent', 'smagent agent')}
-        footer={tr(
-          'Агент — небольшая программа на сервере: алерты, Docker, файрвол. При автообновлении приложение раз в несколько часов проверяет GitHub и обновляет агент там, где он уже установлен. На сервер, где агента нет, он сам не ставится.',
-          'The agent is a small program on the server: alerts, Docker, firewall. With auto-update on, the app checks GitHub every few hours and updates the agent where it is already installed. It is never installed on a server that doesn’t have it.',
-        )}>
-        <ListRow
-          icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
-          iconColor="#34C759"
-          title={tr('Обновлять автоматически', 'Update automatically')}
-          subtitle={
-            latest
-              ? tr(`последняя версия ${latest}`, `latest version ${latest}`)
-              : tr('когда выходит новая версия', 'when a new version is released')
-          }
-          right={
-            <Switch
-              value={settings.autoUpdateAgent}
-              onValueChange={(autoUpdateAgent) => updateSettings({ autoUpdateAgent })}
-            />
-          }
-        />
-        <ListRow
-          icon={{ ios: 'arrow.down.circle.fill', android: 'system_update', web: 'system_update' }}
-          iconColor="#007AFF"
-          title={tr('Обновить на всех серверах', 'Update on all servers')}
-          titleColor={theme.accent}
-          subtitle={
-            updating
-              ? tr(`обновление: ${updating}`, `updating: ${updating}`)
-              : tr('проверить и обновить сейчас', 'check and update now')
-          }
-          onPress={updating ? undefined : updateAll}
-          right={updating ? <ActivityIndicator /> : undefined}
-        />
-      </ListSection>
-
-      <PhoneKeySection />
-
-      <ListSection
-        header={tr('Конфиденциальность', 'Privacy')}
-        footer={tr(
-          'Удобно для скриншотов и показа экрана. В форме редактирования сервера адрес виден полностью.',
-          'Handy for screenshots and screen sharing. The full address is still shown in the server edit form.',
-        )}>
-        <ListRow
-          icon={{ ios: 'eye.slash.fill', android: 'visibility_off', web: 'visibility_off' }}
-          iconColor="#5856D6"
-          title={tr('Скрывать IP и хосты', 'Hide IPs and hosts')}
-          subtitle={tr('•••.•••.•••.87 и w•••.com', '•••.•••.•••.87 and w•••.com')}
-          right={
-            <Switch
-              value={settings.hideAddresses}
-              onValueChange={(hideAddresses) => updateSettings({ hideAddresses })}
-            />
-          }
-        />
-      </ListSection>
-
-      <ListSection
-        header={tr('Подключения', 'Connections')}
-        footer={tr(
-          'На каждый сервер одно SSH-соединение, его используют все экраны. Закройте все, если что-то зависло — экраны переподключатся сами.',
-          'One SSH connection per server, shared by all screens. Close them all if something hangs — screens will reconnect on their own.',
-        )}>
-        <ListRow
-          icon={{ ios: 'network', android: 'lan', web: 'lan' }}
-          iconColor="#5856D6"
-          title={tr('Открыто SSH-соединений', 'Open SSH connections')}
-          right={<Value text={String(connections)} />}
-        />
-        <ListRow
-          icon={{ ios: 'xmark.circle.fill', android: 'link_off', web: 'link_off' }}
-          iconColor={theme.warning}
-          title={tr('Закрыть все соединения', 'Close all connections')}
-          titleColor={connections ? theme.danger : undefined}
-          onPress={connections ? resetConnections : undefined}
-        />
-      </ListSection>
-
-      <ListSection header={tr('О приложении', 'About')}>
-        <ListRow
-          icon={{ ios: 'chevron.left.forwardslash.chevron.right', android: 'code', web: 'code' }}
-          iconColor="#24292F"
-          title={tr('Исходный код на GitHub', 'Source code on GitHub')}
-          subtitle={tr('приложение и агент smagent', 'the app and the smagent agent')}
-          onPress={() => Linking.openURL(`https://github.com/${AGENT_REPO}`)}
-          chevron
-        />
-      </ListSection>
-      <ThemedText style={[styles.bottom, { color: theme.textSecondary }]}>
-        ServerMonitor {version}
-      </ThemedText>
     </ScrollView>
   );
 }

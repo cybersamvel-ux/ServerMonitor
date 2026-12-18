@@ -6,6 +6,8 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { AppLock } from '@/components/app-lock';
+import { KeyboardBar } from '@/components/keyboard-bar';
+import { useAppShortcuts } from '@/hooks/use-app-shortcuts';
 import { TerminalDock } from '@/components/terminal-dock';
 import { TextPromptHost } from '@/components/text-prompt';
 import { Colors } from '@/constants/theme';
@@ -34,6 +36,7 @@ const navDark = navTheme(DarkTheme, Colors.dark);
 export default function RootLayout() {
   const colorScheme = useColorScheme();
   useAlertNotifications();
+  useAppShortcuts();
   return (
     <KeyboardProvider>
       <ThemeProvider value={colorScheme === 'dark' ? navDark : navLight}>
@@ -190,6 +193,10 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/backups" options={{ title: tr('Бэкапы', 'Backups') }} />
           <Stack.Screen name="groups" options={{ title: tr('Группы', 'Groups') }} />
           <Stack.Screen
+            name="search"
+            options={{ presentation: 'modal', title: tr('Поиск', 'Search') }}
+          />
+          <Stack.Screen
             name="dashboard-layout"
             options={{ title: tr('Экран сервера', 'Server screen') }}
           />
@@ -197,6 +204,7 @@ export default function RootLayout() {
         <SiriIntents />
         <AnimatedSplashOverlay />
         <TerminalDock />
+        <KeyboardBar />
         <TextPromptHost />
         <AppLock />
       </ThemeProvider>

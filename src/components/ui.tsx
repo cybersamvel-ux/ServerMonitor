@@ -1,5 +1,5 @@
 import { tr } from '@/lib/i18n';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Alert,
   Platform,
@@ -15,6 +15,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { releasePasteTarget, setPasteTarget } from '@/lib/paste-bus';
 
 export function Card({ children, style }: { children: ReactNode; style?: ViewStyle }) {
   return (
@@ -100,12 +101,33 @@ export function Badge({
 
 export function Input(props: TextInputProps) {
   const theme = useTheme();
+  // The keyboard bar's Paste/Copy act on the field being edited.
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const [target] = useState(() => ({
+    insert: (text: string) => {
+      const p = latest.current;
+      if (p.editable === false) return;
+      p.onChangeText?.(`${p.value ?? ''}${text}`);
+    },
+    value: () => latest.current.value ?? '',
+  }));
   return (
     <TextInput
       placeholderTextColor={theme.textSecondary}
       autoCapitalize="none"
       autoCorrect={false}
       {...props}
+      onFocus={(e) => {
+        setPasteTarget(target);
+        props.onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        releasePasteTarget(target);
+        props.onBlur?.(e);
+      }}
       style={[
         styles.input,
         { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border },

@@ -126,7 +126,8 @@
         }
       ],
       "expo-app-intents",
-      "@bacons/apple-targets"
+      "@bacons/apple-targets",
+      "expo-quick-actions"
     ],
     "experiments": {
       "typedRoutes": true,

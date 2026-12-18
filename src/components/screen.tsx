@@ -191,7 +191,7 @@ export function Screen({
   const shown = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
     <KeyboardAwareScrollView
-      bottomOffset={Spacing.five}
+      bottomOffset={Spacing.five + 44}
       style={{ backgroundColor: theme.background }}
       contentContainerStyle={[
         styles.content,
