@@ -914,7 +914,7 @@ export type NewWpOpts = {
   https: boolean;
 };
 
-const PHP_FPM: PkgSpec = {
+export const PHP_FPM: PkgSpec = {
   apt: [
     'php-fpm',
     'php-mysql',

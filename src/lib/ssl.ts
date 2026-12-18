@@ -509,7 +509,7 @@ export function selfTlsProxy(pc: IssuePrecheck): string | null {
 const DOMAIN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 export const validDomain = (d: string) => DOMAIN.test(d) && !d.startsWith('*.');
 
-const CERTBOT_PKG: PkgSpec = {
+export const CERTBOT_PKG: PkgSpec = {
   apt: 'certbot',
   dnf: 'certbot',
   yum: 'certbot',
@@ -557,7 +557,10 @@ export function installCertbot(server: Server, _pm: IssuePrecheck['pm'], plugin:
 }
 
 /** Explains certbot's most common failures in plain words. */
-function issueHint(out: string) {
+/** Prints "__DETAIL__<Let's Encrypt's reason>" from certbot's log, when there is one. */
+export const CERTBOT_DETAIL = String.raw`SMD=$(sed -n 's/^ *"detail": "\(.*\)",\{0,1\}$/\1/p' /var/log/letsencrypt/letsencrypt.log 2>/dev/null | tail -n 1 | sed 's/\\"/"/g'); [ -n "$SMD" ] && echo "__DETAIL__$SMD"`;
+
+export function issueHint(out: string) {
   if (/NXDOMAIN|DNS problem|no valid A records/i.test(out))
     return tr(
       'Домен не смотрит на этот сервер: проверьте A-запись в DNS (экран «Домены»).',
@@ -610,10 +613,17 @@ export function issueCert(
     server,
     tr(`Выпуск сертификата ${domains[0]}`, `Issue certificate ${domains[0]}`),
     async () => {
-      const r = await runShell(server, `${args} 2>&1; echo "__RC__$?"`, { root: true });
+      // certbot 2.1 (Debian 12) hides Let's Encrypt's answer behind "AttributeError: can't
+      // set attribute"; its log still has the real "detail".
+      const r = await runShell(server, `${args} 2>&1; echo "__RC__$?"; ${CERTBOT_DETAIL}`, {
+        root: true,
+      });
       const rc = Number(r.stdout.match(/__RC__(\d+)/)?.[1] ?? 1);
       if (rc !== 0) {
-        const out = r.stdout.replace(/__RC__\d+/, '');
+        const detail = r.stdout.match(/__DETAIL__(.+)/)?.[1]?.trim();
+        const out =
+          r.stdout.replace(/__RC__\d+/, '').replace(/__DETAIL__.*/, '') +
+          (detail ? `\n${detail}` : '');
         const hint = issueHint(out);
         throw new Error(
           (hint ? `${hint}\n\n` : '') +

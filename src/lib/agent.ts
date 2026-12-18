@@ -752,7 +752,7 @@ export function base64Encode(text: string) {
   return out;
 }
 
-function base64Decode(b64: string) {
+export function base64Decode(b64: string) {
   const clean = b64.replace(/=+$/, '');
   const bytes: number[] = [];
   for (let i = 0; i < clean.length; i += 4) {

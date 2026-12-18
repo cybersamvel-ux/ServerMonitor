@@ -47,7 +47,9 @@ export type Feature =
   | 'k8s'
   | 'wp'
   | 'panel'
-  | 'runtimes';
+  | 'runtimes'
+  | 'apps'
+  | 'ports';
 
 type Rule = (p: ServerPlatform) => boolean;
 
@@ -61,6 +63,8 @@ const linuxPm: Rule = (p) =>
 
 const RULES: Record<Feature, Rule> = {
   k8s: linux,
+  apps: linux,
+  ports: linux,
   wp: linux,
   panel: linux,
   runtimes: linux,

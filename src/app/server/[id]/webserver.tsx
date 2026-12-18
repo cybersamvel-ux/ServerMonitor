@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
@@ -21,6 +21,8 @@ import {
   WEB_DETECT,
 } from '@/lib/docker-extras';
 import { useShellQuery } from '@/lib/shell-query';
+import { MANAGED_SITES_COMMAND, parseManagedSites, type ManagedSite } from '@/lib/site-apply';
+import { onServerChanged } from '@/lib/site-events';
 import {
   configGroup,
   errorLogCommand,
@@ -63,7 +65,28 @@ export default function WebServerScreen() {
   const det = useShellQuery(id, WEB_DETECT, detect, { root: true });
   const proxies = det.data?.docker ?? [];
   const cf = useShellQuery(id, MAIN_CONFIGS_COMMAND, confs, { root: true });
+  const managed = useShellQuery(id, MANAGED_SITES_COMMAND, (r) => parseManagedSites(r.stdout), {
+    root: true,
+  });
+  useEffect(
+    () =>
+      onServerChanged('sites', (sid) => {
+        if (sid !== id) return;
+        q.refresh();
+        managed.refresh();
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [id],
+  );
+  /** The app's own description of this site, when the app made it. */
+  const managedOf = (site: WebSite): ManagedSite | undefined =>
+    managed.data?.find(
+      (m) =>
+        site.names.includes(m.domain) &&
+        (m.file === site.file || m.web.startsWith('caddy') || site.kind === 'caddy'),
+    );
   const refreshAll = () => {
+    managed.refresh();
     q.refresh();
     det.refresh();
     cf.refresh();
@@ -149,7 +172,23 @@ export default function WebServerScreen() {
     if (!s) return;
     const name = site.names.find((n) => !n.startsWith('*') && n.includes('.'));
     const canToggle = site.mode !== 'fixed';
+    const own = managedOf(site);
     showSheet(siteTitle(site), site.file, [
+      ...(own
+        ? [
+            {
+              text: tr(
+                'Настроить (пути, порты, пароль, HTTPS)',
+                'Set up (paths, ports, password, HTTPS)',
+              ),
+              run: () =>
+                router.push({
+                  pathname: '/server/[id]/site-edit',
+                  params: { id, domain: own.domain },
+                }),
+            },
+          ]
+        : []),
       {
         text: tr('Открыть конфиг', 'Open config'),
         run: () =>
@@ -473,18 +512,40 @@ export default function WebServerScreen() {
         </ListSection>
       )}
 
-      {info && (info.servers.length > 0 || proxies.length > 0) && (
+      {info && (
         <ListSection>
           <ListRow
             icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
             iconColor="#34C759"
             title={tr('Добавить сайт', 'Add a site')}
             subtitle={tr(
-              'Домен → приложение на порту этого сервера, сразу с HTTPS',
-              'Domain → an app on a port of this server, with HTTPS',
+              'Прокси на порт, статика, PHP или редирект — сразу с HTTPS',
+              'A proxy to a port, static files, PHP or a redirect — with HTTPS',
             )}
             chevron
-            onPress={() => router.push({ pathname: '/server/[id]/docker-site', params: { id } })}
+            onPress={() => router.push({ pathname: '/server/[id]/site-edit', params: { id } })}
+          />
+          <ListRow
+            icon={{ ios: 'shippingbox.fill', android: 'deployed_code', web: 'deployed_code' }}
+            iconColor="#AF52DE"
+            title={tr('Проекты', 'Projects')}
+            subtitle={tr(
+              'Приложения из папки на своих портах',
+              'Apps from a folder on their own ports',
+            )}
+            chevron
+            onPress={() => router.push({ pathname: '/server/[id]/apps', params: { id } })}
+          />
+          <ListRow
+            icon={{ ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' }}
+            iconColor="#0A84FF"
+            title={tr('Карта портов', 'Port map')}
+            subtitle={tr(
+              'Кто слушает какой порт и какие домены туда ведут',
+              'Who listens on which port and which domains lead there',
+            )}
+            chevron
+            onPress={() => router.push({ pathname: '/server/[id]/ports', params: { id } })}
           />
         </ListSection>
       )}

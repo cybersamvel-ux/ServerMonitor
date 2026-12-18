@@ -10,6 +10,7 @@ import { runJob, type JobProgress } from './jobs';
 import { installScript, svc } from './os-packages';
 import { ensurePlatform, type ServerPlatform } from './platform';
 import type { Server } from './servers';
+import { caddyCut } from './site-spec';
 import { installCertbot, issueCert, validDomain } from './ssl';
 
 // ---------- website for a container ----------
@@ -119,7 +120,7 @@ export function canUse(d: WebDetect, web: ProxyWeb): { ok: boolean; why?: string
 export const pickWeb = (d: WebDetect): ProxyWeb =>
   d.running ?? d.have.find((w) => canUse(d, w).ok) ?? 'nginx';
 
-const NGINX_PKG = {
+export const NGINX_PKG = {
   apt: 'nginx',
   dnf: 'nginx',
   yum: 'nginx',
@@ -197,7 +198,7 @@ function caddyDockerScript(d: string, o: SiteOpts) {
   ].join('\n');
 }
 
-function traefikStatic(email?: string) {
+export function traefikStatic(email?: string) {
   return `# ServerMonitor: Traefik with file-based routes in ./dynamic
 entryPoints:
   web:
@@ -601,8 +602,8 @@ export function removeSiteScript(site: ContainerSite, withCert: boolean) {
   const cert = withCert
     ? `command -v certbot >/dev/null 2>&1 && certbot certificates 2>/dev/null | grep -q "Certificate Name: ${site.domain}$" && certbot delete --cert-name ${d} --non-interactive 2>&1 | tail -n 1`
     : '';
-  // Caddy: drop our comment line and the block after it (up to its closing "}").
-  const caddyCut = `awk -v d=${d} 'skip==2 { if ($0 ~ /^}/) { skip=0 } ; next } skip==1 { skip=2; next } index($0, "# ServerMonitor: " d " ->")==1 { skip=1; next } { print }'`;
+  // Caddy: our header, the spec line, the block and its www redirect.
+  const cut = caddyCut(site.domain);
   switch (site.kind) {
     case 'nginx':
       return `F=${shq(site.file)}; rm -f "$F" "/etc/nginx/sites-enabled/$(basename "$F")"
@@ -616,12 +617,12 @@ for s in apache2 httpd apache24; do systemctl reload $s 2>/dev/null && break; se
 ${cert}`;
     case 'caddy':
       return `C=/etc/caddy/Caddyfile; cp "$C" "$C.sm-bak"
-${caddyCut} "$C.sm-bak" > "$C"
+${cut} "$C.sm-bak" > "$C"
 caddy validate --config "$C" --adapter caddyfile >/dev/null 2>&1 || { cat "$C.sm-bak" > "$C"; echo "${tr('Caddyfile не прошёл проверку — оставлен прежний', 'The Caddyfile failed validation — kept the old one')}"; exit 1; }
 systemctl reload caddy 2>&1 || caddy reload --config "$C" --adapter caddyfile 2>&1`;
     case 'caddy-docker':
       return `C=/opt/caddy/Caddyfile; cp "$C" "$C.sm-bak"
-${caddyCut} "$C.sm-bak" > /tmp/sm-caddy.$$ && cat /tmp/sm-caddy.$$ > "$C"; rm -f /tmp/sm-caddy.$$
+${cut} "$C.sm-bak" > /tmp/sm-caddy.$$ && cat /tmp/sm-caddy.$$ > "$C"; rm -f /tmp/sm-caddy.$$
 docker exec ${SM_CADDY} caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | tail -n 2`;
     case 'traefik':
       return `rm -f ${shq(site.file)}`;

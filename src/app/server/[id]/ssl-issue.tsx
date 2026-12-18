@@ -520,7 +520,7 @@ export default function SslIssueScreen() {
             <Button
               title={tr('Сайт для контейнера', 'Website for a container')}
               variant="secondary"
-              onPress={() => router.push({ pathname: '/server/[id]/docker-site', params: { id } })}
+              onPress={() => router.push({ pathname: '/server/[id]/site-edit', params: { id } })}
             />
           ) : null
         ) : needInstall ? (

@@ -145,6 +145,23 @@ const BASIC_TOOLS: {
     icon: { ios: 'server.rack', android: 'dns', web: 'dns' },
   },
   {
+    path: 'apps',
+    title: tr('Проекты', 'Projects'),
+    hint: tr(
+      'Node, Python, Go из папки — на своих портах',
+      'Node, Python, Go from a folder — on their own ports',
+    ),
+    color: '#AF52DE',
+    icon: { ios: 'shippingbox.fill', android: 'deployed_code', web: 'deployed_code' },
+  },
+  {
+    path: 'ports',
+    title: tr('Карта портов', 'Port map'),
+    hint: tr('Кто слушает порты, домены, доступ снаружи', 'Who listens, domains, outside access'),
+    color: '#0A84FF',
+    icon: { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
+  },
+  {
     path: 'domains',
     title: tr('Домены', 'Domains'),
     hint: tr('DNS и срок регистрации', 'DNS and registration expiry'),

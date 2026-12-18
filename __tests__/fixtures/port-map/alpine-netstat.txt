@@ -1,0 +1,4 @@
+L	tcp	0.0.0.0:8080	python3	31	
+L	tcp	0.0.0.0:80	nginx	21	
+L	tcp	:::80	nginx	21	
+__PORTMAP_OK__

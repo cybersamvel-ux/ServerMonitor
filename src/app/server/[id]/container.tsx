@@ -237,7 +237,7 @@ export default function ContainerScreen() {
                 )}
                 onPress={() =>
                   router.push({
-                    pathname: '/server/[id]/docker-site',
+                    pathname: '/server/[id]/site-edit',
                     params: {
                       id,
                       port: d.ports

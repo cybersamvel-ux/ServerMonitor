@@ -1,0 +1,11 @@
+== sm-app-demo.service
+eyJuYW1lIjoiZGVtbyIsImRpciI6Ii9vcHQvZGVtbyBhcHAiLCJjbWQiOiJweXRob24zIGFwcC5weSIsInVzZXIiOiJ3ZWIiLCJwb3J0Ijo0MTAwLCJyZXN0YXJ0IjoiYWx3YXlzIiwibWVtTWIiOjI1Nn0=
+MainPID=4169
+NRestarts=0
+ExecMainStartTimestampMonotonic=659996325
+MemoryCurrent=13639680
+ActiveState=active
+SubState=running
+UnitFileState=enabled
+uptime_us=664020000
+__APPS_OK__

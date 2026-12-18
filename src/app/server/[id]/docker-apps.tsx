@@ -166,7 +166,7 @@ export default function DockerAppsScreen() {
             iconColor="#34C759"
             title={tr('Сайт для контейнера', 'Website for a container')}
             subtitle={tr('Домен, прокси, HTTPS', 'Domain, proxy, HTTPS')}
-            onPress={() => go('/server/[id]/docker-site')}
+            onPress={() => go('/server/[id]/site-edit')}
             chevron
           />
         )}
