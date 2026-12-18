@@ -1,6 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -26,6 +25,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { Button } from '@/components/button';
 import { tr } from '@/lib/i18n';
+import { usePrivacy } from '@/lib/privacy';
 import { getServer, useServer } from '@/lib/servers';
 import { updateSettings, useSettings } from '@/lib/settings';
 import { TERM_BG, terminalPage } from '@/lib/terminal/page';
@@ -81,7 +81,8 @@ export default function TerminalScreen() {
   const { id } = params;
   const server = useServer(id);
   const settings = useSettings();
-  const headerHeight = useHeaderHeight();
+  const privacy = usePrivacy();
+  const [scrolledUp, setScrolledUp] = useState(false);
   const insets = useSafeAreaInsets();
   const kb = useKeyboardState();
   const keyboard = kb.isVisible;
@@ -192,6 +193,7 @@ export default function TerminalScreen() {
       resizeSession(key, size.current.cols, size.current.rows);
       if (m.t === 'ready') setReady(true);
     } else if (m.t === 'in' && m.d) send(m.d);
+    else if (m.t === 'up') setScrolledUp(!!(m as { up?: boolean }).up);
     else if (m.t === 'copy') {
       void Clipboard.setStringAsync(m.d ?? '');
       Alert.alert(tr('Скопировано', 'Copied'));
@@ -323,23 +325,61 @@ export default function TerminalScreen() {
   };
 
   return (
-    <View style={[styles.fill, { backgroundColor: TERM_BG, paddingTop: headerHeight }]}>
-      <Stack.Screen
-        options={{
-          title,
-          headerTintColor: '#fff',
-          headerTitleStyle: { color: '#fff' },
-          headerRight: () => (
-            <Pressable onPress={menu} hitSlop={10}>
-              <SymbolView
-                name={{ ios: 'ellipsis.circle', android: 'more_vert', web: 'more_vert' }}
-                size={22}
-                tintColor="#fff"
-              />
-            </Pressable>
-          ),
-        }}
-      />
+    <View style={[styles.fill, { backgroundColor: TERM_BG }]}>
+      <Stack.Screen options={{ headerShown: false }} />
+      <View style={[styles.header, { paddingTop: insets.top }]}>
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={8}
+          style={({ pressed }) => [styles.headBtn, pressed && styles.pressed]}>
+          <SymbolView
+            name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }}
+            size={18}
+            weight="semibold"
+            tintColor={CHROME.text}
+          />
+        </Pressable>
+        <View style={styles.headText}>
+          <Text style={styles.headTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          <View style={styles.headSub}>
+            <View
+              style={[
+                styles.dot,
+                {
+                  backgroundColor:
+                    state === 'open' ? '#30D158' : state === 'connecting' ? '#FFD60A' : '#FF453A',
+                },
+              ]}
+            />
+            <Text style={styles.headSubText} numberOfLines={1}>
+              {[
+                server ? `${server.username}@${privacy.host(server.host)}` : '',
+                session?.tmux ? 'tmux' : '',
+                state === 'connecting'
+                  ? tr('подключение', 'connecting')
+                  : state === 'closed'
+                    ? tr('отключён', 'disconnected')
+                    : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          </View>
+        </View>
+        <Pressable
+          onPress={menu}
+          hitSlop={8}
+          style={({ pressed }) => [styles.headBtn, pressed && styles.pressed]}>
+          <SymbolView
+            name={{ ios: 'ellipsis', android: 'more_vert', web: 'more_vert' }}
+            size={18}
+            weight="semibold"
+            tintColor={CHROME.text}
+          />
+        </Pressable>
+      </View>
       {state !== 'open' && (
         <View style={styles.banner}>
           {state === 'connecting' ? (
@@ -383,6 +423,21 @@ export default function TerminalScreen() {
         setSupportMultipleWindows={false}
         javaScriptEnabled
       />
+      {scrolledUp && (
+        <Pressable
+          onPress={() => js('window.smBottom()')}
+          style={({ pressed }) => [styles.toEnd, pressed && styles.pressed]}>
+          <SymbolView
+            name={{
+              ios: 'arrow.down.to.line',
+              android: 'vertical_align_bottom',
+              web: 'vertical_align_bottom',
+            }}
+            size={16}
+            tintColor={CHROME.text}
+          />
+        </Pressable>
+      )}
       <Animated.View style={[styles.bottom, barStyle]}>
         {combos && (
           <View style={styles.combos}>
@@ -530,6 +585,41 @@ function Key({
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingBottom: 8,
+    backgroundColor: CHROME.bar,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#ffffff1a',
+  },
+  headBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CHROME.key,
+  },
+  headText: { flex: 1, alignItems: 'center' },
+  headTitle: { fontSize: 16, fontWeight: '600', color: CHROME.text },
+  headSub: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
+  headSubText: { fontSize: 12, color: CHROME.hint, fontFamily: 'Menlo', flexShrink: 1 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  toEnd: {
+    position: 'absolute',
+    right: 12,
+    bottom: 150,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CHROME.key,
+    opacity: 0.92,
+  },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',

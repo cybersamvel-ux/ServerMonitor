@@ -37,6 +37,23 @@ html,body{margin:0;height:100%;background:${TERM_BG};overflow:hidden;-webkit-tex
   window.smBlur=function(){term.blur()};
   window.smReset=function(){term.reset()};
   window.smCopy=function(){var t=term.getSelection();if(!t){var b=term.buffer.active,lines=[];for(var i=0;i<b.length;i++){var l=b.getLine(i);if(l)lines.push(l.translateToString(true))}t=lines.join('\\n').replace(/\\s+$/,'')}post({t:'copy',d:t})};
+  window.smBottom=function(){term.scrollToBottom()};
+  // Up from the bottom: the app shows a «to the end» button.
+  var wasUp=false;
+  term.onScroll(function(){var b=term.buffer.active,up=b.viewportY<b.baseY;if(up!==wasUp){wasUp=up;post({t:'up',up:up})}});
+  term.onWriteParsed(function(){var b=term.buffer.active,up=b.viewportY<b.baseY;if(up!==wasUp){wasUp=up;post({t:'up',up:up})}});
+
+  // Touch scrolling with momentum. The normal screen scrolls its history; full-screen
+  // programs (vim, less, htop, man) have none, so a swipe sends arrow keys to them.
+  var el=document.getElementById('t'),sy=null,acc=0,moved=false,vel=0,lastT=0,raf=0;
+  var lineH=function(){return el.clientHeight/Math.max(1,term.rows)};
+  var alt=function(){return term.buffer.active.type==='alternate'};
+  var by=function(lines){if(!lines)return;if(alt()){var k=lines<0?'\x1b[A':'\x1b[B',s='';for(var i=0;i<Math.min(Math.abs(lines),40);i++)s+=k;post({t:'in',d:s})}else term.scrollLines(lines)};
+  var take=function(d){acc+=d/lineH();var n=acc>0?Math.floor(acc):Math.ceil(acc);acc-=n;by(n)};
+  el.addEventListener('touchstart',function(e){cancelAnimationFrame(raf);if(e.touches.length!==1){sy=null;return}sy=e.touches[0].clientY;acc=0;moved=false;vel=0;lastT=e.timeStamp},{capture:true,passive:true});
+  el.addEventListener('touchmove',function(e){if(sy===null||e.touches.length!==1)return;var y=e.touches[0].clientY,dy=sy-y;if(!moved&&Math.abs(dy)<8)return;moved=true;e.preventDefault();e.stopPropagation();sy=y;var dt=Math.max(1,e.timeStamp-lastT);lastT=e.timeStamp;vel=vel*0.4+(dy/dt)*0.6;take(dy)},{capture:true,passive:false});
+  el.addEventListener('touchend',function(e){if(!moved){sy=null;return}e.preventDefault();e.stopPropagation();sy=null;if(alt())return;var v=vel*16;var step=function(){v*=0.94;if(Math.abs(v)<0.4)return;take(v);raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step)},{capture:true,passive:false});
+
   new ResizeObserver(refit).observe(document.getElementById('t'));
   refit();
   post({t:'ready',cols:term.cols,rows:term.rows});
