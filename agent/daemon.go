@@ -24,7 +24,11 @@ type daemon struct {
 	restart bool
 }
 
+// daemonMode: slow checks (smartctl, kubectl) run in the background.
+var daemonMode bool
+
 func runDaemon() error {
+	daemonMode = true
 	if err := requireRoot(); err != nil {
 		return err
 	}
@@ -159,6 +163,7 @@ func (d *daemon) tick() {
 		}
 	}
 
+	retryOutbox(time.Now())
 	trafficTick(time.Now())
 	sitesTick(time.Now())
 	diskHistoryTick(time.Now())
@@ -192,13 +197,16 @@ func (d *daemon) tick() {
 	if len(newEvents) == 0 && len(offEvents) == 0 {
 		return
 	}
-	ev, err := loadEvents()
-	if err != nil {
-		ev = []Event{}
-	}
-	if err := saveEvents(appendEvents(ev, append(offEvents, newEvents...))); err != nil {
-		logf("запись событий: %v", err)
-	}
+	_, _ = withStateLock(func() (struct{}, error) {
+		ev, err := loadEvents()
+		if err != nil {
+			ev = []Event{}
+		}
+		if err := saveEvents(appendEvents(ev, append(offEvents, newEvents...))); err != nil {
+			logf("запись событий: %v", err)
+		}
+		return struct{}{}, nil
+	})
 	d.notify(newEvents, rules)
 }
 
@@ -235,9 +243,12 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 		decorate(m, metric[e.RuleID], eventTarget(e, byID[e.RuleID]), e.State)
 		msgs = append(msgs, m...)
 	}
-	_, dead, err := sendPush(msgs)
+	sent, dead, err := sendPush(msgs)
 	if err != nil {
 		logf("отправка push: %v", err)
+		if sent == 0 {
+			queuePush(msgs, now)
+		}
 	}
 	pruneDeadTokens(dead)
 }

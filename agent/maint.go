@@ -137,8 +137,9 @@ type healthSnap struct {
 
 var diskHealth struct {
 	sync.Mutex
-	at   time.Time
-	snap *healthSnap
+	at      time.Time
+	snap    *healthSnap
+	running bool
 }
 
 const diskHealthEvery = 30 * time.Minute
@@ -239,9 +240,26 @@ func smartVerdict(out string) string {
 func freshDiskHealth(now time.Time) *healthSnap {
 	diskHealth.Lock()
 	defer diskHealth.Unlock()
-	if diskHealth.snap == nil || now.Sub(diskHealth.at) >= diskHealthEvery {
+	due := diskHealth.snap == nil || now.Sub(diskHealth.at) >= diskHealthEvery
+	if !due {
+		return diskHealth.snap
+	}
+	if !daemonMode {
 		diskHealth.snap = checkDiskHealth()
 		diskHealth.at = now
+		return diskHealth.snap
+	}
+	// smartctl takes up to a minute per disk: in the daemon it runs aside and the
+	// result is used from the next tick on.
+	if !diskHealth.running {
+		diskHealth.running = true
+		go func() {
+			defer guard("проверка дисков")
+			snap := checkDiskHealth()
+			diskHealth.Lock()
+			diskHealth.snap, diskHealth.at, diskHealth.running = snap, time.Now(), false
+			diskHealth.Unlock()
+		}()
 	}
 	return diskHealth.snap
 }

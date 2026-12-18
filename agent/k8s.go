@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -297,4 +298,35 @@ func kubeMessage(r Rule, state string, res evalResult, lg lang) string {
 		return r.Target + t(": все реплики готовы", ": all replicas ready")
 	}
 	return ""
+}
+
+// In the daemon kubectl (up to 30 s a call, several calls) runs aside: each tick
+// uses the last result and starts a fresh one if none is running.
+var kubeAsync struct {
+	sync.Mutex
+	running bool
+	snap    *kubeSnap
+}
+
+func kubeSnapshotFor(need map[string]bool) *kubeSnap {
+	if !daemonMode {
+		return kubeSnapshot(need)
+	}
+	kubeAsync.Lock()
+	defer kubeAsync.Unlock()
+	if !kubeAsync.running {
+		kubeAsync.running = true
+		n := make(map[string]bool, len(need))
+		for k, v := range need {
+			n[k] = v
+		}
+		go func() {
+			defer guard("проверка Kubernetes")
+			snap := kubeSnapshot(n)
+			kubeAsync.Lock()
+			kubeAsync.snap, kubeAsync.running = snap, false
+			kubeAsync.Unlock()
+		}()
+	}
+	return kubeAsync.snap
 }
