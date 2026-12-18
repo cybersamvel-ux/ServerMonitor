@@ -1,6 +1,6 @@
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Switch } from 'react-native';
+import { ActivityIndicator, AppState, Switch } from 'react-native';
 
 import { AchatPromo, CHANNEL_KINDS, kindOf } from '@/components/channel-kinds';
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -24,6 +24,7 @@ import {
   useGlobalChannels,
 } from '@/lib/global-channels';
 import { pl, tr } from '@/lib/i18n';
+import { onNetworkChange } from '@/lib/network-watch';
 import { NOTIFY_MIN_AGENT, setRules } from '@/lib/notify-extras';
 import { isMuted, ordered, useServers } from '@/lib/servers';
 
@@ -54,17 +55,30 @@ export default function AllAlertsScreen() {
   const first = useRef(true);
   useFocusEffect(
     useCallback(() => {
-      setNow(Date.now());
-      if (!first.current) {
+      const reload = () => {
+        setNow(Date.now());
         refresh();
-        return;
-      }
-      first.current = false;
-      // Servers that were away when a bot was saved.
-      pushGlobalChannels({ retry: true }).catch(() => {});
-      // refresh is new on every render and only starts a reload.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []),
+      };
+      if (first.current) {
+        first.current = false;
+        // Servers that were away when a bot was saved.
+        pushGlobalChannels({ retry: true }).catch(() => {});
+      } else reload();
+      // The background and a network change cut the connections: ask over new ones.
+      let away = false;
+      const sub = AppState.addEventListener('change', (s) => {
+        if (s === 'background') away = true;
+        else if (s === 'active' && away) {
+          away = false;
+          reload();
+        }
+      });
+      const offNetwork = onNetworkChange(reload);
+      return () => {
+        sub.remove();
+        offNetwork();
+      };
+    }, [refresh]),
   );
 
   const rowsOf = servers.map((server) => ({ server, ...fleet.rows[server.id] }));
@@ -72,7 +86,7 @@ export default function AllAlertsScreen() {
     (r.data?.firing ?? []).map((e) => ({ server: r.server, e })),
   );
   const silent = rowsOf.filter((r) => r.error).map((r) => `${r.server.name} (${r.error})`);
-  const answered = rowsOf.filter((r) => r.data).length;
+  const answered = rowsOf.filter((r) => r.data && !r.error).length;
   const muted = servers.filter((s) => isMuted(s, now)).length;
 
   const rules = new Map<string, AlertRule[]>();
@@ -185,13 +199,13 @@ export default function AllAlertsScreen() {
         {!firing.length && (
           <ListRow
             icon={
-              !fleet.loading && answered
+              !fleet.waiting && answered
                 ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
                 : BELL
             }
-            iconColor={fleet.loading || !answered ? '#8E8E93' : '#34C759'}
+            iconColor={fleet.waiting || !answered ? '#8E8E93' : '#34C759'}
             title={
-              fleet.loading
+              fleet.waiting
                 ? tr('Опрашиваю серверы…', 'Asking the servers…')
                 : answered
                   ? tr('Проблем нет', 'No problems')
@@ -201,7 +215,7 @@ export default function AllAlertsScreen() {
               `ответили ${answered} из ${servers.length}`,
               `${answered} of ${servers.length} answered`,
             )}
-            right={fleet.loading ? <ActivityIndicator /> : undefined}
+            right={fleet.waiting ? <ActivityIndicator /> : undefined}
           />
         )}
       </ListSection>

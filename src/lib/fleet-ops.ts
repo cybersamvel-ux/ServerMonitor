@@ -16,6 +16,7 @@ export async function forEachServer<T>(
   servers: Server[],
   fn: (s: Server) => Promise<T>,
   onRow: (row: PerServer<T>) => void,
+  atOnce = 4,
 ) {
   await eachLimited(
     servers,
@@ -26,7 +27,7 @@ export async function forEachServer<T>(
         onRow({ server, error: errText(e) });
       }
     },
-    4,
+    atOnce,
   );
 }
 

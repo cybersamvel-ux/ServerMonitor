@@ -8,9 +8,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { useFocusEffect } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { useSideInsets } from '@/hooks/use-side-insets';
-import { Platform, RefreshControl, StyleSheet, View } from 'react-native';
+import { AppState, Platform, RefreshControl, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
@@ -97,6 +98,8 @@ function useGate(enabled: boolean) {
   return { gate, ready };
 }
 
+const PULL_MAX_MS = 8000;
+
 /**
  * Pull-to-refresh state that only follows the user's own pull.
  *
@@ -104,6 +107,10 @@ function useGate(enabled: boolean) {
  * the scroll position to show the spinner, and with the translucent header it doesn't come
  * back: the content ends up under the header. So the spinner shows only after a pull,
  * and stays until the reload it started has finished.
+ *
+ * It also lets go when the screen or the app goes away: iOS freezes a spinner that was
+ * turning then, and it would hang at the top after coming back. And it never waits longer
+ * than PULL_MAX_MS: one slow server of many goes on loading without it.
  */
 export function usePullRefresh(refreshing: boolean | undefined, onRefresh?: () => void) {
   const [pulled, setPulled] = useState(false);
@@ -117,8 +124,15 @@ export function usePullRefresh(refreshing: boolean | undefined, onRefresh?: () =
     if (!pulled) return;
     // A refresh that never reported "loading" (or finished at once) still lets go.
     const t = setTimeout(() => !started.current && setPulled(false), 700);
-    return () => clearTimeout(t);
+    const max = setTimeout(() => setPulled(false), PULL_MAX_MS);
+    const sub = AppState.addEventListener('change', (s) => s !== 'active' && setPulled(false));
+    return () => {
+      clearTimeout(t);
+      clearTimeout(max);
+      sub.remove();
+    };
   }, [pulled]);
+  useFocusEffect(useCallback(() => () => setPulled(false), []));
   return {
     refreshing: pulled,
     onRefresh: () => {
