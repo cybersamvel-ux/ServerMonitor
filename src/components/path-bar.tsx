@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
+import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
 
@@ -39,9 +40,9 @@ export function PathBar({
   const ref = useRef<ScrollViewInstance>(null);
   const crumbs = crumbsOf(dir);
   return (
-    <Pressable
-      onLongPress={onLongPress}
-      style={[styles.pathBar, { backgroundColor: theme.backgroundElement }]}>
+    // Edge to edge like the other scrolling rows: it leaves the screen's side padding and
+    // keeps the first crumb's text in line with the content below.
+    <Pressable onLongPress={onLongPress} style={styles.pathBar}>
       <ScrollView
         ref={ref}
         horizontal
@@ -58,7 +59,7 @@ export function PathBar({
                 hitSlop={6}
                 style={({ pressed }) => [
                   styles.crumbBtn,
-                  last && { backgroundColor: theme.backgroundSelected },
+                  last && { backgroundColor: theme.backgroundElement },
                   pressed && { opacity: 0.5 },
                 ]}>
                 {c.root && (
@@ -94,8 +95,9 @@ export function PathBar({
 }
 
 const styles = StyleSheet.create({
-  pathBar: { borderRadius: 12, paddingHorizontal: 6, paddingVertical: 6 },
-  crumbs: { alignItems: 'center', gap: 2 },
+  pathBar: { marginHorizontal: -Spacing.three },
+  // The crumb's own padding (8) plus this lines its text up with the screen's padding.
+  crumbs: { alignItems: 'center', gap: 2, paddingHorizontal: Spacing.three - 8 },
   crumb: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   crumbBtn: {
     flexDirection: 'row',
