@@ -433,8 +433,12 @@ export const KEYS = {
 } as const;
 
 /** Route params that open the terminal screen on this session's target. */
-export function targetParams(serverId: string, t: TermTarget, tab = 0): Record<string, string> {
-  return { ...baseParams(serverId, t), ...(tab ? { tab: String(tab) } : {}) };
+export function targetParams(
+  serverId: string,
+  t: TermTarget,
+  tab = 0,
+): { id: string } & Record<string, string> {
+  return { id: serverId, ...baseParams(serverId, t), ...(tab ? { tab: String(tab) } : {}) };
 }
 
 function baseParams(serverId: string, t: TermTarget): Record<string, string> {
