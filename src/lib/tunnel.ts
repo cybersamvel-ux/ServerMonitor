@@ -204,6 +204,7 @@ const imageApp = (image: string) => {
 };
 
 export function parsePorts(stdout: string): ListenPort[] {
+  stdout = stdout.replace(/\r/g, '');
   if (!stdout.includes('__PORTS_OK__'))
     throw new Error(tr('Сервер не вернул список портов', 'The server didn’t return the port list'));
   const map = new Map<number, ListenPort>();

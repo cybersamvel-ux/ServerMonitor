@@ -49,8 +49,10 @@ export type RuntimeAdapter = {
 export const RUNTIMES_COMMAND = String.raw`export LC_ALL=C
 export PATH="/usr/local/sbin:/usr/local/bin:$PATH"
 c() { command -v "$1" >/dev/null 2>&1; }
-n=$(pgrep -f 'PM2 v[0-9.]*: God Daemon' 2>/dev/null | wc -l)
-if [ "$n" -gt 0 ] || c pm2 || ls -d /root/.pm2 /home/*/.pm2 >/dev/null 2>&1; then echo "rt=pm2	$n"; fi
+# pgrep is missing on minimal images: ps is the fallback.
+if c pgrep; then n=$(pgrep -f 'PM2 v[0-9.]*: God Daemon' | wc -l); else n=$(ps -eo args 2>/dev/null | grep -c '^PM2 v[0-9.]*: God Daemon'); fi
+# ls with several paths fails when any is missing: count what it found instead.
+if [ "$n" -gt 0 ] || c pm2 || ls -d /root/.pm2 /home/*/.pm2 2>/dev/null | grep -q .; then echo "rt=pm2	$n"; fi
 if c supervisorctl; then echo "rt=supervisor	"; fi
 if c podman; then s=0; docker --version 2>/dev/null | grep -qi podman && s=1; d=0; c docker && d=1; echo "rt=podman	docker=$d shim=$s"; fi
 if c incus; then echo "rt=incus	"; elif c lxc && lxc version >/dev/null 2>&1; then echo "rt=lxd	"; fi
@@ -58,13 +60,17 @@ if c lxc-ls; then echo "rt=lxc	"; fi
 if c pvesh; then echo "rt=proxmox	$(pveversion 2>/dev/null | head -n 1)"; fi
 P=$(find /var/www /srv /opt /home -maxdepth 4 \( -name node_modules -o -name vendor -o -name .git -o -name venv -o -name .venv \) -prune -o \( -name artisan -o -name manage.py \) -type f -print 2>/dev/null | head -n 200)
 l=0; dj=0
-for f in $P; do
+# Line by line: project paths may have spaces.
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
   d=$(dirname "$f")
   case "$f" in
     */artisan) grep -q laravel/framework "$d/composer.json" 2>/dev/null && l=$((l+1)) ;;
     */manage.py) grep -q DJANGO_SETTINGS_MODULE "$f" 2>/dev/null && dj=$((dj+1)) ;;
   esac
-done
+done <<EOF
+$P
+EOF
 [ "$l" -gt 0 ] && echo "rt=laravel	$l"
 [ "$dj" -gt 0 ] && echo "rt=django	$dj"
 if c dokku; then echo "rt=dokku	"; fi
@@ -146,7 +152,8 @@ type Pm2Owner = { user: string; home: string; bin: string };
 /** Every PM2 owner: running daemons (user, PM2_HOME, node's bin dir) and saved lists. */
 const PM2_OWNERS = String.raw`export PATH="/usr/local/bin:$PATH"
 seen=""
-for pid in $(pgrep -f 'PM2 v[0-9.]*: God Daemon'); do
+pids=$(pgrep -f 'PM2 v[0-9.]*: God Daemon' 2>/dev/null || ps -eo pid,args 2>/dev/null | awk '$2 ~ /^PM2/ && $0 ~ /God Daemon/ {print $1}')
+for pid in $pids; do
   u=$(stat -c %U /proc/$pid 2>/dev/null) || continue
   h=$(tr '\0' ' ' < /proc/$pid/cmdline | sed -n 's/.*(\(.*\)).*/\1/p')
   b=$(dirname "$(readlink /proc/$pid/exe)")

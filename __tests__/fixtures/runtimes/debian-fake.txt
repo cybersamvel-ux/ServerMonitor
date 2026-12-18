@@ -1,0 +1,12 @@
+rt=pm2	0
+rt=supervisor	
+rt=podman	docker=1 shim=0
+rt=incus	
+rt=lxc	
+rt=proxmox	pve-manager/8.2.4/faa83925c9641325 (running kernel: 6.8.8-2-pve)
+rt=laravel	2
+rt=django	1
+rt=dokku	
+rt=coolify	
+rt=caprover	
+__RT_OK__

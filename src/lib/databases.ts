@@ -37,7 +37,7 @@ export const DB_COMMAND = [
   // The init script / unit name that exists here.
   'svc_name() { for u in "$@"; do if [ -d /run/systemd/system ]; then systemctl cat "$u" >/dev/null 2>&1 && { echo "$u"; return; }; elif [ -x "/etc/init.d/$u" ] || [ -d "/etc/sv/$u" ]; then echo "$u"; return; fi; done; echo "$1"; }',
   // PostgreSQL on the host
-  'if command -v psql >/dev/null 2>&1 && id postgres >/dev/null 2>&1 && { command -v postgres >/dev/null 2>&1 || ls /usr/lib/postgresql/*/bin/postgres /usr/pgsql-*/bin/postgres /usr/libexec/postgresql*/postgres /usr/lib/postgresql*/bin/postgres >/dev/null 2>&1; }; then',
+  'if command -v psql >/dev/null 2>&1 && id postgres >/dev/null 2>&1 && { command -v postgres >/dev/null 2>&1 || ls /usr/lib/postgresql/*/bin/postgres /usr/pgsql-*/bin/postgres /usr/libexec/postgresql*/postgres /usr/lib/postgresql*/bin/postgres 2>/dev/null | grep -q .; }; then',
   '  svc=$(svc_name postgresql); st=inactive; { svc_up "$svc" postgres || pgrep -x postgres >/dev/null 2>&1; } && st=active',
   '  echo "== DB postgres host $st $svc"',
   '  [ "$st" = active ] && timeout 15 su postgres -s /bin/sh -c "cd / && psql -AtX -q" < /tmp/sm-pg.$$ 2>&1 | head -n 80 | sed "s/^psql:/error|/"',
@@ -523,6 +523,7 @@ echo __PANELS_OK__`;
 export type DbPanel = { name: string; image: string; port: number | null };
 
 export function parseDbPanels(stdout: string): DbPanel[] {
+  stdout = stdout.replace(/\r/g, '');
   if (!stdout.includes('__PANELS_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   return stdout

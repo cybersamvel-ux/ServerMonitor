@@ -576,7 +576,11 @@ export function parseUpdates(stdout: string): UpdatesInfo {
       // Installed versions come after the list.
       p.from ??= installed.get(`${p.name}.${p.arch}`);
       const adv = advisories.find(
-        (a) => a.nevra.startsWith(`${p.name}-`) && (!p.arch || a.nevra.endsWith(`.${p.arch}`)),
+        // name-version-…: the version starts with a digit, so "nss" doesn't take "nss-util-3.1".
+        (a) =>
+          a.nevra.startsWith(`${p.name}-`) &&
+          /^\d/.test(a.nevra.slice(p.name.length + 1)) &&
+          (!p.arch || a.nevra.endsWith(`.${p.arch}`)),
       );
       if (adv) {
         p.security = true;
@@ -1212,7 +1216,7 @@ export function parseStatus(stdout: string): JobStatus | null {
     exit: exitRaw == null ? null : exitRaw === 'lost' ? -1 : Number(exitRaw),
     log: stdout
       .slice(i + 7)
-      .replace(/^\uFEFF/, '')
+      .replace(/^(\r?\n)?\uFEFF/, '$1')
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .replace(/^__[A-Z_]+__.*$/gm, '')

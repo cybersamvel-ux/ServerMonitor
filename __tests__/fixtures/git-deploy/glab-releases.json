@@ -1,0 +1,36 @@
+[
+  {
+    "name": "Release 2.0",
+    "tag_name": "v2.0.0",
+    "description": "Big one",
+    "created_at": "2026-12-01T10:00:00.000Z",
+    "released_at": "2026-12-01T12:00:00.000Z",
+    "upcoming_release": false,
+    "author": { "id": 7, "username": "alice" },
+    "commit": { "id": "a1b2c3", "short_id": "a1b2c3" },
+    "assets": {
+      "count": 5,
+      "sources": [
+        { "format": "zip", "url": "https://gitlab.com/group/sub/site/-/archive/v2.0.0/site-v2.0.0.zip" },
+        { "format": "tar.gz", "url": "https://gitlab.com/group/sub/site/-/archive/v2.0.0/site-v2.0.0.tar.gz" }
+      ],
+      "links": [
+        { "id": 11, "name": "site-linux-amd64.zip", "url": "https://gitlab.com/group/sub/site/-/package_files/11/download", "link_type": "package" },
+        { "id": 12, "name": "site.sha256", "url": "https://gitlab.com/group/sub/site/-/package_files/12/download", "link_type": "other" }
+      ]
+    },
+    "_links": {
+      "closed_issues_url": "https://gitlab.com/group/sub/site/-/issues?release_tag=v2.0.0&scope=all&state=closed",
+      "self": "https://gitlab.com/group/sub/site/-/releases/v2.0.0"
+    }
+  },
+  {
+    "name": "",
+    "tag_name": "v2.1.0",
+    "created_at": "2026-12-15T10:00:00.000Z",
+    "released_at": "2027-01-15T00:00:00.000Z",
+    "upcoming_release": true,
+    "assets": { "count": 2, "sources": [], "links": [] },
+    "_links": { "self": "https://gitlab.com/group/sub/site/-/releases/v2.1.0" }
+  }
+]

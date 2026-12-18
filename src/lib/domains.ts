@@ -198,6 +198,7 @@ export function parseWhoisDate(s: string): number | null {
 }
 
 export function parseWhois(stdout: string): Record<string, Registration> | 'no-whois' {
+  stdout = stdout.replace(/\r/g, '');
   if (stdout.includes('__NO_WHOIS__')) return 'no-whois';
   const out: Record<string, Registration> = {};
   let cur = '';

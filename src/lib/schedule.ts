@@ -39,11 +39,16 @@ for d in 15min hourly daily weekly monthly; do
 done
 for d in daily weekly monthly; do [ -f /var/spool/anacron/cron.$d ] && echo "anacron_$d=$(cat /var/spool/anacron/cron.$d)"; done
 # last cron runs: when and what
+# journald logs cron's commands as _COMM=sh on Debian 12: the identifier finds them.
+R=
 if command -v journalctl >/dev/null 2>&1; then
-  journalctl -q --no-pager -o short-unix --since "-3 days" _COMM=cron _COMM=crond _COMM=CROND _COMM=CRON 2>/dev/null | grep -F ' CMD (' | tail -n 400 | sed 's/^/R	/'
-else
-  for f in /var/log/cron /var/log/syslog; do [ -r "$f" ] && grep -F ' CMD (' "$f" | tail -n 400 | sed 's/^/R	/' && break; done
+  R=$(journalctl -q --no-pager -o short-unix --since "-3 days" _COMM=cron _COMM=crond _COMM=CROND _COMM=CRON + SYSLOG_IDENTIFIER=CRON + SYSLOG_IDENTIFIER=crond + SYSLOG_IDENTIFIER=cron 2>/dev/null | grep -F ' CMD (' | tail -n 400)
 fi
+if [ -n "$R" ]; then printf '%s\n' "$R" | sed 's/^/R	/'
+else
+  for f in /var/log/cron /var/log/cron.log /var/log/syslog /var/log/messages; do [ -r "$f" ] && grep -qF ' CMD (' "$f" && { grep -F ' CMD (' "$f" | tail -n 400 | sed 's/^/R	/'; break; }; done
+fi
+echo "tzoff=$(date +%z)"
 # systemd timers: loaded ones and installed ones (a switched-off timer is often not loaded)
 [ -d /run/systemd/system ] && for t in $({ systemctl list-units --type=timer --all --no-legend --plain 2>/dev/null; systemctl list-unit-files --type=timer --no-legend 2>/dev/null; } | awk '{print $1}' | grep '\.timer$' | grep -v '@\.timer$' | sort -u); do
   echo "T	== $t"
@@ -113,12 +118,33 @@ function splitCron(line: string, withUser: boolean) {
   return { schedule, user, command: rest };
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Seconds since the epoch from a cron log line's time; `tzOff` is the server's UTC offset. */
+function logTime(t: string, now: number, tzOff: number): number {
+  if (/^\d+(\.\d+)?$/.test(t)) return Math.floor(Number(t));
+  if (/^\d{4}-\d\d-\d\dT/.test(t)) return Math.floor(Date.parse(t) / 1000) || 0;
+  const m = t.match(/^(\w{3})\s+(\d{1,2})\s+(\d\d):(\d\d):(\d\d)$/);
+  const mon = m ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+  if (!m || mon < 0) return 0;
+  const year = new Date(now * 1000).getUTCFullYear();
+  const at = (y: number) =>
+    Date.UTC(y, mon, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])) / 1000 - tzOff;
+  // No year in the line: a date ahead of now is from last year (a log across New Year).
+  return at(year) > now + 86_400 ? at(year - 1) : at(year);
+}
+
 export function parseSchedule(stdout: string): Schedule {
   if (!stdout.includes('__SCHED_OK__'))
     throw new Error(tr('Сервер не вернул расписание', 'The server did not return the schedule'));
   const head = stdout.match(/^me=(\S*) now=(\d+) tz=(\S*)(?: up=([\d.]+))?/m);
   const now = Number(head?.[2]) || Math.floor(Date.now() / 1000);
   const uptime = Number(head?.[4]) || 0;
+  const tzOff = stdout.match(/^tzoff=([+-])(\d\d)(\d\d)/m);
+  const tzOffSec = tzOff
+    ? (tzOff[1] === '-' ? -1 : 1) * (Number(tzOff[2]) * 3600 + Number(tzOff[3]) * 60)
+    : 0;
+  stdout = stdout.replace(/\r/g, '');
   const cron: CronJob[] = [];
   const runs: { ts: number; user: string; cmd: string }[] = [];
   const anacron: Record<string, string> = {};
@@ -192,9 +218,11 @@ export function parseSchedule(stdout: string): Schedule {
         raw: '',
       });
     } else if (tab[0] === 'R') {
-      // "1734400000.123 host CRON[123]: (root) CMD (command)"
-      const m = line.match(/^R\t(\d+)(?:\.\d+)?\s.*?\((\S+)\) CMD \((.*)\)\s*$/);
-      if (m) runs.push({ ts: Number(m[1]), user: m[2], cmd: m[3].trim() });
+      // journal: "1734400000.123 host CRON[123]: (root) CMD (command)"; log files start with
+      // "2026-12-18T09:10:01.444277+00:00" (rsyslog) or "Dec 18 09:10:01" (server time).
+      const m = line.match(/^R\t(.+?)\s+\S+\s+\S*CRON\S*:?\s.*?\((\S+)\) CMD \((.*)\)\s*$/i);
+      const ts = m ? logTime(m[1], now, tzOffSec) : 0;
+      if (m && ts) runs.push({ ts, user: m[2], cmd: m[3].trim() });
     } else if (tab[0] === 'T') {
       const body = tab.slice(1).join('\t');
       if (body.startsWith('== ')) {

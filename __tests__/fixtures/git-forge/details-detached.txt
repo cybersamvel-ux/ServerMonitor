@@ -1,0 +1,11 @@
+@@INFO
+/home/dev/proj	HEAD		0	-	0	1797584771 one
+@@CHANGES
+@@LOG
+12e1a19	1797584771	Анна Dev	one
+@@BRANCHES
+*	(HEAD detached at 12e1a19)
+ 	refs/heads/main
+@@STASH
+0
+__REPO_OK__

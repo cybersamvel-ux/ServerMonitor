@@ -1,0 +1,13 @@
+@@INFO
+/srv/my site	main	https://gitlab.example.com/group/sub/site.git	3	-	0	1797584771 Первый коммит
+@@CHANGES
+ M "a b.txt"
+R  old.txt -> renamed.txt
+?? "new file.txt"
+@@LOG
+afa3b97	1797584771	Анна Dev	Первый коммит
+@@BRANCHES
+*	refs/heads/main
+@@STASH
+0
+__REPO_OK__

@@ -1,0 +1,21 @@
+me=root now=1797584824 tz=UTC up=207.77
+crond=1
+crontab=1
+S	/etc/crontab	17 *	* * *	root	cd / && run-parts --report /etc/cron.hourly
+S	/etc/crontab	25 6	* * *	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }
+S	/etc/crontab	47 6	* * 7	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }
+S	/etc/crontab	52 6	1 * *	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }
+S	/etc/cron.d/e2scrub_all	30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron
+S	/etc/cron.d/e2scrub_all	10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r
+S	/etc/cron.d/sm-test	*/5 * * * * root /usr/local/bin/backup.sh --full  >/dev/null 2>&1
+S	/etc/cron.d/sm-test	@reboot root echo booted
+U	root	15 2 * * * /usr/bin/env printf "%s" x
+U	alice	* * * * * echo "tick tock" > /tmp/tick
+U	alice	30 3 * * 1-5 /home/alice/bin/report.sh
+U	alice	#SM-OFF# 0 4 * * * /usr/bin/old-job
+U	alice	@daily   /usr/bin/true
+D	daily	apt-compat	/etc/cron.daily
+D	daily	dpkg	/etc/cron.daily
+D	daily	exim4-base	/etc/cron.daily
+D	daily	logrotate	/etc/cron.daily
+__SCHED_OK__

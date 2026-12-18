@@ -1080,6 +1080,7 @@ type FullInspect = {
     ExtraHosts?: string[] | null;
   };
   Mounts?: { Type: string; Source: string; Destination: string; RW: boolean; Name?: string }[];
+  NetworkSettings?: { Networks?: Record<string, unknown> | null };
 };
 type ImageInspect = {
   Config?: {
@@ -1097,6 +1098,8 @@ export type FromContainer = {
   current: string;
   compose?: string;
   notes: string[];
+  /** Networks besides the main one: `docker run` takes one, the rest are connected after. */
+  moreNetworks: string[];
 };
 
 const same = (a?: string[] | null, b?: string[] | null) =>
@@ -1174,6 +1177,17 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
   }
   const net = c.HostConfig.NetworkMode ?? '';
   if (net && net !== 'default' && net !== 'bridge') spec.network = net;
+  const main = net && net !== 'default' ? net : 'bridge';
+  const moreNetworks = Object.keys(c.NetworkSettings?.Networks ?? {}).filter(
+    (n) => n !== main && RE_VOLNAME.test(n),
+  );
+  if (moreNetworks.length)
+    notes.push(
+      tr(
+        `Новый контейнер будет снова подключён к сетям: ${moreNetworks.join(', ')}`,
+        `The new container will be reconnected to: ${moreNetworks.join(', ')}`,
+      ),
+    );
   if (c.HostConfig.NanoCpus) spec.cpus = String(c.HostConfig.NanoCpus / 1e9);
   if (c.HostConfig.Memory) spec.memory = `${Math.round(c.HostConfig.Memory / 1048576)}m`;
   if (!same(c.Config.Cmd, ic.Cmd)) spec.command = (c.Config.Cmd ?? []).map(shWord).join(' ');
@@ -1190,7 +1204,7 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
   for (const h of c.HostConfig.ExtraHosts ?? []) extra.push('--add-host', h);
   spec.extra = extra.map(shWord).join(' ');
   const compose = c.Config.Labels?.['com.docker.compose.project'];
-  return { spec, current: spec.name, compose, notes };
+  return { spec, current: spec.name, compose, notes, moreNetworks };
 }
 
 /**
@@ -1199,6 +1213,39 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
  * Named volumes and bind mounts keep their data.
  */
 export async function recreateContainer(
+  server: Server,
+  current: string,
+  spec: RunSpec,
+  onProgress?: (p: JobProgress) => void,
+  moreNetworks: string[] = [],
+): Promise<RunResult> {
+  const res = await recreateOnly(server, current, spec, onProgress);
+  const nets = moreNetworks.filter((n) => RE_VOLNAME.test(n) && n !== spec.network);
+  if (!res.ok || !nets.length) return res;
+  const name = shq(spec.name.trim() || current);
+  const r = await runShell(
+    server,
+    nets
+      .map((n) => `docker network connect ${shq(n)} ${name} 2>&1 || echo "__NETFAIL__ ${n}"`)
+      .join('\n'),
+    { root: true },
+  );
+  const failed = r.stdout.match(/__NETFAIL__ \S+/g)?.map((x) => x.slice(12)) ?? [];
+  if (failed.length)
+    res.log = [
+      res.log,
+      tr(
+        `Не удалось подключить к сетям: ${failed.join(', ')}`,
+        `Could not connect to networks: ${failed.join(', ')}`,
+      ),
+      r.stdout.replace(/__NETFAIL__.*\n?/g, '').trim(),
+    ]
+      .filter(Boolean)
+      .join('\n');
+  return res;
+}
+
+async function recreateOnly(
   server: Server,
   current: string,
   spec: RunSpec,

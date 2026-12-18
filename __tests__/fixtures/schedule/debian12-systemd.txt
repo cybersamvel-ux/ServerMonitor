@@ -1,0 +1,169 @@
+me=root now=1797584990 tz=UTC up=373.59
+crond=1
+crontab=1
+S	/etc/crontab	17 *	* * *	root	cd / && run-parts --report /etc/cron.hourly
+S	/etc/crontab	25 6	* * *	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }
+S	/etc/crontab	47 6	* * 7	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }
+S	/etc/crontab	52 6	1 * *	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }
+S	/etc/cron.d/e2scrub_all	30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron
+S	/etc/cron.d/e2scrub_all	10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r
+U	alice	* * * * * echo "tick tock" > /tmp/tick
+D	daily	apt-compat	/etc/cron.daily
+D	daily	dpkg	/etc/cron.daily
+D	daily	exim4-base	/etc/cron.daily
+T	== apt-daily-upgrade.timer
+T	Unit=apt-daily-upgrade.service
+T	TimersCalendar={ OnCalendar=*-*-* 06:00:00 ; next_elapse=@1797660000 }
+T	NextElapseUSecRealtime=1797662242
+T	NextElapseUSecMonotonic=0
+T	LastTriggerUSec=0
+T	Id=apt-daily-upgrade.timer
+T	Description=Daily apt upgrade and clean activities
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== apt-daily.timer
+T	Unit=apt-daily.service
+T	TimersCalendar={ OnCalendar=*-*-* 06,18:00:00 ; next_elapse=@1797616800 }
+T	NextElapseUSecRealtime=1797654759
+T	NextElapseUSecMonotonic=0
+T	LastTriggerUSec=0
+T	Id=apt-daily.timer
+T	Description=Daily apt download activities
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== dpkg-db-backup.timer
+T	Unit=dpkg-db-backup.service
+T	TimersCalendar={ OnCalendar=*-*-* 00:00:00 ; next_elapse=@1797638400 }
+T	NextElapseUSecRealtime=1797638400
+T	NextElapseUSecMonotonic=0
+T	LastTriggerUSec=0
+T	Id=dpkg-db-backup.timer
+T	Description=Daily dpkg database backup timer
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== e2scrub_all.timer
+T	Unit=e2scrub_all.service
+T	TimersCalendar={ OnCalendar=Sun *-*-* 03:10:00 ; next_elapse=@1797736200 }
+T	NextElapseUSecRealtime=1797736232
+T	NextElapseUSecMonotonic=0
+T	LastTriggerUSec=0
+T	Id=e2scrub_all.timer
+T	Description=Periodic ext4 Online Metadata Check for All Filesystems
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== exim4-base.timer
+T	Unit=exim4-base.service
+T	TimersCalendar={ OnCalendar=*-*-* 00:00:00 ; next_elapse=@1797638400 }
+T	NextElapseUSecRealtime=1797638400
+T	NextElapseUSecMonotonic=0
+T	LastTriggerUSec=0
+T	Id=exim4-base.timer
+T	Description=Daily exim4-base housekeeping
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== fstrim.timer
+T	Unit=fstrim.service
+T	TimersCalendar={ OnCalendar=Mon *-*-* 00:00:00 ; next_elapse=(null) }
+T	NextElapseUSecRealtime=0
+T	NextElapseUSecMonotonic=infinity
+T	LastTriggerUSec=0
+T	Id=fstrim.timer
+T	Description=Discard unused blocks once a week
+T	LoadState=loaded
+T	ActiveState=inactive
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== logrotate.timer
+T	Unit=
+T	NextElapseUSecRealtime=0
+T	NextElapseUSecMonotonic=infinity
+T	LastTriggerUSec=0
+T	Id=logrotate.timer
+T	Description=logrotate.timer
+T	LoadState=not-found
+T	ActiveState=inactive
+T	UnitFileState=
+T	== sm-fail.timer
+T	Unit=sm-fail.service
+T	TimersMonotonic={ OnUnitActiveUSec=1h 30min ; next_elapse=1h 34min 57.253935s }
+T	TimersMonotonic={ OnBootUSec=15min ; next_elapse=19min 37.084794s }
+T	NextElapseUSecRealtime=0
+T	NextElapseUSecMonotonic=19min 37.084794s
+T	LastTriggerUSec=0
+T	Id=sm-fail.timer
+T	Description=SM failing timer
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=exit-code
+T	svc_ExecMainStatus=3
+T	svc_ActiveState=failed
+T	== sm-off.timer
+T	Unit=sm-ok.service
+T	TimersCalendar={ OnCalendar=Mon *-*-* 00:00:00 ; next_elapse=(null) }
+T	NextElapseUSecRealtime=0
+T	NextElapseUSecMonotonic=infinity
+T	LastTriggerUSec=0
+T	Id=sm-off.timer
+T	Description=SM disabled timer
+T	LoadState=loaded
+T	ActiveState=inactive
+T	UnitFileState=disabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== sm-ok.timer
+T	Unit=sm-ok.service
+T	TimersCalendar={ OnCalendar=Mon..Fri *-*-* 12:00:00 ; next_elapse=@1797595200 }
+T	TimersCalendar={ OnCalendar=*-*-* 03:30:00 ; next_elapse=@1797651000 }
+T	NextElapseUSecRealtime=1797595200
+T	NextElapseUSecMonotonic=0
+T	LastTriggerUSec=0
+T	Id=sm-ok.timer
+T	Description=SM backup timer
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=enabled
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+T	== systemd-tmpfiles-clean.timer
+T	Unit=systemd-tmpfiles-clean.service
+T	TimersMonotonic={ OnUnitActiveUSec=1d ; next_elapse=0 }
+T	TimersMonotonic={ OnBootUSec=15min ; next_elapse=19min 37.084794s }
+T	NextElapseUSecRealtime=0
+T	NextElapseUSecMonotonic=19min 37.084794s
+T	LastTriggerUSec=0
+T	Id=systemd-tmpfiles-clean.timer
+T	Description=Daily Cleanup of Temporary Directories
+T	LoadState=loaded
+T	ActiveState=active
+T	UnitFileState=static
+T	svc_Result=success
+T	svc_ExecMainStatus=0
+T	svc_ActiveState=inactive
+R	1797584941.200834 5b18efce9da0 CRON[407]: (alice) CMD (echo "tick tock" > /tmp/tick)
+R	1797585001.208004 5b18efce9da0 CRON[730]: (alice) CMD (echo "tick tock" > /tmp/tick)
+__SCHED_OK__

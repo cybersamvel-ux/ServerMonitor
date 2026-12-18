@@ -1,0 +1,21 @@
+os=alpine 
+osver=alpine 3.25.1
+sshd_port=22
+sshd_permitrootlogin=prohibit-password
+sshd_pubkeyauthentication=yes
+sshd_passwordauthentication=yes
+sshd_kbdinteractiveauthentication=yes
+sshd_permitemptypasswords=no
+sshd_dropin=1
+pm_other=apk
+empty_pw=
+uid0=
+listen=tcp 0.0.0.0 22 sshd
+listen=tcp :: 11211 nc
+listen=tcp :: 22 sshd
+sudo_me=root
+sudo_group=wheel root,dev,
+doas=/etc/doas.d/wheel.conf permit persist :wheel
+doas=/etc/doas.d/wheel.conf permit nopass ops as root
+doas=/etc/doas.d/wheel.conf permit dev as www
+__AUDIT_OK__

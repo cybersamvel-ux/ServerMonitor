@@ -1,0 +1,20 @@
+nginx	_	0
+nginx	localhost	0
+nginx	10.0.0.1	0
+nginx	*.wild.example.com	0
+nginx	app.internal	0
+nginx	_	0
+nginx	example.com	0
+nginx	www.example.com	0
+nginx	example.com	1
+nginx	www.example.com	1
+apache	172.17.0.2	0
+apache	shop.example.org	0
+apache	www.shop.example.org	0
+apache	shop2.example.org	0
+caddy	cloud.example.net	2
+caddy	files.example.net	2
+caddy	http://plain.example.net	2
+caddy	:9000	2
+cert	example.com
+__FOUND_OK__

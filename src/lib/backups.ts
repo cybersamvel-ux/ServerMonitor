@@ -47,6 +47,7 @@ export function parseCandidates(
   stdout: string,
   existing: string[],
 ): { found: Candidate[]; cron: string[] } {
+  stdout = stdout.replace(/\r/g, '');
   const found: Candidate[] = [];
   const cron: string[] = [];
   const add = (c: Candidate) => {

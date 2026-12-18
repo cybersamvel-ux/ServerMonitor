@@ -1,0 +1,8 @@
+@@INFO
+/root/empty	HEAD		0	-	0	
+@@CHANGES
+@@LOG
+@@BRANCHES
+@@STASH
+0
+__REPO_OK__

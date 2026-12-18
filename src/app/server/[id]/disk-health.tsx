@@ -144,7 +144,7 @@ export default function DiskHealthScreen() {
                   key={r.name}
                   icon={{ ios: 'square.stack.3d.up.fill', android: 'stacks', web: 'stacks' }}
                   iconColor={r.degraded ? '#FF3B30' : r.sync ? '#FF9500' : '#34C759'}
-                  title={`${r.name} · ${r.level}`}
+                  title={r.level ? `${r.name} · ${r.level}` : r.name}
                   titleColor={r.degraded ? theme.danger : undefined}
                   subtitle={`${r.degraded ? tr('деградировал — один из дисков выпал', 'degraded — a drive has dropped out') : r.state === 'active' ? tr('в порядке', 'OK') : r.state}${r.sync ? ` · ${r.sync}` : ''} · ${r.members}`}
                 />

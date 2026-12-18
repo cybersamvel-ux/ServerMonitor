@@ -1,0 +1,5 @@
+/home/dev/proj	HEAD		0	-	0	1797584771 one
+/opt/app	main	/srv/origin.git	2	1 2	1	1797584771 Fix: tabs	here and \"quotes\"
+/root/empty	HEAD		0	-	0	
+/srv/my site	main	https://gitlab.example.com/group/sub/site.git	3	-	0	1797584771 Первый коммит
+__REPOS_OK__

@@ -42,9 +42,18 @@ function levelFromText(text: string): LogLevel | undefined {
   const head = text.slice(0, 120);
   const kv = head.match(/\b(?:level|lvl|severity)[=:]\s*"?(\w+)/i);
   if (kv) return normalizeLevel(kv[1]);
+  // BusyBox syslogd: "Dec 18 09:17:36 host user.err myapp: …".
+  const fac = head.match(
+    /\s(?:kern|user|mail|daemon|auth|syslog|lpr|news|uucp|cron|authpriv|ftp|local[0-7])\.(emerg|alert|crit|err|warn|warning|notice|info|debug)\s/,
+  );
+  if (fac) return normalizeLevel(fac[1]);
+  // klog: "E1218 09:00:00.000000 1 file.go:138] …".
+  const klog = head.match(/^([EWIF])\d{4} \d\d:\d\d:\d\d/);
+  if (klog) return klog[1] === 'F' ? 'error' : normalizeLevel(klog[1]);
   const w = head.match(LEVEL_WORD);
-  // Single letters only in bracket form like "[E]" or "E1217" (klog), to avoid false hits.
-  if (w && (w[1].length > 1 || /[[(]\w[\])]|^[EWID]\d{4}/.test(head))) return normalizeLevel(w[1]);
+  // A single letter only in bracket form, "[E]" or "(W)", to avoid false hits.
+  if (w && (w[1].length > 1 || new RegExp(`[[(]${w[1]}[\\])]`).test(head)))
+    return normalizeLevel(w[1]);
   // Access logs: `"GET /x HTTP/1.1" 502 ...`
   const http = head.match(/HTTP\/[\d.]+" (\d{3}) /);
   if (http) return http[1] >= '500' ? 'error' : http[1] >= '400' ? 'warn' : 'info';
@@ -118,6 +127,8 @@ export function parseLogs(raw: string): LogEntry[] {
     if (m) {
       ts = Date.parse(m[1]);
       line = m[2];
+      // A blank line of `docker logs --timestamps` is just the time.
+      if (!line.trim()) continue;
     }
     const prev = out[out.length - 1];
     const follows =
@@ -136,7 +147,7 @@ export function parseLogs(raw: string): LogEntry[] {
       level: json?.level ?? levelFromText(json?.message ?? line),
       message: json?.message ?? line,
       fields: json?.fields,
-      raw: line0.replace(ANSI, ''),
+      raw: line0.replace(ANSI, '').replace(/\r$/, ''),
     };
     out.push(entry);
   }

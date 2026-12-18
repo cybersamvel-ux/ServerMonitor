@@ -154,7 +154,7 @@ export type RunResult = {
 
 export function snippetScript(command: string) {
   // No `timeout` on some minimal systems: run without the limit there.
-  return `T=; command -v timeout >/dev/null 2>&1 && T="timeout ${RUN_TIMEOUT_SEC}"; out=$($T sh -c ${shq(command)} 2>&1 </dev/null); rc=$?; printf '%s\\n' "$out" | tail -c ${MAX_OUTPUT}; echo "__RC__ $rc"`;
+  return `T=; command -v timeout >/dev/null 2>&1 && T="timeout ${RUN_TIMEOUT_SEC}"; s=$(date +%s); out=$($T sh -c ${shq(command)} 2>&1 </dev/null); rc=$?; e=$(( $(date +%s) - s )); printf '%s\\n' "$out" | tail -c ${MAX_OUTPUT}; echo "__RC__ $rc $e"`;
 }
 
 /** Windows: the command runs in PowerShell (cmd commands like ipconfig work there too). */
@@ -184,21 +184,23 @@ export function snippetHint(p?: ServerPlatform) {
 
 export function parseRun(stdout: string, stderr: string): Omit<RunResult, 'ms'> {
   stdout = stdout.replace(/\r/g, '');
-  const m = stdout.match(/__RC__ (-?\d+)\s*$/);
+  const m = stdout.match(/__RC__ (-?\d+)(?: (\d+))?\s*$/);
   if (!m)
     return {
       status: 'error',
       output: (stderr || stdout).trim() || tr('Нет ответа', 'No response'),
     };
   const code = Number(m[1]);
+  const elapsed = m[2] ? Number(m[2]) : 0;
+  // GNU timeout exits 124; BusyBox's kills with SIGTERM (143), so also check the time taken.
+  const timedOut = code === 124 || (code === 143 && elapsed >= RUN_TIMEOUT_SEC - 1);
   const output = stdout.slice(0, m.index).replace(/\n$/, '');
   return {
     status: code === 0 ? 'ok' : 'failed',
     code,
-    output:
-      code === 124
-        ? `${output}\n\n${tr(`(остановлено: дольше ${RUN_TIMEOUT_SEC} с)`, `(stopped: took longer than ${RUN_TIMEOUT_SEC} s)`)}`.trim()
-        : output,
+    output: timedOut
+      ? `${output}\n\n${tr(`(остановлено: дольше ${RUN_TIMEOUT_SEC} с)`, `(stopped: took longer than ${RUN_TIMEOUT_SEC} s)`)}`.trim()
+      : output,
   };
 }
 

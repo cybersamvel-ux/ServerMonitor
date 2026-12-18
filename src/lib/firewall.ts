@@ -88,6 +88,23 @@ export function parseTo(to: string): { ranges: [number, number][]; proto?: strin
   return { ranges, proto: m[2]?.toLowerCase() };
 }
 
+/** Ports of the usual ufw application profiles ("ufw allow OpenSSH"). */
+export const UFW_PROFILES: Record<string, string> = {
+  OpenSSH: '22/tcp',
+  'Nginx Full': '80,443/tcp',
+  'Nginx HTTP': '80/tcp',
+  'Nginx HTTPS': '443/tcp',
+  Apache: '80/tcp',
+  'Apache Full': '80,443/tcp',
+  'Apache Secure': '443/tcp',
+};
+
+/** parseTo for matching: also app profiles and "80/tcp on eth0" (any interface counts). */
+function targetPorts(to: string) {
+  const t = to.trim().replace(/\s+\(v6\)$/, '');
+  return parseTo(UFW_PROFILES[t] ?? t.replace(/\s+on\s+\S+$/, ''));
+}
+
 /** Human label for a rule target: "22/tcp · SSH", "6000–6010/udp". */
 export function describeTo(to: string) {
   const p = parseTo(to);
@@ -155,7 +172,7 @@ export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?:
   if (!fw || fw.backend !== 'ufw' || !fw.active) return { kind: 'open' };
   const matching = groupRules(fw.rules).filter((g) => {
     if (g.outgoing) return false;
-    const t = parseTo(g.to);
+    const t = targetPorts(g.to);
     if (!t) return false;
     if (t.proto && t.proto !== p.proto.replace(/6$/, '')) return false;
     return t.ranges.some(([a, b]) => p.port >= a && p.port <= b);

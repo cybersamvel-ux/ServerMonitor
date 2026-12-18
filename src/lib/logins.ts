@@ -313,7 +313,12 @@ export function parseLogins(stdout: string): Logins {
     else if (p[0] === 'W' && p.length >= 4 && !(p[1] === 'USER' && p[2] === 'TTY')) {
       // "user tty 2026-12-17 10:00 (1.2.3.4)"
       const from = line.match(/\(([^)]*)\)\s*$/)?.[1] ?? '';
-      r.sessions.push({ user: p[1], tty: p[2], since: `${p[3]} ${p[4] ?? ''}`.trim(), from });
+      // The time is "2026-12-17 10:00" or, in the C locale, "Dec 18 09:06".
+      const time = p.slice(3).filter((x) => !x.startsWith('('));
+      const since = (
+        /^[A-Za-z]{3}$/.test(time[0] ?? '') ? time.slice(0, 3) : time.slice(0, 2)
+      ).join(' ');
+      r.sessions.push({ user: p[1], tty: p[2], since, from });
     } else if (p[0] === 'A' && p.length >= 8) {
       r.logins.push({
         user: p[1],

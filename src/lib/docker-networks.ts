@@ -217,7 +217,9 @@ export function parseNetOverview(raw: string): NetOverview {
           (f[4] ?? '').split(/\s+/).filter((a) => a && a !== short && !/^[0-9a-f]{12}$/.test(a)),
         ),
       ];
-      n.members.push({ name, ip: (f[3] ?? '').trim(), aliases });
+      // Docker 29 prints "invalid IP" for a stopped container: only a real address counts.
+      const ip = (f[3] ?? '').trim();
+      n.members.push({ name, ip: /^[0-9a-f:.]+$/i.test(ip) ? ip : '', aliases });
     }
   }
   const networks = [...nets.values()]

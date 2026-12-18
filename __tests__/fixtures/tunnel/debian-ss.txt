@@ -1,0 +1,14 @@
+0.0.0.0:80 users:(("nginx",pid=12196,fd=6))
+0.0.0.0:443 users:(("nginx",pid=12196,fd=8))
+127.0.0.1:5432 
+127.0.0.1:3306 
+127.0.0.1:3000 users:(("php",pid=12470,fd=4))
+0.0.0.0:8081 users:(("apache2",pid=12231,fd=3))
+0.0.0.0:8088 users:(("nginx",pid=12196,fd=5))
+0.0.0.0:6379 users:(("redis-server",pid=12459,fd=6))
+[::]:80 users:(("nginx",pid=12196,fd=7))
+[::]:443 users:(("nginx",pid=12196,fd=9))
+[::1]:5432 
+*:8000 users:(("php",pid=12472,fd=4))
+[::]:6379 users:(("redis-server",pid=12459,fd=7))
+__PORTS_OK__

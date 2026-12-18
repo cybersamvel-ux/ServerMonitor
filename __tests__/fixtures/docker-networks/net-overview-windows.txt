@@ -1,0 +1,985 @@
+ostype=linux
+__NETJSON__
+[
+    {
+        "Name": "smt-b-net",
+        "Id": "201cf5b497a2fe473d37a2bb6b514fa76124cd8fd1c81abcbc0777c00276d536",
+        "Created": "2026-12-18T09:05:04.860174518Z",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": {},
+            "Config": [
+                {
+                    "Subnet": "10.213.7.0/24",
+                    "Gateway": "10.213.7.1"
+                }
+            ]
+        },
+        "Internal": false,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {
+            "com.docker.network.enable_ipv4": "true",
+            "com.docker.network.enable_ipv6": "false"
+        },
+        "Labels": {},
+        "Containers": {
+            "211f98da1bb789e049894701cff668ce15b0f77175ae3409829c73668f96073f": {
+                "Name": "smt-b-redis",
+                "EndpointID": "19f2ce5917e51c45c7c874b9a48e48e2e563582c2a9ae854647ce0aaefe9838d",
+                "MacAddress": "16:4a:a4:bd:9a:a5",
+                "IPv4Address": "10.213.7.2/24",
+                "IPv6Address": ""
+            },
+            "960a21e84865b8aa0056021ebc1910d78c245e1bd9edb2236e58abc2e3be92a7": {
+                "Name": "smt-b-app",
+                "EndpointID": "733f67fcaac3ef6ca15af09be7f27160c28653cefb919bbf79201b192a20e732",
+                "MacAddress": "12:c0:86:32:3f:08",
+                "IPv4Address": "10.213.7.3/24",
+                "IPv6Address": ""
+            }
+        },
+        "Status": {
+            "IPAM": {
+                "Subnets": {
+                    "10.213.7.0/24": {
+                        "IPsInUse": 5,
+                        "DynamicIPsAvailable": 251
+                    }
+                }
+            }
+        }
+    },
+    {
+        "Name": "smt-b-int",
+        "Id": "c30a65bb03204916c7cd3a5c3a4097eb78da83ced8509ffca57bb69ec5346a09",
+        "Created": "2026-12-18T09:05:05.07180993Z",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": {},
+            "Config": [
+                {
+                    "Subnet": "172.18.0.0/16",
+                    "Gateway": "172.18.0.1"
+                }
+            ]
+        },
+        "Internal": true,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {
+            "com.docker.network.enable_ipv4": "true",
+            "com.docker.network.enable_ipv6": "false"
+        },
+        "Labels": {},
+        "Containers": {
+            "960a21e84865b8aa0056021ebc1910d78c245e1bd9edb2236e58abc2e3be92a7": {
+                "Name": "smt-b-app",
+                "EndpointID": "6f93f7ad8d8dc6361b701a16eedac8f1e94d646556f3864b2f9185d6e138e868",
+                "MacAddress": "96:24:79:68:55:42",
+                "IPv4Address": "172.18.0.2/16",
+                "IPv6Address": ""
+            }
+        },
+        "Status": {
+            "IPAM": {
+                "Subnets": {
+                    "172.18.0.0/16": {
+                        "IPsInUse": 4,
+                        "DynamicIPsAvailable": 65532
+                    }
+                }
+            }
+        }
+    },
+    {
+        "Name": "bridge",
+        "Id": "b466b6a32db75fc1f496078b23faac742114114d8d8b075c9d18c04b440b57cd",
+        "Created": "2026-12-18T09:03:41.893763032Z",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": null,
+            "Config": [
+                {
+                    "Subnet": "172.17.0.0/16",
+                    "Gateway": "172.17.0.1"
+                }
+            ]
+        },
+        "Internal": false,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {
+            "com.docker.network.bridge.default_bridge": "true",
+            "com.docker.network.bridge.enable_icc": "true",
+            "com.docker.network.bridge.enable_ip_masquerade": "true",
+            "com.docker.network.bridge.host_binding_ipv4": "0.0.0.0",
+            "com.docker.network.bridge.name": "docker0",
+            "com.docker.network.driver.mtu": "1500"
+        },
+        "Labels": {},
+        "Containers": {
+            "127d907a4e3a5763e3393db942adea074466384dece6b299591fa103d32110f4": {
+                "Name": "other",
+                "EndpointID": "e52892166be4ff6d1941be562ef3ba18754d83c30d9e5ee495ad8533305fe9c0",
+                "MacAddress": "a6:90:f6:1d:48:de",
+                "IPv4Address": "172.17.0.6/16",
+                "IPv6Address": ""
+            },
+            "12935521a34dfaeba1891462d1351f4130934f8c34d885704f920652748cd1ab": {
+                "Name": "other",
+                "EndpointID": "ccfa029cf4390ab34ba09ea6d6ec2fe33aa511f4dc226a4738ae3d03f90942ae",
+                "MacAddress": "92:21:db:68:26:e7",
+                "IPv4Address": "172.17.0.2/16",
+                "IPv6Address": ""
+            },
+            "12d0b2b13e36b9d2b073fc5738fea601f73865e5737fe4dbeb06ca70412cd1ba": {
+                "Name": "smt-b-alp",
+                "EndpointID": "ddb9dbe5f111ad08ea855fd5f8894484b8cefe25db57ef9eb527f2cc6421abe1",
+                "MacAddress": "3e:89:ea:14:59:72",
+                "IPv4Address": "172.17.0.3/16",
+                "IPv6Address": ""
+            },
+            "19e56ce0786f2ce50f352fe66f60ab62fb04cfa4426b81ed542a665d5703414b": {
+                "Name": "smt-b-sick",
+                "EndpointID": "48bbf4978580f2a4a7804863551b4ec226e6db39d308e31e0662eba620eb270d",
+                "MacAddress": "be:14:00:25:4c:0a",
+                "IPv4Address": "172.17.0.8/16",
+                "IPv6Address": ""
+            },
+            "57b8485163a5ac8d75e5c43c58f7c1198d66c64e7181ac88327b92af6e20d3ba": {
+                "Name": "smt-b-runner",
+                "EndpointID": "f8eb69a27714ad82bbd57011fb8ea6e4493c2b7e5657ec4dc3466bd70cf6434f",
+                "MacAddress": "7e:2a:9b:fa:32:f0",
+                "IPv4Address": "172.17.0.14/16",
+                "IPv6Address": ""
+            },
+            "5b18efce9da08a57d8375d5af4fcd15da7df1caec114a9445c2b17580088922b": {
+                "Name": "other",
+                "EndpointID": "34898e6e17be36aa6411a5a755b8e2e24f663a533d5bd4cba11cdfd772358fb9",
+                "MacAddress": "9e:2c:60:c1:d0:de",
+                "IPv4Address": "172.17.0.11/16",
+                "IPv6Address": ""
+            },
+            "5fac55fcfa3338352c83f5c5de4dacbb8ee92cc3477fa05f640d22f7113da589": {
+                "Name": "smt-b-ok",
+                "EndpointID": "7764568f9523dcbcd006bd846a00286806a3e37f70334aa159e06cb6200b8f6d",
+                "MacAddress": "0e:c2:e2:98:fc:37",
+                "IPv4Address": "172.17.0.9/16",
+                "IPv6Address": ""
+            },
+            "9f18d756045a1a955034f49992b93db48a5345e1244ff4293397ebeda65a9d4e": {
+                "Name": "smt-b-paused",
+                "EndpointID": "2b8ef3f6fa12895fc3e0b2587e0ff2dc2bd96f9b22dac5bd687a159618c368ca",
+                "MacAddress": "82:4b:c1:e1:68:da",
+                "IPv4Address": "172.17.0.7/16",
+                "IPv6Address": ""
+            },
+            "c5feedf9ddbd8e480f5bad459d840dd819b6f7a31d7a13d221ce4f94116ff468": {
+                "Name": "other",
+                "EndpointID": "c2d870666c48489aae5e32d75a914d5ab718e3eb5f09c8de280a6ab3af4f2665",
+                "MacAddress": "66:66:64:e2:84:b4",
+                "IPv4Address": "172.17.0.4/16",
+                "IPv6Address": ""
+            },
+            "c9288bdd3d47b042ed210347a1356583dd18edaa7e4cfd81398c06011fa2c028": {
+                "Name": "smt-b-slow",
+                "EndpointID": "00b97ae7146e97767d768497deeac97d0fe1adc064be2eacd8490324cf14bda8",
+                "MacAddress": "a6:0f:0d:b9:f2:c2",
+                "IPv4Address": "172.17.0.10/16",
+                "IPv6Address": ""
+            },
+            "d985a726cec014dc9e7ec76d36bc76826ab95ee646fe6cbb7f3a126037c323b4": {
+                "Name": "other",
+                "EndpointID": "688e5835722a8cd20a998868b025fe15e9a258db44f6751d5ce28f6cc0d15941",
+                "MacAddress": "3e:14:04:b8:4f:dc",
+                "IPv4Address": "172.17.0.5/16",
+                "IPv6Address": ""
+            },
+            "e700924a7817a57f739214afac3f4fcfba7f9bac2ace2aba6314342c91ead067": {
+                "Name": "smt-b-deb",
+                "EndpointID": "40e72f96f5d7a323d4ceab207bd3f1d89ce3d7a771b86e538f62f25173802fd2",
+                "MacAddress": "92:e2:41:3e:a9:6b",
+                "IPv4Address": "172.17.0.16/16",
+                "IPv6Address": ""
+            },
+            "ff858eab2e944d2fb394e998b8573faf58f8c87b40b3318edf0ab43857120f03": {
+                "Name": "smt-b-starting",
+                "EndpointID": "cc1c22b0d4c2d941ee311da3dadf7e4f454402a364d9a9350a9f2081baaff9b0",
+                "MacAddress": "92:55:77:6f:88:4f",
+                "IPv4Address": "172.17.0.12/16",
+                "IPv6Address": ""
+            }
+        },
+        "Status": {
+            "IPAM": {
+                "Subnets": {
+                    "172.17.0.0/16": {
+                        "IPsInUse": 16,
+                        "DynamicIPsAvailable": 65520
+                    }
+                }
+            }
+        }
+    }
+]
+__CTJSON__
+[
+    {
+        "Id": "960a21e84865b8aa0056021ebc1910d78c245e1bd9edb2236e58abc2e3be92a7",
+        "Created": "2026-12-18T09:05:06.451308455Z",
+        "Path": "sleep",
+        "Args": [
+            "86400"
+        ],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 22511,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-18T09:05:06.706227677Z",
+            "FinishedAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "ResolvConfPath": "/var/lib/docker/containers/960a21e84865b8aa0056021ebc1910d78c245e1bd9edb2236e58abc2e3be92a7/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/960a21e84865b8aa0056021ebc1910d78c245e1bd9edb2236e58abc2e3be92a7/hostname",
+        "HostsPath": "/var/lib/docker/containers/960a21e84865b8aa0056021ebc1910d78c245e1bd9edb2236e58abc2e3be92a7/hosts",
+        "LogPath": "",
+        "Name": "/smt-b-app",
+        "RestartCount": 0,
+        "Driver": "overlayfs",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": [
+                "smt-b-data:/srv/data:ro",
+                "/tmp:/host-tmp"
+            ],
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "local",
+                "Config": {}
+            },
+            "NetworkMode": "smt-b-net",
+            "PortBindings": {
+                "53/udp": [
+                    {
+                        "HostIp": "",
+                        "HostPort": "18053"
+                    }
+                ],
+                "80/tcp": [
+                    {
+                        "HostIp": "",
+                        "HostPort": "18080"
+                    }
+                ]
+            },
+            "RestartPolicy": {
+                "Name": "unless-stopped",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": null,
+            "CapDrop": null,
+            "CgroupnsMode": "private",
+            "Dns": null,
+            "DnsOptions": [],
+            "DnsSearch": [],
+            "ExtraHosts": null,
+            "GroupAdd": null,
+            "IpcMode": "private",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": false,
+            "SecurityOpt": null,
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 67108864,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 0,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": [],
+            "BlkioDeviceReadBps": [],
+            "BlkioDeviceWriteBps": [],
+            "BlkioDeviceReadIOps": [],
+            "BlkioDeviceWriteIOps": [],
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "",
+            "CpusetMems": "",
+            "Devices": [],
+            "DeviceCgroupRules": null,
+            "DeviceRequests": null,
+            "MemoryReservation": 0,
+            "MemorySwap": 0,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": null,
+            "Ulimits": null,
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "MaskedPaths": [
+                "/proc/acpi",
+                "/proc/asound",
+                "/proc/interrupts",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/sys/devices/virtual/powercap",
+                "/sys/firmware"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ]
+        },
+        "Storage": {
+            "RootFS": {
+                "Snapshot": {
+                    "Name": "overlayfs"
+                }
+            }
+        },
+        "Mounts": [
+            {
+                "Type": "bind",
+                "Source": "/tmp",
+                "Destination": "/host-tmp",
+                "Mode": "",
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "volume",
+                "Name": "smt-b-data",
+                "Source": "/var/lib/docker/volumes/smt-b-data/_data",
+                "Destination": "/srv/data",
+                "Driver": "local",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": ""
+            }
+        ],
+        "Config": {
+            "Hostname": "960a21e84865",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "ExposedPorts": {
+                "53/udp": {},
+                "80/tcp": {}
+            },
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "DB_PASSWORD=s3cr3t",
+                "TZ=Europe/Moscow",
+                "EMPTY=",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "sleep",
+                "86400"
+            ],
+            "Image": "alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": null,
+            "Labels": {}
+        },
+        "NetworkSettings": {
+            "SandboxID": "6cef5799f7efac2036cec7f1d0d6c2729f7a91ea922f18efe99e28aff17b6c46",
+            "SandboxKey": "/var/run/docker/netns/6cef5799f7ef",
+            "Ports": {
+                "53/udp": [
+                    {
+                        "HostIp": "0.0.0.0",
+                        "HostPort": "18053"
+                    },
+                    {
+                        "HostIp": "::",
+                        "HostPort": "18053"
+                    }
+                ],
+                "80/tcp": [
+                    {
+                        "HostIp": "0.0.0.0",
+                        "HostPort": "18080"
+                    },
+                    {
+                        "HostIp": "::",
+                        "HostPort": "18080"
+                    }
+                ]
+            },
+            "Networks": {
+                "smt-b-int": {
+                    "IPAMConfig": {},
+                    "Links": null,
+                    "Aliases": [],
+                    "DriverOpts": {},
+                    "GwPriority": 0,
+                    "NetworkID": "c30a65bb03204916c7cd3a5c3a4097eb78da83ced8509ffca57bb69ec5346a09",
+                    "EndpointID": "6f93f7ad8d8dc6361b701a16eedac8f1e94d646556f3864b2f9185d6e138e868",
+                    "Gateway": "",
+                    "IPAddress": "172.18.0.2",
+                    "MacAddress": "96:24:79:68:55:42",
+                    "IPPrefixLen": 16,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": [
+                        "smt-b-app",
+                        "960a21e84865"
+                    ]
+                },
+                "smt-b-net": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": [
+                        "api"
+                    ],
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "201cf5b497a2fe473d37a2bb6b514fa76124cd8fd1c81abcbc0777c00276d536",
+                    "EndpointID": "733f67fcaac3ef6ca15af09be7f27160c28653cefb919bbf79201b192a20e732",
+                    "Gateway": "10.213.7.1",
+                    "IPAddress": "10.213.7.3",
+                    "MacAddress": "12:c0:86:32:3f:08",
+                    "IPPrefixLen": 24,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": [
+                        "smt-b-app",
+                        "api",
+                        "960a21e84865"
+                    ]
+                }
+            }
+        },
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1",
+            "size": 1022,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "amd64",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-12-16T01:13:23Z",
+                "org.opencontainers.image.revision": "147b9428e1d7883705f06daa898840309583b54e",
+                "org.opencontainers.image.source": "https://github.com/alpinelinux/docker-alpine.git#147b9428e1d7883705f06daa898840309583b54e:x86_64",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/alpine",
+                "org.opencontainers.image.version": "3.25.1"
+            },
+            "platform": {
+                "architecture": "amd64",
+                "os": "linux"
+            }
+        }
+    },
+    {
+        "Id": "211f98da1bb789e049894701cff668ce15b0f77175ae3409829c73668f96073f",
+        "Created": "2026-12-18T09:05:05.680362824Z",
+        "Path": "docker-entrypoint.sh",
+        "Args": [
+            "redis-server"
+        ],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 22348,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-18T09:05:06.068794978Z",
+            "FinishedAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+        "ResolvConfPath": "/var/lib/docker/containers/211f98da1bb789e049894701cff668ce15b0f77175ae3409829c73668f96073f/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/211f98da1bb789e049894701cff668ce15b0f77175ae3409829c73668f96073f/hostname",
+        "HostsPath": "/var/lib/docker/containers/211f98da1bb789e049894701cff668ce15b0f77175ae3409829c73668f96073f/hosts",
+        "LogPath": "",
+        "Name": "/smt-b-redis",
+        "RestartCount": 0,
+        "Driver": "overlayfs",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": [
+                "smt-b-data:/data"
+            ],
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "local",
+                "Config": {}
+            },
+            "NetworkMode": "smt-b-net",
+            "PortBindings": {
+                "6379/tcp": [
+                    {
+                        "HostIp": "127.0.0.1",
+                        "HostPort": "16379"
+                    }
+                ]
+            },
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": null,
+            "CapDrop": null,
+            "CgroupnsMode": "private",
+            "Dns": null,
+            "DnsOptions": [],
+            "DnsSearch": [],
+            "ExtraHosts": null,
+            "GroupAdd": null,
+            "IpcMode": "private",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": false,
+            "SecurityOpt": null,
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 67108864,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 0,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": [],
+            "BlkioDeviceReadBps": [],
+            "BlkioDeviceWriteBps": [],
+            "BlkioDeviceReadIOps": [],
+            "BlkioDeviceWriteIOps": [],
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "",
+            "CpusetMems": "",
+            "Devices": [],
+            "DeviceCgroupRules": null,
+            "DeviceRequests": null,
+            "MemoryReservation": 0,
+            "MemorySwap": 0,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": null,
+            "Ulimits": null,
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "MaskedPaths": [
+                "/proc/acpi",
+                "/proc/asound",
+                "/proc/interrupts",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/sys/devices/virtual/powercap",
+                "/sys/firmware"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ]
+        },
+        "Storage": {
+            "RootFS": {
+                "Snapshot": {
+                    "Name": "overlayfs"
+                }
+            }
+        },
+        "Mounts": [
+            {
+                "Type": "volume",
+                "Name": "smt-b-data",
+                "Source": "/var/lib/docker/volumes/smt-b-data/_data",
+                "Destination": "/data",
+                "Driver": "local",
+                "Mode": "z",
+                "RW": true,
+                "Propagation": ""
+            }
+        ],
+        "Config": {
+            "Hostname": "211f98da1bb7",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "ExposedPorts": {
+                "6379/tcp": {}
+            },
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "REDIS_VERSION=7.4.12"
+            ],
+            "Cmd": [
+                "redis-server"
+            ],
+            "Image": "redis:7-alpine",
+            "Volumes": {
+                "/data": {}
+            },
+            "WorkingDir": "/data",
+            "Entrypoint": [
+                "docker-entrypoint.sh"
+            ],
+            "Labels": {}
+        },
+        "NetworkSettings": {
+            "SandboxID": "974349a695244dccc4c84f5b4198f57eaebcd45ff30e8afd1dfc93a0d95e34fd",
+            "SandboxKey": "/var/run/docker/netns/974349a69524",
+            "Ports": {
+                "6379/tcp": [
+                    {
+                        "HostIp": "127.0.0.1",
+                        "HostPort": "16379"
+                    }
+                ]
+            },
+            "Networks": {
+                "smt-b-net": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": [
+                        "cache"
+                    ],
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "201cf5b497a2fe473d37a2bb6b514fa76124cd8fd1c81abcbc0777c00276d536",
+                    "EndpointID": "19f2ce5917e51c45c7c874b9a48e48e2e563582c2a9ae854647ce0aaefe9838d",
+                    "Gateway": "10.213.7.1",
+                    "IPAddress": "10.213.7.2",
+                    "MacAddress": "16:4a:a4:bd:9a:a5",
+                    "IPPrefixLen": 24,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": [
+                        "smt-b-redis",
+                        "cache",
+                        "211f98da1bb7"
+                    ]
+                }
+            }
+        },
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446",
+            "size": 2287,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "amd64",
+                "org.opencontainers.image.base.digest": "sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63",
+                "org.opencontainers.image.base.name": "alpine:3.22",
+                "org.opencontainers.image.created": "2026-11-09T20:08:26Z",
+                "org.opencontainers.image.revision": "346d38e447b5f2266de15081b60f952448c93594",
+                "org.opencontainers.image.source": "https://github.com/redis/docker-library-redis.git#346d38e447b5f2266de15081b60f952448c93594:alpine",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/redis",
+                "org.opencontainers.image.version": "7.4.12-alpine"
+            },
+            "platform": {
+                "architecture": "amd64",
+                "os": "linux"
+            }
+        }
+    },
+    {
+        "Id": "64c33ea741fdc5c9549884e6ea32fb507a07a1b46eb050e97c145f4a52cf7323",
+        "Created": "2026-12-18T09:05:07.444359611Z",
+        "Path": "sh",
+        "Args": [
+            "-c",
+            "exit 3"
+        ],
+        "State": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 3,
+            "Error": "",
+            "StartedAt": "2026-12-18T09:05:07.671583336Z",
+            "FinishedAt": "2026-12-18T09:05:07.844029077Z"
+        },
+        "Image": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "ResolvConfPath": "/var/lib/docker/containers/64c33ea741fdc5c9549884e6ea32fb507a07a1b46eb050e97c145f4a52cf7323/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/64c33ea741fdc5c9549884e6ea32fb507a07a1b46eb050e97c145f4a52cf7323/hostname",
+        "HostsPath": "/var/lib/docker/containers/64c33ea741fdc5c9549884e6ea32fb507a07a1b46eb050e97c145f4a52cf7323/hosts",
+        "LogPath": "",
+        "Name": "/smt-b-dead",
+        "RestartCount": 0,
+        "Driver": "overlayfs",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": null,
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "local",
+                "Config": {}
+            },
+            "NetworkMode": "bridge",
+            "PortBindings": {},
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": null,
+            "CapDrop": null,
+            "CgroupnsMode": "private",
+            "Dns": null,
+            "DnsOptions": [],
+            "DnsSearch": [],
+            "ExtraHosts": null,
+            "GroupAdd": null,
+            "IpcMode": "private",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": false,
+            "SecurityOpt": null,
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 67108864,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 0,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": [],
+            "BlkioDeviceReadBps": [],
+            "BlkioDeviceWriteBps": [],
+            "BlkioDeviceReadIOps": [],
+            "BlkioDeviceWriteIOps": [],
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "",
+            "CpusetMems": "",
+            "Devices": [],
+            "DeviceCgroupRules": null,
+            "DeviceRequests": null,
+            "MemoryReservation": 0,
+            "MemorySwap": 0,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": null,
+            "Ulimits": null,
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "MaskedPaths": [
+                "/proc/acpi",
+                "/proc/asound",
+                "/proc/interrupts",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/sys/devices/virtual/powercap",
+                "/sys/firmware"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ]
+        },
+        "Storage": {
+            "RootFS": {
+                "Snapshot": {
+                    "Name": "overlayfs"
+                }
+            }
+        },
+        "Mounts": [],
+        "Config": {
+            "Hostname": "64c33ea741fd",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "sh",
+                "-c",
+                "exit 3"
+            ],
+            "Image": "alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": null,
+            "Labels": {}
+        },
+        "NetworkSettings": {
+            "SandboxID": "",
+            "SandboxKey": "",
+            "Ports": {},
+            "Networks": {
+                "bridge": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "b466b6a32db75fc1f496078b23faac742114114d8d8b075c9d18c04b440b57cd",
+                    "EndpointID": "",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1",
+            "size": 1022,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "amd64",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-12-16T01:13:23Z",
+                "org.opencontainers.image.revision": "147b9428e1d7883705f06daa898840309583b54e",
+                "org.opencontainers.image.source": "https://github.com/alpinelinux/docker-alpine.git#147b9428e1d7883705f06daa898840309583b54e:x86_64",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/alpine",
+                "org.opencontainers.image.version": "3.25.1"
+            },
+            "platform": {
+                "architecture": "amd64",
+                "os": "linux"
+            }
+        }
+    }
+]
+__NETOV_OK__

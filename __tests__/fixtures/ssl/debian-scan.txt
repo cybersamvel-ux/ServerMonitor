@@ -1,0 +1,47 @@
+web=nginx
+web=apache2
+== /etc/letsencrypt/live/example.com/cert.pem
+src=certbot 
+subject=CN = example.com
+issuer=CN = example.com
+notBefore=Dec 18 09:05:51 2026 GMT
+notAfter=Mar 18 09:05:51 2027 GMT
+sha256 Fingerprint=9F:34:48:EB:9D:C1:2D:20:B5:61:E0:EE:85:18:46:08:B4:3A:E0:79:3A:C0:C9:E7:99:EF:AB:C1:99:4B:58:40
+san=DNS:example.com,DNS:www.example.com,IPAddress:10.0.0.1
+served=notAfter=Mar 18 09:05:51 2027 GMT|sha256 Fingerprint=9F:34:48:EB:9D:C1:2D:20:B5:61:E0:EE:85:18:46:08:B4:3A:E0:79:3A:C0:C9:E7:99:EF:AB:C1:99:4B:58:40|subject=CN = example.com|
+== /etc/letsencrypt/live/example.com/fullchain.pem
+src=nginx 
+subject=CN = example.com
+issuer=CN = example.com
+notBefore=Dec 18 09:05:51 2026 GMT
+notAfter=Mar 18 09:05:51 2027 GMT
+sha256 Fingerprint=9F:34:48:EB:9D:C1:2D:20:B5:61:E0:EE:85:18:46:08:B4:3A:E0:79:3A:C0:C9:E7:99:EF:AB:C1:99:4B:58:40
+san=DNS:example.com,DNS:www.example.com,IPAddress:10.0.0.1
+served=notAfter=Mar 18 09:05:51 2027 GMT|sha256 Fingerprint=9F:34:48:EB:9D:C1:2D:20:B5:61:E0:EE:85:18:46:08:B4:3A:E0:79:3A:C0:C9:E7:99:EF:AB:C1:99:4B:58:40|subject=CN = example.com|
+== /etc/ssl/certs/ssl-cert-snakeoil.pem
+src=apache nginx 
+subject=CN = 12935521a34d
+issuer=CN = 12935521a34d
+notBefore=Dec 18 09:04:45 2026 GMT
+notAfter=Dec 15 09:04:45 2036 GMT
+sha256 Fingerprint=6E:53:61:C8:0A:62:76:B1:AE:42:D3:BA:65:25:65:9F:53:08:C4:28:1F:32:B8:63:8D:92:85:00:5E:3E:10:CF
+san=DNS:12935521a34d
+served=notAfter=Mar 18 09:05:51 2027 GMT|sha256 Fingerprint=9F:34:48:EB:9D:C1:2D:20:B5:61:E0:EE:85:18:46:08:B4:3A:E0:79:3A:C0:C9:E7:99:EF:AB:C1:99:4B:58:40|subject=CN = example.com|
+== /etc/ssl/sm/self.pem
+src=nginx 
+subject=C = RU, O = "Acme, Inc", CN = internal.example.net
+issuer=C = RU, O = "Acme, Inc", CN = internal.example.net
+notBefore=Dec 18 09:05:51 2026 GMT
+notAfter=Jan 17 09:05:51 2027 GMT
+sha256 Fingerprint=23:8D:B6:7B:05:75:30:D4:4E:D9:28:EF:36:AA:D0:86:17:E6:64:F8:54:56:C8:A6:AF:4C:E6:F9:3E:8A:EA:FB
+san=
+== served:443:_
+src=served
+subject=CN = example.com
+issuer=CN = example.com
+notBefore=Dec 18 09:05:51 2026 GMT
+notAfter=Mar 18 09:05:51 2027 GMT
+sha256 Fingerprint=9F:34:48:EB:9D:C1:2D:20:B5:61:E0:EE:85:18:46:08:B4:3A:E0:79:3A:C0:C9:E7:99:EF:AB:C1:99:4B:58:40
+san=DNS:example.com,DNS:www.example.com,IPAddress:10.0.0.1
+probed=8 ports=443 domains=7
+__SSL_OK__

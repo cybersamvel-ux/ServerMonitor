@@ -1,0 +1,9 @@
+panel=ispmanager	6.104.0-2024.07.15_12:30	1500	1	/ispmgr	0
+panel=fastpanel	2.1.30 (build 4521)	8888	1	/	0
+panel=hestia	1.8.12	8083	1	/	1
+panel=aapanel	7.0.13	7800	1	/a1b2c3d4	0
+panel=cpanel	11.124.0.21	2087	1	/	0
+panel=plesk	18.0.63	8443	1	/	0
+panel=cyberpanel	2.3	8090	1	/	0
+panel=webmin	2.202	10000	1	/	0
+__PANELS_OK__

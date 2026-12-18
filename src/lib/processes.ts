@@ -92,8 +92,7 @@ ps -axww -o pid=,ppid=,user=,%cpu=,rss=,etime=,state=,comm=,args= 2>/dev/null | 
   { pid = $1; ppid = $2; user = $3; cpu = $4; rss = $5; age = secs($6); st = $7; comm = $8;
     if (comm == "idle" && ppid == 0) next;
     $1 = ""; $2 = ""; $3 = ""; $4 = ""; $5 = ""; $6 = ""; $7 = ""; $8 = ""; sub(/^ +/, "");
-    printf "P	%d	%d	%s	%.1f	%d	%d	%s	%s	%s
-", pid, ppid, user, cpu, rss * 1024, age, st, comm, substr($0, 1, 300) }'
+    printf "P\t%d\t%d\t%s\t%.1f\t%d\t%d\t%s\t%s\t%s\n", pid, ppid, user, cpu, rss * 1024, age, st, comm, substr($0, 1, 300) }'
 echo __PS_OK__`;
 
 /**

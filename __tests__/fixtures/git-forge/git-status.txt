@@ -1,0 +1,7 @@
+git=2.39.5
+gh=2.63.2
+gh_host=github.com octocat
+gh_host=ghe.example.com 
+glab=1.48.0
+glab_host=gitlab.com alice
+__GIT_OK__

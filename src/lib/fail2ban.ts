@@ -105,7 +105,17 @@ export function validIp(s: string) {
     const [ip, pfx] = v.split('/');
     return ip.split('.').every((o) => Number(o) <= 255) && (pfx == null || Number(pfx) <= 32);
   }
-  return /^[0-9a-f:]+(\/\d{1,3})?$/i.test(v) && v.includes(':');
+  const m = v.match(/^([0-9a-f:]+)(?:\/(\d{1,3}))?$/i);
+  if (!m || (m[2] != null && Number(m[2]) > 128)) return false;
+  // IPv6: up to 8 groups of 1–4 hex digits, "::" at most once and only to shorten.
+  const ip = m[1];
+  const dbl = ip.split('::').length - 1;
+  if (dbl > 1) return false;
+  const groups = ip.split(':');
+  if (dbl === 0) return groups.length === 8 && groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g));
+  const [l, r] = ip.split('::');
+  const parts = [l, r].flatMap((x) => (x ? x.split(':') : []));
+  return parts.length <= 7 && parts.every((g) => /^[0-9a-f]{1,4}$/i.test(g));
 }
 
 function jailFile(whitelist: string[], sshPort: number, bantime: string, maxretry: string) {

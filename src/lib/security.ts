@@ -11,6 +11,7 @@ import { getServer, type Server } from './servers';
 import { connectTo } from './ssh/connection-manager';
 import { logged } from './action-log';
 import { tr } from './i18n';
+import { UFW_PROFILES } from './firewall';
 
 // ---------- the audit ----------
 
@@ -48,12 +49,12 @@ export const AUDIT_COMMAND = [
   'if command -v timedatectl >/dev/null 2>&1; then echo "ntp_sync=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; echo "ntp=$(timedatectl show -p NTP --value 2>/dev/null)"; fi',
   // Listening sockets: proto, address, port, process (ss; BusyBox/old systems: netstat).
   'if command -v ss >/dev/null 2>&1; then ss -Hltunp 2>/dev/null | awk \'{ n = split($5, a, ":"); port = a[n]; addr = substr($5, 1, length($5) - length(port) - 1); p = "-"; if (match($0, /users:\\(\\("[^"]+"/)) p = substr($0, RSTART + 9, RLENGTH - 10); print "listen=" $1 " " addr " " port " " p }\';',
-  'elif command -v netstat >/dev/null 2>&1; then netstat -ltunp 2>/dev/null | awk \'$1 ~ /^(tcp|udp)6?$/ { pr = $1; sub(/6$/, "", pr); n = split($4, a, ":"); port = a[n]; addr = substr($4, 1, length($4) - length(port) - 1); p = "-"; if ($NF ~ /^[0-9]+\\//) { p = $NF; sub(/^[0-9]+\\//, "", p) } print "listen=" pr " " addr " " port " " p }\'; fi',
+  'elif command -v netstat >/dev/null 2>&1; then netstat -ltunp 2>/dev/null | awk \'$1 ~ /^(tcp|udp)6?$/ { pr = $1; sub(/6$/, "", pr); n = split($4, a, ":"); port = a[n]; addr = substr($4, 1, length($4) - length(port) - 1); p = "-"; for (i = 6; i <= NF; i++) if ($i ~ /^[0-9]+\\//) { p = $i; sub(/^[0-9]+\\//, "", p); break } print "listen=" pr " " addr " " port " " p }\'; fi',
   // What the firewall lets in.
   'if [ "$(ufw status 2>/dev/null | head -1 | awk \'{print $2}\')" = active ]; then',
   '  ufw status verbose 2>/dev/null | awk \'/^Default:/ { print "ufw_default=" $2 }\'',
   '  ufw status 2>/dev/null | grep -E "[[:space:]]ALLOW( IN)?[[:space:]]" | sed "s/^/ufw_rule=/"',
-  '  ufw status 2>/dev/null | sed -n "s/^\\(.*[^ ]\\) \\{2,\\}ALLOW.*/\\1/p" | sed "s/ (v6)$//" | sort -u | grep -v "^[0-9]" | while read -r app; do printf "ufw_app=%s|%s\\n" "$app" "$(ufw app info "$app" 2>/dev/null | sed -n "/^Ports:/,\\$p" | tail -n +2 | tr -d " " | tr "\\n" ",")"; done',
+  '  ufw status 2>/dev/null | sed -n "s/^\\(.*[^ ]\\) \\{2,\\}ALLOW.*/\\1/p" | sed "s/ (v6)$//" | sort -u | grep -v "^[0-9]" | while read -r app; do printf "ufw_app=%s|%s\\n" "$app" "$(ufw app info "$app" 2>/dev/null | sed -n "/^Ports\\{0,1\\}:/,\\$p" | tail -n +2 | tr -d " " | tr "\\n" " ")"; done',
   'fi',
   'if [ "$(systemctl is-active firewalld 2>/dev/null)" = active ] && command -v firewall-cmd >/dev/null 2>&1; then',
   '  echo "fwd_ports=$(firewall-cmd --list-ports 2>/dev/null)"',
@@ -583,15 +584,18 @@ export function parseSudo(raw: Raw): SudoUser[] {
     if (!m) continue;
     const [, file, who, rest] = m;
     const nopass = /NOPASSWD/.test(rest);
-    if (who.startsWith('%')) {
-      granted.add(who.slice(1));
-      if (nopass) nopassGroups.add(who.slice(1));
-      continue;
+    // A User_List: "alice,bob ALL=(ALL) ALL"; a group is "%wheel".
+    for (const w of who.split(',')) {
+      if (w.startsWith('%')) {
+        granted.add(w.slice(1));
+        if (nopass) nopassGroups.add(w.slice(1));
+        continue;
+      }
+      if (w === 'root' || !USER_RE.test(w)) continue;
+      const u = get(w);
+      if (!u.files.includes(file)) u.files.push(file);
+      if (nopass) u.nopasswd = true;
     }
-    if (who === 'root' || !USER_RE.test(who)) continue;
-    const u = get(who);
-    if (!u.files.includes(file)) u.files.push(file);
-    if (nopass) u.nopasswd = true;
   }
   // doas rules: "permit [nopass|persist|keepenv|setenv {…}] user|:group [as root] [cmd …]".
   for (const line of raw.doas ?? []) {
@@ -791,8 +795,13 @@ export function parseOpenPorts(raw: Raw, fw: string | null) {
     else {
       const apps = new Map<string, string>();
       for (const l of raw.ufw_app ?? []) {
-        const [name, ports] = l.split('|');
-        apps.set(name, ports ?? '');
+        const [name, ports = ''] = l.split('|');
+        // Profile lines were once joined with commas: "137,138/udp,139,445/tcp,".
+        const spec = ports
+          .replace(/(\/(?:tcp|udp)),/g, '$1 ')
+          .replace(/,\s*$/, '')
+          .trim();
+        apps.set(name, spec || UFW_PROFILES[name] || '');
       }
       const specs: ((port: number, proto: string) => boolean)[] = [];
       for (const l of raw.ufw_rule ?? []) {
@@ -805,7 +814,8 @@ export function parseOpenPorts(raw: Raw, fw: string | null) {
           specs.push(() => true);
           continue;
         }
-        specs.push(...portSpecs(apps.get(target) ?? target.split(' ')[0]));
+        // "80/tcp on eth0": the interface doesn't change which port is open.
+        specs.push(...portSpecs(apps.get(target) || target.split(' ')[0]));
       }
       allowed = (port, proto) => specs.some((f) => f(port, proto));
     }

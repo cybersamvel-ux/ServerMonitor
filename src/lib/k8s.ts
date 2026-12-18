@@ -39,7 +39,7 @@ function check(ns: string, name: string) {
 
 const noKube = (out: string) => out.includes('__NOKUBE__');
 const lines = (out: string, from: string, to: string) =>
-  (out.split(`${from}\n`)[1] ?? '')
+  (out.replace(/\r/g, '').split(`${from}\n`)[1] ?? '')
     .split(to)[0]
     .split('\n')
     .filter((l) => l.trim());
@@ -1056,7 +1056,7 @@ export function parseRolloutHistory(out: string): {
   history: { revision: number; cause: string }[];
   status: string;
 } {
-  const [hist, status = ''] = out.split('@@STATUS');
+  const [hist, status = ''] = out.replace(/\r/g, '').split('@@STATUS');
   const history = hist
     .split('\n')
     .map((l) => l.match(/^(\d+)\s+(.*)$/))

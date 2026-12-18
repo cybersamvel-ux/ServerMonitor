@@ -434,7 +434,7 @@ for v in $(docker volume ls -q 2>/dev/null); do
   mp=$(docker volume inspect -f '{{.Mountpoint}}' "$v" 2>/dev/null)
   sz=$(du -sk "$mp" 2>/dev/null | cut -f1)
   used=$(docker ps -a --filter volume="$v" --format '{{.Names}}:{{.State}}' 2>/dev/null | tr '\n' ' ')
-  printf 'V\t%s\t%s\t%s\n' "$v" "\${sz:-0}" "$used"
+  printf 'V\t%s\t%s\t%s\n' "$v" "${'$'}{sz:-0}" "$used"
 done
 D=/var/backups/docker-volumes
 [ -d "$D" ] && for f in "$D"/*.tar.gz; do [ -f "$f" ] && printf 'B\t%s\t%s\t%s\n' "$(basename "$f")" "$(du -k "$f" | cut -f1)" "$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f")"; done
@@ -706,7 +706,7 @@ export function parseCaddySites(stdout: string): Record<string, CaddySite> {
   if (!stdout.includes('__CADDY_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const out: Record<string, CaddySite> = {};
-  for (const line of stdout.split('\n')) {
+  for (const line of stdout.replace(/\r/g, '').split('\n')) {
     const [file, addr] = line.split('\t');
     if (!file || !addr) continue;
     const http = /^http:\/\//i.test(addr);

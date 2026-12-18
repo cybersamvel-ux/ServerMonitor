@@ -1,0 +1,32 @@
+os=debian 
+osver=debian 12
+sshd_port=22
+sshd_usepam=yes
+sshd_permitrootlogin=yes
+sshd_pubkeyauthentication=yes
+sshd_passwordauthentication=yes
+sshd_kbdinteractiveauthentication=no
+sshd_permitemptypasswords=no
+sshd_dropin=1
+firewalld=
+f2b=
+pm=apt
+uu_installed=1
+uu=1
+empty_pw=nopw 
+uid0=toor 
+reboot=1
+ntp_sync=
+ntp=
+listen=udp 0.0.0.0 5353 python3
+listen=tcp 0.0.0.0 22 sshd
+listen=tcp 127.0.0.1 5432 python3
+listen=tcp 0.0.0.0 8000 python3
+listen=tcp [::] 22 sshd
+listen=tcp * 6379 python3
+sudo_me=root
+sudo_group=sudo deploy,ci.bot,
+sudoers=/etc/sudoers root	ALL=(ALL:ALL) ALL
+sudoers=/etc/sudoers %sudo	ALL=(ALL:ALL) ALL
+sudoers=/etc/sudoers.d/90-backup backup ALL=(ALL) NOPASSWD: ALL
+__AUDIT_OK__

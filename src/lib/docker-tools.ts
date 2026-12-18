@@ -570,6 +570,11 @@ remote_digest() {
     h=$(curl -sSI -m 15 -H "Accept: $ACCEPT" -H "Authorization: Bearer $tok" "$url" 2>/dev/null | tr -d '\r')
   fi
   d=$(echo "$h" | grep -i '^docker-content-digest:' | head -n 1 | awk '{print $2}')
+  # Docker Hub answers 401 for a repository that doesn't exist; there's no official image
+  # with such a name, so it was built here (the containerd store gives those digests too).
+  if [ -z "$d" ] && [ "$reg" = registry-1.docker.io ] && echo "$h" | grep -qiE '^HTTP/[0-9.]+ 401'; then
+    case "$repo" in library/*) echo local; return;; esac
+  fi
   if [ -n "$d" ]; then echo "$d"; elif echo "$h" | grep -qiE '^HTTP/[0-9.]+ (401|403)'; then echo auth; elif echo "$h" | grep -qiE '^HTTP/[0-9.]+ 404'; then echo missing; else echo error; fi
 }
 docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u | head -n 60 | while read -r img; do
@@ -577,7 +582,9 @@ docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u | head -n 60 | while re
   local=$(docker image inspect --format '{{join .RepoDigests " "}}' "$img" 2>/dev/null)
   echo "== $img"
   echo "local=$local"
-  if [ -z "$local" ]; then echo "remote=local"; else echo "remote=$(remote_digest "$img")"; fi
+  # A bare image id: the container was made from image@sha256:… (or its tag moved on).
+  if echo "$img" | grep -qE '^[0-9a-f]{12}([0-9a-f]{52})?$'; then echo "remote=pinned"
+  elif [ -z "$local" ]; then echo "remote=local"; else echo "remote=$(remote_digest "$img")"; fi
   echo "users=$(docker ps -a --filter "ancestor=$img" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}' 2>/dev/null | tr '\n' ' ')"
 done
 echo __UPD_OK__`;

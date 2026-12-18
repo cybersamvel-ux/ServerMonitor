@@ -125,6 +125,7 @@ export function duCommand(path: string) {
 }
 
 export function parseDu(path: string, stdout: string): DuResult {
+  stdout = stdout.replace(/\r/g, '');
   if (stdout.includes('__NODIR__'))
     throw new Error(tr('Такой папки больше нет', 'This folder no longer exists'));
   if (!stdout.includes('__DU_OK__'))

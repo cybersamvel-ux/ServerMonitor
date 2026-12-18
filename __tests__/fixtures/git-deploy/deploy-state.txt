@@ -1,0 +1,20 @@
+script=1
+cmd=ZWNobyAi0KHQsdC+0YDQutCwINCz0L7RgtC+0LLQsCIgJiYgbHMgY29tcG9zZS55YW1s
+cron=*/5 * * * * /usr/local/lib/smdeploy/opt-app.sh # sm-deploy:opt-app
+@@LOG
+--- 2026-12-18 09:07:16 51d151f -> 38a4144
+fatal: Not possible to fast-forward, aborting.
+=== 1797584836 FAIL 51d151f 38a4144
+--- 2026-12-18 09:07:17 b630791 -> 38a4144
+Updating b630791..38a4144
+Fast-forward
+ a | 1 +
+ b | 1 +
+ 2 files changed, 2 insertions(+)
+ create mode 100644 a
+ create mode 100644 b
+$ echo "Сборка готова" && ls compose.yaml
+Сборка готова
+compose.yaml
+=== 1797584837 OK b630791 38a4144
+__DEPLOY_OK__

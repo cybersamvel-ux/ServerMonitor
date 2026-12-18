@@ -211,9 +211,13 @@ export function parseWeb(raw: string): WebInfo {
         site.ssl = true;
         break;
       case 'root':
-      case 'documentroot':
-        if (v[0] && !site.roots.includes(v[0])) site.roots.push(v[0]);
+      case 'documentroot': {
+        // A quoted path may have spaces: root "/srv/my site";
+        const q = line.match(/^\S+\s+(["'])(.*?)\1/);
+        const root = q ? q[2] : v[0]?.replace(/^["']|["']$/g, '');
+        if (root && !site.roots.includes(root)) site.roots.push(root);
         break;
+      }
       case 'proxy_pass':
         if (v[0] && !site.proxies.includes(v[0])) site.proxies.push(v[0]);
         break;

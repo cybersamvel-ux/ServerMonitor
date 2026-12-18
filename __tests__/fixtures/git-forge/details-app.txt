@@ -1,0 +1,15 @@
+@@INFO
+/opt/app	main	/srv/origin.git	2	1 2	1	1797584771 Fix: tabs	here and \"quotes\"
+@@CHANGES
+ M README.md
+?? new.txt
+@@LOG
+51d151f	1797584771	Анна Dev	Fix: tabs	here and \"quotes\"
+b630791	1734500000	Анна Dev	Initial commit
+@@BRANCHES
+ 	refs/heads/feature/login
+*	refs/heads/main
+ 	refs/remotes/origin/main
+@@STASH
+1
+__REPO_OK__

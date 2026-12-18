@@ -1,0 +1,51 @@
+web=nginx active nginx 1.22.1
+web=apache2 active apache2 2.4.72
+pm=apt
+== FILE nginx:avail off /etc/nginx/sites-available/api.conf
+listen 8443 ssl
+server_name api.example.com
+ssl_certificate /etc/ssl/sm/self.pem
+== FILE nginx:avail on /etc/nginx/sites-available/default
+listen 80 default_server
+listen [::]:80 default_server
+root /var/www/html
+server_name _
+== FILE nginx:avail on /etc/nginx/sites-available/example.com
+listen 80
+listen [::]:80
+server_name example.com www.example.com
+return 301 https://$host$request_uri
+listen 443 ssl http2
+listen [::]:443 ssl
+server_name example.com www.example.com
+ssl_certificate /etc/letsencrypt/live/example.com/fullchain.pem
+root /var/www/example
+== FILE nginx:confd on /etc/nginx/conf.d/catchall.conf
+listen 8088 default_server
+server_name _ localhost 10.0.0.1 *.wild.example.com app.internal
+root "/srv/with space"
+== FILE nginx:confd off /etc/nginx/conf.d/blog.conf.off
+== FILE apache2:avail on /etc/apache2/sites-available/000-default.conf
+<VirtualHost *:8081>
+DocumentRoot /var/www/html
+== FILE apache2:avail off /etc/apache2/sites-available/default-ssl.conf
+<VirtualHost *:443>
+DocumentRoot /var/www/html
+SSLEngine on
+SSLCertificateFile      /etc/ssl/certs/ssl-cert-snakeoil.pem
+== FILE apache2:avail on /etc/apache2/sites-available/shop.conf
+<VirtualHost *:8081>
+ServerName shop.example.org
+ServerAlias www.shop.example.org shop2.example.org
+DocumentRoot "/var/www/shop"
+ProxyPass /app http://127.0.0.1:3000/
+== CADDY /etc/caddy/Caddyfile
+site cloud.example.net, files.example.net
+reverse_proxy 127.0.0.1:8080
+site http://plain.example.net
+root * /srv/plain
+file_server
+site :9000
+redir https://example.com{uri}
+== END
+__WEB_OK__

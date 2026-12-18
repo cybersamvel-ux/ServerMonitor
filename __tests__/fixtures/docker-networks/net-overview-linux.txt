@@ -1,0 +1,34 @@
+N	bridge	bridge	false		172.17.0.0/16 
+N	host	host	false		
+N	none	null	false		
+N	smt-b-int	bridge	true		172.18.0.0/16 
+N	smt-b-net	bridge	false		10.213.7.0/24 
+N	smt-b-stack_default	bridge	false	smt-b-stack	172.19.0.0/16 
+C	/smt-b-starting	true	
+M	bridge	/smt-b-starting	172.17.0.12	 
+C	/smt-b-loop	true	
+M	bridge	/smt-b-loop	invalid IP	 
+C	/smt-b-slow	true	
+M	bridge	/smt-b-slow	172.17.0.10	 
+C	/smt-b-ok	true	
+M	bridge	/smt-b-ok	172.17.0.9	 
+C	/smt-b-sick	true	
+M	bridge	/smt-b-sick	172.17.0.8	 
+C	/smt-b-paused	true	
+M	bridge	/smt-b-paused	172.17.0.7	 
+C	/smt-b-stack-db-1	true	6379/tcp 
+M	smt-b-stack_default	/smt-b-stack-db-1	172.19.0.2	smt-b-stack-db-1 db smt-b-stack-db-1 db b6ad4522d3c3
+C	/smt-b-stack-web-1	true	
+M	smt-b-stack_default	/smt-b-stack-web-1	172.19.0.3	smt-b-stack-web-1 web smt-b-stack-web-1 web cb6069ff20be
+C	/smt-b-stopme	false	
+M	bridge	/smt-b-stopme	invalid IP	 
+C	/smt-b-new	false	
+M	bridge	/smt-b-new	invalid IP	 
+C	/smt-b-dead	false	
+M	bridge	/smt-b-dead	invalid IP	 
+C	/smt-b-app	true	53/udp 80/tcp 
+M	smt-b-int	/smt-b-app	172.18.0.2	 smt-b-app 960a21e84865
+M	smt-b-net	/smt-b-app	10.213.7.3	api smt-b-app api 960a21e84865
+C	/smt-b-redis	true	6379/tcp 
+M	smt-b-net	/smt-b-redis	10.213.7.2	cache smt-b-redis cache 211f98da1bb7
+__NETOV_OK__

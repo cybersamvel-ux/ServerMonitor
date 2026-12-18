@@ -1,0 +1,7 @@
+@@RUNS
+[{"conclusion":"success","createdAt":"2026-12-17T10:00:00Z","databaseId":12131415161,"displayTitle":"Fix login redirect","headBranch":"main","status":"completed","url":"https://github.com/octocat/app/actions/runs/12131415161"},{"conclusion":"failure","createdAt":"2026-12-16T09:30:00Z","databaseId":12131415100,"displayTitle":"Bump deps","headBranch":"dependabot/npm_and_yarn/lodash-4.17.21","status":"completed","url":"https://github.com/octocat/app/actions/runs/12131415100"},{"conclusion":"","createdAt":"2026-12-18T08:00:00Z","databaseId":12131415200,"displayTitle":"WIP","headBranch":"feature/x","status":"in_progress","url":"https://github.com/octocat/app/actions/runs/12131415200"},{"conclusion":"cancelled","createdAt":"2026-12-15T08:00:00Z","databaseId":12131415050,"displayTitle":"Old","headBranch":"main","status":"completed","url":"https://github.com/octocat/app/actions/runs/12131415050"}]
+
+@@PRS
+[{"author":{"id":"MDQ6VXNlcjU4MzIzMQ==","is_bot":false,"login":"octocat","name":"The Octocat"},"headRefName":"feature/x","isDraft":true,"number":42,"title":"Add dark mode","url":"https://github.com/octocat/app/pull/42"},{"author":{"id":"BOT_kgDOAAAAAA","is_bot":true,"login":"app/dependabot"},"headRefName":"dependabot/npm_and_yarn/lodash-4.17.21","isDraft":false,"number":41,"title":"Bump lodash from 4.17.20 to 4.17.21","url":"https://github.com/octocat/app/pull/41"}]
+
+__FORGE_OK__

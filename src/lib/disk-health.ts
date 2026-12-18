@@ -152,11 +152,18 @@ function parseDrive(dev: string, json: string): Drive | null {
 
 export function parseMdstat(text: string): Raid[] {
   const raids: Raid[] = [];
-  const lines = text.split('\n');
+  const lines = text.replace(/\r/g, '').split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(md\d+)\s*:\s*(\S+)\s+(\S+)\s+(.*)$/);
+    // "md0 : active (auto-read-only) raid1 sdb1[1] sda1[0]"; an inactive array has no level:
+    // "md127 : inactive sdg[0](S)".
+    const m = lines[i].match(/^(md\d+)\s*:\s*(\S+)((?:\s+\([^)]*\))*)\s+(.*)$/);
     if (!m) continue;
-    const [, name, state, level, members] = m;
+    const [, name, state, , rest] = m;
+    const words = rest.trim().split(/\s+/);
+    const hasLevel = !!words[0] && !/\[\d+\]/.test(words[0]);
+    const level = hasLevel ? words[0] : '';
+    // Slot numbers go; (F) failed and (S) spare stay.
+    const members = (hasLevel ? words.slice(1) : words).join(' ');
     const next = lines[i + 1] ?? '';
     const st = next.match(/\[([U_]+)\]/);
     const sync = (lines[i + 2] ?? '').match(/(recovery|resync|reshape|check)\s*=\s*([\d.]+%)/);

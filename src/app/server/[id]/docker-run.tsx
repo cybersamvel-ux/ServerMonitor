@@ -98,6 +98,7 @@ export default function DockerRunScreen() {
   const spec = specState;
   const [pasteText, setPasteText] = useState('');
   const [notes, setNotes] = useState<string[]>([]);
+  const [moreNets, setMoreNets] = useState<string[]>([]);
   const [reveal, setReveal] = useState(false);
   const [loadErr, setLoadErr] = useState<unknown>(null);
   const [current, setCurrent] = useState<string | null>(null);
@@ -143,6 +144,7 @@ export default function DockerRunScreen() {
         setCurrent(r.current);
         setCompose(r.compose);
         setNotes(r.notes);
+        setMoreNets(r.moreNetworks);
       })
       .catch(setLoadErr)
       .finally(() => setLoading(false));
@@ -310,7 +312,7 @@ export default function DockerRunScreen() {
     setJob(null);
     try {
       const r = current
-        ? await recreateContainer(s, current, spec, setJob)
+        ? await recreateContainer(s, current, spec, setJob, moreNets)
         : await runContainer(s, spec, setJob);
       setResult(r);
       ports.refresh();

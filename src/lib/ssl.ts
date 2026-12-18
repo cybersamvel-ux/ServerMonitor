@@ -112,7 +112,7 @@ export const SCAN_COMMAND = [
   '  echo "$san" | tr "," "\\n" | sed -n "s/^DNS://p" >> /tmp/sm-dom.$$',
   '  if [ $listen443 = 1 ] && [ $n -lt 15 ]; then',
   '    d=$(echo "$san" | tr "," "\\n" | sed -n "s/^DNS://p" | grep -v "^\\*" | head -1)',
-  '    if [ -n "$d" ]; then n=$((n+1)); echo "served=$(echo | timeout 6 openssl s_client -connect 127.0.0.1:443 -servername "$d" 2>/dev/null | openssl x509 -noout -enddate -fingerprint -sha256 2>/dev/null | tr "\\n" "|")"; fi',
+  '    if [ -n "$d" ]; then n=$((n+1)); echo "served=$(echo | timeout 6 openssl s_client -connect 127.0.0.1:443 -servername "$d" 2>/dev/null | openssl x509 -noout -enddate -fingerprint -sha256 -subject 2>/dev/null | tr "\\n" "|")"; fi',
   '  fi',
   'done',
   // What the server actually serves on its TLS ports (covers certificates
@@ -281,8 +281,20 @@ export function parseScan(stdout: string): SslInfo {
       const parts = line.slice(7).split('|');
       const end = parseOpensslDate((parts.find((p) => p.startsWith('notAfter=')) ?? '').slice(9));
       const fp = (parts.find((p) => /^sha256 Fingerprint=/i.test(p)) ?? '').split('=')[1] ?? '';
-      // Same name served with an older expiry: the server didn't reload after renewal.
-      if (end && cur.notAfter && fp && fp !== cur.fingerprint && end < cur.notAfter - 86_400_000)
+      const subj = (parts.find((p) => p.startsWith('subject=')) ?? '').slice(8).trim();
+      const norm = (x?: string) => (x ?? '').replace(/\s+/g, '');
+      // The same certificate (same subject) served with an older expiry: the server didn't
+      // reload after renewal. A different subject is just another site's cert for that name
+      // (Debian's snakeoil next to a real one), not a stale copy.
+      if (
+        end &&
+        cur.notAfter &&
+        fp &&
+        fp !== cur.fingerprint &&
+        subj &&
+        norm(subj) === norm(cur.subject) &&
+        end < cur.notAfter - 86_400_000
+      )
         cur.staleServed = { notAfter: end };
     }
   }
@@ -442,7 +454,7 @@ certbot plugins 2>/dev/null | grep -oE '^\* (nginx|apache|standalone)' | sed 's/
 ls /etc/letsencrypt/accounts/*/directory/* >/dev/null 2>&1 && echo account=1
 if ${LISTEN_ADDRS} | grep -qE '[:.]80$'; then
   echo port80=1
-  by=$(ss -ltnpH 'sport = :80' 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n 1 | sed 's/users:(("//')
+  by=$(ss -ltnpH 'sport = :80' 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n 1 | sed 's/users:(("//; s/"$//')
   [ -n "$by" ] || by=$(sockstat -46l -p 80 2>/dev/null | awk 'NR>1 {print $2; exit}')
   [ -n "$by" ] && echo "port80by=$by"
   command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}} {{.Image}} {{.Ports}}' 2>/dev/null | grep -E ':80->' | head -n 1 | awk '{print "port80docker=" $1 " " $2}'
@@ -470,7 +482,11 @@ export function parsePrecheck(stdout: string): IssuePrecheck {
     plugins: [...stdout.matchAll(/^plugin=(\w+)/gm)].map((m) => m[1] as IssuePlugin),
     account: /^account=1/m.test(stdout),
     port80: /^port80=1/m.test(stdout),
-    port80By: stdout.match(/^port80by=(.+)$/m)?.[1]?.trim() || null,
+    port80By:
+      stdout
+        .match(/^port80by=(.+)$/m)?.[1]
+        ?.replace(/"/g, '')
+        .trim() || null,
     port80Docker: (() => {
       const m = stdout.match(/^port80docker=(\S+) (\S+)/m);
       return m ? { name: m[1], image: m[2] } : null;

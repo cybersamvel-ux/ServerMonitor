@@ -36,7 +36,7 @@ export const TOKEN_SCOPES: Record<Forge, string> = {
 const RE_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/i;
 export const validHost = (h: string) => RE_HOST.test(h.trim());
 
-const G = "git -c safe.directory='*'";
+const G = "git -c safe.directory='*' -c core.quotepath=off";
 const HOME = 'export HOME="${HOME:-/root}"';
 
 // ---------- status ----------
@@ -356,7 +356,9 @@ done | sed 's#/\.git$##' | sort -u | head -n 100 | while read -r d; do info "$d"
 echo __REPOS_OK__`;
 
 function parseRepoLine(l: string): LocalRepo | null {
-  const [path, branch, remote, dirty, ab, compose, last] = l.split('\t');
+  // The commit subject is last and may itself contain tabs.
+  const [path, branch, remote, dirty, ab, compose, ...rest] = l.replace(/\r$/, '').split('\t');
+  const last = rest.join('\t');
   if (!path?.startsWith('/')) return null;
   const [ahead, behind] = ab && ab !== '-' ? ab.split(' ').map(Number) : [0, 0];
   const sp = (last ?? '').indexOf(' ');
@@ -379,6 +381,7 @@ export function parseLocalRepos(stdout: string): LocalRepo[] | null {
   if (!stdout.includes('__REPOS_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   return stdout
+    .replace(/\r/g, '')
     .split('\n')
     .map(parseRepoLine)
     .filter((r): r is LocalRepo => !!r);
@@ -415,19 +418,58 @@ export function parseRepoDetails(stdout: string): RepoDetails | null {
   if (stdout.includes('__NOREPO__')) return null;
   if (!stdout.includes('__REPO_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const lines = stdout.replace(/\r/g, '').split('\n');
+  // A section runs from its @@NAME line to the next @@ marker or the end marker;
+  // an empty section is just two markers in a row.
   const sec = (name: string) => {
-    const m = stdout.split(`@@${name}\n`)[1] ?? '';
-    return m
-      .split(/\n@@|\n__REPO_OK__/)[0]
-      .split('\n')
-      .filter((l) => l.length);
+    const i = lines.indexOf(`@@${name}`);
+    if (i < 0) return [];
+    const out: string[] = [];
+    for (const l of lines.slice(i + 1)) {
+      if (/^@@[A-Z]+$/.test(l) || l === '__REPO_OK__') break;
+      if (l.length) out.push(l);
+    }
+    return out;
+  };
+  // git status quotes names with spaces or special characters: "a b.txt".
+  const unquote = (f: string) => {
+    const m = f.match(/^"(.*)"$/);
+    if (!m) return f;
+    // C-style escapes; \ooo are UTF-8 bytes, decoded together through percent-encoding.
+    const C: Record<string, string> = {
+      n: '\n',
+      t: '\t',
+      '"': '"',
+      '\\': '\\',
+      a: '\x07',
+      b: '\b',
+      f: '\f',
+      r: '\r',
+      v: '\v',
+    };
+    const enc = m[1].replace(/\\([0-7]{3}|.)|([^\\])/gu, (_, e?: string, lit?: string) =>
+      lit !== undefined
+        ? encodeURIComponent(lit)
+        : e!.length === 3
+          ? `%${parseInt(e!, 8).toString(16).padStart(2, '0')}`
+          : encodeURIComponent(C[e!] ?? e!),
+    );
+    try {
+      return decodeURIComponent(enc);
+    } catch {
+      return m[1];
+    }
   };
   const repo = parseRepoLine(sec('INFO')[0] ?? '');
   if (!repo)
     throw new Error(tr('Не удалось прочитать репозиторий', 'Could not read the repository'));
   return {
     repo,
-    changes: sec('CHANGES').map((l) => ({ code: l.slice(0, 2).trim() || '?', file: l.slice(3) })),
+    changes: sec('CHANGES').map((l) => ({
+      code: l.slice(0, 2).trim() || '?',
+      // A rename reads "old -> new"; each side may be quoted.
+      file: l.slice(3).split(' -> ').map(unquote).join(' -> '),
+    })),
     log: sec('LOG').map((l) => {
       const [hash, t, author, ...s] = l.split('\t');
       return { hash, time: Number(t) || 0, author, subject: s.join('\t') };
@@ -627,6 +669,7 @@ export function parseForgeInfo(
   forge: Forge,
   stdout: string,
 ): { runs: CiRun[] | string; prs: MergeRequest[] | string } {
+  stdout = stdout.replace(/\r/g, '');
   if (!stdout.includes('__FORGE_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const part = (name: string) =>

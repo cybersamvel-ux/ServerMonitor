@@ -1,0 +1,9 @@
+me=root now=1797585023 tz=UTC up=406.19
+crond=0
+crontab=1
+U	root	*/15	*	*	*	*	run-parts /etc/periodic/15min
+U	root	0	*	*	*	*	run-parts /etc/periodic/hourly
+U	root	0	2	*	*	*	run-parts /etc/periodic/daily
+U	root	0	3	*	*	6	run-parts /etc/periodic/weekly
+U	root	0	5	1	*	*	run-parts /etc/periodic/monthly
+__SCHED_OK__

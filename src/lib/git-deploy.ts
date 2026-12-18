@@ -97,6 +97,7 @@ echo "__DEPLOY_OK__"`;
 }
 
 export function parseDeployState(stdout: string): DeployState {
+  stdout = stdout.replace(/\r/g, '');
   if (!stdout.includes('__DEPLOY_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const [head, rest = ''] = stdout.split('@@LOG\n');

@@ -90,7 +90,8 @@ export function parseFoundSites(stdout: string): FoundSite[] {
         (r.ssl === '1' ||
           port === '443' ||
           // Caddy and Traefik serve HTTPS on their own unless told otherwise.
-          (r.ssl === '2' && !port) ||
+          // Caddy: automatic HTTPS on any port except plain :80.
+          (r.ssl === '2' && port !== '80') ||
           certs.has(a) ||
           certs.has(a.replace(/^www\./, ''))));
     const p = port && port !== '80' && port !== '443' ? `:${port}` : '';

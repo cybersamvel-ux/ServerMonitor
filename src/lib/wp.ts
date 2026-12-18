@@ -125,6 +125,7 @@ rm -f /tmp/sm-wp-list.$$
 echo @@END`;
 
 export function parseWpList(out: string): WpOverview {
+  out = out.replace(/\r/g, '');
   if (!out.includes('@@END')) throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const sites: WpSite[] = [];
   for (const line of out.split('\n')) {
@@ -242,6 +243,7 @@ const toPlugin = (p: RawPlugin): WpPlugin => ({
 });
 
 export function parseDetails(out: string): WpDetails {
+  out = out.replace(/\r/g, '');
   signal(out);
   if (!out.includes('@@END')) throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const ver = sec(out, 'VER');
@@ -708,6 +710,7 @@ export function backupsCommand(path: string) {
 }
 
 export function parseBackups(out: string): WpBackup[] {
+  out = out.replace(/\r/g, '');
   const map = new Map<string, WpBackup>();
   for (const line of out.split('\n')) {
     const m = line.match(

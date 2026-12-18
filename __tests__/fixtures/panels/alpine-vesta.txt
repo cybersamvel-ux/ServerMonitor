@@ -1,0 +1,4 @@
+panel=vesta	0.9.8	8083	1	/	0
+panel=aapanel		7800	0	/	0
+panel=webmin		12321	0	/	1
+__PANELS_OK__

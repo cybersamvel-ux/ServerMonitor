@@ -1,0 +1,59 @@
+2026-12-18T09:18:19.497813579Z The files belonging to this database system will be owned by user "postgres".
+2026-12-18T09:18:19.497840332Z This user must also own the server process.
+2026-12-18T09:18:19.497842433Z 
+2026-12-18T09:18:19.499028372Z The database cluster will be initialized with locale "en_US.utf8".
+2026-12-18T09:18:19.499041487Z The default database encoding has accordingly been set to "UTF8".
+2026-12-18T09:18:19.499042679Z The default text search configuration will be set to "english".
+2026-12-18T09:18:19.499044027Z 
+2026-12-18T09:18:19.499045054Z Data page checksums are disabled.
+2026-12-18T09:18:19.499046980Z 
+2026-12-18T09:18:19.499047754Z fixing permissions on existing directory /var/lib/postgresql/data ... ok
+2026-12-18T09:18:19.501207776Z creating subdirectories ... ok
+2026-12-18T09:18:19.501216753Z selecting dynamic shared memory implementation ... posix
+2026-12-18T09:18:19.515099005Z selecting default "max_connections" ... 100
+2026-12-18T09:18:19.528573048Z selecting default "shared_buffers" ... 128MB
+2026-12-18T09:18:19.651747502Z selecting default time zone ... UTC
+2026-12-18T09:18:19.653468215Z creating configuration files ... ok
+2026-12-18T09:18:19.735120970Z running bootstrap script ... ok
+2026-12-18T09:18:19.890489530Z sh: line 0: locale: not found
+2026-12-18T09:18:19.890630563Z 2026-12-18 09:18:19.890 UTC [35] WARNING:  no usable system locales were found
+2026-12-18T09:18:20.280458743Z performing post-bootstrap initialization ... ok
+2026-12-18T09:18:20.573289605Z syncing data to disk ... ok
+2026-12-18T09:18:20.573309564Z 
+2026-12-18T09:18:20.573310818Z 
+2026-12-18T09:18:20.573311687Z Success. You can now start the database server using:
+2026-12-18T09:18:20.573312614Z 
+2026-12-18T09:18:20.573313373Z     pg_ctl -D /var/lib/postgresql/data -l logfile start
+2026-12-18T09:18:20.573314186Z 
+2026-12-18T09:18:20.573289861Z initdb: warning: enabling "trust" authentication for local connections
+2026-12-18T09:18:20.573329535Z initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+2026-12-18T09:18:20.613868093Z waiting for server to start....2026-12-18 09:18:20.613 UTC [41] LOG:  starting PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-12-18T09:18:20.620786835Z 2026-12-18 09:18:20.620 UTC [41] LOG:  listening on Unix socket "/run/postgresql/.s.PGSQL.5432"
+2026-12-18T09:18:20.642174113Z 2026-12-18 09:18:20.642 UTC [44] LOG:  database system was shut down at 2026-12-18 09:18:20 UTC
+2026-12-18T09:18:20.652050376Z 2026-12-18 09:18:20.651 UTC [41] LOG:  database system is ready to accept connections
+2026-12-18T09:18:20.688782580Z  done
+2026-12-18T09:18:20.688803922Z server started
+2026-12-18T09:18:20.704536698Z 
+2026-12-18T09:18:20.704548538Z /usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+2026-12-18T09:18:20.704550822Z 
+2026-12-18T09:18:20.705043740Z waiting for server to shut down....2026-12-18 09:18:20.704 UTC [41] LOG:  received fast shutdown request
+2026-12-18T09:18:20.712015365Z 2026-12-18 09:18:20.711 UTC [41] LOG:  aborting any active transactions
+2026-12-18T09:18:20.713810543Z 2026-12-18 09:18:20.713 UTC [41] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-18T09:18:20.713828216Z 2026-12-18 09:18:20.713 UTC [42] LOG:  shutting down
+2026-12-18T09:18:20.721119908Z 2026-12-18 09:18:20.720 UTC [42] LOG:  checkpoint starting: shutdown immediate
+2026-12-18T09:18:20.765862610Z 2026-12-18 09:18:20.765 UTC [42] LOG:  checkpoint complete: wrote 3 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.014 s, sync=0.007 s, total=0.052 s; sync files=2, longest=0.004 s, average=0.004 s; distance=0 kB, estimate=0 kB; lsn=0/1505EE8, redo lsn=0/1505EE8
+2026-12-18T09:18:20.768744581Z 2026-12-18 09:18:20.768 UTC [41] LOG:  database system is shut down
+2026-12-18T09:18:20.805251755Z  done
+2026-12-18T09:18:20.805261943Z server stopped
+2026-12-18T09:18:20.806012394Z 
+2026-12-18T09:18:20.806021434Z PostgreSQL init process complete; ready for start up.
+2026-12-18T09:18:20.806027121Z 
+2026-12-18T09:18:20.837807994Z 2026-12-18 09:18:20.837 UTC [1] LOG:  starting PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-12-18T09:18:20.837829497Z 2026-12-18 09:18:20.837 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-18T09:18:20.837830779Z 2026-12-18 09:18:20.837 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-18T09:18:20.851809046Z 2026-12-18 09:18:20.851 UTC [1] LOG:  listening on Unix socket "/run/postgresql/.s.PGSQL.5432"
+2026-12-18T09:18:20.866579395Z 2026-12-18 09:18:20.866 UTC [55] LOG:  database system was shut down at 2026-12-18 09:18:20 UTC
+2026-12-18T09:18:20.875918917Z 2026-12-18 09:18:20.875 UTC [1] LOG:  database system is ready to accept connections
+2026-12-18T09:18:28.353471446Z 2026-12-18 09:18:28.353 UTC [65] FATAL:  role "nobody" does not exist
+2026-12-18T09:18:28.638371963Z 2026-12-18 09:18:28.638 UTC [72] ERROR:  relation "nosuchtable" does not exist at character 15
+2026-12-18T09:18:28.638384900Z 2026-12-18 09:18:28.638 UTC [72] STATEMENT:  select * from nosuchtable

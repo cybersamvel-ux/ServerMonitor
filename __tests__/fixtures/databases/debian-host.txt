@@ -1,0 +1,25 @@
+== DB postgres host active postgresql
+version|15.20 (Debian 15.20-0+deb12u1)
+conn|1
+max|100
+size|postgres|7708007
+size|shop|9526631
+== DB mysql host active mariadb
+version	10.11.19-MariaDB-0+deb12u1
+Threads_connected	1
+max_connections	151
+size	app	16384
+size	information_schema	212992
+size	mysql	3809280
+size	performance_schema	0
+size	sys	32768
+== DB redis host active redis-server
+redis_version:7.0.15
+connected_clients:1
+maxclients:10000
+used_memory:991072
+maxmemory:0
+role:master
+db0:keys=2,expires=0,avg_ttl=0
+db2:keys=1,expires=0,avg_ttl=0
+__DB_OK__

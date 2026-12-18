@@ -1,0 +1,70 @@
+cpu  19462 0 12877 1076755 17920 0 8036 0 0 0
+cpu  19483 0 12887 1077516 17924 0 8042 0 0 0
+__SM__
+MemTotal:       16224116 kB
+MemFree:        13209292 kB
+MemAvailable:   15238248 kB
+Buffers:          602276 kB
+Cached:          1545672 kB
+SwapCached:            0 kB
+Active:           998036 kB
+Inactive:        1409496 kB
+Active(anon):       3952 kB
+Inactive(anon):   283896 kB
+Active(file):     994084 kB
+Inactive(file):  1125600 kB
+Unevictable:           0 kB
+Mlocked:               0 kB
+SwapTotal:       4194304 kB
+SwapFree:        4194304 kB
+Dirty:               152 kB
+Writeback:             4 kB
+AnonPages:        259948 kB
+Mapped:           224624 kB
+Shmem:             28284 kB
+KReclaimable:     157296 kB
+Slab:             268404 kB
+SReclaimable:     157296 kB
+SUnreclaim:       111108 kB
+KernelStack:        8976 kB
+PageTables:         8832 kB
+SecPageTables:         0 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    12306360 kB
+Committed_AS:    2747056 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:       40568 kB
+VmallocChunk:          0 kB
+Percpu:             9024 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:         0 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:     16384 kB
+FilePmdMapped:         0 kB
+Balloon:               0 kB
+HugePages_Total:       0
+HugePages_Free:        0
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:               0 kB
+DirectMap4k:       95232 kB
+DirectMap2M:    12331008 kB
+DirectMap1G:    12582912 kB
+__SM__
+0.55 0.61 0.55 1/549 11
+__SM__
+708.23 10775.19
+__SM__
+16
+__SM__
+73afeccf3be4
+__SM__
+Linux 6.18.58.1-microsoft-standard-WSL2
+__SM__
+overlay         1055762868 5438312 996621084       1% /
+__SM__
+model name	: 12th Gen Intel(R) Core(TM) i7-12650H
