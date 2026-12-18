@@ -117,12 +117,16 @@ export default function WordPressScreen() {
       {ov && (
         <>
           <ListSection
-            header={tr(`Сайты · ${ov.sites.length}`, `Sites · ${ov.sites.length}`)}
+            header={
+              ov.sites.length
+                ? tr(`Сайты: ${ov.sites.length}`, `Sites: ${ov.sites.length}`)
+                : tr('Сайты', 'Sites')
+            }
             footer={
               ov.sites.length === 0
                 ? tr(
-                    'Искали wp-includes/version.php в /var/www, /srv, /home, /opt и в корнях сайтов nginx/Apache.',
-                    'Looked for wp-includes/version.php in /var/www, /srv, /home, /opt and nginx/Apache document roots.',
+                    'Ищем в /var/www, /srv, /home, /opt и в папках сайтов nginx и Apache.',
+                    'We look in /var/www, /srv, /home, /opt and the nginx and Apache site folders.',
                   )
                 : !ov.wpcli
                   ? tr(
@@ -131,6 +135,15 @@ export default function WordPressScreen() {
                     )
                   : undefined
             }>
+            {ov.sites.length === 0 && (
+              <ListRow
+                key="none"
+                icon={WP_ICON}
+                iconColor="#8E8E93"
+                title={tr('Сайтов WordPress не найдено', 'No WordPress sites found')}
+                subtitle={tr('Создайте новый сайт ниже', 'Create a new site below')}
+              />
+            )}
             {ov.sites.map((s) => (
               <ListRow
                 key={s.path}

@@ -3,6 +3,7 @@ import { StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
@@ -36,7 +37,8 @@ export default function RuntimesScreen() {
   const q = useShellQuery(id, isWindows(platform) ? null : RUNTIMES_COMMAND, parse, { root: true });
 
   return (
-    <Screen refreshing={q.loading} onRefresh={q.refresh}>
+    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+      {q.loading && !q.data && !q.error && <ScreenSkeleton sections={[3, 2]} />}
       <ErrorText error={q.error} />
       {q.data && !q.data.length && (
         <ListSection

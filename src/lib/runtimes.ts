@@ -49,16 +49,21 @@ export type RuntimeAdapter = {
 export const RUNTIMES_COMMAND = String.raw`export LC_ALL=C
 export PATH="/usr/local/sbin:/usr/local/bin:$PATH"
 c() { command -v "$1" >/dev/null 2>&1; }
+# Every probe that talks to a daemon is capped: one stuck daemon used to leave the whole
+# screen loading forever.
+if c timeout && timeout 1 true 2>/dev/null; then t() { timeout "$@"; }; else t() { shift; "$@"; }; fi
 # pgrep is missing on minimal images: ps is the fallback.
 if c pgrep; then n=$(pgrep -f 'PM2 v[0-9.]*: God Daemon' | wc -l); else n=$(ps -eo args 2>/dev/null | grep -c '^PM2 v[0-9.]*: God Daemon'); fi
 # ls with several paths fails when any is missing: count what it found instead.
 if [ "$n" -gt 0 ] || c pm2 || ls -d /root/.pm2 /home/*/.pm2 2>/dev/null | grep -q .; then echo "rt=pm2	$n"; fi
 if c supervisorctl; then echo "rt=supervisor	"; fi
-if c podman; then s=0; docker --version 2>/dev/null | grep -qi podman && s=1; d=0; c docker && d=1; echo "rt=podman	docker=$d shim=$s"; fi
-if c incus; then echo "rt=incus	"; elif c lxc && lxc version >/dev/null 2>&1; then echo "rt=lxd	"; fi
+if c podman; then s=0; t 5 docker --version 2>/dev/null | grep -qi podman && s=1; d=0; c docker && d=1; echo "rt=podman	docker=$d shim=$s"; fi
+if c incus; then echo "rt=incus	"; # Never run "lxc" to find out: on Ubuntu the lxd-installer stub installs the LXD snap
+# on first use, which takes minutes. Look for LXD itself instead.
+elif c lxc && { [ -x /snap/bin/lxd ] || c lxd || [ -S /var/lib/lxd/unix.socket ]; }; then echo "rt=lxd	"; fi
 if c lxc-ls; then echo "rt=lxc	"; fi
-if c pvesh; then echo "rt=proxmox	$(pveversion 2>/dev/null | head -n 1)"; fi
-P=$(find /var/www /srv /opt /home -maxdepth 4 \( -name node_modules -o -name vendor -o -name .git -o -name venv -o -name .venv \) -prune -o \( -name artisan -o -name manage.py \) -type f -print 2>/dev/null | head -n 200)
+if c pvesh; then echo "rt=proxmox	$(t 5 pveversion 2>/dev/null | head -n 1)"; fi
+P=$(t 10 find /var/www /srv /opt /home -maxdepth 4 \( -name node_modules -o -name vendor -o -name .git -o -name venv -o -name .venv \) -prune -o \( -name artisan -o -name manage.py \) -type f -print 2>/dev/null | head -n 200)
 l=0; dj=0
 # Line by line: project paths may have spaces.
 while IFS= read -r f; do
@@ -75,7 +80,7 @@ EOF
 [ "$dj" -gt 0 ] && echo "rt=django	$dj"
 if c dokku; then echo "rt=dokku	"; fi
 if c docker; then
-  names=$(docker ps --format '{{.Names}}' 2>/dev/null)
+  names=$(t 5 docker ps --format '{{.Names}}' 2>/dev/null)
   echo "$names" | grep -qx coolify && echo "rt=coolify	"
   echo "$names" | grep -q '^captain-captain' && echo "rt=caprover	"
 fi
