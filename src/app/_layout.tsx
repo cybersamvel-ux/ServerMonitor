@@ -198,10 +198,6 @@ export default function RootLayout() {
             options={{ title: tr('Массовые операции', 'Bulk operations') }}
           />
           <Stack.Screen
-            name="fleet"
-            options={{ title: tr('Массовые операции', 'Bulk operations') }}
-          />
-          <Stack.Screen
             name="import-servers"
             options={{ presentation: 'modal', title: tr('Импорт серверов', 'Import servers') }}
           />
