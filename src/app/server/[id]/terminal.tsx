@@ -1,4 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -83,6 +84,7 @@ export default function TerminalScreen() {
   const settings = useSettings();
   const privacy = usePrivacy();
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [selected, setSelected] = useState('');
   const insets = useSafeAreaInsets();
   const kb = useKeyboardState();
   const keyboard = kb.isVisible;
@@ -193,7 +195,10 @@ export default function TerminalScreen() {
       resizeSession(key, size.current.cols, size.current.rows);
       if (m.t === 'ready') setReady(true);
     } else if (m.t === 'in' && m.d) send(m.d);
-    else if (m.t === 'up') setScrolledUp(!!(m as { up?: boolean }).up);
+    else if (m.t === 'sel') setSelected(m.d ?? '');
+    else if (m.t === 'haptic') {
+      if (Platform.OS !== 'web') void Haptics.selectionAsync().catch(() => {});
+    } else if (m.t === 'up') setScrolledUp(!!(m as { up?: boolean }).up);
     else if (m.t === 'copy') {
       void Clipboard.setStringAsync(m.d ?? '');
       Alert.alert(tr('Скопировано', 'Copied'));
@@ -247,6 +252,7 @@ export default function TerminalScreen() {
   const menu = () => {
     const items: { title: string; run: () => void; destructive?: boolean }[] = [
       { title: tr('Вставить', 'Paste'), run: paste },
+      { title: tr('Выделить всё', 'Select all'), run: () => js('window.smSelAll()') },
       {
         title: tr('Копировать (выделение или всё)', 'Copy (selection or all)'),
         run: () => js('window.smCopy()'),
@@ -423,6 +429,36 @@ export default function TerminalScreen() {
         setSupportMultipleWindows={false}
         javaScriptEnabled
       />
+      {!!selected && (
+        <View style={[styles.selBar, { top: insets.top + 60 }]}>
+          <Pressable
+            onPress={() => {
+              void Clipboard.setStringAsync(selected);
+              js('window.smClearSel()');
+              setSelected('');
+              if (Platform.OS !== 'web')
+                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+                  () => {},
+                );
+            }}
+            style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
+            <Text style={styles.selText}>{tr('Копировать', 'Copy')}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => js('window.smSelAll()')}
+            style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
+            <Text style={styles.selText}>{tr('Всё', 'All')}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              js('window.smClearSel()');
+              setSelected('');
+            }}
+            style={({ pressed }) => [styles.selBtn, pressed && styles.pressed]}>
+            <Text style={[styles.selText, { color: CHROME.hint }]}>{tr('Отмена', 'Cancel')}</Text>
+          </Pressable>
+        </View>
+      )}
       {scrolledUp && (
         <Pressable
           onPress={() => js('window.smBottom()')}
@@ -608,6 +644,20 @@ const styles = StyleSheet.create({
   headSub: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
   headSubText: { fontSize: 12, color: CHROME.hint, fontFamily: 'Menlo', flexShrink: 1 },
   dot: { width: 7, height: 7, borderRadius: 4 },
+  selBar: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#3a404a',
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  selBtn: { paddingHorizontal: 16, paddingVertical: 10 },
+  selText: { fontSize: 15, fontWeight: '600', color: CHROME.text },
   toEnd: {
     position: 'absolute',
     right: 12,

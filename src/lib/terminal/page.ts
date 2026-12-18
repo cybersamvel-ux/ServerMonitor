@@ -12,6 +12,7 @@ export function terminalPage(fontSize: number) {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>${XTERM_CSS}
 html,body{margin:0;height:100%;background:${TERM_BG};overflow:hidden;-webkit-text-size-adjust:none}
+body,.xterm-screen,.xterm-rows{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #t{position:absolute;left:6px;right:2px;top:4px;bottom:2px}
 .xterm .xterm-viewport{background:${TERM_BG}!important}
 </style></head><body><div id="t"></div>
@@ -50,9 +51,26 @@ html,body{margin:0;height:100%;background:${TERM_BG};overflow:hidden;-webkit-tex
   var alt=function(){return term.buffer.active.type==='alternate'};
   var by=function(lines){if(!lines)return;if(alt()){var k=lines<0?'\x1b[A':'\x1b[B',s='';for(var i=0;i<Math.min(Math.abs(lines),40);i++)s+=k;post({t:'in',d:s})}else term.scrollLines(lines)};
   var take=function(d){acc+=d/lineH();var n=acc>0?Math.floor(acc):Math.ceil(acc);acc-=n;by(n)};
-  el.addEventListener('touchstart',function(e){cancelAnimationFrame(raf);if(e.touches.length!==1){sy=null;return}sy=e.touches[0].clientY;acc=0;moved=false;vel=0;lastT=e.timeStamp},{capture:true,passive:true});
-  el.addEventListener('touchmove',function(e){if(sy===null||e.touches.length!==1)return;var y=e.touches[0].clientY,dy=sy-y;if(!moved&&Math.abs(dy)<8)return;moved=true;e.preventDefault();e.stopPropagation();sy=y;var dt=Math.max(1,e.timeStamp-lastT);lastT=e.timeStamp;vel=vel*0.4+(dy/dt)*0.6;take(dy)},{capture:true,passive:false});
-  el.addEventListener('touchend',function(e){if(!moved){sy=null;return}e.preventDefault();e.stopPropagation();sy=null;if(alt())return;var v=vel*16;var step=function(){v*=0.94;if(Math.abs(v)<0.4)return;take(v);raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step)},{capture:true,passive:false});
+  // Long press selects the word under the finger; dragging then extends the selection.
+  // The app shows Copy when the finger lifts. A tap clears it.
+  var lp=null,sel=false,sx=0,a0=null,a1=null;
+  var cellAt=function(x,y){var s=el.querySelector('.xterm-screen').getBoundingClientRect();var c=Math.floor((x-s.left)/(s.width/term.cols)),r=Math.floor((y-s.top)/(s.height/term.rows));c=Math.max(0,Math.min(term.cols-1,c));r=Math.max(0,Math.min(term.rows-1,r));return{c:c,r:r+term.buffer.active.viewportY}};
+  var before=function(p,q){return p.r<q.r||(p.r===q.r&&p.c<q.c)};
+  var range=function(p,q){term.select(p.c,p.r,(q.r-p.r)*term.cols+(q.c-p.c)+1)};
+  var word=function(p){var l=term.buffer.active.getLine(p.r),t=l?l.translateToString(false):'',w=function(ch){return!!ch&&!/\s/.test(ch)};if(!w(t[p.c]))return[{c:p.c,r:p.r},{c:p.c,r:p.r}];var b=p.c,e=p.c;while(b>0&&w(t[b-1]))b--;while(e<term.cols-1&&w(t[e+1]))e++;return[{c:b,r:p.r},{c:e,r:p.r}]};
+  var extend=function(q){if(before(q,a0))range(q,a1);else if(before(a1,q))range(a0,q);else range(a0,a1)};
+  el.addEventListener('touchstart',function(e){cancelAnimationFrame(raf);clearTimeout(lp);if(e.touches.length!==1){sy=null;return}var t=e.touches[0];sy=t.clientY;sx=t.clientX;acc=0;moved=false;vel=0;lastT=e.timeStamp;sel=false;
+    lp=setTimeout(function(){if(moved||sy===null)return;sel=true;var w=word(cellAt(sx,sy));a0=w[0];a1=w[1];range(a0,a1);post({t:'haptic'})},450)},{capture:true,passive:true});
+  el.addEventListener('touchmove',function(e){if(sy===null||e.touches.length!==1)return;var t=e.touches[0];
+    if(sel){e.preventDefault();e.stopPropagation();extend(cellAt(t.clientX,t.clientY));return}
+    var y=t.clientY,dy=sy-y;if(!moved&&Math.abs(dy)<8&&Math.abs(t.clientX-sx)<8)return;if(!moved){moved=true;clearTimeout(lp)}e.preventDefault();e.stopPropagation();sy=y;var dt=Math.max(1,e.timeStamp-lastT);lastT=e.timeStamp;vel=vel*0.4+(dy/dt)*0.6;take(dy)},{capture:true,passive:false});
+  el.addEventListener('touchend',function(e){clearTimeout(lp);
+    if(sel){e.preventDefault();e.stopPropagation();sel=false;sy=null;post({t:'sel',d:term.getSelection()});return}
+    if(!moved){sy=null;if(term.hasSelection()){e.preventDefault();e.stopPropagation();term.clearSelection();post({t:'sel',d:''})}return}
+    e.preventDefault();e.stopPropagation();sy=null;if(alt())return;var v=vel*16;var step=function(){v*=0.94;if(Math.abs(v)<0.4)return;take(v);raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step)},{capture:true,passive:false});
+  el.addEventListener('touchcancel',function(){clearTimeout(lp);sel=false;sy=null},{capture:true,passive:true});
+  window.smClearSel=function(){term.clearSelection()};
+  window.smSelAll=function(){term.selectAll();post({t:'sel',d:term.getSelection()})};
 
   new ResizeObserver(refit).observe(document.getElementById('t'));
   refit();
