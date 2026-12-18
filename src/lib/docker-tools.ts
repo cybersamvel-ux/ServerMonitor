@@ -30,6 +30,7 @@ if command -v docker >/dev/null 2>&1; then
   echo "client=$(docker version --format '{{.Client.Version}}' 2>/dev/null)"
   timeout 10 docker compose version --short >/dev/null 2>&1 && echo "compose=$(docker compose version --short 2>/dev/null)"
   command -v docker-compose >/dev/null 2>&1 && echo "compose_v1=1"
+  docker --version 2>/dev/null | grep -qi podman && echo podman=1
   dpkg -l docker.io 2>/dev/null | grep -q '^ii' && echo distro=1
   command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active' && echo ufw=1
 fi
@@ -65,6 +66,8 @@ export type DockerState = {
   composeV1: boolean;
   distroPackage: boolean;
   ufw: boolean;
+  /** `docker` is Podman (podman-docker): no Docker service, compose only on Podman 4.7+. */
+  podman: boolean;
 };
 
 export function parseState(raw: string): DockerState {
@@ -83,6 +86,7 @@ export function parseState(raw: string): DockerState {
     composeV1: get('compose_v1') === '1',
     distroPackage: get('distro') === '1',
     ufw: get('ufw') === '1',
+    podman: get('podman') === '1',
   };
 }
 

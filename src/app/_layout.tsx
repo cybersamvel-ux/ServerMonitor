@@ -152,6 +152,14 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/domains" options={{ title: tr('Домены', 'Domains') }} />
           <Stack.Screen name="server/[id]/tunnel" options={{ title: tr('Туннель', 'Tunnel') }} />
           <Stack.Screen
+            name="server/[id]/panel"
+            options={{ title: tr('Панель хостинга', 'Hosting panel') }}
+          />
+          <Stack.Screen
+            name="server/[id]/runtimes"
+            options={{ title: tr('Среды запуска', 'Runtimes') }}
+          />
+          <Stack.Screen
             name="server/[id]/databases"
             options={{ title: tr('Базы данных', 'Databases') }}
           />

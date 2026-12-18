@@ -33,6 +33,8 @@ export type ItemAction = {
   run?: (server: Server, values: Record<string, string>) => Promise<string | void>;
   /** Opens a panel page through the tunnel instead (cPanel account login). */
   login?: (server: Server) => Promise<LoginResult>;
+  /** Shows text (logs, a report) on the screen instead of running anything. */
+  view?: (server: Server) => Promise<string>;
 };
 
 export type PanelItem = {
@@ -58,7 +60,7 @@ export type PanelSection = {
 };
 
 /** Where to go to log in: a path on the panel's port (one-time link), or text to show. */
-export type LoginResult = { path: string; port?: number } | { info: string };
+export type LoginResult = { path: string; port?: number; https?: boolean } | { info: string };
 
 export type Adapter = {
   sections: PanelSection[];
@@ -82,7 +84,7 @@ const ICON = {
 };
 
 /** Runs as root, fails with the command's own last lines. */
-async function sh(server: Server, cmd: string): Promise<string> {
+export async function sh(server: Server, cmd: string): Promise<string> {
   const r = await runShell(server, `${cmd}\necho "__RC__$?"`, { root: true });
   const out = r.stdout.replace(/\r/g, '');
   const rc = Number(out.match(/__RC__(\d+)\s*$/)?.[1] ?? 1);
@@ -123,7 +125,7 @@ const F = {
   password: { key: 'password', label: tr('Пароль', 'Password'), secret: true },
 };
 
-const join = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(' · ');
+export const join = (...parts: (string | number | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
 
 /** A text table (FastPanel, Plesk): header + rows, split on | or runs of spaces. */
 export function parseTable(text: string): Record<string, string>[] {

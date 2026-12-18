@@ -189,6 +189,16 @@ const BASIC_TOOLS: {
     icon: { ios: 'square.grid.3x3.fill', android: 'dashboard', web: 'dashboard' },
   },
   {
+    path: 'runtimes',
+    title: tr('Среды запуска', 'Runtimes'),
+    hint: tr(
+      'PM2, Supervisor, Podman, LXD, Proxmox, Laravel, Django…',
+      'PM2, Supervisor, Podman, LXD, Proxmox, Laravel, Django…',
+    ),
+    color: '#2B037A',
+    icon: { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' },
+  },
+  {
     path: 'tunnel',
     title: tr('Туннель', 'Tunnel'),
     hint: tr('Открыть веб-панель без публичного порта', 'Open a web panel without a public port'),

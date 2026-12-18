@@ -113,25 +113,30 @@ export function DockerSetup({
             'Поставлю из репозитория системы — обновления вместе с системой.',
             'Installs from the system repository, updated along with the system.',
           )
-    : !st.running
+    : st.podman
       ? tr(
-          'Служба Docker остановлена — контейнеры не работают.',
-          'The Docker service is stopped, so containers are not running.',
+          'Здесь вместо Docker — Podman. Контейнеры, образы и логи работают, а проекты docker-compose.yml — только с Podman 4.7 и новее (podman compose). Обновите Podman из репозитория системы.',
+          'Podman stands in for Docker here. Containers, images and logs work; docker-compose.yml projects need Podman 4.7 or newer (podman compose). Update Podman from the system repository.',
         )
-      : win
+      : !st.running
         ? tr(
-            'Нет docker compose — обновите Docker Desktop / Docker Engine.',
-            'No docker compose — update Docker Desktop / Docker Engine.',
+            'Служба Docker остановлена — контейнеры не работают.',
+            'The Docker service is stopped, so containers are not running.',
           )
-        : st.composeV1
+        : win
           ? tr(
-              'Есть только старый docker-compose (v1) — он больше не поддерживается. Поставлю плагин docker compose.',
-              'Only the old docker-compose (v1) is installed, and it is no longer supported. Installs the docker compose plugin.',
+              'Нет docker compose — обновите Docker Desktop / Docker Engine.',
+              'No docker compose — update Docker Desktop / Docker Engine.',
             )
-          : tr(
-              'Без плагина compose не работают проекты docker-compose.yml.',
-              'docker-compose.yml projects need the compose plugin.',
-            );
+          : st.composeV1
+            ? tr(
+                'Есть только старый docker-compose (v1) — он больше не поддерживается. Поставлю плагин docker compose.',
+                'Only the old docker-compose (v1) is installed, and it is no longer supported. Installs the docker compose plugin.',
+              )
+            : tr(
+                'Без плагина compose не работают проекты docker-compose.yml.',
+                'docker-compose.yml projects need the compose plugin.',
+              );
 
   return (
     <View style={styles.wrap}>
@@ -150,7 +155,7 @@ export function DockerSetup({
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{text}</ThemedText>
             </View>
           </View>
-          {!(win && st.running) && !(win && !st.installed) && (
+          {!(win && st.running) && !(win && !st.installed) && !st.podman && (
             <Button
               title={
                 !st.installed
