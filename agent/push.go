@@ -257,7 +257,7 @@ func sendExpo(msgs []pushMessage) (int, map[string]bool, error) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
-		resp, err := httpClient.Do(req)
+		resp, err := doRetry(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -605,4 +605,35 @@ func cmdPush(sub string, args []string) (any, error) {
 		return map[string]int{"sent": sent}, nil
 	}
 	return nil, badArgs(T("Неизвестная команда push %q", "Unknown push command %q"), sub)
+}
+
+// pushRetryWaits: a network blip must not lose an alert for good.
+var pushRetryWaits = []time.Duration{0, 2 * time.Second, 5 * time.Second}
+
+// doRetry sends a push request, retrying network errors, HTTP 429 and 5xx.
+func doRetry(req *http.Request) (*http.Response, error) {
+	var resp *http.Response
+	var err error
+	for i, w := range pushRetryWaits {
+		if w > 0 {
+			time.Sleep(w)
+		}
+		r := req
+		if i > 0 && req.GetBody != nil {
+			b, e := req.GetBody()
+			if e != nil {
+				return nil, e
+			}
+			r = req.Clone(req.Context())
+			r.Body = b
+		}
+		resp, err = httpClient.Do(r)
+		if err == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+			return resp, nil
+		}
+		if err == nil && i < len(pushRetryWaits)-1 {
+			resp.Body.Close()
+		}
+	}
+	return resp, err
 }

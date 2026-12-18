@@ -114,6 +114,7 @@ func runCmdTimeout(timeout time.Duration, name string, args ...string) (string, 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	ownGroup(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -130,6 +131,7 @@ func runCombined(name string, args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	ownGroup(cmd)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -287,6 +289,14 @@ func takeFlag(args []string, name string) (rest []string, value string, found bo
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }
+
+// guard is deferred first in every goroutine: a panic there is logged instead of
+// taking the whole daemon down.
+func guard(what string) {
+	if r := recover(); r != nil {
+		logf("сбой в %s: %v", what, r)
+	}
+}
 
 func logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, time.Now().Format("2006-01-02T15:04:05Z07:00")+" smagent: "+format+"\n", args...)

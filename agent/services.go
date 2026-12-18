@@ -152,6 +152,7 @@ func cmdServices() (any, error) {
 			wg.Add(1)
 			go func(i int, n string) {
 				defer wg.Done()
+				defer guard("статус службы")
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				st := "stopped"

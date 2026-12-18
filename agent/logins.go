@@ -143,8 +143,9 @@ func readJournal(bin string, since int64, now time.Time) ([]sshLogin, error) {
 	if since > 0 {
 		from = fmt.Sprintf("@%d", since/1e6) // whole seconds; repeats are skipped below
 	}
-	out, err := exec.Command(bin, "-q", "--no-pager", "-o", "short-unix", "--since", from,
-		"_COMM=sshd", "_COMM=sshd-session").Output()
+	// A huge journal can take minutes to scan: bounded, the previous state is kept.
+	out, _, err := runCmdTimeout(30*time.Second, bin, "-q", "--no-pager", "-o", "short-unix", "--since", from,
+		"_COMM=sshd", "_COMM=sshd-session")
 	if err != nil && len(out) == 0 {
 		return nil, err
 	}
