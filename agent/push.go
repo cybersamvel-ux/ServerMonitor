@@ -301,13 +301,16 @@ func pruneDeadTokens(dead map[string]bool) {
 	if len(dead) == 0 {
 		return
 	}
-	tokens, err := loadTokens()
-	if err != nil {
-		return
-	}
-	if err := saveTokens(removeTokens(tokens, dead)); err != nil {
-		logf("не удалось обновить %s: %v", pushPath(), err)
-	}
+	_, _ = withStateLock(func() (struct{}, error) {
+		tokens, err := loadTokens()
+		if err != nil {
+			return struct{}{}, nil
+		}
+		if err := saveTokens(removeTokens(tokens, dead)); err != nil {
+			logf("не удалось обновить %s: %v", pushPath(), err)
+		}
+		return struct{}{}, nil
+	})
 }
 
 func buildMessages(tokens []string, title, body, ruleID string) []pushMessage {
@@ -364,6 +367,10 @@ type pushStatus struct {
 }
 
 func cmdPush(sub string, args []string) (any, error) {
+	return withStateLock(func() (any, error) { return cmdPushLocked(sub, args) })
+}
+
+func cmdPushLocked(sub string, args []string) (any, error) {
 	switch sub {
 	case "add", "remove":
 		if len(args) != 1 {

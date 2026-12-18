@@ -1071,7 +1071,7 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 		s.WordPress = wpSnapshot(rules)
 	}
 	if need["k8s_pod"] || need["k8s_node"] || need["k8s_workload"] {
-		s.Kube = kubeSnapshot(need)
+		s.Kube = kubeSnapshotFor(need)
 	}
 	if _, err := serviceInit(); need["service_down"] && err == nil {
 		s.Services = map[string]string{}
@@ -1124,7 +1124,7 @@ func cmdAlerts(sub string, args []string) (any, error) {
 		return empty{}, nil
 	case "events":
 		if len(args) == 1 && args[0] == "clear" {
-			if err := saveEvents([]Event{}); err != nil {
+			if _, err := withStateLock(func() (struct{}, error) { return struct{}{}, saveEvents([]Event{}) }); err != nil {
 				return nil, permErr(err, eventsPath())
 			}
 			return empty{}, nil
