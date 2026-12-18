@@ -52,6 +52,11 @@ export default function FleetScreen() {
       contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
       {...inset.scrollProps}
       keyboardShouldPersistTaps="handled">
+      <Button
+        title={tr('Добавить много серверов (список IP)', 'Add many servers (IP list)')}
+        variant="secondary"
+        onPress={() => router.push('/import-servers')}
+      />
       <View style={styles.chips}>
         <Chip
           label={tr(`Все (${real.length})`, `All (${real.length})`)}

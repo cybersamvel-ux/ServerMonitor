@@ -34,6 +34,41 @@ describe('parseServerList', () => {
     expect(r.errors).toEqual([{ line: 7, text: 'not a server' }]);
   });
 
+  it('reads many addresses on one line', () => {
+    const r = parseServerList('10.0.0.1, 10.0.0.2 10.0.0.3:2222\n10.0.0.4', 'root');
+    expect(r.rows.map((x) => [x.host, x.port, x.username])).toEqual([
+      ['10.0.0.1', 22, 'root'],
+      ['10.0.0.2', 22, 'root'],
+      ['10.0.0.3', 2222, 'root'],
+      ['10.0.0.4', 22, 'root'],
+    ]);
+  });
+
+  it('reads access lists', () => {
+    const r = parseServerList(
+      '1.1.1.1 admin Pa$$w0rd\n2.2.2.2:2222 ubuntu secret Web\n3.3.3.3;deploy;p;w\n4.4.4.4:22:root:x:y\n5.5.5.5:bob:pw\nuser@6.6.6.6 pw6\n7.7.7.7 Web server',
+    );
+    expect(r.rows.map((x) => [x.host, x.port, x.username, x.password, x.name])).toEqual([
+      ['1.1.1.1', 22, 'admin', 'Pa$$w0rd', '1.1.1.1'],
+      ['2.2.2.2', 2222, 'ubuntu', 'secret', 'Web'],
+      ['3.3.3.3', 22, 'deploy', 'p', 'w'],
+      ['4.4.4.4', 22, 'root', 'x:y', '4.4.4.4'],
+      ['5.5.5.5', 22, 'bob', 'pw', '5.5.5.5'],
+      ['6.6.6.6', 22, 'user', 'pw6', '6.6.6.6'],
+      ['7.7.7.7', 22, 'root', undefined, 'Web server'],
+    ]);
+  });
+
+  it('reads hosting e-mail blocks', () => {
+    const r = parseServerList(
+      'Ваш сервер готов!\nIP-адрес: 10.1.1.1\nЛогин: root\nПароль: abc:123\n\nIP: 10.1.1.2\nПорт: 2200\nLogin: admin\nPassword: q',
+    );
+    expect(r.rows.map((x) => [x.host, x.port, x.username, x.password])).toEqual([
+      ['10.1.1.1', 22, 'root', 'abc:123'],
+      ['10.1.1.2', 2200, 'admin', 'q'],
+    ]);
+  });
+
   it('reads CSV with a header', () => {
     const r = parseServerList(
       'name;host;port;user;password;group;tags\n"Shop, main";1.1.1.1;22;root;pa;ss;Clients;prod web\nDB;db.local;;postgres;;;\n',

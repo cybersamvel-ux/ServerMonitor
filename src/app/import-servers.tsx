@@ -24,11 +24,12 @@ import { eachLimited } from '@/lib/updates';
 type Auth = 'password' | 'phone';
 type Check = { state: 'wait' | 'ok' | 'fail'; message?: string };
 
-const EXAMPLE = `[Прод]
-root@203.0.113.10 Web 1
-deploy@web2.example.com:2222 Web 2
-[Тест]
-198.51.100.7 Test`;
+const EXAMPLE = `203.0.113.10 root MyPass123
+203.0.113.11:2222 admin Secret Web 2
+198.51.100.7;ubuntu;pass;База
+IP: 198.51.100.8
+Логин: root
+Пароль: …`;
 
 /** Many servers at once: pasted list, CSV or ~/.ssh/config; then a connection check. */
 export default function ImportServersScreen() {
@@ -189,8 +190,8 @@ export default function ImportServersScreen() {
       keyboardShouldPersistTaps="handled">
       <ThemedText style={{ color: theme.textSecondary }}>
         {tr(
-          'Вставьте список: по серверу в строке (user@host:port Имя), строки [Группа] — папки. Подходят и таблица CSV с заголовком (name, host, port, user, password, group, tags), и файл ~/.ssh/config.',
-          'Paste a list: one server per line (user@host:port Name), [Group] lines make folders. A CSV table with a header (name, host, port, user, password, group, tags) or ~/.ssh/config works too.',
+          'Вставьте список доступов: по серверу в строке — «IP логин пароль [имя]», «IP:порт:логин:пароль» или через «;» / «|» / табуляцию. Подходит и письмо хостера (IP: …, Логин: …, Пароль: …), CSV с заголовком и ~/.ssh/config. Строки [Группа] — папки.',
+          'Paste an access list: one server per line — “IP login password [name]”, “IP:port:login:password” or separated by “;” / “|” / tab. A hosting e-mail (IP: …, Login: …, Password: …), a CSV with a header and ~/.ssh/config work too. [Group] lines make folders.',
         )}
       </ThemedText>
       <Input
@@ -217,7 +218,7 @@ export default function ImportServersScreen() {
         </View>
       </View>
 
-      <Field label={tr('Пользователь по умолчанию', 'Default user')}>
+      <Field label={tr('Логин, если в строке его нет', 'Login when a line has none')}>
         <Input value={defaultUser} onChangeText={setDefaultUser} placeholder="root" />
       </Field>
       <Field label={tr('Вход', 'Login')}>
@@ -233,7 +234,7 @@ export default function ImportServersScreen() {
       <Field
         label={
           auth === 'password'
-            ? tr('Общий пароль', 'Shared password')
+            ? tr('Пароль, если в строке его нет', 'Password when a line has none')
             : tr('Пароль для sudo', 'Password for sudo')
         }
         hint={tr(
@@ -289,7 +290,17 @@ export default function ImportServersScreen() {
               icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
               iconColor="#0A84FF"
               title={r.name}
-              subtitle={[`${r.username}@${r.host}:${r.port}`, group.trim() || r.group]
+              subtitle={[
+                `${r.username}@${r.host}:${r.port}`,
+                r.password
+                  ? tr('пароль из списка', 'password from the list')
+                  : password
+                    ? tr('общий пароль', 'shared password')
+                    : auth === 'password'
+                      ? tr('нет пароля', 'no password')
+                      : '',
+                group.trim() || r.group,
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             />

@@ -48,6 +48,7 @@ export function FleetSummary({
   connections,
   onCompare,
   onFleet,
+  onImport,
 }: {
   servers: Server[];
   states: MonitorState[];
@@ -56,6 +57,8 @@ export function FleetSummary({
   onCompare?: () => void;
   /** Shows the "bulk operations" row. */
   onFleet?: () => void;
+  /** Shows the "add many servers" row. */
+  onImport?: () => void;
 }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
@@ -262,6 +265,44 @@ export function FleetSummary({
             <View style={styles.compareText}>
               <ThemedText style={styles.compareTitle}>
                 {tr('Массовые операции', 'Bulk operations')}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
+                {tr(
+                  'IP-адреса, домены и службы на всех серверах',
+                  'IPs, domains and services on every server',
+                )}
+              </ThemedText>
+            </View>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
+        </>
+      )}
+      {onImport && (
+        <>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <Pressable
+            onPress={onImport}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
+            <View style={[styles.compareIcon, { backgroundColor: '#34C759' }]}>
+              <SymbolView
+                name={{
+                  ios: 'plus.rectangle.on.rectangle',
+                  android: 'library_add',
+                  web: 'library_add',
+                }}
+                size={15}
+                weight="semibold"
+                tintColor="#fff"
+              />
+            </View>
+            <View style={styles.compareText}>
+              <ThemedText style={styles.compareTitle}>
+                {tr('Добавить много серверов', 'Add many servers')}
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
                 {tr(

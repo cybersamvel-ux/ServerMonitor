@@ -143,6 +143,106 @@ function parseSshConfig(lines: string[], defaultUser: string): ImportResult {
   return { rows, errors: [] };
 }
 
+const LOGIN_RE = /^[a-z_][a-z0-9_.-]{0,31}$/;
+
+/**
+ * Credential lists: `ip;login;password[;name]` (also `|`, tab), `ip:port:login:password`,
+ * `ip:login:password`.
+ */
+function credentialLine(t: string, defaultUser: string): Omit<ImportRow, 'line'> | null {
+  const sep = ['\t', ';', '|'].find((c) => t.includes(c));
+  if (sep) {
+    const cells = t.split(sep).map((c) => c.trim());
+    const ai = cells.findIndex((c) => !!parseAddress(c));
+    if (ai < 0) return null;
+    const addr = parseAddress(cells[ai])!;
+    const rest = cells.filter((_, j) => j !== ai);
+    let port = addr.port;
+    if (rest.length && /^\d+$/.test(rest[0]) && portOf(rest[0])) port = portOf(rest.shift())!;
+    const username = addr.username || rest.shift() || defaultUser;
+    const password = addr.password || rest.shift() || undefined;
+    return {
+      name: rest.filter(Boolean).join(' ') || addr.host,
+      host: addr.host,
+      port,
+      username,
+      password,
+    };
+  }
+  if (/\s/.test(t)) return null;
+  const m =
+    /^([^:\s@]+):(\d{1,5}):([^:\s]+):(.+)$/.exec(t) ?? /^([^:\s@]+):([a-z_][^:\s]*):(.+)$/.exec(t);
+  if (!m || !validHost(m[1])) return null;
+  const withPort = m.length === 5;
+  const port = withPort ? portOf(m[2]) : 22;
+  if (!port) return null;
+  return {
+    name: m[1],
+    host: m[1],
+    port,
+    username: withPort ? m[3] : m[2],
+    password: withPort ? m[4] : m[3],
+  };
+}
+
+/** Hosting e-mails: `IP: 1.2.3.4` / `Логин: root` / `Пароль: …` blocks. */
+const LABELS: [keyof Omit<ImportRow, 'line' | 'tags' | 'group'>, RegExp][] = [
+  ['host', /^(ip(?:[-\s]?(?:адрес|address))?|адрес|хост|host(?:name)?|сервер|server)$/i],
+  ['port', /^(порт|port|ssh[-\s]?порт|ssh[-\s]?port)$/i],
+  ['username', /^(логин|login|user(?:name)?|пользователь|юзер)$/i],
+  ['password', /^(пароль|password|pass(?:wd)?|pw)$/i],
+  ['name', /^(название|имя|name|hostname сервера)$/i],
+];
+
+function labelOf(line: string) {
+  const m = /^\s*([^:=]{1,30}?)\s*[:=]\s*(.+?)\s*$/.exec(line);
+  if (!m) return null;
+  const hit = LABELS.find(([, re]) => re.test(m[1].trim()));
+  return hit ? { field: hit[0], value: m[2] } : null;
+}
+
+function looksLikeBlocks(lines: string[]) {
+  const fields = new Set(
+    lines
+      .map(labelOf)
+      .filter(Boolean)
+      .map((l) => l!.field),
+  );
+  return fields.has('host') && (fields.has('username') || fields.has('password'));
+}
+
+function parseBlocks(lines: string[], defaultUser: string): ImportResult {
+  const rows: ImportRow[] = [];
+  const errors: ImportResult['errors'] = [];
+  let cur: Partial<ImportRow> & { line: number } = { line: 1 };
+  const flush = () => {
+    if (cur.host) {
+      const addr = parseAddress(cur.host);
+      if (!addr) errors.push({ line: cur.line, text: cur.host });
+      else
+        rows.push({
+          name: cur.name || addr.host,
+          host: addr.host,
+          port: cur.port ?? addr.port,
+          username: cur.username || addr.username || defaultUser,
+          password: cur.password || addr.password,
+          line: cur.line,
+        });
+    }
+    cur = { line: 0 };
+  };
+  lines.forEach((raw, i) => {
+    const l = labelOf(raw);
+    if (!l) return;
+    if (l.field === 'host' && cur.host) flush();
+    if (!cur.line) cur.line = i + 1;
+    if (l.field === 'port') cur.port = portOf(l.value) ?? 22;
+    else cur[l.field] = l.value;
+  });
+  flush();
+  return { rows, errors };
+}
+
 function parseLines(lines: string[], defaultUser: string): ImportResult {
   const rows: ImportRow[] = [];
   const errors: ImportResult['errors'] = [];
@@ -153,6 +253,28 @@ function parseLines(lines: string[], defaultUser: string): ImportResult {
     const g = /^\[(.+)\]$/.exec(t);
     if (g) {
       group = g[1].trim() || undefined;
+      return;
+    }
+    // Just addresses on the line (`1.2.3.4, 5.6.7.8 9.9.9.9`): one server each.
+    const bare = t.split(/[\s,;]+/).filter(Boolean);
+    if (bare.length > 1 && bare.every((x) => /[.:@]/.test(x) && parseAddress(x))) {
+      for (const x of bare) {
+        const ad = parseAddress(x)!;
+        rows.push({
+          name: ad.host,
+          host: ad.host,
+          port: ad.port,
+          username: ad.username || defaultUser,
+          password: ad.password,
+          group,
+          line: i + 1,
+        });
+      }
+      return;
+    }
+    const cred = credentialLine(t, defaultUser);
+    if (cred) {
+      rows.push({ ...cred, group, line: i + 1 });
       return;
     }
     const tokens = t.split(/\s+/);
@@ -166,12 +288,28 @@ function parseLines(lines: string[], defaultUser: string): ImportResult {
     // A bare port after the address: `1.2.3.4 2222 Name`.
     let port = addr.port;
     if (rest.length && portOf(rest[0]) && /^\d+$/.test(rest[0])) port = portOf(rest.shift())!;
+    // `1.2.3.4 admin p@ss [Name]`: a lowercase login and a password after the address.
+    let username: string | undefined = addr.username;
+    let password = addr.password;
+    if (!username && rest.length >= 2 && LOGIN_RE.test(rest[0])) {
+      username = rest.shift();
+      password = rest.shift();
+    } else if (
+      username &&
+      !password &&
+      rest.length === 1 &&
+      at === 0 &&
+      !/^[A-ZА-Я]/.test(rest[0])
+    ) {
+      // `root@1.2.3.4 p@ss`
+      password = rest.shift();
+    }
     rows.push({
       name: rest.join(' ') || addr.host,
       host: addr.host,
       port,
-      username: addr.username || defaultUser,
-      password: addr.password,
+      username: username || defaultUser,
+      password,
       group,
       line: i + 1,
     });
@@ -198,6 +336,7 @@ export function parseServerList(text: string, defaultUser = 'root'): ImportResul
       errors: res.errors.map((e) => ({ ...e, line: e.line + firstIdx })),
     };
   }
+  if (looksLikeBlocks(lines)) return parseBlocks(lines, defaultUser);
   return parseLines(lines, defaultUser);
 }
 
