@@ -36,7 +36,7 @@ func TestEventMessageEnglish(t *testing.T) {
 	if len(ev) != 1 || ev[0].MessageEn == "" || ev[0].Message == "" {
 		t.Fatalf("%+v", ev)
 	}
-	if ev[0].MessageEn != "CPU 95% > 90% for 2 min" || ev[0].Message != "CPU 95% > 90% уже 2 мин" {
+	if ev[0].MessageEn != "CPU is at 95% for 2 min (limit 90%)" || ev[0].Message != "CPU загружен на 95% уже 2 мин (порог 90%)" {
 		t.Fatalf("%q / %q", ev[0].Message, ev[0].MessageEn)
 	}
 	// Every metric gets an English text without Cyrillic.
@@ -59,7 +59,7 @@ func TestEventMessageEnglish(t *testing.T) {
 		}
 	}
 	l := sshLogin{User: "sam", IP: "203.0.113.8", Method: "password"}
-	if m := loginMessage(l, langEN); m != "Login sam from a new address 203.0.113.8, with a password" {
+	if m := loginMessage(l, langEN); m != "Login as sam from a new address 203.0.113.8, with a password" {
 		t.Fatalf("%q", m)
 	}
 }
@@ -81,13 +81,12 @@ func TestPushLangPerToken(t *testing.T) {
 		t.Fatalf("lang not pruned/kept: %+v", f.Lang)
 	}
 	e := Event{RuleID: "default-cpu", RuleName: "Высокая нагрузка CPU", State: "resolved", Message: "ру", MessageEn: "en text"}
-	msgs := alertMessages(f, time.Now(), func(lg lang) (string, string) {
-		return "h" + TL(lg, ": решено — ", ": resolved — ") + ruleTitle(e.RuleID, e.RuleName, lg), eventText(e, lg)
-	}, "r", true)
-	if msgs[0].Title != "h: решено — Высокая нагрузка CPU" || msgs[0].Body != "ру" {
+	d := &daemon{host: "h"}
+	msgs := d.eventPushes(f, time.Now(), e, func(lg lang) (string, string) { return eventTitle(e, lg), eventText(e, lg) }, true)
+	if msgs[0].Title != "✅ h: решено — Высокая нагрузка CPU" || msgs[0].Body != "ру" {
 		t.Fatalf("ru: %+v", msgs[0])
 	}
-	if msgs[1].Title != "h: resolved — High CPU load" || msgs[1].Body != "en text" {
+	if msgs[1].Title != "✅ h: resolved — High CPU load" || msgs[1].Body != "en text" {
 		t.Fatalf("en: %+v", msgs[1])
 	}
 	// Renamed default rule keeps the user's name; old events fall back to Message.

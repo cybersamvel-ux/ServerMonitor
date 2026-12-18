@@ -75,10 +75,10 @@ func TestNetRules(t *testing.T) {
 		t.Fatal("nil net must be unknown")
 	}
 	r := Rule{Metric: "traffic_quota", Op: ">", Threshold: 90}
-	if m := eventMessage(r, "firing", evalResult{Value: 92, Detail: "920 ГБ из 1 ТБ"}, langRU); m != "Израсходовано трафика 92% (920 ГБ из 1 ТБ)" {
+	if m := eventMessage(r, "firing", evalResult{Value: 92, Detail: "920 ГБ из 1 ТБ"}, langRU); m != "Израсходовано 92% трафика: 920 ГБ из 1 ТБ (порог 90%)" {
 		t.Fatalf("%q", m)
 	}
-	if m := eventMessage(Rule{Metric: "net_in", Op: ">", Threshold: 800, ForSeconds: 300}, "firing", evalResult{Value: 950}, langRU); m != "Входящий трафик 950 Мбит/с > 800 Мбит/с уже 5 мин" {
+	if m := eventMessage(Rule{Metric: "net_in", Op: ">", Threshold: 800, ForSeconds: 300}, "firing", evalResult{Value: 950}, langRU); m != "Входящий трафик 950 Мбит/с уже 5 мин (порог 800 Мбит/с)" {
 		t.Fatalf("%q", m)
 	}
 	if err := validateRules([]Rule{{ID: "n", Name: "n", Metric: "net_in", Op: ">", Threshold: 900}}); err != nil {

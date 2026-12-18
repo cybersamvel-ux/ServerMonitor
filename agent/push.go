@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +11,13 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 	_ "time/tzdata" // quiet hours in the phone's time zone on servers without tzdata
+	"unicode"
+	"unicode/utf8"
 )
 
 const expoPushURL = "https://exp.host/--/api/v2/push/send"
@@ -29,6 +34,53 @@ type pushFile struct {
 	Digest map[string]digestCfg `json:"digest,omitempty"`
 	// Push language per phone token: "ru" | "en" (absent = ru).
 	Lang map[string]string `json:"lang,omitempty"`
+	// What each phone calls this server.
+	Phones map[string]phoneInfo `json:"phones,omitempty"`
+}
+
+// phoneInfo: this server's id and name in the app on a phone. A phone that sent it
+// also has the Android channels "alerts" and "quiet".
+type phoneInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// serverName: the name the owner gave this server in the app, or its hostname.
+func (f pushFile) serverName(host string) string {
+	for _, t := range f.Tokens {
+		if n := f.Phones[t].Name; n != "" {
+			return n
+		}
+	}
+	return host
+}
+
+// address puts the server's name (as that phone knows it) and an icon before the
+// headline, and tells the app which server it is. subject: another server's name
+// when the alert is about that one.
+func (f pushFile) address(msgs []pushMessage, host, icon, subject string) {
+	for i := range msgs {
+		m := &msgs[i]
+		p, known := f.Phones[m.To]
+		name := subject
+		if name == "" {
+			name = p.Name
+		}
+		if name == "" {
+			name = host
+		}
+		m.Title = icon + " " + name + ": " + m.Title
+		if known {
+			m.Data.ServerID = p.ID
+			m.ChannelID = "alerts"
+			if m.Sound == "" {
+				m.ChannelID = "quiet"
+			}
+		}
+		if m.Sound != "" {
+			m.Priority = "high"
+		}
+	}
 }
 
 // lang is the push language of a phone token.
@@ -66,12 +118,18 @@ func (q quietHours) active(now time.Time) bool {
 	return m >= q.Start || m < q.End
 }
 
-// criticalMetrics still ring during quiet hours.
-var criticalMetrics = map[string]bool{"disk": true, "memory": true, "container_down": true, "service_down": true}
+// criticalMetrics still ring during quiet hours; a "critical only" channel gets just them.
+var criticalMetrics = map[string]bool{
+	"disk": true, "memory": true, "container_down": true, "service_down": true,
+	"host_down": true, "site_down": true, "disk_health": true,
+}
 
 type pushData struct {
 	ServerHostname string `json:"serverHostname"`
+	ServerID       string `json:"serverId,omitempty"` // the app's own id, when the phone told it
 	RuleID         string `json:"ruleId"`
+	State          string `json:"state,omitempty"`
+	TS             int64  `json:"ts,omitempty"` // of the event, unix ms
 	// For the action buttons: what the alert is about.
 	Metric string `json:"metric,omitempty"`
 	Target string `json:"target,omitempty"`
@@ -87,6 +145,9 @@ type pushMessage struct {
 	InterruptionLevel string `json:"interruptionLevel,omitempty"`
 	// Buttons registered by the app: alert | container | service.
 	CategoryID string `json:"categoryId,omitempty"`
+	// Android: the channel, and "high" to arrive while the phone sleeps.
+	ChannelID string `json:"channelId,omitempty"`
+	Priority  string `json:"priority,omitempty"`
 }
 
 type pushTicket struct {
@@ -170,6 +231,14 @@ func savePush(f pushFile) error {
 	}
 	if len(f.Lang) == 0 {
 		f.Lang = nil
+	}
+	for t := range f.Phones {
+		if !slices.Contains(f.Tokens, t) {
+			delete(f.Phones, t)
+		}
+	}
+	if len(f.Phones) == 0 {
+		f.Phones = nil
 	}
 	return writeJSONAtomic(pushPath(), f, 0o600)
 }
@@ -353,6 +422,19 @@ func alertMessages(f pushFile, now time.Time, text pushText, ruleID string, crit
 	return msgs
 }
 
+var rePhoneServerID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// cleanName: one line, at most 60 characters.
+func cleanName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return ' '
+		}
+		return r
+	}, s)
+	return cutRunes(strings.TrimSpace(s), 60)
+}
+
 var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$`)
 
 type pushStatus struct {
@@ -514,7 +596,10 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 				lg = f.lang(tok)
 			}
 			title, body := digestText(c, time.Now(), cpu, len(currentFiringOrEmpty()), lg)
-			sent, _, err := sendPush(digestMessage(tok, title, body))
+			host, _ := os.Hostname()
+			msgs := digestMessage(f, host, tok, title, body)
+			sent, _, err := sendPush(msgs)
+			title = msgs[0].Title
 			if err != nil && sent == 0 {
 				return nil, failed(T("Не удалось отправить сводку: %v", "Failed to send the digest: %v"), err)
 			}
@@ -569,6 +654,32 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
+	case "phone":
+		// smagent push phone <token> <server id> <base64 name>: how this phone knows the server.
+		if len(args) != 3 {
+			return nil, badArgs("%s", usageText("smagent push phone <token> <server id> <base64 name>"))
+		}
+		tok := args[0]
+		raw, derr := base64.StdEncoding.DecodeString(args[2])
+		name := cleanName(string(raw))
+		if !rePushToken.MatchString(tok) || !rePhoneServerID.MatchString(args[1]) || derr != nil || name == "" {
+			return nil, badArgs("%s", T("Некорректный токен, id или имя сервера", "Invalid token, server id or name"))
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if f.Phones == nil {
+			f.Phones = map[string]phoneInfo{}
+		}
+		f.Phones[tok] = phoneInfo{ID: args[1], Name: name}
+		if err := savePush(f); err != nil {
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
+		}
+		return empty{}, nil
 	case "fcm", "relay":
 		return cmdPushTransport(sub, args)
 	case "status":
@@ -604,9 +715,11 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 			return map[string]int{"sent": 0}, nil
 		}
 		host, _ := os.Hostname()
-		sent, dead, err := sendPush(buildMessagesL(f.Tokens, f.lang, func(lg lang) (string, string) {
-			return "ServerMonitor", TL(lg, "Тестовое уведомление с сервера ", "Test notification from server ") + host
-		}, ""))
+		msgs := buildMessagesL(f.Tokens, f.lang, func(lg lang) (string, string) {
+			return TL(lg, "проверка", "test"), TL(lg, "Уведомления с этого сервера приходят", "Notifications from this server arrive")
+		}, "")
+		f.address(msgs, host, "🔔", "")
+		sent, dead, err := sendPush(msgs)
 		if isRoot() {
 			pruneDeadTokens(dead)
 		}

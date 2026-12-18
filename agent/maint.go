@@ -401,7 +401,7 @@ func ageText(sec int64, lg lang) string {
 	if h < 72 {
 		return fmt.Sprintf(TL(lg, "%d ч", "%d h"), h)
 	}
-	return fmt.Sprintf(TL(lg, "%d дн.", "%d days"), h/24)
+	return days(int(h/24), lg)
 }
 
 // ---------- commands ----------

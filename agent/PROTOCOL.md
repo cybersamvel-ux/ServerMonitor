@@ -46,6 +46,12 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 `cpu.usage`: если демон пишет `/var/lib/smagent/cpu.json` (свежее 30 с) — берём оттуда,
 иначе меряем два сэмпла `/proc/stat` с паузой 300 мс. `memory.used = MemTotal - MemAvailable`. `disk` — для `/`.
 
+### `smagent push phone <token> <id> <base64 имя>` (root, с 0.4.2)
+
+Как телефон называет этот сервер и его id в приложении. Имя стоит в заголовке пуша вместо hostname (`🔴 Прод: Контейнер упал`), id приходит в `data.serverId`. Такому телефону на Android уходит `channelId`: `alerts`, без звука `quiet`.
+
+Данные пуша: `serverHostname, serverId, ruleId` (для правила на много объектов `правило|объект`), `metric, target, state, ts`. У событий (`alerts events`) с 0.4.2 есть `metric, target, host, title, titleEn`.
+
 ### `smagent push channel ...` (root, с 0.4.1)
 Дополнительные каналы алертов: A-chat, Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
 - `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error } } ] }`.

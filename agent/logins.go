@@ -287,7 +287,7 @@ func loginMessage(l sshLogin, lg lang) string {
 			how += " " + k
 		}
 	}
-	return fmt.Sprintf(TL(lg, "Вход %s с нового адреса %s, %s", "Login %s from a new address %s, %s"), l.User, l.IP, how)
+	return fmt.Sprintf(TL(lg, "Вошли под %s с нового адреса %s, %s", "Login as %s from a new address %s, %s"), l.User, l.IP, how)
 }
 
 // ---------- daemon side ----------

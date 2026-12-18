@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/base64"
-	"strings"
 	"testing"
 )
 
@@ -149,17 +148,17 @@ func TestEventsHelpers(t *testing.T) {
 
 func TestEventMessage(t *testing.T) {
 	r := Rule{Name: "CPU > 90%", Metric: "cpu", Op: ">", Threshold: 90, ForSeconds: 120}
-	if m := eventMessage(r, "firing", evalResult{Value: 93.1}, langRU); m != "CPU 93% > 90% уже 2 мин" {
+	if m := eventMessage(r, "firing", evalResult{Value: 93.1}, langRU); m != "CPU загружен на 93% уже 2 мин (порог 90%)" {
 		t.Fatalf("%q", m)
 	}
-	if m := eventMessage(r, "resolved", evalResult{Value: 40}, langRU); !strings.HasPrefix(m, "CPU 40%") {
+	if m := eventMessage(r, "resolved", evalResult{Value: 40}, langRU); m != "CPU загружен на 40%, снова в норме" {
 		t.Fatalf("%q", m)
 	}
 	rc := Rule{Metric: "container_down", Target: "web"}
-	if m := eventMessage(rc, "firing", evalResult{Detail: "exited"}, langRU); m != "Контейнер web не работает (exited)" {
+	if m := eventMessage(rc, "firing", evalResult{Detail: "exited"}, langRU); m != "Контейнер web не работает: exited" {
 		t.Fatalf("%q", m)
 	}
-	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}, langRU); m != "Нагрузка 5.25 > 4" {
+	if m := eventMessage(Rule{Metric: "load1", Op: ">", Threshold: 4}, "firing", evalResult{Value: 5.25}, langRU); m != "Средняя нагрузка 5,25 (порог 4)" {
 		t.Fatalf("%q", m)
 	}
 }
@@ -179,7 +178,7 @@ func TestContainerWildcardRules(t *testing.T) {
 	if len(ev) != 2 || ev[0].Subject != "loop" || ev[1].Subject != "worker" {
 		t.Fatalf("down: %+v", ev)
 	}
-	if ev[1].Message != "Контейнер worker не работает (код выхода 1)" {
+	if ev[1].Message != "Контейнер worker не работает: код выхода 1" {
 		t.Fatalf("msg: %q", ev[1].Message)
 	}
 	// Same state: nothing new. Worker removed: resolved.
@@ -196,18 +195,18 @@ func TestContainerWildcardRules(t *testing.T) {
 
 	unh := Rule{ID: "u", Enabled: true, Metric: "container_unhealthy", Target: "*"}
 	ev = stepRule(tr, unh, snap, 1)
-	if len(ev) != 1 || ev[0].Subject != "api" || ev[0].Message != "Контейнер api не проходит проверку здоровья" {
+	if len(ev) != 1 || ev[0].Subject != "api" || ev[0].Message != "Контейнер api работает, но не проходит проверку здоровья" {
 		t.Fatalf("unhealthy: %+v", ev)
 	}
 
 	cpu := Rule{ID: "c", Enabled: true, Metric: "container_cpu", Target: "*", Op: ">", Threshold: 90}
 	ev = stepRule(tr, cpu, snap, 1)
-	if len(ev) != 1 || ev[0].Subject != "web" || ev[0].Message != "Контейнер web: CPU 95% > 90%" {
+	if len(ev) != 1 || ev[0].Subject != "web" || ev[0].Message != "Контейнер web загрузил CPU на 95% (порог 90%)" {
 		t.Fatalf("cpu: %+v", ev)
 	}
 	mem := Rule{ID: "m", Enabled: true, Metric: "container_memory", Target: "api", Op: ">", Threshold: 90}
 	ev = stepRule(tr, mem, snap, 1)
-	if len(ev) != 1 || ev[0].Subject != "" || ev[0].Message != "Контейнер api: RAM 91% > 90%" {
+	if len(ev) != 1 || ev[0].Subject != "" || ev[0].Message != "Контейнер api занял 91% памяти (порог 90%)" {
 		t.Fatalf("mem: %+v", ev)
 	}
 

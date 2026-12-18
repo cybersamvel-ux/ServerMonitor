@@ -107,13 +107,29 @@ func pushCategory(metric, state string) string {
 	return "alert"
 }
 
-// decorate adds what the phone needs for the buttons: rule, metric, object.
-func decorate(msgs []pushMessage, metric, target, state string) {
-	cat := pushCategory(metric, state)
+// decorate adds what the phone needs for the buttons and to open the right screen.
+func decorate(msgs []pushMessage, e Event) {
+	cat := pushCategory(e.Metric, e.State)
 	for i := range msgs {
-		msgs[i].Data.Metric = metric
-		msgs[i].Data.Target = target
+		d := &msgs[i].Data
+		d.Metric, d.Target, d.State, d.TS = e.Metric, e.Target, e.State, e.TS
 		msgs[i].CategoryID = cat
+	}
+}
+
+// eventPushes: the pushes about one event, one per phone.
+func (d *daemon) eventPushes(f pushFile, now time.Time, e Event, text pushText, critical bool) []pushMessage {
+	m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), critical)
+	decorate(m, e)
+	f.address(m, d.host, alertIcon(e.Metric, e.State), alertSubject(e, ""))
+	return m
+}
+
+// channelText: the same for chats and mail, where there's no phone to ask for the name.
+func channelText(text pushText, name string) pushText {
+	return func(lg lang) (string, string) {
+		title, body := text(lg)
+		return name + ": " + title, body
 	}
 }
 
@@ -210,19 +226,20 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 	for _, a := range due {
 		r := byID[a.Event.RuleID]
 		e := a.Event
+		if e.Metric == "" {
+			describeEvent(&e, r) // recorded by an older agent
+		}
 		mins := int((now.UnixMilli() - e.TS) / 60_000)
+		name := f.serverName(d.host)
 		text := func(lg lang) (string, string) {
-			title := d.host + TL(lg, ": всё ещё — ", ": still — ") + ruleTitle(e.RuleID, e.RuleName, lg)
-			body := eventText(e, lg) + TL(lg, " · уже ", " · for ") + formatDuration(mins*60, lg)
-			return title, body
+			lasts := TL(lg, "Не решено уже ", "Unresolved for ") + formatDuration(mins*60, lg)
+			return eventTitle(e, lg), lasts + ". " + alertBody(e, name, lg)
 		}
 		queueChannels(channels, channelMsg{
 			Host: d.host, State: "firing", RuleID: e.RuleID, Metric: r.Metric,
-			Target: eventTarget(e, r), Critical: channelCriticalMetrics[r.Metric], TS: e.TS,
-		}, text, now)
-		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), criticalMetrics[r.Metric])
-		decorate(m, r.Metric, eventTarget(a.Event, r), "firing")
-		msgs = append(msgs, m...)
+			Target: eventTarget(e, r), Critical: criticalMetrics[r.Metric], TS: e.TS,
+		}, channelText(text, alertSubject(e, name)), now)
+		msgs = append(msgs, d.eventPushes(f, now, e, text, criticalMetrics[r.Metric])...)
 	}
 	if len(msgs) == 0 {
 		return
@@ -311,9 +328,9 @@ func (d *daemon) digestTick(now time.Time) {
 			continue
 		}
 		c.Level = "all" // the digest was asked for, whatever alerts the channel takes
-		queueChannels([]channel{c}, channelMsg{Host: d.host, State: "info", RuleID: "digest", TS: now.UnixMilli()}, func(lg lang) (string, string) {
+		queueChannels([]channel{c}, channelMsg{Host: d.host, State: "info", RuleID: "digest", TS: now.UnixMilli()}, channelText(func(lg lang) (string, string) {
 			return digestText(*c.Digest, now, d.lastCPU, len(d.firing), lg)
-		}, now)
+		}, f.serverName(d.host)), now)
 	}
 	for tok, c := range f.Digest {
 		if !dueDigest(c, state[tok], now) {
@@ -325,7 +342,7 @@ func (d *daemon) digestTick(now time.Time) {
 			continue
 		}
 		title, body := digestText(c, now, d.lastCPU, len(d.firing), f.lang(tok))
-		_, dead, err := sendPush(digestMessage(tok, title, body))
+		_, dead, err := sendPush(digestMessage(f, d.host, tok, title, body))
 		if err != nil {
 			logf("отправка сводки: %v", err)
 		}
@@ -338,10 +355,11 @@ func (d *daemon) digestTick(now time.Time) {
 	}
 }
 
-func digestMessage(tok, title, body string) []pushMessage {
+func digestMessage(f pushFile, host, tok, title, body string) []pushMessage {
 	m := buildMessages([]string{tok}, title, body, "digest")
 	m[0].Sound = ""
 	m[0].InterruptionLevel = "passive"
+	f.address(m, host, "📊", "")
 	return m
 }
 
@@ -356,7 +374,6 @@ func eventText(e Event, lg lang) string {
 
 func digestText(c digestCfg, now time.Time, cpu float64, firingNow int, lg lang) (string, string) {
 	t := func(ru, en string) string { return TL(lg, ru, en) }
-	host, _ := os.Hostname()
 	since := now.Add(-c.period())
 	word := t("сутки", "day")
 	if c.Every == "week" {
@@ -369,7 +386,7 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int, lg lang)
 	total := 0
 	for _, e := range filterEventsSince(ev, since.UnixMilli()) {
 		if e.State == "firing" || e.State == "info" {
-			counts[ruleTitle(e.RuleID, e.RuleName, lg)]++
+			counts[eventTitle(e, lg)]++
 			total++
 		}
 	}
@@ -420,10 +437,10 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int, lg lang)
 				up++
 			}
 		}
-		more = append(more, fmt.Sprintf(t("контейнеры %d/%d", "containers %d/%d"), up, len(snap.Docker)))
+		more = append(more, fmt.Sprintf(t("работает контейнеров: %d из %d", "containers running: %d of %d"), up, len(snap.Docker)))
 	}
-	if days := diskDaysLeft(loadDiskHistory()); days >= 0 && days < 60 {
-		more = append(more, fmt.Sprintf(t("диск заполнится через ~%d дн.", "disk full in ~%d days"), int(days)))
+	if left := diskDaysLeft(loadDiskHistory()); left >= 0 && left < 60 {
+		more = append(more, fmt.Sprintf(t("диск заполнится через ~%s", "disk full in ~%s"), days(int(left), lg)))
 	}
 	if rx, tx := trafficSince(since); rx+tx > 0 {
 		more = append(more, t("трафик ↓", "traffic ↓")+formatGB(float64(rx), lg)+" ↑"+formatGB(float64(tx), lg))
@@ -434,7 +451,7 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int, lg lang)
 	if len(more) > 0 {
 		lines = append(lines, strings.Join(more, " · "))
 	}
-	return host + t(": сводка за ", ": summary for the ") + word, strings.Join(lines, "\n")
+	return t("сводка за ", "summary for the ") + word, strings.Join(lines, "\n")
 }
 
 // trafficSince sums the daemon's per-day totals from the day of `since`.

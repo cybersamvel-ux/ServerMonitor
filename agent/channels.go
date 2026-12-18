@@ -98,12 +98,6 @@ const (
 	achatAPI          = "https://api.a-chat.app"
 )
 
-// channelCriticalMetrics: what a "critical only" channel gets.
-var channelCriticalMetrics = map[string]bool{
-	"disk": true, "memory": true, "container_down": true, "service_down": true,
-	"host_down": true, "site_down": true, "disk_health": true,
-}
-
 func channelsPath() string { return filepath.Join(configDir, "channels.json") }
 
 func loadChannels() ([]channel, error) {
@@ -402,16 +396,10 @@ func cutRunes(s string, n int) string {
 }
 
 func (m channelMsg) icon() string {
-	switch m.State {
-	case "firing":
-		if m.Critical {
-			return "🔴"
-		}
-		return "🟠"
-	case "resolved":
-		return "✅"
+	if m.Critical && m.State == "firing" {
+		return "🔴"
 	}
-	return "ℹ️"
+	return alertIcon(m.Metric, m.State)
 }
 
 // botURL: A-chat's bot API has the same shape as Telegram's.

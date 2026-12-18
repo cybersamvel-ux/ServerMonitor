@@ -55,6 +55,13 @@ type Event struct {
 	MessageEn string `json:"messageEn,omitempty"`
 	// Which container a "*" rule is about; empty for ordinary rules.
 	Subject string `json:"subject,omitempty"`
+	// What it is about and its headline (agent 0.4.2+): the app opens the right
+	// screen by them. Host: the watched server of a host_down alert.
+	Metric  string `json:"metric,omitempty"`
+	Target  string `json:"target,omitempty"`
+	Host    string `json:"host,omitempty"`
+	Title   string `json:"title,omitempty"`
+	TitleEn string `json:"titleEn,omitempty"`
 }
 
 var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "inodes": true, "swap": true, "net_usage": true, "traffic_quota": true}
@@ -420,6 +427,17 @@ func crashResult(c container) evalResult {
 	return r
 }
 
+// healthResult is the container_unhealthy result for one container. While a check
+// is only starting nothing is known yet; without one (stopped) it can't fail.
+func healthResult(c container) evalResult {
+	bad := c.Health == "unhealthy"
+	r := evalResult{Known: c.Health != "starting", Cond: bad, Value: b2f(bad), Detail: c.Health}
+	if c.Health == "" {
+		r.Detail = c.State
+	}
+	return r
+}
+
 type subResult struct {
 	Subject string
 	evalResult
@@ -464,8 +482,7 @@ func evaluateAll(r Rule, s Snapshot) (res []subResult, known bool) {
 			if r.Metric == "container_down" {
 				res = append(res, subResult{c.Name, crashResult(c)})
 			} else {
-				bad := c.Health == "unhealthy"
-				res = append(res, subResult{c.Name, evalResult{Known: c.Health != "", Cond: bad, Value: b2f(bad), Detail: c.Health}})
+				res = append(res, subResult{c.Name, healthResult(c)})
 			}
 		}
 	case "container_cpu", "container_memory":
@@ -505,6 +522,8 @@ type evalResult struct {
 	Detail string // state of container/service
 	// English Detail where it is a phrase; empty = same as Detail.
 	DetailEn string
+	// The object itself is gone (a removed container, a site no longer checked).
+	Gone bool
 }
 
 // detail returns Detail in the given language.
@@ -602,19 +621,20 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 		return evalResult{Known: true, Cond: down, Value: b2f(down), Detail: st}
 	case "container_unhealthy":
 		c, ok := s.findContainer(r.Target)
-		if !ok || c.Health == "" {
-			return evalResult{}
+		if !ok {
+			// Removed: nothing left to be unhealthy.
+			return evalResult{Known: s.Docker != nil, Gone: true}
 		}
-		bad := c.Health == "unhealthy"
-		return evalResult{Known: true, Cond: bad, Value: b2f(bad), Detail: c.Health}
+		return healthResult(c)
 	case "container_cpu", "container_memory":
 		c, ok := s.findContainer(r.Target)
 		if !ok {
-			return evalResult{}
+			return evalResult{Known: s.Docker != nil, Gone: true}
 		}
 		u, ok := s.Usage[c.Name]
 		if !ok {
-			return evalResult{}
+			// A stopped container uses nothing; a running one just wasn't measured.
+			return evalResult{Known: c.State != "running", Gone: true}
 		}
 		v = u.CPU
 		if r.Metric == "container_memory" {
@@ -762,7 +782,8 @@ func ruleOffEvent(key string, prev *firingAlert, now int64) Event {
 		e.Subject = key[i+1:]
 	}
 	if prev != nil {
-		e.RuleName = prev.Event.RuleName
+		p := prev.Event
+		e.RuleName, e.Metric, e.Target, e.Host = p.RuleName, p.Metric, p.Target, p.Host
 	}
 	return e
 }
@@ -784,152 +805,11 @@ func lastStates(ev []Event) map[string]Event {
 	return m
 }
 
-var metricLabels = map[lang]map[string]string{
-	langRU: {
-		"cpu": "CPU", "memory": "RAM", "disk": "Диск", "inodes": "Inode на /", "swap": "Swap", "load1": "Нагрузка",
-		"container_cpu": "CPU", "container_memory": "RAM",
-		"net_in": "Входящий трафик", "net_out": "Исходящий трафик", "net_usage": "Канал загружен на",
-		"traffic_quota": "Израсходовано трафика",
-		"ssl_days":      "SSL-сертификат",
-	},
-	langEN: {
-		"cpu": "CPU", "memory": "RAM", "disk": "Disk", "inodes": "Inodes on /", "swap": "Swap", "load1": "Load",
-		"container_cpu": "CPU", "container_memory": "RAM",
-		"net_in": "Incoming traffic", "net_out": "Outgoing traffic", "net_usage": "Link utilization",
-		"traffic_quota": "Traffic used",
-		"ssl_days":      "SSL certificate",
-	},
-}
-
-func formatDuration(sec int, lg lang) string {
-	h, m, s := TL(lg, "ч", "h"), TL(lg, "мин", "min"), TL(lg, "с", "s")
-	switch {
-	case sec >= 3600 && sec%3600 == 0:
-		return fmt.Sprintf("%d %s", sec/3600, h)
-	case sec >= 60 && sec%60 == 0:
-		return fmt.Sprintf("%d %s", sec/60, m)
-	case sec >= 60:
-		return fmt.Sprintf("%d %s %d %s", sec/60, m, sec%60, s)
-	}
-	return fmt.Sprintf("%d %s", sec, s)
-}
-
-func formatValue(metric string, v float64, lg lang) string {
-	if metric == "net_in" || metric == "net_out" {
-		return strconv.FormatFloat(math.Round(v), 'f', -1, 64) + TL(lg, " Мбит/с", " Mbit/s")
-	}
-	if percentMetrics[metric] || metric == "container_cpu" || metric == "container_memory" {
-		return strconv.FormatFloat(math.Round(v), 'f', -1, 64) + "%"
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
-// eventMessage builds a human-readable message, e.g. "CPU 93% > 90% уже 2 мин"
-// (Russian) or "CPU 93% > 90% for 2 min" (English).
-func eventMessage(r Rule, state string, res evalResult, lg lang) string {
-	t := func(ru, en string) string { return TL(lg, ru, en) }
-	detail := res.detail(lg)
-	if k8sMetrics[r.Metric] {
-		return kubeMessage(r, state, res, lg)
-	}
-	if r.Metric == "wp_updates" {
-		return wpMessage(r, state, res, lg)
-	}
-	switch r.Metric {
-	case "disk_days":
-		if state == "firing" {
-			if res.Value < 1 {
-				return t("Диск / заполнится меньше чем через сутки при нынешнем росте", "Disk / will fill up in less than a day at the current growth rate")
-			}
-			return fmt.Sprintf(t("Диск / заполнится примерно через %d дн. при нынешнем росте", "Disk / will fill up in about %d days at the current growth rate"), int(res.Value))
-		}
-		return fmt.Sprintf(t("Рост диска замедлился — до заполнения больше %g дн.", "Disk growth slowed down — more than %g days until full"), r.Threshold)
-	case "disk_health":
-		if state == "firing" {
-			return detail
-		}
-		return t("С дисками снова всё в порядке", "Disks are healthy again")
-	case "backup_age":
-		if state == "firing" {
-			if res.Value < 0 {
-				if detail != "" {
-					return fmt.Sprintf(t("Бэкап «%s»: %s", "Backup “%s”: %s"), r.Name, detail)
-				}
-				return fmt.Sprintf(t("Бэкап «%s» ещё ни разу не прошёл успешно", "Backup “%s” has never succeeded yet"), r.Name)
-			}
-			return fmt.Sprintf(t("Бэкап «%s» не делался %s (ожидается раз в %s)", "Backup “%s” has not run for %s (expected every %s)"), r.Name, ageText(int64(res.Value)*3600, lg), ageText(int64(r.Threshold)*3600, lg))
-		}
-		return fmt.Sprintf(t("Бэкап «%s» снова свежий", "Backup “%s” is fresh again"), r.Name)
-	case "ssl_days":
-		days := int(math.Floor(res.Value))
-		if state == "firing" {
-			if days < 0 {
-				return fmt.Sprintf(t("SSL-сертификат %s истёк", "SSL certificate %s has expired"), detail)
-			}
-			return fmt.Sprintf(t("SSL-сертификат %s истекает через %d дн.", "SSL certificate %s expires in %d days"), detail, days)
-		}
-		return fmt.Sprintf(t("SSL-сертификаты в порядке: ближайший (%s) — через %d дн.", "SSL certificates are fine: the nearest (%s) expires in %d days"), detail, days)
-	case "container_down":
-		if state == "firing" {
-			if res.Detail == "not found" {
-				return fmt.Sprintf(t("Контейнер %s не найден", "Container %s not found"), r.Target)
-			}
-			return fmt.Sprintf(t("Контейнер %s не работает (%s)", "Container %s is down (%s)"), r.Target, detail)
-		}
-		switch res.Detail {
-		case "running", "":
-			if res.Detail == "" && r.Target != "" {
-				return fmt.Sprintf(t("Контейнер %s больше не в аварии", "Container %s is no longer failing"), r.Target)
-			}
-			return fmt.Sprintf(t("Контейнер %s снова работает", "Container %s is running again"), r.Target)
-		}
-		return fmt.Sprintf(t("Контейнер %s больше не в аварии (%s)", "Container %s is no longer failing (%s)"), r.Target, detail)
-	case "container_unhealthy":
-		if state == "firing" {
-			return fmt.Sprintf(t("Контейнер %s не проходит проверку здоровья", "Container %s is failing its health check"), r.Target)
-		}
-		return fmt.Sprintf(t("Контейнер %s снова здоров", "Container %s is healthy again"), r.Target)
-	case "service_down":
-		if state == "firing" {
-			return fmt.Sprintf(t("Сервис %s не активен (%s)", "Service %s is not active (%s)"), r.Target, detail)
-		}
-		return fmt.Sprintf(t("Сервис %s снова активен", "Service %s is active again"), r.Target)
-	case "host_down":
-		if state == "firing" {
-			return fmt.Sprintf(t("%s (%s) недоступен: %s", "%s (%s) is unreachable: %s"), r.Name, r.Target, detail)
-		}
-		return fmt.Sprintf(t("%s (%s) снова на связи", "%s (%s) is reachable again"), r.Name, r.Target)
-	case "site_down":
-		if state == "firing" {
-			if detail != "" {
-				return fmt.Sprintf(t("Сайт %s не отвечает: %s", "Site %s is not responding: %s"), r.Target, detail)
-			}
-			return fmt.Sprintf(t("Сайт %s не отвечает", "Site %s is not responding"), r.Target)
-		}
-		return fmt.Sprintf(t("Сайт %s снова работает", "Site %s is up again"), r.Target)
-	}
-	label := metricLabels[lg][r.Metric]
-	if r.Metric == "container_cpu" || r.Metric == "container_memory" {
-		label = t("Контейнер ", "Container ") + r.Target + ": " + label
-	}
-	val := formatValue(r.Metric, res.Value, lg)
-	thr := formatValue(r.Metric, r.Threshold, lg)
-	if state == "firing" {
-		msg := fmt.Sprintf("%s %s %s %s", label, val, r.Op, thr)
-		if r.Metric == "traffic_quota" && detail != "" {
-			msg = fmt.Sprintf("%s %s (%s)", label, val, detail)
-		}
-		if r.ForSeconds > 0 {
-			msg += t(" уже ", " for ") + formatDuration(r.ForSeconds, lg)
-		}
-		return msg
-	}
-	return fmt.Sprintf(t("%s %s — в норме", "%s %s — back to normal"), label, val)
-}
-
 func makeEvent(r Rule, state string, res evalResult, ts int64) Event {
-	return Event{ID: newEventID(ts), RuleID: r.ID, RuleName: r.Name, State: state, Value: res.Value, TS: ts,
+	e := Event{ID: newEventID(ts), RuleID: r.ID, RuleName: r.Name, State: state, Value: res.Value, TS: ts,
 		Message: eventMessage(r, state, res, langRU), MessageEn: eventMessage(r, state, res, langEN)}
+	describeEvent(&e, r)
+	return e
 }
 
 // makeSubjectEvent is makeEvent for one container of a "*" rule.
@@ -954,11 +834,11 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 	var out []Event
 	seen := map[string]bool{}
 	for _, res := range results {
+		key := ruleKey(r.ID, res.Subject)
+		seen[key] = true
 		if !res.Known {
 			continue
 		}
-		key := ruleKey(r.ID, res.Subject)
-		seen[key] = true
 		if tr := t.StepKey(key, r.ForSeconds, res.Cond, now); tr != "" {
 			out = append(out, makeSubjectEvent(r, res.Subject, tr, res.evalResult, now))
 		}
@@ -970,7 +850,7 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 			}
 			subject := key[len(r.ID)+1:]
 			if tr := t.StepKey(key, r.ForSeconds, false, now); tr != "" {
-				out = append(out, makeSubjectEvent(r, subject, tr, evalResult{Known: true}, now))
+				out = append(out, makeSubjectEvent(r, subject, tr, evalResult{Known: true, Gone: true}, now))
 			}
 			delete(t.states, key)
 		}
