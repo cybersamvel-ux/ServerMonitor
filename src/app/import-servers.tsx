@@ -14,7 +14,8 @@ import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useHeaderInset } from '@/components/screen';
 import { useTheme } from '@/hooks/use-theme';
 import { switchManyToDeviceKey } from '@/lib/device-key';
-import { tr } from '@/lib/i18n';
+import { pl, tr } from '@/lib/i18n';
+import { installAgent } from '@/lib/agent';
 import { parseServerList, withoutDuplicates } from '@/lib/import-servers';
 import { saveSecret } from '@/lib/secrets';
 import { addServer, getServer, useServers, type Server } from '@/lib/servers';
@@ -43,6 +44,8 @@ export default function ImportServersScreen() {
   const [added, setAdded] = useState<Server[] | null>(null);
   const [checks, setChecks] = useState<Record<string, Check>>({});
   const [keyNote, setKeyNote] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [agentNote, setAgentNote] = useState<string | null>(null);
 
   const parsed = useMemo(
     () => parseServerList(text, defaultUser.trim() || 'root'),
@@ -118,6 +121,35 @@ export default function ImportServersScreen() {
     setBusy(false);
   };
 
+  const okIds = Object.entries(checks)
+    .filter(([, c]) => c.state === 'ok')
+    .map(([id]) => id);
+  const installAgents = async () => {
+    setInstalling(true);
+    let good = 0;
+    await eachLimited(
+      okIds,
+      async (id) => {
+        const s = getServer(id);
+        if (!s) return;
+        try {
+          await installAgent(s);
+          good++;
+        } catch {
+          // shown by the count below
+        }
+      },
+      4,
+    );
+    setInstalling(false);
+    setAgentNote(
+      tr(
+        `Агент установлен: ${good} из ${okIds.length}`,
+        `Agent installed: ${good} of ${okIds.length}`,
+      ),
+    );
+  };
+
   if (added) {
     const done = Object.values(checks).filter((c) => c.state !== 'wait').length;
     const failed = Object.values(checks).filter((c) => c.state === 'fail').length;
@@ -170,6 +202,21 @@ export default function ImportServersScreen() {
           })}
         </ListSection>
         {keyNote && <ThemedText style={{ color: theme.textSecondary }}>{keyNote}</ThemedText>}
+        {!busy && okIds.length > 0 && (
+          <Button
+            title={
+              agentNote ??
+              tr(
+                `Установить агент на ${okIds.length} ${pl(okIds.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+                `Install the agent on ${okIds.length} ${pl(okIds.length, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+              )
+            }
+            variant="secondary"
+            loading={installing}
+            disabled={installing || agentNote != null}
+            onPress={installAgents}
+          />
+        )}
         <Button
           title={tr('Готово', 'Done')}
           disabled={busy}

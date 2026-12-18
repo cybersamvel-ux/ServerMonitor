@@ -2,7 +2,17 @@ import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  View,
+} from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -25,14 +35,18 @@ import {
   type ServiceKind,
   type ServiceResult,
 } from '@/lib/fleet-ops';
-import { runShell } from '@/lib/agent';
+import { agentStatus, installAgent, runShell } from '@/lib/agent';
+import { withActivity } from '@/lib/live-activity';
+import { getSettings } from '@/lib/settings';
+import { runOn, useSnippets, type RunResult } from '@/lib/snippets';
+import { upgradeMany, type BulkResult } from '@/lib/updates';
 import { logAction } from '@/lib/action-log';
 import { groupColor, groupNames, useGroupsState } from '@/lib/groups';
 import { pl, tr } from '@/lib/i18n';
 import { ordered, useServers, type Server } from '@/lib/servers';
 import type { FoundSite } from '@/lib/site-discovery';
 
-type Tab = 'ips' | 'domains' | 'services';
+type Tab = 'command' | 'updates' | 'agent' | 'ips' | 'domains' | 'services';
 type Scope = { kind: 'all' } | { kind: 'group'; name: string } | { kind: 'pick' };
 
 const check = { ios: 'checkmark', android: 'check', web: 'check' } as const;
@@ -72,6 +86,30 @@ export default function FleetScreen() {
     icon: SymbolViewProps['name'];
     color: string;
   }[] = [
+    {
+      id: 'command',
+      title: tr('Выполнить команду', 'Run a command'),
+      subtitle: tr(
+        'Своя команда или сохранённая из «Команд»',
+        'Your own or a saved one from Commands',
+      ),
+      icon: { ios: 'terminal.fill', android: 'terminal', web: 'terminal' },
+      color: '#34C759',
+    },
+    {
+      id: 'updates',
+      title: tr('Обновить пакеты', 'Update packages'),
+      subtitle: tr('Безопасности или все, без перезагрузки', 'Security or all, no reboot'),
+      icon: { ios: 'arrow.down.circle.fill', android: 'system_update', web: 'system_update' },
+      color: '#FF2D55',
+    },
+    {
+      id: 'agent',
+      title: tr('Агент smagent', 'smagent agent'),
+      subtitle: tr('Установить или обновить на всех выбранных', 'Install or update on all chosen'),
+      icon: { ios: 'cpu', android: 'memory', web: 'memory' },
+      color: '#8E8E93',
+    },
     {
       id: 'ips',
       title: tr('IP-адреса', 'IP addresses'),
@@ -171,6 +209,12 @@ export default function FleetScreen() {
             <ThemedText style={{ color: theme.textSecondary }}>
               {tr('Выберите хотя бы один сервер.', 'Choose at least one server.')}
             </ThemedText>
+          ) : tab === 'command' ? (
+            <CommandTab key={scopeKey} servers={servers} />
+          ) : tab === 'updates' ? (
+            <UpdatesTab key={scopeKey} servers={servers} />
+          ) : tab === 'agent' ? (
+            <AgentTab key={scopeKey} servers={servers} />
           ) : tab === 'ips' ? (
             <IpsTab key={scopeKey} servers={servers} />
           ) : tab === 'domains' ? (
@@ -312,6 +356,245 @@ function useFleetRun<T>() {
 }
 
 const open = (s: Server) => router.push(`/server/${s.id}`);
+
+const okIcon = {
+  ios: 'checkmark.circle.fill',
+  android: 'check_circle',
+  web: 'check_circle',
+} as const;
+const failIcon = { ios: 'xmark.octagon.fill', android: 'error', web: 'error' } as const;
+
+function CommandTab({ servers }: { servers: Server[] }) {
+  const theme = useTheme();
+  const snippets = useSnippets() ?? [];
+  const [command, setCommand] = useState('');
+  const [root, setRoot] = useState(false);
+  const { rows, busy, run } = useFleetRun<RunResult>();
+  const go = async () => {
+    const cmd = command.trim();
+    if (!cmd) return;
+    if (
+      !(await confirmAction(
+        tr('Выполнить команду?', 'Run the command?'),
+        tr(
+          `На ${servers.length} серверах${root ? ' от root' : ''}:\n${cmd}`,
+          `On ${servers.length} servers${root ? ' as root' : ''}:\n${cmd}`,
+        ),
+        tr('Выполнить', 'Run'),
+      ))
+    )
+      return;
+    await run(servers, (s) => runOn(s, { name: '', command: cmd, root }));
+  };
+  return (
+    <>
+      {snippets.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chips}>
+          {snippets.map((sn) => (
+            <Chip
+              key={sn.id}
+              label={sn.name}
+              active={command === sn.command}
+              onPress={() => {
+                setCommand(sn.command);
+                setRoot(!!sn.root);
+              }}
+            />
+          ))}
+        </ScrollView>
+      )}
+      <Input
+        multiline
+        value={command}
+        onChangeText={setCommand}
+        placeholder="uptime && df -h /"
+        style={[styles.multi, styles.mono]}
+        textAlignVertical="top"
+      />
+      <View style={styles.switchRow}>
+        <ThemedText style={styles.flex}>{tr('От root (sudo)', 'As root (sudo)')}</ThemedText>
+        <Switch value={root} onValueChange={setRoot} />
+      </View>
+      <Button
+        title={tr('Выполнить', 'Run')}
+        loading={busy}
+        disabled={busy || !command.trim()}
+        onPress={go}
+      />
+      {rows.length > 0 && (
+        <ListSection
+          header={tr(
+            `Готово: ${rows.length} из ${servers.length}`,
+            `Done: ${rows.length} of ${servers.length}`,
+          )}
+          footer={tr('Нажмите, чтобы увидеть весь вывод.', 'Tap to see the full output.')}>
+          {rows.map((r) => {
+            const ok = r.data?.status === 'ok';
+            const out = r.error ?? r.data?.output ?? '';
+            return (
+              <ListRow
+                key={r.server.id}
+                icon={ok ? okIcon : failIcon}
+                iconColor={ok ? theme.success : theme.danger}
+                title={r.server.name}
+                subtitle={out.trim().split('\n').slice(-2).join(' ⏎ ') || tr('(пусто)', '(empty)')}
+                onPress={() =>
+                  Alert.alert(r.server.name, out.slice(-3000) || tr('(пусто)', '(empty)'))
+                }
+              />
+            );
+          })}
+        </ListSection>
+      )}
+    </>
+  );
+}
+
+function UpdatesTab({ servers }: { servers: Server[] }) {
+  const theme = useTheme();
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [results, setResults] = useState<BulkResult[]>([]);
+  const go = async (kind: 'upgrade-security' | 'upgrade-all') => {
+    const safe = getSettings().safeUpdates;
+    if (
+      !(await confirmAction(
+        kind === 'upgrade-all'
+          ? tr('Обновить все пакеты?', 'Update all packages?')
+          : tr('Установить обновления безопасности?', 'Install security updates?'),
+        tr(
+          `На ${servers.length} серверах, по 3 одновременно. ${safe ? 'Безопасный режим: копия /etc и проверка входа по SSH после.' : 'Безопасный режим выключен.'} Серверы не перезагружаются.`,
+          `On ${servers.length} servers, 3 at a time. ${safe ? 'Safe mode: /etc backup and an SSH login check afterwards.' : 'Safe mode is off.'} Servers won't be rebooted.`,
+        ),
+        tr('Обновить', 'Update'),
+      ))
+    )
+      return;
+    setBusy(true);
+    setResults([]);
+    const n = servers.length;
+    const res = await withActivity(
+      'fleet-upgrade',
+      {
+        title: tr('Обновление пакетов', 'Package update'),
+        server: `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+        progress: 0,
+      },
+      (p) =>
+        upgradeMany(servers, kind, {
+          safe,
+          onProgress: (done, total) => {
+            setProgress(tr(`${done} из ${total}`, `${done} of ${total}`));
+            p(tr(`${done} из ${total}`, `${done} of ${total}`), done / total);
+          },
+        }),
+    ).catch(() => [] as BulkResult[]);
+    setResults(res);
+    setProgress('');
+    setBusy(false);
+  };
+  const color = (st: BulkResult['state']) =>
+    st === 'ok'
+      ? theme.success
+      : st === 'error'
+        ? theme.danger
+        : st === 'running'
+          ? theme.accent
+          : theme.textSecondary;
+  return (
+    <>
+      <Button
+        title={tr('Обновления безопасности', 'Security updates')}
+        loading={busy}
+        disabled={busy}
+        onPress={() => go('upgrade-security')}
+      />
+      <Button
+        title={tr('Все обновления', 'All updates')}
+        variant="secondary"
+        disabled={busy}
+        onPress={() => go('upgrade-all')}
+      />
+      {!!progress && <ThemedText style={{ color: theme.textSecondary }}>{progress}</ThemedText>}
+      {results.length > 0 && (
+        <ListSection>
+          {results.map((r) => (
+            <ListRow
+              key={r.server.id}
+              icon={r.state === 'error' ? failIcon : okIcon}
+              iconColor={color(r.state)}
+              title={r.server.name}
+              subtitle={`${r.message}${r.reboot ? tr(' · нужна перезагрузка', ' · reboot needed') : ''}`}
+              chevron
+              onPress={() => router.push(`/server/${r.server.id}/updates`)}
+            />
+          ))}
+        </ListSection>
+      )}
+    </>
+  );
+}
+
+function AgentTab({ servers }: { servers: Server[] }) {
+  const theme = useTheme();
+  const { rows, busy, run } = useFleetRun<string>();
+  const go = async () => {
+    if (
+      !(await confirmAction(
+        tr('Установить агент?', 'Install the agent?'),
+        tr(
+          `smagent с GitHub на ${servers.length} серверов (где он есть — обновится). Нужен root или sudo.`,
+          `smagent from GitHub on ${servers.length} servers (updated where present). Needs root or sudo.`,
+        ),
+        tr('Установить', 'Install'),
+      ))
+    )
+      return;
+    await run(servers, async (s) => {
+      await installAgent(s);
+      const st = await agentStatus(s);
+      return st.installed ? st.version : '';
+    });
+  };
+  return (
+    <>
+      <ThemedText style={{ color: theme.textSecondary }}>
+        {tr(
+          'Агент нужен для алертов, push-уведомлений и большинства инструментов.',
+          'The agent powers alerts, push notifications and most tools.',
+        )}
+      </ThemedText>
+      <Button
+        title={tr('Установить / обновить', 'Install / update')}
+        loading={busy}
+        disabled={busy}
+        onPress={go}
+      />
+      {rows.length > 0 && (
+        <ListSection
+          header={tr(
+            `Готово: ${rows.length} из ${servers.length}`,
+            `Done: ${rows.length} of ${servers.length}`,
+          )}>
+          {rows.map((r) => (
+            <ListRow
+              key={r.server.id}
+              icon={r.error ? failIcon : okIcon}
+              iconColor={r.error ? theme.danger : theme.success}
+              title={r.server.name}
+              subtitle={r.error ?? (r.data ? tr(`версия ${r.data}`, `version ${r.data}`) : '')}
+              chevron
+              onPress={() => open(r.server)}
+            />
+          ))}
+        </ListSection>
+      )}
+    </>
+  );
+}
 
 function IpsTab({ servers }: { servers: Server[] }) {
   const theme = useTheme();
@@ -678,6 +961,9 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', gap: Spacing.two },
   multi: { minHeight: 80, fontSize: 13 },
   panel: { gap: Spacing.three },
+  mono: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }) },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  flex: { flex: 1 },
   step: { fontSize: 13, fontWeight: '600', textTransform: 'uppercase', marginLeft: 16 },
   sheet: { flex: 1 },
   sheetBar: {
