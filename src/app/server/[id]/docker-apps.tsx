@@ -1,8 +1,9 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import type { SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
+import { EdgeScroll } from '@/components/edge-scroll';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
@@ -187,10 +188,7 @@ export default function DockerAppsScreen() {
           'Find an app: wordpress, vpn, logs…',
         )}
       />
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.cats}>
+      <EdgeScroll contentContainerStyle={styles.cats}>
         <Chip label={tr('Все', 'All')} active={!cat} onPress={() => setCat(null)} />
         {CATEGORIES.map((c) => (
           <Chip
@@ -200,7 +198,7 @@ export default function DockerAppsScreen() {
             onPress={() => setCat(cat === c.id ? null : c.id)}
           />
         ))}
-      </ScrollView>
+      </EdgeScroll>
 
       {groups.map((g, i) => (
         <ListSection

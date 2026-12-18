@@ -1,8 +1,9 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
+import { EdgeScroll } from '@/components/edge-scroll';
 import { Button } from '@/components/button';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
@@ -407,10 +408,7 @@ export default function KubeScreen() {
       {ov && (
         <>
           {ov.contexts.length > 1 && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chips}>
+            <EdgeScroll contentContainerStyle={styles.chips}>
               {ov.contexts.map((c) => (
                 <Chip
                   key={c}
@@ -419,7 +417,7 @@ export default function KubeScreen() {
                   onPress={() => setSel(setKubeSelection(id, { context: c, ns: null }))}
                 />
               ))}
-            </ScrollView>
+            </EdgeScroll>
           )}
 
           <ListSection header={tr('Кластер', 'Cluster')}>

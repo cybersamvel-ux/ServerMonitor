@@ -1,3 +1,4 @@
+import { EdgeScroll } from '@/components/edge-scroll';
 import { ServerDashboard } from '@/components/server-dashboard';
 import {
   LIST_COLUMN_WIDTH,
@@ -18,7 +19,6 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
@@ -443,10 +443,7 @@ export default function ServersScreen() {
       )}
 
       {tagList.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tags}>
+        <EdgeScroll contentContainerStyle={styles.tags}>
           <Chip
             label={tr('Все группы', 'All groups')}
             active={!activeTag}
@@ -460,7 +457,7 @@ export default function ServersScreen() {
               onPress={() => setTag(activeTag === t ? null : t)}
             />
           ))}
-        </ScrollView>
+        </EdgeScroll>
       )}
 
       {servers.length > 0 && !showTools && (
