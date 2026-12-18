@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -28,6 +29,10 @@ type container struct {
 	// Labelled monitor.oneshot=true (or smagent.oneshot): a job that is
 	// expected to stop; never reported as crashed.
 	OneShot bool `json:"oneShot,omitempty"`
+	// Docker couldn't start it (a taken port, a missing file).
+	StartError bool `json:"-"`
+	// What crashed() says, for the app.
+	Crashed bool `json:"crashed"`
 	// Restarts seen within restartWindow while running (set by the daemon).
 	RecentRestarts int `json:"-"`
 }
@@ -62,27 +67,35 @@ func exitCodeFromStatus(status string) int {
 	return n
 }
 
-// cleanExit: the process ended on its own without an error, or was stopped
-// (SIGTERM 143, SIGINT 130) — e.g. `docker stop` / `compose stop`.
-func cleanExit(code int) bool { return code == 0 || code == 143 || code == 130 }
+// cleanExit: the process ended on its own without an error, or was stopped: SIGTERM
+// 143, SIGINT 130, and SIGKILL 137, which is how `docker stop` ends a program that
+// ignores SIGTERM (a kill for lack of memory is told apart by OOMKilled).
+func cleanExit(code int) bool { return code == 0 || code == 143 || code == 130 || code == 137 }
 
 // restartLoopMin restarts within restartWindow count as a crash loop.
 const restartLoopMin = 3
 
-// crashed reports a container that stopped because something went wrong:
-// it keeps restarting, is dead, was OOM-killed, exited with an error code or
-// keeps crashing and coming back. Not a crash: a finished one-shot job
-// (exit 0), a manual stop, or anything labelled monitor.oneshot=true.
+// crashed reports a container that stopped because something went wrong: it keeps
+// failing and restarting, is dead, was OOM-killed, couldn't start, or exited with an
+// error code. Not a crash: a job that finished (exit 0) even if it is started again and
+// again, a manual stop, or anything labelled monitor.oneshot=true.
 func (c container) crashed() bool {
 	if c.OneShot {
 		return false
 	}
 	switch c.State {
-	case "restarting", "dead":
+	case "restarting":
+		return c.ExitCode != 0
+	case "dead":
 		return true
 	case "exited":
-		if c.OOMKilled {
+		if c.OOMKilled || c.StartError {
 			return true
+		}
+		// Docker itself restarts these whenever they end: one that stays down was
+		// stopped by hand, whatever code it left with.
+		if c.RestartPolicy == "always" || c.RestartPolicy == "unless-stopped" {
+			return false
 		}
 		return c.ExitCode != -1 && !cleanExit(c.ExitCode)
 	case "running":
@@ -91,8 +104,35 @@ func (c container) crashed() bool {
 	return false
 }
 
-// inspectLine: id|exit code|oom|restart count|restart policy|labels
-const inspectFormat = `{{.Id}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.HostConfig.RestartPolicy.Name}}|{{index .Config.Labels "monitor.oneshot"}}{{index .Config.Labels "smagent.oneshot"}}`
+// failedExits counts error codes in the output of `docker events` for "die".
+func failedExits(out string) (n int) {
+	for _, line := range strings.Fields(out) {
+		if code, err := strconv.Atoi(line); err == nil && !cleanExit(code) {
+			n++
+		}
+	}
+	return n
+}
+
+// dropCleanRestarts: a worker that finishes its work and is started again also has a
+// growing restart count; only those that ended with an error are crashes.
+func dropCleanRestarts(cs []container) {
+	for i := range cs {
+		c := &cs[i]
+		if c.State != "running" || c.RecentRestarts < restartLoopMin {
+			continue
+		}
+		out, _, err := runCmd("docker", "events", "--since", fmt.Sprintf("%ds", restartWindow), "--until", "0s",
+			"--filter", "event=die", "--filter", "container="+c.ID, "--format", "{{.Actor.Attributes.exitCode}}")
+		// Docker keeps only the latest events: without any there is nothing to go by.
+		if err == nil && strings.TrimSpace(out) != "" {
+			c.RecentRestarts = min(c.RecentRestarts, failedExits(out))
+		}
+	}
+}
+
+// inspectFormat: id|exit code|oom|restart count|restart policy|labels|couldn't start
+const inspectFormat = `{{.Id}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.HostConfig.RestartPolicy.Name}}|{{index .Config.Labels "monitor.oneshot"}}{{index .Config.Labels "smagent.oneshot"}}|{{if .State.Error}}true{{end}}`
 
 // parseInspect merges `docker inspect -f inspectFormat` output into cs.
 func parseInspect(cs []container, out string) {
@@ -116,6 +156,7 @@ func parseInspect(cs []container, out string) {
 			}
 		}
 		c.OOMKilled = f[2] == "true"
+		c.StartError = len(f) > 6 && f[6] == "true"
 		c.RestartCount, _ = strconv.Atoi(f[3])
 		c.RestartPolicy = f[4]
 		label := strings.ToLower(strings.ReplaceAll(f[5], "<no value>", ""))
@@ -272,6 +313,10 @@ func listContainers() ([]container, error) {
 	cs, err := parseDockerPs(out)
 	if err != nil {
 		return nil, failed(T("Не удалось разобрать вывод docker ps: %v", "Failed to parse docker ps output: %v"), err)
+	}
+	inspectContainers(cs)
+	for i := range cs {
+		cs[i].Crashed = cs[i].crashed()
 	}
 	return cs, nil
 }

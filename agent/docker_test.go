@@ -56,6 +56,32 @@ func TestValidators(t *testing.T) {
 	}
 }
 
+func TestStoppedIsNotCrashed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		c    container
+		want bool
+	}{
+		"job finished":                    {container{State: "exited", ExitCode: 0, RestartPolicy: "no"}, false},
+		"docker stop, SIGTERM ignored":    {container{State: "exited", ExitCode: 137, RestartPolicy: "no"}, false},
+		"stopped by hand, code 1":         {container{State: "exited", ExitCode: 1, RestartPolicy: "unless-stopped"}, false},
+		"stopped by hand, always":         {container{State: "exited", ExitCode: 2, RestartPolicy: "always"}, false},
+		"periodic job between two runs":   {container{State: "restarting", ExitCode: 0, RestartPolicy: "always"}, false},
+		"created, never started":          {container{State: "created", ExitCode: -1}, false},
+		"failed for good":                 {container{State: "exited", ExitCode: 1, RestartPolicy: "on-failure"}, true},
+		"failed without restart policy":   {container{State: "exited", ExitCode: 1, RestartPolicy: "no"}, true},
+		"out of memory":                   {container{State: "exited", ExitCode: 137, OOMKilled: true}, true},
+		"couldn't start: port is taken":   {container{State: "exited", ExitCode: 128, StartError: true, RestartPolicy: "always"}, true},
+		"fails and restarts all the time": {container{State: "restarting", ExitCode: 1, RestartPolicy: "always"}, true},
+	} {
+		if got := tc.c.crashed(); got != tc.want {
+			t.Errorf("%s: crashed=%v", name, got)
+		}
+	}
+	if n := failedExits("0\n0\n1\n143\n139\n"); n != 2 {
+		t.Errorf("failed exits: %d", n)
+	}
+}
+
 func TestCrashedWithInspect(t *testing.T) {
 	cs := []container{
 		{ID: "aaaaaaaaaaaa", Name: "job", State: "exited", ExitCode: 0},

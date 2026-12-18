@@ -220,7 +220,7 @@ func dispatch(args []string) (any, error) {
 		return cmdSites(sub, rest[1:])
 	case "push":
 		if sub == "" {
-			return nil, badArgs("%s", usageText("smagent push <add|remove|mute|quiet|repeat|digest|lang|status|test> ..."))
+			return nil, badArgs("%s", usageText("smagent push <add|remove|mute|quiet|repeat|digest|lang|channel|status|test> ..."))
 		}
 		return cmdPush(sub, rest[1:])
 	case "update":

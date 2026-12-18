@@ -16,7 +16,9 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 - Чтение (`metrics`, `info`, `docker ps`, `ports`, ...) работает и без root там, где это возможно
   (например, `ports` без root покажет порты без имён процессов).
 - Аргументы со сложным содержимым передаются как base64(JSON) — так не нужно экранировать кавычки.
-- Конфиг: `/etc/smagent/` (`alerts.json`, `push.json`), состояние: `/var/lib/smagent/` (`events.json`, `cpu.json`).
+- Секреты (токены, пароли каналов) передаются тем же base64(JSON), но через stdin: вместо аргумента стоит `-`,
+  берётся последняя строка ввода. Аргументы попали бы в журнал sudo.
+- Конфиг: `/etc/smagent/` (`alerts.json`, `push.json`, `channels.json`), состояние: `/var/lib/smagent/` (`events.json`, `cpu.json`).
 
 ## Команды
 
@@ -44,8 +46,35 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 `cpu.usage`: если демон пишет `/var/lib/smagent/cpu.json` (свежее 30 с) — берём оттуда,
 иначе меряем два сэмпла `/proc/stat` с паузой 300 мс. `memory.used = MemTotal - MemAvailable`. `disk` — для `/`.
 
+### `smagent push channel ...` (root, с 0.4.1)
+Дополнительные каналы алертов: A-chat, Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
+- `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error } } ] }`.
+  Сами токены, пароли и адреса вебхуков не возвращаются.
+- `set <base64(JSON)|->` — создать или изменить. Пустой секрет у существующего `id` остаётся прежним, пока не изменён адрес сервера.
+  `kind`: `achat` (token, chat, thread? — бот A-chat, https://a-chat.app/bots/api/), `telegram` (token, chat, thread?, url? — свой Bot API), `ntfy` (url?, topic, token?),
+  `email` (host, port, security `tls|starttls|none`, user, pass, from, to), `webhook` (url, secret?).
+  `level`: `all` или `critical` (диск, память, упавший контейнер, сервис, сервер или сайт, состояние дисков).
+- `remove <id>`, `test <id>` — удалить, отправить проверку.
+- `chats <base64({kind, token, url?, id?})|->` → `{ bot, webhook, chats: [ { id, name, type, thread?, topic? } ] }` — имя бота и чаты, где его
+  недавно видели (у A-chat — с темами групп). `webhook: true` — обновления бота уходят на вебхук, чаты так не найти.
+
+Вебхук получает POST с JSON `{ text, title, body, host, state: firing|resolved|info|test, ruleId, metric, target, critical, ts }`;
+с `secret` — заголовок `X-ServerMonitor-Signature: sha256=<HMAC-SHA256 тела>`. Slack и Discord узнаются по адресу и получают свой формат.
+Бот (`achat`, `telegram`), дополнительные поля `set`:
+
+- `bot`: нет — только алерты, `read` — команды просмотра и тишина, `control` — ещё логи, перезапуск и перезагрузка.
+- `members`: `[{ id, name, role: read|control, servers: [ключи], alerts }]` — люди с личным доступом. Пустой список: в группе управляют её администраторы. Непустой: только люди с `control`. `servers` пусто = видит все.
+- `peers`: `[{ k, n }]` — серверы, у которых этот же бот, и `self` — ключ этого. Каждый агент читает одни и те же сообщения, отвечает тот, чей ключ в кнопке; прочитанное подтверждается не раньше чем через 90 с.
+- `rev`: другое значение перезапускает чтение бота. `digest`: `{ every: day|week, at: минуты, weekday: 0–6, tz }`, есть у всех каналов.
+
+`bot <id>` → `{ bot, name, webhook, error, run: { started, at, error }, chats }`; `unhook <id>` снимает вебхук.
+Команды чата: /status /servers /all /alerts /history /docker /services /sites /traffic /report /mute /unmute /restart /logs /reboot /id. Чужим бот сообщает только номер их чата.
+Состояние: `bot-chats.json`, `bot-runs.json`, `bot-reboot.json`.
+
+Неотправленное лежит в `channels-outbox.json` и повторяется через 30 с, 1, 2, затем каждые 5 минут, до часа.
+
 ### Docker
-- `smagent docker ps` → `[{ "id": "abc123def456", "name": "web", "image": "nginx:1.27", "state": "running",
+- `smagent docker ps` (с 0.4.1 поле `crashed`: упал из-за ошибки, а не остановлен или закончил работу) → `[{ "id": "abc123def456", "name": "web", "image": "nginx:1.27", "state": "running",
   "status": "Up 3 hours", "ports": "0.0.0.0:80->80/tcp", "createdAt": "2024-12-01 10:00:00 +0000 UTC" }]`
   Без Docker — `NOT_SUPPORTED`.
 - `smagent docker action <start|stop|restart|pause|unpause|rm> <id>` → `{}`

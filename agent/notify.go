@@ -187,7 +187,11 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 		return
 	}
 	f, err := loadPush()
-	if err != nil || len(f.Tokens) == 0 || f.RepeatMin <= 0 {
+	if err != nil || f.RepeatMin <= 0 {
+		return
+	}
+	channels := activeChannels()
+	if len(f.Tokens) == 0 && len(channels) == 0 {
 		return
 	}
 	if f.MuteUntil > now.Unix() {
@@ -212,6 +216,10 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 			body := eventText(e, lg) + TL(lg, " · уже ", " · for ") + formatDuration(mins*60, lg)
 			return title, body
 		}
+		queueChannels(channels, channelMsg{
+			Host: d.host, State: "firing", RuleID: e.RuleID, Metric: r.Metric,
+			Target: eventTarget(e, r), Critical: channelCriticalMetrics[r.Metric], TS: e.TS,
+		}, text, now)
 		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), criticalMetrics[r.Metric])
 		decorate(m, r.Metric, eventTarget(a.Event, r), "firing")
 		msgs = append(msgs, m...)
@@ -278,11 +286,35 @@ func dueDigest(c digestCfg, last int64, now time.Time) bool {
 
 func (d *daemon) digestTick(now time.Time) {
 	f, err := loadPush()
-	if err != nil || len(f.Digest) == 0 {
+	if err != nil {
+		return
+	}
+	var channels []channel
+	for _, c := range activeChannels() {
+		if c.Digest != nil {
+			channels = append(channels, c)
+		}
+	}
+	if len(f.Digest) == 0 && len(channels) == 0 {
 		return
 	}
 	state := loadDigestState()
 	changed := false
+	for _, c := range channels {
+		key := "channel:" + c.ID
+		if !dueDigest(*c.Digest, state[key], now) {
+			continue
+		}
+		state[key] = now.Unix()
+		changed = true
+		if f.MuteUntil > now.Unix() {
+			continue
+		}
+		c.Level = "all" // the digest was asked for, whatever alerts the channel takes
+		queueChannels([]channel{c}, channelMsg{Host: d.host, State: "info", RuleID: "digest", TS: now.UnixMilli()}, func(lg lang) (string, string) {
+			return digestText(*c.Digest, now, d.lastCPU, len(d.firing), lg)
+		}, now)
+	}
 	for tok, c := range f.Digest {
 		if !dueDigest(c, state[tok], now) {
 			continue

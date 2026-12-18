@@ -54,6 +54,8 @@ func runDaemon() error {
 		defer guard("объявление обновления")
 		announceUpdate()
 	}()
+	go channelWorker()
+	go botWorker()
 
 	ticker := time.NewTicker(daemonInterval)
 	defer ticker.Stop()
@@ -216,7 +218,8 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 		logf("чтение токенов: %v", err)
 		return
 	}
-	if len(f.Tokens) == 0 {
+	channels := activeChannels()
+	if len(f.Tokens) == 0 && len(channels) == 0 {
 		return
 	}
 	now := time.Now()
@@ -238,10 +241,17 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 			}
 			return title, eventText(e, lg)
 		}
+		queueChannels(channels, channelMsg{
+			Host: d.host, State: e.State, RuleID: e.RuleID, Metric: metric[e.RuleID],
+			Target: eventTarget(e, byID[e.RuleID]), Critical: channelCriticalMetrics[metric[e.RuleID]], TS: e.TS,
+		}, text, now)
 		critical := e.State == "firing" && criticalMetrics[metric[e.RuleID]]
 		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), critical)
 		decorate(m, metric[e.RuleID], eventTarget(e, byID[e.RuleID]), e.State)
 		msgs = append(msgs, m...)
+	}
+	if len(msgs) == 0 {
+		return
 	}
 	sent, dead, err := sendPush(msgs)
 	if err != nil {

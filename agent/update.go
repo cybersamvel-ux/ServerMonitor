@@ -341,13 +341,18 @@ func announceUpdate() {
 	st.UpdatedFrom, st.UpdatedTo = "", ""
 	_ = writeJSONAtomic(autoUpdateStatePath(), st, 0o644)
 	f, err := loadPush()
-	if err != nil || len(f.Tokens) == 0 || f.MuteUntil > time.Now().Unix() {
+	if err != nil || f.MuteUntil > time.Now().Unix() {
 		return
 	}
 	host, _ := os.Hostname()
-	msgs := buildMessagesL(f.Tokens, f.lang, func(lg lang) (string, string) {
+	text := func(lg lang) (string, string) {
 		return host, TL(lg, "Агент обновлён: ", "Agent updated: ") + from + " → " + version
-	}, "agent-update")
+	}
+	queueChannels(activeChannels(), channelMsg{Host: host, State: "info", RuleID: "agent-update", TS: nowMs()}, text, time.Now())
+	if len(f.Tokens) == 0 {
+		return
+	}
+	msgs := buildMessagesL(f.Tokens, f.lang, text, "agent-update")
 	for i := range msgs {
 		msgs[i].Sound = ""
 		msgs[i].InterruptionLevel = "passive"
