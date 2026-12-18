@@ -25,8 +25,10 @@ html,body{margin:0;height:100%;background:${TERM_BG};overflow:hidden;-webkit-tex
     theme:{background:'${TERM_BG}',foreground:'#e6e6e6',cursor:'#e6e6e6',selectionBackground:'#3a5a8a'}});
   var fit=new FitAddon.FitAddon();term.loadAddon(fit);
   term.open(document.getElementById('t'));
-  var last='';
-  var refit=function(){try{fit.fit()}catch(e){}var k=term.cols+'x'+term.rows;if(k!==last){last=k;post({t:'size',cols:term.cols,rows:term.rows})}};
+  var last='',st=null;
+  // The view resizes every frame while the keyboard moves: tell the server once it settles.
+  var report=function(){st=null;var k=term.cols+'x'+term.rows;if(k!==last){last=k;post({t:'size',cols:term.cols,rows:term.rows})}};
+  var refit=function(){try{fit.fit()}catch(e){}if(st)clearTimeout(st);st=setTimeout(report,150)};
   term.onData(function(d){post({t:'in',d:d})});
   term.onBinary(function(d){post({t:'in',d:d})});
   window.smWrite=function(b){var s=atob(b),u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);term.write(u)};

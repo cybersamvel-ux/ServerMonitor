@@ -15,7 +15,12 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useKeyboardState } from 'react-native-keyboard-controller';
+import {
+  KeyboardController,
+  useKeyboardState,
+  useReanimatedKeyboardAnimation,
+} from 'react-native-keyboard-controller';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
@@ -79,7 +84,17 @@ export default function TerminalScreen() {
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
   const kb = useKeyboardState();
-  const keyboard = kb.isVisible ? kb.height : 0;
+  const keyboard = kb.isVisible;
+  // The key bar rides on the keyboard frame by frame (no jump when it opens or closes).
+  const kbAnim = useReanimatedKeyboardAnimation();
+  const bottomPad = insets.bottom;
+  const barStyle = useAnimatedStyle(() => ({
+    paddingBottom: Math.max(-kbAnim.height.value, bottomPad) + 6,
+  }));
+  const hideKeyboard = () => {
+    js('window.smBlur()');
+    void KeyboardController.dismiss();
+  };
   useSessionsVersion();
 
   const target = useMemo(
@@ -368,11 +383,7 @@ export default function TerminalScreen() {
         setSupportMultipleWindows={false}
         javaScriptEnabled
       />
-      <View
-        style={[
-          styles.bottom,
-          { marginBottom: keyboard, paddingBottom: keyboard ? 6 : Math.max(insets.bottom, 6) },
-        ]}>
+      <Animated.View style={[styles.bottom, barStyle]}>
         {combos && (
           <View style={styles.combos}>
             {COMBOS.map((c) => (
@@ -434,7 +445,7 @@ export default function TerminalScreen() {
             />
           </Pressable>
           <Pressable
-            onPress={() => js(keyboard ? 'window.smBlur()' : 'window.smFocus()')}
+            onPress={() => (keyboard ? hideKeyboard() : js('window.smFocus()'))}
             hitSlop={6}
             style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
             <SymbolView
@@ -452,7 +463,7 @@ export default function TerminalScreen() {
             />
           </Pressable>
         </View>
-      </View>
+      </Animated.View>
     </View>
   );
 }
