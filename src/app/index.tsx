@@ -488,17 +488,16 @@ export default function ServersScreen() {
       <LargeTitle title={tr('Серверы', 'Servers')} />
 
       {servers.length > 0 && (
-        <FleetSummary servers={servers} states={states} connections={openConnections} />
-      )}
-
-      {servers.filter((s) => s.host !== 'demo').length > 1 && !selecting && (
-        <Pressable
-          onPress={() => router.push('/compare')}
-          style={({ pressed }) => [styles.compareLink, pressed && { opacity: 0.6 }]}>
-          <ThemedText type="small" style={{ color: theme.accent }}>
-            {tr('Сравнить серверы за неделю ›', 'Compare servers over the week ›')}
-          </ThemedText>
-        </Pressable>
+        <FleetSummary
+          servers={servers}
+          states={states}
+          connections={openConnections}
+          onCompare={
+            servers.filter((s) => s.host !== 'demo').length > 1 && !selecting
+              ? () => router.push('/compare')
+              : undefined
+          }
+        />
       )}
 
       {outdated.length > 0 && !selecting && (
@@ -803,7 +802,6 @@ const styles = StyleSheet.create({
   detailColumn: { flex: 1 },
   detailEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.four },
   tags: { gap: 6, paddingVertical: 2 },
-  compareLink: { alignSelf: 'flex-start', paddingVertical: 2 },
   content: {
     width: '100%',
     maxWidth: MaxContentWidth,

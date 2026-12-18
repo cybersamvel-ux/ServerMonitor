@@ -46,10 +46,13 @@ export function FleetSummary({
   servers,
   states,
   connections,
+  onCompare,
 }: {
   servers: Server[];
   states: MonitorState[];
   connections: number;
+  /** Shows the "compare over the week" row at the bottom of the card. */
+  onCompare?: () => void;
 }) {
   const theme = useTheme();
   const levelColor = useLevelColor();
@@ -204,6 +207,38 @@ export function FleetSummary({
               </ThemedText>
             )}
           </View>
+        </>
+      )}
+
+      {onCompare && (
+        <>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <Pressable
+            onPress={onCompare}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
+            <View style={[styles.compareIcon, { backgroundColor: theme.accent }]}>
+              <SymbolView
+                name={{ ios: 'chart.xyaxis.line', android: 'monitoring', web: 'monitoring' }}
+                size={15}
+                weight="semibold"
+                tintColor="#fff"
+              />
+            </View>
+            <View style={styles.compareText}>
+              <ThemedText style={styles.compareTitle}>
+                {tr('Сравнить серверы', 'Compare servers')}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
+                {tr('Нагрузка за неделю на одном графике', 'Load over the week on one chart')}
+              </ThemedText>
+            </View>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
         </>
       )}
     </View>
@@ -368,4 +403,15 @@ const styles = StyleSheet.create({
   },
   issueText: { flex: 1, fontSize: 13, lineHeight: 18 },
   more: { fontSize: 12, lineHeight: 16, paddingTop: 2 },
+  compare: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: -2 },
+  compareIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compareText: { flex: 1, gap: 1 },
+  compareTitle: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
+  compareSub: { fontSize: 12, lineHeight: 16 },
 });
