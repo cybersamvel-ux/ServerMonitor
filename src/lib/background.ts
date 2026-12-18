@@ -1,4 +1,5 @@
 import * as BackgroundTask from 'expo-background-task';
+import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 
 import { flushWidget, noteAlert, setWidgetHealth } from './widget-data';
@@ -40,6 +41,20 @@ let inFlight: Promise<number> | null = null;
 
 const PER_SERVER_MS = 20_000;
 
+async function presentedPushes() {
+  try {
+    const list = await Notifications.getPresentedNotificationsAsync();
+    return list.flatMap((n) => {
+      const d = n.request.content.data as { serverHostname?: string; ruleId?: string } | undefined;
+      return d?.serverHostname && d.ruleId
+        ? [{ host: d.serverHostname, rule: d.ruleId, at: n.date }]
+        : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -65,6 +80,8 @@ async function doCheck(): Promise<number> {
   // Server id → failed checks in a row; a negative number = «недоступен» already shown.
   const down: Record<string, number> = JSON.parse((await loadItem(DOWN_KEY)) ?? '{}');
   let shown = 0;
+  // Agent pushes already in Notification Centre: the same event isn't shown twice.
+  const pushed = await presentedPushes();
   const unreachable: { server: Server; error: unknown }[] = [];
   let checked = 0;
   try {
@@ -96,6 +113,16 @@ async function doCheck(): Promise<number> {
             else if ((down[server.id] ?? 0) < 0) setWidgetHealth(server.id, 'ok', '');
             for (const ev of fresh) {
               if (ev.state !== 'resolved') noteAlert(server.id, eventMessage(ev));
+              if (
+                server.agentHostname &&
+                pushed.some(
+                  (p) =>
+                    p.host === server.agentHostname &&
+                    p.rule === ev.ruleId &&
+                    Math.abs(p.at - ev.ts) < 10 * 60_000,
+                )
+              )
+                continue;
               const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
               await showLocalNotification(
                 `${prefix} ${server.name}`,

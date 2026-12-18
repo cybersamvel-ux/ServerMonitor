@@ -88,7 +88,11 @@ export function activityDone(key: string, ok: boolean, step?: string) {
     ...cur.props,
     step: step?.trim() || cur.props.step,
     state: ok ? 'ok' : 'fail',
-    stateLabel: ok ? tr('Готово', 'Done') : tr('Ошибка', 'Failed'),
+    stateLabel: ok
+      ? cur.props.kind === 'alert'
+        ? tr('На связи', 'Online')
+        : tr('Готово', 'Done')
+      : tr('Ошибка', 'Failed'),
     progress: ok ? 1 : cur.props.progress,
   };
   void cur.inst.end('default', props).catch(() => {});
@@ -111,6 +115,63 @@ export async function withActivity<T>(
     activityDone(key, false, e instanceof Error ? e.message.split('\n')[0] : undefined);
     throw e;
   }
+}
+
+// ---------- incidents ----------
+
+const DOWN_AFTER_MS = 60_000;
+const MAX_INCIDENTS = 3;
+
+/**
+ * A server on screen stops answering for a minute: a red activity with the downtime
+ * on the Lock Screen and in the Dynamic Island, closed with «снова на связи».
+ */
+export function watchIncidents() {
+  if (!getFactory()) return;
+  // Required lazily: monitor pulls in the SSH layer.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { onFleetChange } = require('./monitor') as typeof import('./monitor');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { getServer, isMuted } = require('./servers') as typeof import('./servers');
+  const downSince = new Map<string, number>();
+  onFleetChange((fleet) => {
+    const now = Date.now();
+    for (const [id, st] of fleet) {
+      const key = `down:${id}`;
+      const server = getServer(id);
+      if (st.status === 'online') {
+        downSince.delete(id);
+        if (live.has(key)) activityDone(key, true, tr('Снова на связи', 'Back online'));
+        continue;
+      }
+      if (st.status !== 'offline' || !server || isMuted(server) || server.poweredOffAt) continue;
+      const since = downSince.get(id) ?? now;
+      downSince.set(id, since);
+      const incidents = [...live.keys()].filter((k) => k.startsWith('down:')).length;
+      if (live.has(key) || now - since < DOWN_AFTER_MS || incidents >= MAX_INCIDENTS) continue;
+      const f = getFactory();
+      if (!f || AppState.currentState !== 'active') continue;
+      const props: JobActivityProps = {
+        title: tr('Сервер не отвечает', 'Server is down'),
+        server: server.name,
+        step: st.error?.split('\n')[0] ?? tr('нет ответа', 'no response'),
+        state: 'running',
+        stateLabel: '',
+        startedAt: since,
+        progress: -1,
+        kind: 'alert',
+      };
+      try {
+        live.set(key, {
+          inst: f.start(props, `servermonitor://server/${id}`),
+          props,
+          sentAt: now,
+        });
+      } catch (e) {
+        console.warn('live activity failed', e);
+      }
+    }
+  });
 }
 
 /** At launch: activities left from a previous run that was killed can't be finished — end them. */

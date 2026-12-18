@@ -3,7 +3,11 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 
 import { checkAlertsNow, loadAlertSettings } from '@/lib/background';
-import { handleNotificationResponse, registerNotificationActions } from '@/lib/notify-extras';
+import {
+  handleNotificationResponse,
+  registerNotificationActions,
+  syncNotifyPrefsAll,
+} from '@/lib/notify-extras';
 
 const CATCH_UP_EVERY_MS = 60_000;
 
@@ -26,6 +30,12 @@ export function useAlertNotifications() {
       openFromNotification(last);
     }
     const tapSub = Notifications.addNotificationResponseReceivedListener(openFromNotification);
+    // APNs / FCM rotated the token: move every server's agent to the new one.
+    const tokenSub = Notifications.addPushTokenListener(() => {
+      setTimeout(() => {
+        syncNotifyPrefsAll().catch((e) => console.warn('push token update', e));
+      }, 2000);
+    });
 
     let lastCatchUp = 0;
     const catchUp = async () => {
@@ -42,6 +52,7 @@ export function useAlertNotifications() {
 
     return () => {
       tapSub.remove();
+      tokenSub.remove();
       appSub.remove();
     };
   }, []);

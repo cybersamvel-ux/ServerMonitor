@@ -183,6 +183,8 @@ class Monitor {
       });
     } catch (e) {
       if (gen !== this.gen) return;
+      // The app closed the connection itself (background, network change): poll again.
+      if (e instanceof SshClientError && e.code === 'CANCELLED') return;
       this.failures++;
       this.prevCpu = null;
       const message = e instanceof Error ? e.message : tr('Ошибка подключения', 'Connection error');

@@ -27,12 +27,27 @@ export type JobActivityProps = {
   startedAt: number;
   /** 0..1 when known (e.g. 3 of 5 servers), otherwise -1. */
   progress: number;
+  /** 'alert': a server is down (red, the timer counts the downtime). */
+  kind?: 'job' | 'alert';
 };
 
 const JobActivity = (props: JobActivityProps) => {
   'widget';
-  const tint = props.state === 'fail' ? '#FF3B30' : props.state === 'ok' ? '#34C759' : '#0A84FF';
-  const icon = props.state === 'fail' ? '✕' : props.state === 'ok' ? '✓' : '⋯';
+  const alert = props.kind === 'alert';
+  const tint =
+    props.state === 'fail' || (alert && props.state === 'running')
+      ? '#FF3B30'
+      : props.state === 'ok'
+        ? '#34C759'
+        : '#0A84FF';
+  const icon =
+    alert && props.state === 'running'
+      ? '!'
+      : props.state === 'fail'
+        ? '✕'
+        : props.state === 'ok'
+          ? '✓'
+          : '⋯';
   const elapsed =
     props.state === 'running' ? (
       <Text
@@ -73,6 +88,21 @@ const JobActivity = (props: JobActivityProps) => {
         </Text>
         {bar}
       </VStack>
+    ),
+    bannerSmall: (
+      <HStack spacing={6} modifiers={[padding({ all: 10 })]}>
+        <Text modifiers={[font({ size: 14, weight: 'bold' }), foregroundStyle(tint)]}>{icon}</Text>
+        <VStack alignment="leading" spacing={2}>
+          <Text modifiers={[font({ size: 13, weight: 'semibold' }), lineLimit(1)]}>
+            {props.server}
+          </Text>
+          <Text modifiers={[font({ size: 12 }), foregroundStyle('secondary'), lineLimit(1)]}>
+            {props.title}
+          </Text>
+        </VStack>
+        <Spacer />
+        {elapsed}
+      </HStack>
     ),
     compactLeading: (
       <Text modifiers={[font({ size: 14, weight: 'bold' }), foregroundStyle(tint)]}>{icon}</Text>
