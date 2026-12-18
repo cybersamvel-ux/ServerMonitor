@@ -34,6 +34,9 @@ export default function TunnelScreen() {
     host?: string;
     port?: string;
     title?: string;
+    /** Path to open first (a panel's one-time login link): "/ispmgr?func=auth&key=…". */
+    path?: string;
+    https?: string;
   }>();
   const { id } = params;
   const theme = useTheme();
@@ -151,7 +154,12 @@ export default function TunnelScreen() {
     if (params.host && !/^[0-9a-fA-F.:]+$/.test(params.host)) return;
     const t = setTimeout(() => {
       auto.current = true;
-      void start(p, p === 443 || p === 8443, params.title || `:${p}`, params.host);
+      void start(
+        p,
+        params.https ? params.https === '1' : p === 443 || p === 8443,
+        params.title || `:${p}`,
+        params.host,
+      );
     }, 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -168,7 +176,10 @@ export default function TunnelScreen() {
   };
 
   if (open) {
-    const uri = `${open.https ? 'https' : 'http'}://127.0.0.1:${open.fwd.localPort}/`;
+    const base = `${open.https ? 'https' : 'http'}://127.0.0.1:${open.fwd.localPort}`;
+    const firstPath = params.path && /^\/[\x21-\x7e]*$/.test(params.path) ? params.path : '/';
+    // A login key in the path is shown nowhere: the subtitle shows the address only.
+    const uri = base + firstPath;
     const inSafari = () =>
       WebBrowser.openBrowserAsync(uri, {
         presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
@@ -189,7 +200,7 @@ export default function TunnelScreen() {
               icon={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
               iconColor="#34C759"
               title={`${open.title} · :${open.port}`}
-              subtitle={uri}
+              subtitle={`${base}/`}
             />
           </ListSection>
           {reconnecting && (

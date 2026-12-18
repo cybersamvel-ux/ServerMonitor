@@ -16,6 +16,7 @@ import {
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { PanelNotice } from '@/components/panel-notice';
 import { useTheme } from '@/hooks/use-theme';
 import { locale, pl, tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
@@ -275,6 +276,7 @@ export default function SslScreen() {
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+      <PanelNotice serverId={id} area="ssl" />
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
         <View style={styles.head}>
           <View style={[styles.icon, { backgroundColor: headColor }]}>

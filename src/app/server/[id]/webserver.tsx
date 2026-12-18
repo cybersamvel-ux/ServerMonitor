@@ -8,6 +8,7 @@ import { InstallWebServer } from '@/components/install-web';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { PanelNotice } from '@/components/panel-notice';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { getServer } from '@/lib/servers';
@@ -225,6 +226,7 @@ export default function WebServerScreen() {
         det.refresh();
         cf.refresh();
       }}>
+      <PanelNotice serverId={id} area="webserver" />
       <ErrorText error={q.error} />
       {q.loading && !info && <ActivityIndicator style={styles.loader} />}
       {info && !info.servers.length && !proxies.length && (

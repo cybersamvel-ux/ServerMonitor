@@ -179,6 +179,16 @@ const BASIC_TOOLS: {
     icon: { ios: 'helm', android: 'sailing', web: 'sailing' },
   },
   {
+    path: 'panel',
+    title: tr('Панель хостинга', 'Hosting panel'),
+    hint: tr(
+      'ISPmanager, Hestia, FASTPANEL, cPanel, Plesk…',
+      'ISPmanager, Hestia, FASTPANEL, cPanel, Plesk…',
+    ),
+    color: '#FF6C2C',
+    icon: { ios: 'square.grid.3x3.fill', android: 'dashboard', web: 'dashboard' },
+  },
+  {
     path: 'tunnel',
     title: tr('Туннель', 'Tunnel'),
     hint: tr('Открыть веб-панель без публичного порта', 'Open a web panel without a public port'),

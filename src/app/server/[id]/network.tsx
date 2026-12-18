@@ -20,6 +20,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { PanelNotice } from '@/components/panel-notice';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
@@ -279,6 +280,7 @@ export default function FirewallScreen() {
     <Screen
       refreshing={(ports.loading && !!ports.data) || (fw.loading && !!fw.data)}
       onRefresh={refreshAll}>
+      {linux && <PanelNotice serverId={id} area="firewall" />}
       <ErrorText error={linux ? fw.error : null} />
       {linux && fw.loading && !f && <ActivityIndicator style={styles.loader} />}
       {!linux && (
