@@ -11,6 +11,8 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  Modal,
+  ScrollView,
   Text,
   TextInput,
   View,
@@ -29,7 +31,14 @@ import { tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import { getServer, useServer } from '@/lib/servers';
 import { updateSettings, useSettings } from '@/lib/settings';
-import { TERM_BG, terminalPage } from '@/lib/terminal/page';
+import { terminalPage } from '@/lib/terminal/page';
+import {
+  TERM_FONTS,
+  TERM_THEMES,
+  termTheme,
+  xtermTheme,
+  type TermTheme,
+} from '@/lib/terminal/themes';
 import {
   KEYS,
   applyModifiers,
@@ -117,14 +126,19 @@ export default function TerminalScreen() {
   const key = targetKey(id, target);
   const session = getSession(key);
   const web = useRef<WebView<object>>(null);
-  const [ready, setReady] = useState(false);
+  // Bumped each time the page (re)loads: a fresh page gets the output replayed.
+  const [page, setPage] = useState(0);
   const size = useRef({ cols: 80, rows: 24 });
   const [ctrl, setCtrl] = useState(false);
   const [alt, setAlt] = useState(false);
   const [line, setLine] = useState('');
   const [combos, setCombos] = useState(false);
   // The first font size the page was built with; later changes go through smFont.
-  const [html] = useState(() => terminalPage(settings.terminalFont));
+  const [html] = useState(() =>
+    terminalPage(settings.terminalFont, settings.terminalTheme, settings.terminalFontFamily),
+  );
+  const colors = termTheme(settings.terminalTheme);
+  const [looks, setLooks] = useState(false);
 
   // Output → page: batched so a fast stream doesn't flood the bridge.
   const pending = useRef<Uint8Array[]>([]);
@@ -157,7 +171,7 @@ export default function TerminalScreen() {
 
   // Page ready: replay what the session already showed, then follow it.
   useEffect(() => {
-    if (!ready) return;
+    if (!page) return;
     const s = getSession(key);
     if (s?.chunks.length) push(joinChunks(s.chunks));
     const off = listenSession(key, push);
@@ -166,7 +180,7 @@ export default function TerminalScreen() {
     }
     return off;
     // The listener must follow the session object, which a reconnect keeps.
-  }, [ready, key, push, connect]);
+  }, [page, key, push, connect]);
 
   // Back from the background: the OS closed the connection meanwhile.
   useEffect(() => {
@@ -193,7 +207,7 @@ export default function TerminalScreen() {
     if (m.t === 'ready' || m.t === 'size') {
       size.current = { cols: m.cols ?? 80, rows: m.rows ?? 24 };
       resizeSession(key, size.current.cols, size.current.rows);
-      if (m.t === 'ready') setReady(true);
+      if (m.t === 'ready') setPage((n) => n + 1);
     } else if (m.t === 'in' && m.d) send(m.d);
     else if (m.t === 'sel') setSelected(m.d ?? '');
     else if (m.t === 'haptic') {
@@ -211,6 +225,18 @@ export default function TerminalScreen() {
     const v = Math.max(FONT_MIN, Math.min(FONT_MAX, n));
     updateSettings({ terminalFont: v });
     js(`window.smFont(${v})`);
+  };
+
+  const setTheme = (t: TermTheme) => {
+    updateSettings({ terminalTheme: t.id });
+    js(`window.smTheme(${JSON.stringify(xtermTheme(t))})`);
+  };
+
+  const setFontFamily = (id: string) => {
+    const f = TERM_FONTS.find((x) => x.id === id);
+    if (!f) return;
+    updateSettings({ terminalFontFamily: id });
+    js(`window.smFontFamily(${JSON.stringify(f.css)})`);
   };
 
   const paste = async () => {
@@ -257,8 +283,7 @@ export default function TerminalScreen() {
         title: tr('Копировать (выделение или всё)', 'Copy (selection or all)'),
         run: () => js('window.smCopy()'),
       },
-      { title: tr('Крупнее', 'Larger'), run: () => setFont(settings.terminalFont + 1) },
-      { title: tr('Мельче', 'Smaller'), run: () => setFont(settings.terminalFont - 1) },
+      { title: tr('Вид: шрифт и цвета', 'Look: font and colours'), run: () => setLooks(true) },
     ];
     if (target.kind === 'host')
       items.push({
@@ -331,7 +356,7 @@ export default function TerminalScreen() {
   };
 
   return (
-    <View style={[styles.fill, { backgroundColor: TERM_BG }]}>
+    <View style={[styles.fill, { backgroundColor: colors.background }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={[styles.header, { paddingTop: insets.top }]}>
         <Pressable
@@ -418,7 +443,7 @@ export default function TerminalScreen() {
         ref={web}
         source={{ html }}
         originWhitelist={['*']}
-        style={[styles.fill, { backgroundColor: TERM_BG }]}
+        style={[styles.fill, { backgroundColor: colors.background }]}
         onMessage={onMessage}
         keyboardDisplayRequiresUserAction={false}
         hideKeyboardAccessoryView
@@ -428,6 +453,7 @@ export default function TerminalScreen() {
         contentInsetAdjustmentBehavior="never"
         setSupportMultipleWindows={false}
         javaScriptEnabled
+        onContentProcessDidTerminate={() => web.current?.reload()}
       />
       {!!selected && (
         <View style={[styles.selBar, { top: insets.top + 60 }]}>
@@ -555,6 +581,91 @@ export default function TerminalScreen() {
           </Pressable>
         </View>
       </Animated.View>
+      <Modal
+        visible={looks}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLooks(false)}>
+        <Pressable style={styles.fill} onPress={() => setLooks(false)} />
+        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <View style={styles.sheetHead}>
+            <Text style={styles.sheetTitle}>{tr('Вид терминала', 'Terminal look')}</Text>
+            <Pressable onPress={() => setLooks(false)} hitSlop={10}>
+              <Text style={[styles.sheetDone, { color: CHROME.accent }]}>
+                {tr('Готово', 'Done')}
+              </Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.sheetLabel}>{tr('Размер шрифта', 'Font size')}</Text>
+          <View style={styles.sizeRow}>
+            <Pressable
+              onPress={() => setFont(settings.terminalFont - 1)}
+              disabled={settings.terminalFont <= FONT_MIN}
+              style={({ pressed }) => [
+                styles.sizeBtn,
+                (pressed || settings.terminalFont <= FONT_MIN) && styles.pressed,
+              ]}>
+              <Text style={styles.sizeBtnText}>A−</Text>
+            </Pressable>
+            <Text style={styles.sizeValue}>{settings.terminalFont}</Text>
+            <Pressable
+              onPress={() => setFont(settings.terminalFont + 1)}
+              disabled={settings.terminalFont >= FONT_MAX}
+              style={({ pressed }) => [
+                styles.sizeBtn,
+                (pressed || settings.terminalFont >= FONT_MAX) && styles.pressed,
+              ]}>
+              <Text style={[styles.sizeBtnText, { fontSize: 20 }]}>A+</Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.sheetLabel}>{tr('Шрифт', 'Font')}</Text>
+          <View style={styles.chips}>
+            {TERM_FONTS.map((f) => {
+              const on = f.id === (settings.terminalFontFamily || 'menlo');
+              return (
+                <Pressable
+                  key={f.id}
+                  onPress={() => setFontFamily(f.id)}
+                  style={[styles.chip, on && { backgroundColor: CHROME.accent }]}>
+                  <Text style={styles.chipText}>{f.name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={styles.sheetLabel}>{tr('Цвета', 'Colours')}</Text>
+          <ScrollView style={styles.themes} contentContainerStyle={styles.themeGrid}>
+            {TERM_THEMES.map((t) => {
+              const on = t.id === colors.id;
+              return (
+                <Pressable
+                  key={t.id}
+                  onPress={() => setTheme(t)}
+                  style={[styles.themeCard, on && { borderColor: CHROME.accent }]}>
+                  <View style={[styles.swatch, { backgroundColor: t.background }]}>
+                    <Text style={[styles.swatchText, { color: t.foreground }]}>
+                      <Text style={{ color: t.ansi[2] }}>user@host</Text>
+                      <Text style={{ color: t.foreground }}>:</Text>
+                      <Text style={{ color: t.ansi[4] }}>~</Text>
+                      <Text style={{ color: t.foreground }}>$ ls</Text>
+                    </Text>
+                    <View style={styles.dots}>
+                      {t.ansi.slice(1, 7).map((c, i) => (
+                        <View key={i} style={[styles.swDot, { backgroundColor: c }]} />
+                      ))}
+                    </View>
+                  </View>
+                  <Text style={styles.themeName} numberOfLines={1}>
+                    {t.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -658,6 +769,60 @@ const styles = StyleSheet.create({
   },
   selBtn: { paddingHorizontal: 16, paddingVertical: 10 },
   selText: { fontSize: 15, fontWeight: '600', color: CHROME.text },
+  sheet: {
+    backgroundColor: CHROME.bar,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    maxHeight: '75%',
+  },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sheetTitle: { fontSize: 17, fontWeight: '700', color: CHROME.text },
+  sheetDone: { fontSize: 16, fontWeight: '600' },
+  sheetLabel: { fontSize: 13, color: CHROME.hint, marginTop: 16, marginBottom: 8 },
+  sizeRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  sizeBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: CHROME.key,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sizeBtnText: { fontSize: 15, fontWeight: '700', color: CHROME.text },
+  sizeValue: {
+    minWidth: 44,
+    textAlign: 'center',
+    fontSize: 20,
+    fontWeight: '700',
+    color: CHROME.text,
+    fontVariant: ['tabular-nums'],
+  },
+  chips: { flexDirection: 'row', gap: 8 },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: CHROME.key,
+  },
+  chipText: { fontSize: 14, fontWeight: '600', color: CHROME.text },
+  themes: { flexGrow: 0 },
+  themeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingBottom: 8 },
+  themeCard: {
+    width: '48%',
+    flexGrow: 1,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    overflow: 'hidden',
+    backgroundColor: CHROME.key,
+  },
+  swatch: { padding: 10, gap: 8 },
+  swatchText: { fontFamily: 'Menlo', fontSize: 12 },
+  dots: { flexDirection: 'row', gap: 5 },
+  swDot: { width: 10, height: 10, borderRadius: 5 },
+  themeName: { fontSize: 13, fontWeight: '600', color: CHROME.text, padding: 8 },
   toEnd: {
     position: 'absolute',
     right: 12,

@@ -29,6 +29,10 @@ export type AppSettings = {
   terminalFont: number;
   /** Terminal on the server runs inside tmux, so it survives dropped connections. */
   terminalTmux: boolean;
+  /** Terminal colour theme id (see terminal/themes). */
+  terminalTheme: string;
+  /** Terminal font id. */
+  terminalFontFamily: string;
 };
 
 export type DigestSettings = { every: 'off' | 'day' | 'week'; at: string; weekday: string };
@@ -53,6 +57,8 @@ const DEFAULTS: AppSettings = {
   digest: DIGEST_DEFAULT,
   terminalFont: 13,
   terminalTmux: false,
+  terminalTheme: 'default',
+  terminalFontFamily: 'menlo',
 };
 
 let current: AppSettings = DEFAULTS;

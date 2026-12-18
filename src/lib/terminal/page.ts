@@ -1,29 +1,30 @@
+import { termFont, termTheme, xtermTheme } from './themes';
 import { XTERM_CSS, XTERM_FIT_JS, XTERM_JS } from './xterm-assets';
-
-export const TERM_BG = '#0d0f12';
 
 /**
  * The WebView page: xterm.js filling the view. Talks to the app with JSON messages:
  * page → app {t:'ready'|'size', cols, rows}, {t:'in', d} (typed input), {t:'copy', d};
  * app → page via window.sm* functions (smWrite takes base64 bytes).
  */
-export function terminalPage(fontSize: number) {
+export function terminalPage(fontSize: number, themeId?: string, fontId?: string) {
+  const theme = termTheme(themeId);
+  const font = termFont(fontId);
   return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>${XTERM_CSS}
-html,body{margin:0;height:100%;background:${TERM_BG};overflow:hidden;-webkit-text-size-adjust:none}
+html,body{margin:0;height:100%;background:${theme.background};overflow:hidden;-webkit-text-size-adjust:none}
 body,.xterm-screen,.xterm-rows{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #t{position:absolute;left:6px;right:2px;top:4px;bottom:2px}
-.xterm .xterm-viewport{background:${TERM_BG}!important}
+.xterm .xterm-viewport{background:transparent!important}
 </style></head><body><div id="t"></div>
 <script>${XTERM_JS}</script>
 <script>${XTERM_FIT_JS}</script>
 <script>
 (function(){
   var post=function(m){window.ReactNativeWebView.postMessage(JSON.stringify(m))};
-  var term=new Terminal({fontSize:${fontSize},fontFamily:'Menlo, "SF Mono", monospace',cursorBlink:true,
+  var term=new Terminal({fontSize:${fontSize},fontFamily:${JSON.stringify(font.css)},cursorBlink:true,
     scrollback:5000,allowTransparency:false,convertEol:false,
-    theme:{background:'${TERM_BG}',foreground:'#e6e6e6',cursor:'#e6e6e6',selectionBackground:'#3a5a8a'}});
+    theme:${JSON.stringify(xtermTheme(theme))}});
   var fit=new FitAddon.FitAddon();term.loadAddon(fit);
   term.open(document.getElementById('t'));
   var last='',st=null;
@@ -34,6 +35,8 @@ body,.xterm-screen,.xterm-rows{-webkit-user-select:none;user-select:none;-webkit
   term.onBinary(function(d){post({t:'in',d:d})});
   window.smWrite=function(b){var s=atob(b),u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);term.write(u)};
   window.smFont=function(n){term.options.fontSize=n;refit()};
+  window.smFontFamily=function(f){term.options.fontFamily=f;refit()};
+  window.smTheme=function(t){term.options.theme=t;document.body.style.background=t.background;document.documentElement.style.background=t.background};
   window.smFocus=function(){term.focus()};
   window.smBlur=function(){term.blur()};
   window.smReset=function(){term.reset()};
