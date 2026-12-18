@@ -78,7 +78,7 @@ export default function SwapScreen() {
   const boot = useShellQuery(id, SWAP_BOOT_COMMAND, (r) => parseSwapBoot(r.stdout), {
     root: true,
   });
-  const [fixing, setFixing] = useBusyState(false);
+  const [fixing, setFixing] = useBusyState(false, 'fixing');
   /** Makes the current swap and swappiness the boot state; quiet = after our own action. */
   const fixBoot = async (quiet: boolean) => {
     const srv = getServer(id);

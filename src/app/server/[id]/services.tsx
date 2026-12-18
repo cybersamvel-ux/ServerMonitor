@@ -69,7 +69,7 @@ export default function ServicesScreen() {
   const auto = useShellQuery(id, windows ? null : AUTOSTART_COMMAND, (r) =>
     parseAutostart(r.stdout),
   );
-  const [autoBusy, setAutoBusy] = useBusyState<string | null>(null);
+  const [autoBusy, setAutoBusy] = useBusyState<string | null>(null, 'autoBusy');
   const autoOf = (name: string) =>
     auto.data?.get(name) ?? auto.data?.get(`${name}.service`) ?? auto.data?.get(short(name));
   const [query, setQuery] = useState('');

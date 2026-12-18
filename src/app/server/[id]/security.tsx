@@ -70,7 +70,7 @@ export default function SecurityScreen() {
   const server = useServer(id);
   const theme = useTheme();
   const q = useShellQuery(id, AUDIT_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const audit = q.data;
   const score = audit ? auditScore(audit.checks) : null;

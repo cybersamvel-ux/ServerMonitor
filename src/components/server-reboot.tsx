@@ -192,7 +192,7 @@ function askShutdown(server: Server, setBusy: (b: boolean) => void) {
 export function RebootSection({ server }: { server: Server }) {
   const theme = useTheme();
   const { rebooting, reboot } = useServerReboot(server.id);
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, `RebootSection.busy:${server.id}`);
   const now = useNow(15_000);
   if (server.host === 'demo') return null;
   const scheduled = server.poweredOffAt && server.poweredOffAt > now ? server.poweredOffAt : null;

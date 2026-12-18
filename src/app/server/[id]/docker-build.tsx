@@ -16,7 +16,7 @@ import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { formatBytes } from '@/lib/metrics';
 import { getServer } from '@/lib/servers';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 type Mode = 'folder' | 'write';
 
@@ -30,8 +30,8 @@ export default function DockerBuildScreen() {
   const [dockerfile, setDockerfile] = useState(DOCKERFILE_EXAMPLE);
   const [noCache, setNoCache] = useState(false);
   const [pull, setPull] = useState(true);
-  const [busy, setBusy] = useBusyState(false);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState(false, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<{ ok: boolean; size?: number; log: string } | null>(null);
 

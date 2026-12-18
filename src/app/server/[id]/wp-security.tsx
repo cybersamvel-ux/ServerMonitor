@@ -47,7 +47,7 @@ export default function WpSecurityScreen() {
   const [vulns, setVulns] = useState<{ name: string; title: string; fixedIn: string }[] | null>(
     null,
   );
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const key = det.data
     ? [

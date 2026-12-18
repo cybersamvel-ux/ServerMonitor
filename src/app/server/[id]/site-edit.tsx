@@ -21,7 +21,7 @@ import {
 } from '@/lib/docker-extras';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import { getServer } from '@/lib/servers';
 import {
   applySite,
@@ -124,8 +124,8 @@ export default function SiteEditScreen() {
   const [email, setEmail] = useState('');
   const [webPick, setWebPick] = useState<ProxyWeb | null>(null);
   const [more, setMore] = useState(false);
-  const [busy, setBusy] = useBusyState(false);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState(false, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<ApplyResult | null>(null);
 

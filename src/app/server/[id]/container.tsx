@@ -39,7 +39,7 @@ export default function ContainerScreen() {
   const q = useShellQuery(id, cid ? inspectCommand(cid, platform) : '', parse, { root: true });
   const [shown, setShown] = useState<Set<string>>(new Set());
   const [cmd, setCmd] = useState('');
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'busy');
   const [out, setOut] = useState<{ cmd: string; rc: number; text: string } | null>(null);
   const d = q.data;
 
@@ -57,7 +57,7 @@ export default function ContainerScreen() {
     }
   };
 
-  const [removing, setRemoving] = useBusyState(false);
+  const [removing, setRemoving] = useBusyState(false, 'removing');
   const removeAll = async () => {
     const s = getServer(id);
     if (!s || !d) return;

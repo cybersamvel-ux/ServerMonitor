@@ -23,7 +23,7 @@ export default function PanelScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, isWindows(platform) ? null : PANELS_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [about, setAbout] = useState<Record<string, string[]>>({});
 
   const login = async (p: Panel) => {

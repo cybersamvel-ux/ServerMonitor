@@ -1,5 +1,5 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -23,15 +23,15 @@ import {
   WP_LIST_COMMAND,
   type WpSite,
 } from '@/lib/wp';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import { onWpSitesChanged } from '@/lib/wp-events';
 
 /** WordPress sites found on the server. */
 export default function WordPressScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const q = useShellQuery(id, WP_LIST_COMMAND, (r) => parseWpList(r.stdout), { root: true });
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [installing, setInstalling] = useBusyState(false);
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
+  const [installing, setInstalling] = useBusyState(false, 'installing');
 
   const seen = useRef(false);
   const { refresh } = q;

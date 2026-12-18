@@ -58,7 +58,7 @@ export default function WebServerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const q = useShellQuery(id, WEB_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [test, setTest] = useState<{ kind: WebKind; ok: boolean; output: string } | null>(null);
   const [logLines, setLogLines] = useState(40);
   const info = q.data;

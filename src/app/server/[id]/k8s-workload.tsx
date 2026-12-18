@@ -60,7 +60,7 @@ export default function KubeWorkloadScreen() {
       root: true,
     },
   );
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const refresh = () => {
     q.refresh();

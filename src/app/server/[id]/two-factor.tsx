@@ -45,7 +45,7 @@ export default function TwoFactorScreen() {
   const q = useShellQuery(id, TFA_STATUS_COMMAND, parse, { root: true });
   const [step, setStep] = useState<Step>({ kind: 'idle' });
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const st = q.data;
   const blocker = server && st ? tfaBlocker(server, st) : null;

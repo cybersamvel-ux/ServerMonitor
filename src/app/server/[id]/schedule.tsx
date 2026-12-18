@@ -71,7 +71,7 @@ export default function ScheduleScreen() {
   const [tabState, setTab] = useState<Tab>(tabParam === 'timers' ? 'timers' : 'cron');
   const tab: Tab = hasTimers ? tabState : 'cron';
   const [showSystem, setShowSystem] = useState(false);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [adding, setAdding] = useState(false);
   const [output, setOutput] = useState<{ title: string; text: string; code: number } | null>(null);
 

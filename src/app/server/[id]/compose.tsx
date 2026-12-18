@@ -17,6 +17,7 @@ import {
   type ComposeProject,
 } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
+import { useTaskState } from '@/lib/refresh-tracker';
 import type { JobProgress } from '@/lib/jobs';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
@@ -44,7 +45,7 @@ export default function ComposeScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, composeCommand(platform), parse, { root: true, pollMs: 15_000 });
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [running, setRunning] = useState<{ p: string; a: ComposeAction } | null>(null);
   const projects = q.data ?? [];
 

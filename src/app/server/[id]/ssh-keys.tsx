@@ -74,7 +74,7 @@ export default function SshKeysScreen() {
   const q = useShellQuery(id, ready ? readKeysCommand(platform) : null, parseKeys);
   const file = keysFileLabel(platform, q.data?.file);
   const [loginBlob, setLoginBlob] = useState<string | null | undefined>(undefined);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [adding, setAdding] = useState(false);
   const [input, setInput] = useState('');
 

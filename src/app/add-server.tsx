@@ -113,9 +113,9 @@ export default function AddServerScreen() {
   // SSH key: this phone's own (lib/device-key) or one pasted by the user.
   const [keySource, setKeySource] = useState<'phone' | 'own'>('phone');
   const { key: phoneKey } = useDeviceKey();
-  const [creatingKey, setCreatingKey] = useBusyState(false);
+  const [creatingKey, setCreatingKey] = useBusyState(false, 'creatingKey');
   const [fingerprint, setFingerprint] = useState(existing?.hostKeyFingerprint);
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'saving');
   const [jumpId, setJumpId] = useState(existing?.jumpId);
   const jumps = jumpCandidates(existing?.id);
   const jump = jumps.find((s) => s.id === jumpId);

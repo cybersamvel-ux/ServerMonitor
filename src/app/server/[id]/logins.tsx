@@ -113,7 +113,7 @@ export default function LoginsScreen() {
   const win = isWindows(platform);
   const q = useShellQuery(id, ready ? loginsCommand(platform) : null, parse, { root: true });
   const { key: deviceKey } = useDeviceKey();
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [showAll, setShowAll] = useState(false);
 
   // sudo drops SSH_CLIENT, so the app's own address is also asked without it.

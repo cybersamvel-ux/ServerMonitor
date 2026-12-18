@@ -60,7 +60,7 @@ const ACTIONS: {
 /** Cache, transients, maintenance mode, cron, debug, domain search-replace. */
 export default function WpToolsScreen() {
   const { id, path, maint } = useLocalSearchParams<{ id: string; path: string; maint?: string }>();
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [maintOn, setMaintOn] = useState(maint === '1');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');

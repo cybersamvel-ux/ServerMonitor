@@ -52,7 +52,7 @@ export function InstallWebServer({
   footer?: string;
   onDone: (web: InstallableWeb) => void;
 }) {
-  const [busy, setBusy] = useBusyState<InstallableWeb | null>(null);
+  const [busy, setBusy] = useBusyState<InstallableWeb | null>(null, 'InstallWebServer.busy');
 
   const install = async (web: InstallableWeb) => {
     const s = getServer(serverId);

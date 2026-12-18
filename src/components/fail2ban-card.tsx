@@ -69,7 +69,7 @@ export function Fail2banCard({ server }: { server: Server }) {
   });
   const ipq = useShellQuery(server.id, CLIENT_IP_COMMAND, parseClientIp);
   const myIp = ipq.data ?? null;
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'Fail2banCard.busy');
   const [error, setError] = useState<string | null>(null);
   const [extra, setExtra] = useState<string[]>([]);
   const [input, setInput] = useState('');

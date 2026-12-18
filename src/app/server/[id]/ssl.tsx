@@ -111,7 +111,7 @@ export default function SslScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const q = useShellQuery(id, SCAN_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const info = q.data;
   const now = q.updatedAt ?? 0;

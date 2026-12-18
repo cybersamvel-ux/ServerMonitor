@@ -27,7 +27,7 @@ export default function GitLoginScreen() {
   const [forge, setForge] = useState<Forge>(f === 'gitlab' ? 'gitlab' : 'github');
   const [host, setHost] = useState(DEFAULT_HOST[forge]);
   const [token, setToken] = useState('');
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'busy');
 
   const pick = (x: Forge) => {
     setForge(x);

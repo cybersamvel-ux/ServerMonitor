@@ -52,7 +52,7 @@ export default function EditFileScreen() {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'saving');
   const [wrap, setWrap] = useState(true);
   const dirty = !!loaded && text !== loaded.text;
   const [leaving, setLeaving] = useState(false);

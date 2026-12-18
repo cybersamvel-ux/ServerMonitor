@@ -1,5 +1,5 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
 import { ActivityIndicator, Linking, StyleSheet } from 'react-native';
 
 import { Button } from '@/components/button';
@@ -46,7 +46,7 @@ import {
   updateSite,
   WP_BLUE,
 } from '@/lib/wp';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import { wpSitesChanged } from '@/lib/wp-events';
 
 type Nav = 'wp-ext' | 'wp-security' | 'wp-users' | 'wp-tools' | 'wp-backups';
@@ -57,8 +57,8 @@ export default function WpSiteScreen() {
   const q = useShellQuery(id, path ? detailsCommand(path) : null, (r) => parseDetails(r.stdout), {
     root: true,
   });
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const version = useAgentQuery<AgentVersion>(id, ['version']);
   const wpAlertsOk = agentAtLeast(version.data?.version, WP_MIN_AGENT);
   const rulesQ = useAgentQuery<{ rules: AlertRule[] }>(

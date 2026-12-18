@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
 
@@ -14,11 +14,11 @@ import {
   stateCommand,
 } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import type { JobProgress } from '@/lib/jobs';
 import { distroFamily, isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseState(r.stdout);
 
@@ -43,8 +43,11 @@ export function DockerSetup({
   const fam = distroFamily(platform);
   const ownRepo = !platform || fam === 'debian' || fam === 'rhel';
   const q = useShellQuery(id, stateCommand(platform), parse, { root: true });
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [running, setRunning] = useBusyState<'install' | 'compose' | 'start' | null>(null);
+  const [job, setJob] = useTaskState<JobProgress | null>('DockerSetup.job', null);
+  const [running, setRunning] = useBusyState<'install' | 'compose' | 'start' | null>(
+    null,
+    'DockerSetup.running',
+  );
   const st = q.data;
   const needs = !!running || (!!st && (!st.installed || !st.running));
   useEffect(() => {

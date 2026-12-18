@@ -53,7 +53,7 @@ export default function SshPortScreen() {
   const q = useShellQuery(id, PORT_INFO_COMMAND, parse, { root: true });
   const [input, setInput] = useState(() => String(randomPort()));
   const [closeOld, setCloseOld] = useState(true);
-  const [progress, setProgress] = useBusyState<string | null>(null);
+  const [progress, setProgress] = useBusyState<string | null>(null, 'progress');
   const [result, setResult] = useState<{ port: number; warning: string | null } | null>(null);
 
   const info = q.data;

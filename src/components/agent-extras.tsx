@@ -22,7 +22,7 @@ export function AgentExtras({ server, version }: { server: Server; version: stri
   const platform = useServerPlatform(server.id);
   const live = useServer(server.id) ?? server;
   const [auto, setAuto] = useState<boolean | null>(null);
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, `AgentExtras.busy:${server.id}`);
   const modern = agentAtLeast(version, '0.3.2');
 
   useEffect(() => {

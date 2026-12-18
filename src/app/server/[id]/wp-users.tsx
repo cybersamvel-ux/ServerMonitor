@@ -41,7 +41,7 @@ export default function WpUsersScreen() {
   const q = useShellQuery(id, path ? detailsCommand(path) : null, (r) => parseDetails(r.stdout), {
     root: true,
   });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [adding, setAdding] = useState(false);
   const [login, setLogin] = useState('');
   const [email, setEmail] = useState('');

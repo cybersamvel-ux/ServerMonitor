@@ -27,7 +27,7 @@ import {
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { freePort, parsePortMap, PORT_MAP_COMMAND } from '@/lib/port-map';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import { getServer } from '@/lib/servers';
 import { serverChanged } from '@/lib/site-events';
 import { useShellQuery } from '@/lib/shell-query';
@@ -80,8 +80,8 @@ export default function AppEditScreen() {
   const [restart, setRestart] = useState<RestartPolicy>('always');
   const [mem, setMem] = useState('');
   const [setup, setSetup] = useState('');
-  const [busy, setBusy] = useBusyState(false);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState(false, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [error, setError] = useState<unknown>(null);
   const [loaded, setLoaded] = useState(false);
 

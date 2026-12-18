@@ -53,7 +53,7 @@ export default function KubeApplyScreen() {
   const [edited, setYaml] = useState<string | null>(null);
   const [namespace, setNamespace] = useState(ns ?? selNs ?? '');
   const [diff, setDiff] = useState<string | null>(null);
-  const [busy, setBusy] = useBusyState<'diff' | 'apply' | null>(null);
+  const [busy, setBusy] = useBusyState<'diff' | 'apply' | null>(null, 'busy');
   const [error, setError] = useState<unknown>(null);
 
   // The resource's manifest fills the editor until the user changes it.

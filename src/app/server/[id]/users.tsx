@@ -71,7 +71,7 @@ export default function UsersScreen() {
   const theme = useTheme();
   const now = useNow(60_000);
   const q = useShellQuery(id, USERS_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [adding, setAdding] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const info = q.data;

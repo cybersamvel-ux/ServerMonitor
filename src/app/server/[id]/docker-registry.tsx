@@ -35,7 +35,7 @@ export default function DockerRegistryScreen() {
   const [registry, setRegistry] = useState('docker.io');
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const login = async () => {
     const s = id ? getServer(id) : undefined;

@@ -17,7 +17,7 @@ import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 /** Starting things in Docker: a new container, a pasted command, templates, scripts, Compose. */
 export default function DockerAppsScreen() {
@@ -32,8 +32,8 @@ export default function DockerAppsScreen() {
     ...c,
     items: found.filter((t) => t.category === c.id),
   })).filter((g) => g.items.length);
-  const [removing, setRemoving] = useBusyState(false);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [removing, setRemoving] = useBusyState(false, 'removing');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
 
   const removeDocker = () => {
     const s = getServer(id);

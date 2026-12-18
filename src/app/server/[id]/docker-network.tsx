@@ -49,7 +49,7 @@ export default function DockerNetworkScreen() {
   const winCt = !!ov.data?.windowsContainers;
   const [newName, setNewName] = useState('');
   const [internal, setInternal] = useState(false);
-  const [working, setWorking] = useBusyState<string | null>(null);
+  const [working, setWorking] = useBusyState<string | null>(null, 'working');
 
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setWorking(key);

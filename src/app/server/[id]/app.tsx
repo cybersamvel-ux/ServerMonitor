@@ -45,7 +45,7 @@ export default function AppScreen() {
   const sites = useShellQuery(id, MANAGED_SITES_COMMAND, parseSites, { root: true });
   const [lines, setLines] = useState(60);
   const logs = useShellQuery(id, name ? appLogsCommand(name, lines) : '', logText, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   useEffect(() => {
     const a = onServerChanged('apps', (sid) => {
       if (sid !== id) return;

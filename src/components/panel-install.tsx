@@ -8,6 +8,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, Field, Input, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import type { JobProgress } from '@/lib/jobs';
 import {
   busyServer,
@@ -20,7 +21,6 @@ import {
 } from '@/lib/panel-install';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
-import { useBusyState } from '@/lib/refresh-tracker';
 
 // Free ones first; Webmin last among them, as it hosts nothing.
 const ORDER: InstallablePanel[] = [
@@ -91,8 +91,8 @@ export function PanelInstall({
   const [username, setUsername] = useState('');
   const [key, setKey] = useState('');
   const [bundle, setBundle] = useState<'LAMP' | 'LEMP'>('LAMP');
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [running, setRunning] = useBusyState(false);
+  const [job, setJob] = useTaskState<JobProgress | null>('PanelInstall.job', null);
+  const [running, setRunning] = useBusyState(false, 'PanelInstall.running');
   const [error, setError] = useState<unknown>(null);
 
   const ok = panel && supportsInstall(panel, platform);

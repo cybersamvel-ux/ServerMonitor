@@ -79,8 +79,8 @@ export default function SitesScreen() {
   const [url, setUrl] = useState('');
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
-  const [saving, setSaving] = useBusyState(false);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [saving, setSaving] = useBusyState(false, 'saving');
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [checks, setChecks] = useState<Record<string, SiteResult>>({});
 
   const sites = q.data?.sites ?? [];

@@ -18,7 +18,7 @@ import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
 import { createWpSite, validEmail, validLogin, type NewWpOpts } from '@/lib/wp';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import { wpSitesChanged } from '@/lib/wp-events';
 
 type Web = NewWpOpts['web'];
@@ -39,8 +39,8 @@ export default function WpNewScreen() {
   const [locale, setLocale] = useState<NewWpOpts['locale']>(isEn ? 'en_US' : 'ru_RU');
   const [chosen, setChosen] = useState<Web | null>(null);
   const [https, setHttps] = useState(true);
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useBusyState(false);
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
+  const [busy, setBusy] = useBusyState(false, 'busy');
   const [error, setError] = useState<string | null>(null);
 
   const d = detect.data;

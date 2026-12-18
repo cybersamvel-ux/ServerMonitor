@@ -44,7 +44,7 @@ import { getServer, useServer } from '@/lib/servers';
 import { showSheet } from '@/lib/action-sheet';
 import { isWindows, psCommand, useServerPlatform } from '@/lib/platform';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 /** Docker's default network: `bridge`, or `nat` with Windows containers. */
 const DEFAULT_NETS = new Set(['bridge', 'nat']);
@@ -106,8 +106,8 @@ export default function DockerRunScreen() {
   const [current, setCurrent] = useState<string | null>(null);
   const [compose, setCompose] = useState<string | undefined>();
   const [loading, setLoading] = useState(!!cid);
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [running, setRunning] = useBusyState(false);
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
+  const [running, setRunning] = useBusyState(false, 'running');
   const [result, setResult] = useState<RunResult | null>(null);
   const [error, setError] = useState<unknown>(null);
 
@@ -154,8 +154,8 @@ export default function DockerRunScreen() {
 
   const set = (patch: Partial<RunSpec>) => setSpec((s) => ({ ...s, ...patch }));
 
-  const [filling, setFilling] = useBusyState(false);
-  const [fillJob, setFillJob] = useState<JobProgress | null>(null);
+  const [filling, setFilling] = useBusyState(false, 'filling');
+  const [fillJob, setFillJob] = useTaskState<JobProgress | null>('fillJob', null);
   const fromImage = async () => {
     const s = id ? getServer(id) : undefined;
     if (!s || !spec.image.trim() || filling) return;

@@ -62,7 +62,7 @@ export function FirewallInstall({
 }) {
   const theme = useTheme();
   const platform = useServerPlatform(server.id);
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'FirewallInstall.busy');
   const [error, setError] = useState<string | null>(null);
 
   // SSH (locked), the usual web ports, and whatever already listens publicly.

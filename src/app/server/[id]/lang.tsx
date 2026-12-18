@@ -32,7 +32,7 @@ import {
   type LangVersion,
   type Line,
 } from '@/lib/langs';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import { getServer } from '@/lib/servers';
 import { serverChanged } from '@/lib/site-events';
 import { useShellQuery } from '@/lib/shell-query';
@@ -92,8 +92,8 @@ export default function LangScreen() {
   const [lines, setLines] = useState<Line[] | null>(null);
   const [linesErr, setLinesErr] = useState<unknown>(null);
   const [old, setOld] = useState(false);
-  const [busy, setBusy] = useBusyState<string | null>(null);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {

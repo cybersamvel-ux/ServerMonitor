@@ -32,7 +32,7 @@ export default function DockerScriptScreen() {
   const [script, setScript] = useState('');
   const [mount, setMount] = useState('');
   const [network, setNetwork] = useState('');
-  const [busy, setBusy] = useBusyState(false);
+  const [busy, setBusy] = useBusyState(false, 'busy');
   const [out, setOut] = useState<ScriptRun | null>(null);
   const [error, setError] = useState<unknown>(null);
 

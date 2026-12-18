@@ -57,7 +57,7 @@ export default function ProcessesScreen() {
   const [sort, setSort] = useState<Sort>('cpu');
   const [query, setQuery] = useState('');
   const [showKernel, setShowKernel] = useState(false);
-  const [busy, setBusy] = useBusyState<number | null>(null);
+  const [busy, setBusy] = useBusyState<number | null>(null, 'busy');
 
   const d = q.data;
   const needle = query.trim().toLowerCase();

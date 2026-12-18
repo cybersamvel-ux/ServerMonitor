@@ -51,7 +51,7 @@ export default function KubePodScreen() {
       root: true,
     },
   );
-  const [deleting, setDeleting] = useBusyState(false);
+  const [deleting, setDeleting] = useBusyState(false, 'deleting');
 
   const refresh = () => {
     q.refresh();

@@ -63,7 +63,7 @@ export default function DiskScreen() {
   const [off, setOff] = useState<Set<string>>(new Set());
   // …and risky items the user ticked.
   const [on, setOn] = useState<Set<string>>(new Set());
-  const [cleaning, setCleaning] = useBusyState(false);
+  const [cleaning, setCleaning] = useBusyState(false, 'cleaning');
 
   const now = fs.updatedAt ?? 0;
   const root = fs.data?.find((f) => f.mount === '/') ?? fs.data?.[0];

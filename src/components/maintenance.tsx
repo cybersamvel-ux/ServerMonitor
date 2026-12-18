@@ -101,7 +101,7 @@ export function MaintenanceSection({ serverId }: { serverId: string }) {
   const theme = useTheme();
   const server = useServer(serverId);
   const label = useMuteLabel(server);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, `MaintenanceSection.busy:${serverId}`);
   if (!server || server.host === 'demo') return null;
   return (
     <ListSection header={tr('Уведомления', 'Notifications')}>

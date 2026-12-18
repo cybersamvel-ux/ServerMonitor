@@ -15,7 +15,7 @@ import { checkCompose, COMPOSE_EXAMPLE, createComposeProject, STACKS_DIR } from 
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 /** New Compose project: /opt/stacks/<name>/compose.yaml, checked, then `up -d`. */
 export default function ComposeNewScreen() {
@@ -24,8 +24,8 @@ export default function ComposeNewScreen() {
   const [name, setName] = useState('');
   const [yaml, setYaml] = useState(COMPOSE_EXAMPLE);
   const [check, setCheck] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useBusyState<'check' | 'up' | null>(null);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState<'check' | 'up' | null>(null, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<{ ok: boolean; log: string } | null>(null);
 

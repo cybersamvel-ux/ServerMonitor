@@ -61,7 +61,7 @@ export default function BackupsScreen() {
   const [status, setStatus] = useState<{ now: number; backups: BackupStatus[] } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [adding, setAdding] = useState<Candidate | null>(null);
   const [hours, setHours] = useState(26);
 

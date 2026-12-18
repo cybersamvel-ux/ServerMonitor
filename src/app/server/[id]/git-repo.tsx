@@ -1,5 +1,5 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
@@ -35,7 +35,7 @@ import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const CI_COLOR = { ok: '#34C759', fail: '#FF3B30', running: '#0A84FF', other: '#8E8E93' };
 
@@ -66,8 +66,8 @@ export default function GitRepoScreen() {
     (r) => parseForgeInfo(remote!.forge, r.stdout),
     { root: true },
   );
-  const [busy, setBusy] = useBusyState<RepoAction['kind'] | null>(null);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState<RepoAction['kind'] | null>(null, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
 
   const run = async (a: RepoAction) => {
     const s = id ? getServer(id) : undefined;
@@ -171,7 +171,7 @@ export default function GitRepoScreen() {
       root: true,
     },
   );
-  const [keyBusy, setKeyBusy] = useBusyState(false);
+  const [keyBusy, setKeyBusy] = useBusyState(false, 'keyBusy');
   // Back from the autodeploy screen: show its new state.
   const seen = useRef(false);
   const refreshDeploy = deploy.refresh;

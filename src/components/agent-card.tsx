@@ -49,7 +49,10 @@ export function AgentCard({
   const latest = useLatestAgentVersion();
   const platform = useServerPlatform(server.id);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useBusyState<'install' | 'remove' | null>(null);
+  const [busy, setBusy] = useBusyState<'install' | 'remove' | null>(
+    null,
+    `AgentCard.busy:${server.id}`,
+  );
   const [log, setLog] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
   const [nonce, setNonce] = useState(0);

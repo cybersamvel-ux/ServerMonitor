@@ -11,7 +11,7 @@ import { agentAsset, agentBinPath, ensurePlatform, isWindows, psCommand } from '
 import { latestVerifiedRelease, releaseUrl } from './release';
 import { describeAgentArgs, logged } from './action-log';
 import { useScreenGate } from './screen-ready';
-import { useRefreshTracking } from './refresh-tracker';
+import { setOrphanDoneHandler, useRefreshTracking } from './refresh-tracker';
 
 /** GitHub repo that publishes agent releases (install.sh + binaries). */
 export const AGENT_REPO = 'cybersamvel-ux/ServerMonitor';
@@ -192,6 +192,9 @@ export function onAgentChanged(serverId: string, fn: () => void) {
 export function agentChanged(serverId: string) {
   changeListeners.get(serverId)?.forEach((fn) => fn());
 }
+
+// An action that ended after its screen was closed: open screens of the server reload.
+setOrphanDoneHandler(agentChanged);
 
 /**
  * Runs a plain shell command (optionally as root via sudo) on the shared

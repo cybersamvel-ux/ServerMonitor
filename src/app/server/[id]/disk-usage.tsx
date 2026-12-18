@@ -49,7 +49,7 @@ export default function DiskUsageScreen() {
       ? tr('Весь диск', 'Whole disk')
       : (path.replace(/\/+$/, '').split('/').pop() ?? path);
 
-  const [deleting, setDeleting] = useBusyState<string | null>(null);
+  const [deleting, setDeleting] = useBusyState<string | null>(null, 'deleting');
 
   /** Parts of the system where deleting by size is a bad idea. */
   const risky = (p: string) =>

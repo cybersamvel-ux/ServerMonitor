@@ -1,6 +1,6 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import type { SymbolViewProps } from 'expo-symbols';
-import { useState } from 'react';
+
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -29,7 +29,7 @@ import type { JobProgress } from '@/lib/jobs';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const parseStatus = (r: { stdout: string }) => parseGitStatus(r.stdout);
 const parseRepos = (r: { stdout: string }) => parseLocalRepos(r.stdout);
@@ -46,8 +46,8 @@ export default function GitScreen() {
   const platform = useServerPlatform(id);
   const st = useShellQuery(id, GIT_STATUS_COMMAND, parseStatus, { root: true });
   const repos = useShellQuery(id, LOCAL_REPOS_COMMAND, parseRepos, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
 
   const go = (pathname: string, params: Record<string, string> = {}) =>
     router.push({ pathname: pathname as never, params: { id, ...params } });

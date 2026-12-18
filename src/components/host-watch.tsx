@@ -19,7 +19,7 @@ export function HostWatch({ server }: { server: Server }) {
   const others = servers.filter((s) => s.id !== server.id && s.host !== 'demo');
   const key = others.map((s) => s.id).join(',');
   const [rows, setRows] = useState<Row[] | null>(null);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'HostWatch.busy');
 
   useEffect(() => {
     let alive = true;

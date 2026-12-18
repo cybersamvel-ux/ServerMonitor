@@ -46,7 +46,7 @@ export default function KubeConfigItemScreen() {
   const [editing, setEditing] = useState<{ key: string; value: string; isNew: boolean } | null>(
     null,
   );
-  const [saving, setSaving] = useBusyState(false);
+  const [saving, setSaving] = useBusyState(false, 'saving');
 
   const save = async () => {
     const s = getServer(id);

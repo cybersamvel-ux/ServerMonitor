@@ -130,7 +130,7 @@ export default function DatabasesScreen() {
   const theme = useTheme();
   const q = useShellQuery(id, DB_COMMAND, parse, { root: true });
   const dumps = useShellQuery(id, DUMPS_COMMAND, parseD, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const dbs = q.data ?? [];
   const conf = useShellQuery(id, DB_CONFIGS_COMMAND, parseC, { root: true });
   const panels = useShellQuery(id, DB_PANELS_COMMAND, parseP, { root: true });

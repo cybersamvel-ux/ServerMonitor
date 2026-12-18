@@ -70,7 +70,7 @@ export default function SslIssueScreen() {
   const [email, setEmail] = useState('');
   const [plugin, setPlugin] = useState<Method | null>(null);
   const [redirect, setRedirect] = useState(true);
-  const [busy, setBusy] = useBusyState<'install' | 'issue' | null>(null);
+  const [busy, setBusy] = useBusyState<'install' | 'issue' | null>(null, 'busy');
   const [dnsMap, setDnsMap] = useState<Record<string, DnsView>>({});
 
   const domains = input

@@ -64,7 +64,7 @@ export default function DomainsScreen() {
   const [dnsMap, setDnsMap] = useState<Record<string, DnsView>>({});
   const [reg, setReg] = useState<Record<string, RegState>>({});
   const [noWhois, setNoWhois] = useState(false);
-  const [installing, setInstalling] = useBusyState(false);
+  const [installing, setInstalling] = useBusyState(false, 'installing');
   const [round, setRound] = useState(0);
 
   useEffect(() => {

@@ -29,7 +29,7 @@ import type { JobProgress } from '@/lib/jobs';
 import { formatBytes } from '@/lib/metrics';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseVolumes(r.stdout);
 
@@ -37,8 +37,8 @@ const parse = (r: { stdout: string }) => parseVolumes(r.stdout);
 export default function DockerVolumesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const q = useShellQuery(id, VOLUMES_COMMAND, parse, { root: true });
-  const [busy, setBusy] = useBusyState<string | null>(null);
-  const [job, setJob] = useState<JobProgress | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [error, setError] = useState<unknown>(null);
   const [dl, setDl] = useState<{ file: string; pct: number } | null>(null);
 

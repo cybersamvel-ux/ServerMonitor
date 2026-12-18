@@ -48,7 +48,7 @@ export default function DiskHealthScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const q = useShellQuery(id, HEALTH_COMMAND, parse, { root: true });
-  const [installing, setInstalling] = useBusyState(false);
+  const [installing, setInstalling] = useBusyState(false, 'installing');
   const h = q.data;
 
   const install = async () => {

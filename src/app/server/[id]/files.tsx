@@ -168,7 +168,7 @@ export default function FilesScreen() {
   const [allConfigs, setAllConfigs] = useState(false);
   const [sort, setSort] = useState<Sort>('name');
   const [hidden, setHidden] = useState(false);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [naming, setNaming] = useState<{
     title: string;

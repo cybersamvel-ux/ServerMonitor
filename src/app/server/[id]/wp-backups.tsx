@@ -1,6 +1,6 @@
 import * as Sharing from 'expo-sharing';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+
 import { ActivityIndicator, Alert, Platform } from 'react-native';
 
 import { Button } from '@/components/button';
@@ -28,7 +28,7 @@ import {
   WP_BACKUPS,
   type WpBackup,
 } from '@/lib/wp';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const KIND: Record<WpBackup['kind'], () => string> = {
   full: () => tr('Полный', 'Full'),
@@ -42,8 +42,8 @@ export default function WpBackupsScreen() {
   const q = useShellQuery(id, path ? backupsCommand(path) : null, (r) => parseBackups(r.stdout), {
     root: true,
   });
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [busy, setBusy] = useBusyState<string | null>(null);
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
 
   const make = async () => {
     const s = getServer(id);
