@@ -6,17 +6,20 @@ import { SearchResults } from '@/components/search-results';
 import { ThemedText } from '@/components/themed-text';
 import { Input } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { useHeaderInset } from '@/components/screen';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
 
 /** App-wide search (⌘K, the app icon's quick action, Settings). */
 export default function SearchScreen() {
+  const inset = useHeaderInset();
   const theme = useTheme();
   const [query, setQuery] = useState('');
   return (
     <ScrollView
       style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
+      {...inset.scrollProps}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag">
       <Input

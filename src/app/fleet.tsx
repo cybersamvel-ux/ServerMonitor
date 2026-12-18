@@ -9,6 +9,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, Input } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { useHeaderInset } from '@/components/screen';
 import { useTheme } from '@/hooks/use-theme';
 import {
   actionLabel,
@@ -35,6 +36,7 @@ type Tab = 'ips' | 'domains' | 'services';
 
 /** Operations over many servers at once: addresses, domains, web stack services. */
 export default function FleetScreen() {
+  const inset = useHeaderInset();
   const theme = useTheme();
   const { servers: all } = useServers();
   const groups = useGroupsState();
@@ -47,7 +49,8 @@ export default function FleetScreen() {
   return (
     <ScrollView
       style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
+      {...inset.scrollProps}
       keyboardShouldPersistTaps="handled">
       <View style={styles.chips}>
         <Chip

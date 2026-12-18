@@ -11,6 +11,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { Field, Input } from '@/components/ui';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { useHeaderInset } from '@/components/screen';
 import { useTheme } from '@/hooks/use-theme';
 import { switchManyToDeviceKey } from '@/lib/device-key';
 import { tr } from '@/lib/i18n';
@@ -31,6 +32,7 @@ deploy@web2.example.com:2222 Web 2
 
 /** Many servers at once: pasted list, CSV or ~/.ssh/config; then a connection check. */
 export default function ImportServersScreen() {
+  const inset = useHeaderInset();
   const theme = useTheme();
   const { servers } = useServers();
   const [text, setText] = useState('');
@@ -124,7 +126,8 @@ export default function ImportServersScreen() {
     return (
       <ScrollView
         style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}>
+        contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
+        {...inset.scrollProps}>
         <ListSection
           header={tr(`Добавлено: ${added.length}`, `Added: ${added.length}`)}
           footer={
@@ -181,7 +184,8 @@ export default function ImportServersScreen() {
   return (
     <ScrollView
       style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
+      {...inset.scrollProps}
       keyboardShouldPersistTaps="handled">
       <ThemedText style={{ color: theme.textSecondary }}>
         {tr(
