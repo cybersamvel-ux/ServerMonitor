@@ -25,6 +25,8 @@ import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 
 type Container = {
+  /** From agent 0.4.1: stopped because of an error, not by hand or done. */
+  crashed?: boolean;
   id: string;
   name: string;
   image: string;
@@ -75,7 +77,7 @@ export default function DockerScreen() {
     run(['docker', 'action', action, c.id], { confirm, onDone: q.refresh });
 
   const items = (q.data ?? [])
-    .map((c) => ({ c, d: describeContainer(c.state, c.status) }))
+    .map((c) => ({ c, d: describeContainer(c.state, c.status, c.crashed) }))
     .sort(
       (a, b) =>
         ORDER.indexOf(a.d.kind) - ORDER.indexOf(b.d.kind) || a.c.name.localeCompare(b.c.name),

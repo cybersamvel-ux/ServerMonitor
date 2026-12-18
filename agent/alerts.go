@@ -400,8 +400,8 @@ func crashReason(c container, lg lang) string {
 		return fmt.Sprintf(TL(lg, "падает и перезапускается: %d раз за 15 мин", "crashes and restarts: %d times in 15 min"), c.RecentRestarts)
 	case c.OOMKilled:
 		return TL(lg, "убит из-за нехватки памяти", "killed: out of memory")
-	case c.ExitCode == 137:
-		return TL(lg, "убит (код 137, возможно нехватка памяти)", "killed (code 137, possibly out of memory)")
+	case c.StartError:
+		return TL(lg, "не смог запуститься", "couldn't start")
 	case c.ExitCode == 139:
 		return TL(lg, "аварийно завершился (код 139)", "crashed (code 139)")
 	case c.ExitCode >= 0:
@@ -1052,8 +1052,8 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 	}
 	if need["container_down"] || need["container_unhealthy"] || need["container_cpu"] || need["container_memory"] {
 		if cs, err := listContainers(); err == nil {
-			inspectContainers(cs)
 			restarts.observe(cs, time.Now().Unix())
+			dropCleanRestarts(cs)
 			s.Docker = cs
 			s.Containers = map[string]string{}
 			for _, c := range cs {

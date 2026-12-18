@@ -29,6 +29,8 @@ function duration(en: string) {
 export function describeContainer(
   state: string,
   status: string,
+  /** What the agent (0.4.1+) says; it also knows the restart policy. */
+  crashed?: boolean,
 ): { kind: ContainerKind; label: string; detail: string } {
   const st = status.trim();
   const up = st.match(/^Up (.+?)(?: \((healthy|unhealthy|health: starting|Paused)\))?$/i);
@@ -62,15 +64,22 @@ export function describeContainer(
     return {
       kind: 'restarting',
       label: tr('перезапуск', 'restarting'),
-      detail: r
-        ? tr(`падает с кодом ${r[1]} и перезапускается`, `crashes with code ${r[1]} and restarts`)
-        : tr('перезапускается', 'restarting'),
+      detail:
+        r && r[1] === '0'
+          ? tr('отработал и запускается снова', 'finished, starting again')
+          : r
+            ? tr(
+                `падает с кодом ${r[1]} и перезапускается`,
+                `crashes with code ${r[1]} and restarts`,
+              )
+            : tr('перезапускается', 'restarting'),
     };
   }
   const ex = st.match(/^Exited \((-?\d+)\) (.+) ago$/i);
   if (ex) {
     const code = Number(ex[1]);
-    return code === 0 || code === 143 || code === 137
+    const clean = [0, 130, 137, 143].includes(code);
+    return crashed === false || (crashed === undefined && clean)
       ? {
           kind: 'stopped',
           label: tr('остановлен', 'stopped'),

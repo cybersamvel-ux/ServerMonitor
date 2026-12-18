@@ -74,7 +74,7 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 Неотправленное лежит в `channels-outbox.json` и повторяется через 30 с, 1, 2, затем каждые 5 минут, до часа.
 
 ### Docker
-- `smagent docker ps` → `[{ "id": "abc123def456", "name": "web", "image": "nginx:1.27", "state": "running",
+- `smagent docker ps` (с 0.4.1 поле `crashed`: упал из-за ошибки, а не остановлен или закончил работу) → `[{ "id": "abc123def456", "name": "web", "image": "nginx:1.27", "state": "running",
   "status": "Up 3 hours", "ports": "0.0.0.0:80->80/tcp", "createdAt": "2024-12-01 10:00:00 +0000 UTC" }]`
   Без Docker — `NOT_SUPPORTED`.
 - `smagent docker action <start|stop|restart|pause|unpause|rm> <id>` → `{}`

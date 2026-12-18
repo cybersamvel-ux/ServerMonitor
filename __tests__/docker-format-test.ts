@@ -22,6 +22,15 @@ describe('describeContainer', () => {
     );
   });
 
+  test('a stop is not a crash; the agent knows better than the exit code', () => {
+    const kind = (status: string, crashed?: boolean) =>
+      describeContainer('exited', status, crashed).kind;
+    expect(kind('Exited (130) 1 hour ago')).toBe('stopped');
+    expect(kind('Exited (1) 1 hour ago')).toBe('failed');
+    expect(kind('Exited (1) 1 hour ago', false)).toBe('stopped');
+    expect(kind('Exited (137) 1 hour ago', true)).toBe('failed');
+  });
+
   test('unhealthy', () => {
     expect(describeContainer('running', 'Up 7 seconds (unhealthy)')).toEqual({
       kind: 'unhealthy',
@@ -96,9 +105,7 @@ describe('describeContainer', () => {
       label: 'остановлен',
       detail: 'Dead',
     });
-    expect(describeContainer('removing', 'Removal In Progress').detail).toBe(
-      'Removal In Progress',
-    );
+    expect(describeContainer('removing', 'Removal In Progress').detail).toBe('Removal In Progress');
     expect(describeContainer('running', 'Up forever-ish').detail).toBe('работает forever-ish');
     expect(describeContainer('running', '').detail).toBe('');
     expect(describeContainer('', '')).toMatchObject({ kind: 'stopped', detail: '' });

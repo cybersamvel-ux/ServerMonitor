@@ -67,13 +67,13 @@ export default function LogsScreen() {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [size, setSize] = useState(1);
   const [scrolledUp, setScrolledUp] = useState(false);
-  const ps = useAgentQuery<{ name: string; state: string; status: string }[]>(
+  const ps = useAgentQuery<{ name: string; state: string; status: string; crashed?: boolean }[]>(
     id,
     ['docker', 'ps'],
     { pollMs: 15_000 },
   );
   const info = ps.data?.find((c) => c.name === (name ?? container) || c.name === container);
-  const cstate = info ? describeContainer(info.state, info.status) : null;
+  const cstate = info ? describeContainer(info.state, info.status, info.crashed) : null;
   const stateColor = !cstate
     ? theme.textSecondary
     : cstate.kind === 'running'
