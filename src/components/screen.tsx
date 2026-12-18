@@ -1,10 +1,26 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { RefreshControl, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import { LayoutAnimationConfig } from 'react-native-reanimated';
+import Animated, {
+  LayoutAnimationConfig,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
+import { ScreenSkeleton } from '@/components/skeleton';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { ScreenGateContext, type ScreenGate } from '@/lib/screen-ready';
 
 type Props = {
   children: ReactNode;
@@ -13,7 +29,66 @@ type Props = {
   onRefresh?: () => void;
   /** Called when the user scrolls close to the bottom (infinite lists). */
   onEndReached?: () => void;
+  /**
+   * Shown while the screen's first answers are on their way (default: a generic list
+   * skeleton). `false`: show the content at once, each block with its own placeholder.
+   */
+  skeleton?: ReactNode | false;
 };
+
+/** The longest a screen waits for all its blocks before showing what it has. */
+const GATE_MAX_MS = 2500;
+/** A query that starts a moment later (it waited for the platform) still counts. */
+const GATE_GRACE_MS = 120;
+
+/**
+ * Collects the first loads of the queries under it; `ready` once all have answered,
+ * or after GATE_MAX_MS. Decided before the first paint when nothing is loading.
+ */
+function useGate(enabled: boolean) {
+  const pending = useRef(0);
+  const [ready, setReady] = useState(!enabled);
+  const readyRef = useRef(!enabled);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const open = useCallback(() => {
+    if (readyRef.current) return;
+    readyRef.current = true;
+    clearTimeout(timer.current);
+    setReady(true);
+  }, []);
+  const check = useCallback(() => {
+    clearTimeout(timer.current);
+    if (pending.current === 0 && !readyRef.current)
+      timer.current = setTimeout(() => pending.current === 0 && open(), GATE_GRACE_MS);
+  }, [open]);
+  const gate = useMemo<ScreenGate>(
+    () => ({
+      hold: () => {
+        if (readyRef.current) return () => {};
+        pending.current++;
+        clearTimeout(timer.current);
+        let done = false;
+        return () => {
+          if (done) return;
+          done = true;
+          pending.current--;
+          check();
+        };
+      },
+    }),
+    [check],
+  );
+  // Children's layout effects run first: by now every query that loads has registered.
+  useLayoutEffect(() => {
+    if (pending.current === 0) open();
+    const t = setTimeout(open, GATE_MAX_MS);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(timer.current);
+    };
+  }, [open]);
+  return { gate, ready };
+}
 
 /**
  * Pull-to-refresh state that only follows the user's own pull.
@@ -51,9 +126,24 @@ export function usePullRefresh(refreshing: boolean | undefined, onRefresh?: () =
  * Standard scrollable screen body. Uses keyboard-controller so focused inputs
  * glide above the keyboard smoothly (frame-synced with the keyboard animation).
  */
-export function Screen({ children, refreshing, onRefresh, onEndReached }: Props) {
+export function Screen({ children, refreshing, onRefresh, onEndReached, skeleton }: Props) {
   const theme = useTheme();
   const pull = usePullRefresh(refreshing, onRefresh);
+  const { gate, ready } = useGate(skeleton !== false);
+  const reduceMotion = useReducedMotion();
+  const opacity = useSharedValue(ready ? 1 : 0);
+  // Ready before the first frame (nothing to wait for): no fade, it's simply there.
+  const firstFrame = useRef(true);
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => (firstFrame.current = false));
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  useLayoutEffect(() => {
+    if (!ready) return;
+    if (reduceMotion || firstFrame.current) opacity.value = 1;
+    else opacity.value = withTiming(1, { duration: 180 });
+  }, [ready, reduceMotion, opacity]);
+  const shown = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
     <KeyboardAwareScrollView
       bottomOffset={Spacing.five}
@@ -78,9 +168,21 @@ export function Screen({ children, refreshing, onRefresh, onEndReached }: Props)
       }>
       {/* Rows and sections already there when the screen opens appear at once; only what
           arrives or leaves later (after loading, after an action) fades and slides. */}
-      <LayoutAnimationConfig skipEntering skipExiting>
-        <View style={styles.inner}>{children}</View>
-      </LayoutAnimationConfig>
+      <View style={styles.inner}>
+        {/* Until the first answers are in, the content is laid out but hidden under a
+            skeleton, so its blocks come in together, not one by one. */}
+        {!ready && (skeleton || <ScreenSkeleton sections={[4, 3]} />)}
+        <Animated.View
+          style={[styles.body, !ready && styles.hidden, shown]}
+          pointerEvents={ready ? 'auto' : 'none'}
+          aria-hidden={!ready}>
+          <ScreenGateContext.Provider value={ready ? null : gate}>
+            <LayoutAnimationConfig skipEntering skipExiting>
+              {children}
+            </LayoutAnimationConfig>
+          </ScreenGateContext.Provider>
+        </Animated.View>
+      </View>
     </KeyboardAwareScrollView>
   );
 }
@@ -91,7 +193,8 @@ const styles = StyleSheet.create({
     flex: 1,
     maxWidth: MaxContentWidth,
     paddingHorizontal: Spacing.three,
-    gap: Spacing.three,
     paddingBottom: Spacing.five,
   },
+  body: { gap: Spacing.three },
+  hidden: { position: 'absolute', top: 0, left: Spacing.three, right: Spacing.three },
 });

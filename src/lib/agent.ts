@@ -10,6 +10,7 @@ import { exec } from './ssh/connection-manager';
 import { agentAsset, agentBinPath, ensurePlatform, isWindows, psCommand } from './platform';
 import { latestVerifiedRelease, releaseUrl } from './release';
 import { describeAgentArgs, logged } from './action-log';
+import { useScreenGate } from './screen-ready';
 import { useRefreshTracking } from './refresh-tracker';
 
 /** GitHub repo that publishes agent releases (install.sh + binaries). */
@@ -376,6 +377,7 @@ export function useAgentQuery<T>(
   const root = !!opts.root;
   const pollMs = opts.pollMs ?? 0;
   const tracking = useRefreshTracking();
+  useScreenGate(state.data != null || state.error != null, !!serverId);
 
   // Agent installed/updated elsewhere: fetch again right away.
   useEffect(() => {

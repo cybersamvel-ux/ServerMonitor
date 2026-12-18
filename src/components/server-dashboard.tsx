@@ -356,6 +356,9 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
 
   return (
     <Screen
+      // Live metrics come first and have their own placeholders: the slower cards below
+      // keep theirs instead of holding the whole dashboard back.
+      skeleton={false}
       refreshing={refreshing}
       onRefresh={async () => {
         setRefreshing(true);

@@ -5,6 +5,7 @@ import { onAgentChanged, runShell } from './agent';
 import { onNetworkChange } from './network-watch';
 import { getServer } from './servers';
 import { tr } from './i18n';
+import { useScreenGate } from './screen-ready';
 import { useRefreshTracking } from './refresh-tracker';
 
 export type ShellResult = { stdout: string; stderr: string; exitCode: number };
@@ -37,6 +38,7 @@ export function useShellQuery<T>(
   const root = !!opts.root;
   const pollMs = opts.pollMs ?? 0;
   const tracking = useRefreshTracking();
+  useScreenGate(state.data != null || state.error != null, !!serverId && !!command);
 
   useEffect(() => {
     if (!serverId || !command) return tracking.finish();
