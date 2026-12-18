@@ -63,7 +63,7 @@ func TestChannelTelegramNtfyWebhook(t *testing.T) {
 	}
 	var tg map[string]any
 	_ = json.Unmarshal([]byte(rec.bodies[0]), &tg)
-	if rec.paths[0] != "/bot"+tgTok+"/sendMessage" || tg["chat_id"] != "-100500" || tg["message_thread_id"] != 7.0 || tg["text"] != "🔴 web1: Диск\n95%" {
+	if rec.paths[0] != "/bot"+tgTok+"/sendMessage" || tg["chat_id"] != "-100500" || tg["message_thread_id"] != 7.0 || tg["text"] != "🔴 <b>web1: Диск</b>\n95%" {
 		t.Fatalf("telegram: %s %v", rec.paths[0], tg)
 	}
 
@@ -345,7 +345,7 @@ func TestTelegramChats(t *testing.T) {
 		{"message":{"chat":{"id":11,"type":"private","first_name":"Ann"}}},
 		{"channel_post":{"chat":{"id":-100,"type":"channel","title":"News"}}},
 		{"callback_query":{}}]}`)
-	got := parseBotChats(raw)
+	got, _ := parseBotChats(raw)
 	if len(got) != 3 || got[0].Name != "News" || got[1].ID != "11" || got[2].ID != "-1002233445566" || got[2].Name != "Ops" {
 		t.Fatalf("%+v", got)
 	}

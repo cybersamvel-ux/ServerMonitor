@@ -17,6 +17,7 @@ import (
 type channelItem struct {
 	ID       string     `json:"id"`
 	Channel  string     `json:"channel"`
+	To       int64      `json:"to,omitempty"` // a member of the bot instead of its chat
 	Msg      channelMsg `json:"msg"`
 	First    int64      `json:"first"` // unix sec
 	Next     int64      `json:"next"`
@@ -79,7 +80,11 @@ func queueChannels(list []channel, m channelMsg, text pushText, now time.Time) {
 		}
 		x := m
 		x.Title, x.Body = text(parseLang(c.Lang))
-		add = append(add, channelItem{ID: randomID(), Channel: c.ID, Msg: x, First: now.Unix(), Next: now.Unix()})
+		it := channelItem{Channel: c.ID, Msg: x, First: now.Unix(), Next: now.Unix()}
+		for _, to := range append([]int64{0}, c.alertMembers()...) {
+			it.ID, it.To = randomID(), to
+			add = append(add, it)
+		}
 	}
 	if len(add) == 0 {
 		return
@@ -122,13 +127,21 @@ func drainChannels(clock func() time.Time) {
 	for _, c := range activeChannels() {
 		byID[c.ID] = c
 	}
-	groups := map[string][]channelItem{}
+	type dest struct {
+		id string
+		to int64
+	}
+	groups := map[dest][]channelItem{}
 	for _, it := range q {
-		groups[it.Channel] = append(groups[it.Channel], it)
+		d := dest{it.Channel, it.To}
+		groups[d] = append(groups[d], it)
 	}
 	var wg sync.WaitGroup
-	for id, items := range groups {
-		c, ok := byID[id]
+	for d, items := range groups {
+		c, ok := byID[d.id]
+		if ok && d.to != 0 {
+			c, ok = c.forMember(d.to)
+		}
 		if !ok { // removed or switched off meanwhile
 			for _, it := range items {
 				updateItem(it.ID, nil)
@@ -165,7 +178,9 @@ func tryItem(c channel, it channelItem, clock func() time.Time) bool {
 		m.Body += TL(parseLang(c.Lang), fmt.Sprintf(" (доставлено с задержкой %d мин)", late), fmt.Sprintf(" (delivered %d min late)", late))
 	}
 	err := sendChannel(c, m)
-	noteChannel(c.ID, err, clock())
+	if it.To == 0 { // a member who blocked the bot is no fault of the channel
+		noteChannel(c.ID, err, clock())
+	}
 	var perm permanentErr
 	if err == nil || errors.As(err, &perm) {
 		if err != nil {

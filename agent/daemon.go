@@ -55,6 +55,7 @@ func runDaemon() error {
 		announceUpdate()
 	}()
 	go channelWorker()
+	go botWorker()
 
 	ticker := time.NewTicker(daemonInterval)
 	defer ticker.Stop()

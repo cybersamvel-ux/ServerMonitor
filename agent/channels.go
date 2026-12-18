@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +52,17 @@ type channel struct {
 	Pass     string `json:"pass,omitempty"`
 	From     string `json:"from,omitempty"`
 	To       string `json:"to,omitempty"`
+
+	// Commands in the chat (bot.go): "" off | read | control.
+	Bot string `json:"bot,omitempty"`
+	// Servers that share the bot, and which of them this one is.
+	Peers []botPeer `json:"peers,omitempty"`
+	Self  string    `json:"self,omitempty"`
+	// People with access of their own, besides the chat above.
+	Members []botMember `json:"members,omitempty"`
+	// Changed by the app to restart the bot.
+	Rev    int64      `json:"rev,omitempty"`
+	Digest *digestCfg `json:"digest,omitempty"`
 }
 
 type channelFile struct {
@@ -250,7 +262,26 @@ func (c channel) normalize() (channel, error) {
 	default:
 		return n, badArgs(T("Неизвестный вид канала %q", "Unknown channel kind %q"), c.Kind)
 	}
+	if c.isBot() {
+		if err := c.normalizeBot(&n); err != nil {
+			return n, err
+		}
+	}
+	if d := c.Digest; d != nil && (d.Every == "day" || d.Every == "week") {
+		if d.At < 0 || d.At >= 24*60 || d.Weekday < 0 || d.Weekday > 6 || !validTZ(d.TZ) {
+			return n, badArgs("%s", T("Некорректное время сводки", "Invalid digest time"))
+		}
+		n.Digest = d
+	}
 	return n, nil
+}
+
+func validTZ(tz string) bool {
+	if _, err := time.LoadLocation(tz); err == nil {
+		return true
+	}
+	off, err := strconv.Atoi(tz)
+	return err == nil && off >= -14*60 && off <= 14*60
 }
 
 // inherit takes secrets left blank in the form from the saved channel, but only
@@ -296,6 +327,10 @@ var channelClient = &http.Client{
 // channelPost sends JSON, signed when there is a secret. Errors never contain
 // the address: it may hold a token.
 func channelPost(addr string, payload any, bearer, sign string) ([]byte, error) {
+	return postJSON(channelClient, addr, payload, bearer, sign)
+}
+
+func postJSON(client *http.Client, addr string, payload any, bearer, sign string) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, permanentErr{err}
@@ -314,7 +349,7 @@ func channelPost(addr string, payload any, bearer, sign string) ([]byte, error) 
 		mac.Write(body)
 		req.Header.Set("X-ServerMonitor-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
-	resp, err := channelClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -323,7 +358,7 @@ func channelPost(addr string, payload any, bearer, sign string) ([]byte, error) 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode/100 == 2 {
 		return raw, nil
 	}
@@ -393,27 +428,19 @@ func (c channel) botURL(method string) string {
 
 func sendChannel(c channel, m channelMsg) error {
 	switch c.Kind {
-	case "achat":
-		p := map[string]any{
-			"chat_id":              c.Chat,
-			"text":                 m.icon() + " <b>" + html.EscapeString(cutRunes(m.Title, 300)) + "</b>\n" + html.EscapeString(cutRunes(m.Body, 1700)),
-			"parse_mode":           "HTML",
-			"disable_notification": m.State == "info",
-		}
-		if c.Thread != 0 {
-			p["message_thread_id"] = c.Thread
-		}
-		_, err := channelPost(c.botURL("sendMessage"), p, "", "")
-		return err
-	case "telegram":
+	case "achat", "telegram":
 		p := map[string]any{
 			"chat_id":                  c.Chat,
-			"text":                     cutRunes(m.icon()+" "+m.Title+"\n"+m.Body, 4000),
+			"text":                     m.icon() + " <b>" + html.EscapeString(cutRunes(m.Title, 300)) + "</b>\n" + html.EscapeString(cutRunes(m.Body, 1700)),
+			"parse_mode":               "HTML",
 			"disable_web_page_preview": true,
 			"disable_notification":     m.State == "info",
 		}
 		if c.Thread != 0 {
 			p["message_thread_id"] = c.Thread
+		}
+		if rows := alertRows(c, m); rows != nil {
+			p["reply_markup"] = map[string]any{"inline_keyboard": rows}
 		}
 		_, err := channelPost(c.botURL("sendMessage"), p, "", "")
 		return err

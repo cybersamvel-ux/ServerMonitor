@@ -37,7 +37,7 @@ func channelPayload(arg string, stdin io.Reader, v any) error {
 
 // cmdChannel: smagent push channel <list|set|remove|test|chats> ...
 func cmdChannel(args []string) (any, error) {
-	usage := badArgs("%s", usageText("smagent push channel <list | set <base64|-> | remove <id> | test <id> | chats <base64|->>"))
+	usage := badArgs("%s", usageText("smagent push channel <list | set <base64|-> | remove <id> | test <id> | bot <id> | unhook <id> | chats <base64|->>"))
 	if len(args) == 0 || len(args) > 2 || (args[0] == "list") != (len(args) == 1) {
 		return nil, usage
 	}
@@ -57,6 +57,10 @@ func cmdChannel(args []string) (any, error) {
 		return withStateLock(func() (any, error) { return removeChannel(args[1]) })
 	case "test":
 		return testChannel(args[1])
+	case "bot":
+		return botStatus(args[1])
+	case "unhook":
+		return botUnhook(args[1])
 	case "chats":
 		var c channel
 		if err := channelPayload(args[1], os.Stdin, &c); err != nil {
@@ -163,7 +167,7 @@ type botChat struct {
 	Type   string `json:"type"`
 	Thread int64  `json:"thread,omitempty"`
 	Topic  string `json:"topic,omitempty"`
-	forum  bool
+	Forum  bool   `json:"forum,omitempty"`
 }
 
 // botChats lists chats that wrote to the A-chat or Telegram bot lately or that it
@@ -201,15 +205,18 @@ func botChats(c channel) (any, error) {
 	_ = json.Unmarshal(raw, &me)
 	// Without an offset nothing is confirmed: the bot's own program still gets it all.
 	raw, err = channelPost(c.botURL("getUpdates"), map[string]any{"timeout": 0, "limit": 100}, "", "")
-	// 409: the updates go to a webhook (or another program), the rest still works.
-	webhook := err != nil && strings.HasPrefix(err.Error(), "HTTP 409")
-	if err != nil && !webhook {
+	// 409: the updates go to a webhook, or the daemon (another program) is reading them.
+	busy := err != nil && strings.HasPrefix(err.Error(), "HTTP 409")
+	webhook := busy && strings.Contains(err.Error(), "webhook")
+	if err != nil && !busy {
 		return nil, failed(T("Бот не ответил: %v", "The bot didn't answer: %v"), err)
 	}
-	chats := []botChat{}
-	if !webhook {
-		chats = parseBotChats(raw)
+	var fresh []botChat
+	gone := map[string]bool{}
+	if !busy {
+		fresh, gone = parseBotChats(raw)
 	}
+	chats := mergeChats(fresh, loadSeenChats()[c.tokenKey()], gone)
 	if c.Kind == "achat" {
 		chats = withTopics(c, chats)
 	}
@@ -222,7 +229,7 @@ func withTopics(c channel, chats []botChat) []botChat {
 	asked := 0
 	for _, ch := range chats {
 		out = append(out, ch)
-		if !ch.forum || asked >= 5 {
+		if !ch.Forum || asked >= 5 {
 			continue
 		}
 		asked++
@@ -249,7 +256,9 @@ func withTopics(c channel, chats []botChat) []botChat {
 	return out
 }
 
-func parseBotChats(raw []byte) []botChat {
+// parseBotChats: the chats in getUpdates (and, with type "person", those who wrote in
+// groups), and the chats the bot was removed from.
+func parseBotChats(raw []byte) (out []botChat, gone map[string]bool) {
 	type holder struct {
 		Chat struct {
 			ID        int64  `json:"id"`
@@ -260,6 +269,13 @@ func parseBotChats(raw []byte) []botChat {
 			Username  string `json:"username"`
 			IsForum   bool   `json:"is_forum"`
 		} `json:"chat"`
+		From struct {
+			ID        int64  `json:"id"`
+			IsBot     bool   `json:"is_bot"`
+			FirstName string `json:"first_name"`
+			LastName  string `json:"last_name"`
+			Username  string `json:"username"`
+		} `json:"from"`
 		New struct {
 			Status string `json:"status"`
 		} `json:"new_chat_member"`
@@ -272,18 +288,30 @@ func parseBotChats(raw []byte) []botChat {
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(raw, &r)
-	out := []botChat{}
+	out, gone = []botChat{}, map[string]bool{}
 	seen := map[int64]bool{}
+	var people []botChat
 	// Newest first.
 	for i := len(r.Result) - 1; i >= 0; i-- {
 		u := r.Result[i]
 		for _, b := range []json.RawMessage{u.Message, u.ChannelPost, u.MyMember} {
 			var h holder
-			if len(b) == 0 || json.Unmarshal(b, &h) != nil || h.Chat.ID == 0 || seen[h.Chat.ID] {
+			if len(b) == 0 || json.Unmarshal(b, &h) != nil || h.Chat.ID == 0 {
+				continue
+			}
+			if f := h.From; f.ID != 0 && !f.IsBot && h.Chat.ID != f.ID && h.New.Status == "" {
+				name := strings.TrimSpace(f.FirstName + " " + f.LastName)
+				if name == "" {
+					name = f.Username
+				}
+				people = append(people, botChat{ID: fmt.Sprint(f.ID), Name: name, Type: "person"})
+			}
+			if seen[h.Chat.ID] {
 				continue
 			}
 			seen[h.Chat.ID] = true
 			if h.New.Status == "left" || h.New.Status == "kicked" {
+				gone[fmt.Sprint(h.Chat.ID)] = true
 				continue // removed from the group, or blocked
 			}
 			name := h.Chat.Title
@@ -293,8 +321,68 @@ func parseBotChats(raw []byte) []botChat {
 			if name == "" {
 				name = h.Chat.Username
 			}
-			out = append(out, botChat{ID: fmt.Sprint(h.Chat.ID), Name: name, Type: h.Chat.Type, forum: h.Chat.IsForum})
+			out = append(out, botChat{ID: fmt.Sprint(h.Chat.ID), Name: name, Type: h.Chat.Type, Forum: h.Chat.IsForum})
 		}
 	}
-	return out
+	return append(out, people...), gone
+}
+
+func findChannel(id string) (channel, error) {
+	list, err := loadChannels()
+	if err != nil {
+		return channel{}, permErr(err, channelsPath())
+	}
+	for _, c := range list {
+		if c.ID == id && c.isBot() {
+			return c, nil
+		}
+	}
+	return channel{}, newErr(codeNotFound, "%s", T("Такого бота на сервере нет", "No such bot on the server"))
+}
+
+// botStatus: is the bot alive, who reads its updates, whom it has seen.
+func botStatus(id string) (any, error) {
+	c, err := findChannel(id)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"chats": mergeChats(nil, loadSeenChats()[c.tokenKey()], nil)}
+	if r, ok := loadBotRuns()[c.tokenKey()]; ok {
+		out["run"] = r
+	}
+	raw, err := channelPost(c.botURL("getMe"), map[string]any{}, "", "")
+	if err != nil {
+		out["error"] = err.Error()
+		return out, nil
+	}
+	var me struct {
+		Result struct {
+			Username string `json:"username"`
+			Name     string `json:"first_name"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &me)
+	out["bot"], out["name"] = me.Result.Username, me.Result.Name
+	if raw, err = channelPost(c.botURL("getWebhookInfo"), map[string]any{}, "", ""); err == nil {
+		var h struct {
+			Result struct {
+				URL string `json:"url"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(raw, &h)
+		out["webhook"] = h.Result.URL != ""
+	}
+	return out, nil
+}
+
+// botUnhook removes the bot's webhook, so that the agent can read its updates.
+func botUnhook(id string) (any, error) {
+	c, err := findChannel(id)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := channelPost(c.botURL("deleteWebhook"), map[string]any{}, "", ""); err != nil {
+		return nil, failed(T("Не получилось: %v", "Failed: %v"), err)
+	}
+	return empty{}, nil
 }
