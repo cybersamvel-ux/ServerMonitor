@@ -20,12 +20,21 @@ import { tr } from '../i18n';
  * Connection pool: at most ONE SSH connection per server.
  *
  * - Concurrent callers share the same in-flight connect (no connect storms).
- * - Commands are queued and run one at a time over that connection.
+ * - Commands run over that connection, at most MAX_PARALLEL at a time (each is a
+ *   channel; OpenSSH allows 10 per connection, terminals and tunnels use some), so
+ *   a long command (apt upgrade, docker pull) doesn't hold up every other screen.
  * - Users of a server `acquire()` it; when the last one releases, the
  *   connection is closed after IDLE_MS (so quick screen switches reuse it).
  * - Editing/removing a server or backgrounding the app closes its connection.
  */
 const IDLE_MS = 30_000;
+const MAX_PARALLEL = 3;
+/** No command runs longer than this (it waits on input that never comes). */
+const EXEC_LIMIT_MS = 15 * 60_000;
+/** A connection unused this long is checked before reuse (NAT / Wi-Fi may have dropped it). */
+const STALE_MS = 25_000;
+/** Handshakes at once across all servers (start-up and return from background). */
+const MAX_CONNECTING = 4;
 
 type Entry = {
   key: string;
@@ -33,7 +42,11 @@ type Entry = {
   connecting: Promise<Connection> | null;
   refs: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
-  queue: Promise<unknown>;
+  running: number;
+  waiting: (() => void)[];
+  /** Rejecters of the commands in flight: closing the entry fails them at once. */
+  pending: Set<(e: Error) => void>;
+  lastUsed: number;
 };
 
 const entries = new Map<string, Entry>();
@@ -57,7 +70,10 @@ function entryFor(server: Server): Entry {
       connecting: null,
       refs: 0,
       idleTimer: null,
-      queue: Promise.resolve(),
+      running: 0,
+      waiting: [],
+      pending: new Set(),
+      lastUsed: 0,
     };
     entries.set(server.id, entry);
   }
@@ -74,7 +90,56 @@ function closeEntry(serverId: string) {
   conn?.disconnect().catch(() => {});
   // A connect still in flight is closed as soon as it lands.
   entry.connecting?.then((c) => c.disconnect()).catch(() => {});
+  // Commands in flight would otherwise wait for the watchdog and fail as a timeout.
+  const err = new SshClientError(
+    'CANCELLED',
+    tr(
+      'Соединение закрыто (приложение свёрнуто или сменилась сеть). Повторите.',
+      'The connection was closed (app in the background or the network changed). Try again.',
+    ),
+  );
+  entry.pending.forEach((r) => r(err));
+  entry.pending.clear();
+  entry.waiting.length = 0;
   emit();
+}
+
+/** Waits for a free channel slot on the entry; returns its release. */
+function slot(entry: Entry): Promise<() => void> {
+  return new Promise((resolve) => {
+    const take = () => {
+      entry.running++;
+      let freed = false;
+      resolve(() => {
+        if (freed) return;
+        freed = true;
+        entry.running--;
+        entry.lastUsed = Date.now();
+        entry.waiting.shift()?.();
+      });
+    };
+    if (entry.running < MAX_PARALLEL) take();
+    else entry.waiting.push(take);
+  });
+}
+
+let connectingNow = 0;
+const connectWaiters: (() => void)[] = [];
+
+async function limitedConnect<T>(fn: () => Promise<T>): Promise<T> {
+  if (connectingNow >= MAX_CONNECTING) await new Promise<void>((r) => connectWaiters.push(r));
+  connectingNow++;
+  try {
+    return await fn();
+  } finally {
+    connectingNow--;
+    connectWaiters.shift()?.();
+  }
+}
+
+/** Errors worth one more connect attempt: the network, not the credentials. */
+function retryable(e: unknown) {
+  return e instanceof SshClientError ? e.code === 'TIMEOUT' || e.code === 'UNKNOWN' : true;
 }
 
 function toAuth(server: Server, secret: SshSecret | null): SshAuth {
@@ -199,10 +264,19 @@ export async function connectTo(
 
 async function getConnection(server: Server): Promise<Connection> {
   const entry = entryFor(server);
+  if (entry.conn?.isConnected) {
+    const conn = entry.conn;
+    // Idle for a while: the socket may be dead without the phone knowing.
+    if (entry.running === 0 && entry.lastUsed && Date.now() - entry.lastUsed > STALE_MS) {
+      entry.lastUsed = Date.now();
+      if (!(await probe(conn, 4_000))) dropDead(entry, conn);
+      else return conn;
+    } else return conn;
+  }
   if (entry.conn?.isConnected) return entry.conn;
   if (entry.connecting) return entry.connecting;
 
-  const promise = (async () => {
+  const attempt = async () => {
     const secret = await loadSecret(server.id);
     const conn = await connectTo(getServer(server.id) ?? server, secret, {
       onHostKey: (fingerprint, algorithm) => {
@@ -231,7 +305,17 @@ async function getConnection(server: Server): Promise<Connection> {
       },
     });
     return conn;
-  })();
+  };
+  const promise = limitedConnect(async () => {
+    try {
+      return await attempt();
+    } catch (e) {
+      // The radio often needs a moment after waking up: one more try.
+      if (!retryable(e) || entries.get(server.id) !== entry) throw e;
+      await sleep(1_500);
+      return attempt();
+    }
+  });
 
   entry.connecting = promise;
   try {
@@ -242,6 +326,7 @@ async function getConnection(server: Server): Promise<Connection> {
       throw new SshClientError('UNKNOWN', tr('Подключение отменено', 'Connection cancelled'));
     }
     entry.conn = conn;
+    entry.lastUsed = Date.now();
     emit();
     return conn;
   } finally {
@@ -256,19 +341,21 @@ async function getConnection(server: Server): Promise<Connection> {
 // the command fails at once and the next call reconnects.
 const FIRST_PROBE_MS = 8_000;
 const PROBE_EVERY_MS = 20_000;
-const PROBE_TIMEOUT_MS = 8_000;
+const PROBE_TIMEOUT_MS = 10_000;
+/** Second probe after a failed one: a busy server (swap, OOM) answers late. */
+const PROBE_RETRY_MS = 3_000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Answers a trivial command within PROBE_TIMEOUT_MS? */
-async function probe(conn: Connection): Promise<boolean> {
+/** Answers a trivial command in time? Any answer counts, even a refused channel (MaxSessions). */
+async function probe(conn: Connection, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   if (!conn.isConnected) return false;
   return Promise.race([
     conn.exec('true').then(
       () => true,
-      () => false,
+      () => conn.isConnected,
     ),
-    sleep(PROBE_TIMEOUT_MS).then(() => false),
+    sleep(timeoutMs).then(() => false),
   ]);
 }
 
@@ -295,8 +382,14 @@ function watched<T>(conn: Connection, work: Promise<T>, onDead: () => void): Pro
     const check = async () => {
       timer = null;
       if (done) return;
-      const alive = await probe(conn);
+      let alive = await probe(conn);
       if (done) return;
+      if (!alive && conn.isConnected) {
+        await sleep(PROBE_RETRY_MS);
+        if (done) return;
+        alive = await probe(conn);
+        if (done) return;
+      }
       if (!alive) {
         finish();
         onDead();
@@ -359,24 +452,74 @@ function forLoginShell(serverId: string, command: string) {
   return `printf %s ${utf8Base64(command)} | sh -c 'base64 -d 2>/dev/null || b64decode -r' | sh`;
 }
 
+/**
+ * A command that asks a question (apt conffile, sudo without -n, ssh-keygen) would
+ * wait forever: give it no input. Only for POSIX servers already identified.
+ */
+function noStdin(serverId: string, command: string) {
+  const p = getServer(serverId)?.platform;
+  if (!p || p.family === 'windows') return command;
+  return `{ ${command}\n} </dev/null`;
+}
+
 export function exec(server: Server, command: string): Promise<ExecResult> {
-  command = forLoginShell(server.id, command);
+  command = forLoginShell(server.id, noStdin(server.id, command));
   const entry = entryFor(server);
-  const run = entry.queue.then(async () => {
-    const conn = await getConnection(server);
-    try {
-      return await watched(conn, conn.exec(command), () => dropDead(entry, conn));
-    } catch (e) {
-      // Broken connection: drop it so the next call reconnects.
-      if (!conn.isConnected && entry.conn === conn) {
-        entry.conn = null;
-        emit();
+  return new Promise<ExecResult>((resolve, reject) => {
+    let settled = false;
+    const fail = (e: unknown) => {
+      if (settled) return;
+      settled = true;
+      entry.pending.delete(fail);
+      reject(e);
+    };
+    entry.pending.add(fail);
+    void (async () => {
+      const free = await slot(entry);
+      if (settled) return free();
+      let limit: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const conn = await getConnection(server);
+        if (settled) return;
+        const work = new Promise<ExecResult>((res, rej) => {
+          limit = setTimeout(
+            () =>
+              rej(
+                new SshClientError(
+                  'TIMEOUT',
+                  tr(
+                    'Команда выполнялась дольше 15 минут и была прервана',
+                    'The command ran longer than 15 minutes and was stopped',
+                  ),
+                ),
+              ),
+            EXEC_LIMIT_MS,
+          );
+          conn.exec(command).then(res, rej);
+        });
+        try {
+          const out = await watched(conn, work, () => dropDead(entry, conn));
+          if (!settled) {
+            settled = true;
+            entry.pending.delete(fail);
+            resolve(out);
+          }
+        } catch (e) {
+          // Broken connection: drop it so the next call reconnects.
+          if (!conn.isConnected && entry.conn === conn) {
+            entry.conn = null;
+            emit();
+          }
+          throw e;
+        }
+      } catch (e) {
+        fail(e);
+      } finally {
+        if (limit) clearTimeout(limit);
+        free();
       }
-      throw e;
-    }
+    })();
   });
-  entry.queue = run.catch(() => {});
-  return run;
 }
 
 /** Mark the server as in use. Returns a release function. */
@@ -405,6 +548,20 @@ export function closeServer(serverId: string) {
 
 export function closeAll() {
   [...entries.keys()].forEach(closeEntry);
+}
+
+/**
+ * After a network change: keep the connections that still answer (terminals,
+ * tunnels survive an IPv6 address rotation), close the rest.
+ */
+export async function revalidateAll() {
+  await Promise.all(
+    [...entries.entries()].map(async ([id, entry]) => {
+      const conn = entry.conn;
+      if (!conn) return;
+      if (!(await probe(conn, 3_000)) && entries.get(id) === entry) closeEntry(id);
+    }),
+  );
 }
 
 /** Number of currently open SSH connections (for display/debugging). */

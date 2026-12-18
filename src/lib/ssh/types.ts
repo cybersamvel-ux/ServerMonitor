@@ -62,6 +62,8 @@ export type SshErrorCode =
   | 'AUTH_FAILED'
   | 'HOST_KEY_REJECTED'
   | 'TIMEOUT'
+  /** The app closed the connection (background, network change, server edited). */
+  | 'CANCELLED'
   | 'UNAVAILABLE'
   | 'NO_CREDENTIALS'
   | 'UNSUPPORTED_OS'

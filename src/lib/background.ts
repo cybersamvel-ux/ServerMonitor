@@ -8,6 +8,7 @@ import { showLocalNotification } from './notifications';
 import { allServers, isMuted, serversReady, type Server } from './servers';
 import { phoneOnline } from './network-watch';
 import { closeAll } from './ssh/connection-manager';
+import { AppState } from 'react-native';
 import { SshClientError } from './ssh/types';
 import { loadItem, saveItem } from './storage';
 import { tr } from './i18n';
@@ -37,6 +38,21 @@ export async function loadAlertSettings(): Promise<AlertSettings> {
  */
 let inFlight: Promise<number> | null = null;
 
+const PER_SERVER_MS = 20_000;
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new SshClientError('TIMEOUT', tr('Нет ответа', 'No response'))),
+        ms,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 export function checkAlertsNow(): Promise<number> {
   // The background task and the on-open catch-up may overlap: never notify twice.
   inFlight ??= doCheck().finally(() => (inFlight = null));
@@ -64,12 +80,11 @@ async function doCheck(): Promise<number> {
           const since = lastSeen[server.id] ?? Date.now() - 60 * 60 * 1000;
           checked++;
           try {
-            const events = await runAgent<AlertEvent[]>(server, [
-              'alerts',
-              'events',
-              '--since',
-              String(since),
-            ]);
+            // iOS gives the whole task about 30 s: a slow server mustn't eat all of it.
+            const events = await withTimeout(
+              runAgent<AlertEvent[]>(server, ['alerts', 'events', '--since', String(since)]),
+              PER_SERVER_MS,
+            );
             const fresh = events.filter((e) => e.ts > since);
             const last = fresh.filter((e) => e.state !== 'info').at(-1);
             if (last)
@@ -154,7 +169,8 @@ TaskManager.defineTask(ALERTS_TASK, async () => {
   } catch {
     return BackgroundTask.BackgroundTaskResult.Failed;
   } finally {
-    closeAll();
+    // Android runs this while the app is open too: keep the screens' connections.
+    if (AppState.currentState !== 'active') closeAll();
   }
 });
 

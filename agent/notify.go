@@ -80,6 +80,7 @@ func hostsSnapshot(rules []Rule) map[string]hostResult {
 		wg.Add(1)
 		go func(t string) {
 			defer wg.Done()
+			defer guard("проверка хоста")
 			r := dialHost(t)
 			mu.Lock()
 			res[t] = r

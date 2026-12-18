@@ -393,6 +393,7 @@ export function useAgentQuery<T>(
     if (!server) return tracking.finish();
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry = false;
     const load = () => {
       const s = getServer(server.id);
       if (!s) return tracking.finish();
@@ -400,11 +401,17 @@ export function useAgentQuery<T>(
         .then(
           (data) =>
             !cancelled && setState({ data, error: null, loading: false, updatedAt: Date.now() }),
-          (error: Error) => !cancelled && setState((st) => ({ ...st, error, loading: false })),
+          (error: Error) => {
+            // Closed by the app (background, network change): not the server's fault,
+            // keep what is shown and fetch again in a moment.
+            if ((error as { code?: string }).code === 'CANCELLED') retry = true;
+            else if (!cancelled) setState((st) => ({ ...st, error, loading: false }));
+          },
         )
         .finally(() => {
           if (!cancelled) tracking.finish();
-          if (!cancelled && pollMs > 0) timer = setTimeout(tick, pollMs);
+          if (!cancelled && (retry || pollMs > 0)) timer = setTimeout(tick, retry ? 1500 : pollMs);
+          retry = false;
         });
     };
     // Don't poll in the background; catch up as soon as the app is back.

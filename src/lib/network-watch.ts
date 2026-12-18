@@ -12,7 +12,7 @@
  */
 import { AppState } from 'react-native';
 
-import { closeAll } from './ssh/connection-manager';
+import { closeAll, revalidateAll } from './ssh/connection-manager';
 
 type NetState = { type?: string; isConnected?: boolean };
 type NetworkModule = {
@@ -77,8 +77,9 @@ function start() {
     }
     if (sig === last) return;
     last = sig;
-    // Sockets bound to the old address are dead either way.
-    closeAll();
+    // Offline: every socket is gone. Otherwise keep the ones that still answer.
+    if (!up) closeAll();
+    else await revalidateAll();
     if (notifyTimer) clearTimeout(notifyTimer);
     notifyTimer = null;
     if (!up) return;

@@ -248,7 +248,7 @@ func sendFCMDirect(sa *serviceAccount, msgs []pushMessage) (int, map[string]bool
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := httpClient.Do(req)
+		resp, err := doRetry(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -283,7 +283,7 @@ func sendRelay(r *relayCfg, msgs []pushMessage) (int, map[string]bool, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+r.Secret)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := httpClient.Do(req)
+	resp, err := doRetry(req)
 	if err != nil {
 		return 0, dead, err
 	}

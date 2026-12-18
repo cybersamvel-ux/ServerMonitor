@@ -57,10 +57,15 @@ func wpSnapshot(rules []Rule) map[string]wpState {
 		if (!ok || now-st.At > int64(wpCheckEvery/time.Second)) && !wpRunning[r.Target] {
 			wpRunning[r.Target] = true
 			go func(path string) {
+				defer guard("проверка WordPress")
+				defer func() {
+					wpMu.Lock()
+					delete(wpRunning, path)
+					wpMu.Unlock()
+				}()
 				res := checkWordPress(path)
 				wpMu.Lock()
 				wpResults[path] = res
-				delete(wpRunning, path)
 				wpMu.Unlock()
 			}(r.Target)
 		}

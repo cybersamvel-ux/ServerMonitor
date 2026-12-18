@@ -273,6 +273,7 @@ func checkAll(sites []Site) map[string]siteResult {
 		wg.Add(1)
 		go func(s Site) {
 			defer wg.Done()
+			defer guard("проверка сайта")
 			sem <- struct{}{}
 			r := checkSite(s)
 			<-sem
@@ -315,6 +316,7 @@ func sitesTick(now time.Time) {
 		return
 	}
 	go func() {
+		defer guard("проверка сайтов")
 		defer func() {
 			siteRunner.Lock()
 			siteRunner.running = false

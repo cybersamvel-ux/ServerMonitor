@@ -28,7 +28,6 @@ import { supports, unsupportedText } from '@/lib/capabilities';
 import { osSupport, osSupportFor, supportText } from '@/lib/os-eol';
 import { usePlatformReady } from '@/lib/platform-ready';
 import { refreshServer } from '@/lib/monitor';
-import { closeServer } from '@/lib/ssh/connection-manager';
 import { getServer, useServer } from '@/lib/servers';
 import { updateSettings, useSettings } from '@/lib/settings';
 import { useShellQuery } from '@/lib/shell-query';
@@ -73,11 +72,9 @@ function statusWithTimeout(serverId: string, ms: number) {
   return Promise.race([
     jobStatus(s),
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        // Drop the stuck connection so the queue moves and the next call reconnects.
-        closeServer(serverId);
-        reject(new Error('timeout'));
-      }, ms);
+      // The connection's watchdog drops a dead socket by itself; closing it here
+      // would also fail every other command in flight.
+      timer = setTimeout(() => reject(new Error('timeout')), ms);
     }),
   ]).finally(() => clearTimeout(timer));
 }

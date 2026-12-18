@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -45,7 +46,10 @@ func runDaemon() error {
 		}
 	}
 	logf("демон запущен (версия %s), интервал %s", version, daemonInterval)
-	go announceUpdate()
+	go func() {
+		defer guard("объявление обновления")
+		announceUpdate()
+	}()
 
 	ticker := time.NewTicker(daemonInterval)
 	defer ticker.Stop()
@@ -72,9 +76,59 @@ func (d *daemon) safeTick() {
 		}
 	}()
 	d.tick()
-	if err := autoUpdateTick(time.Now()); errors.Is(err, errRestartForUpdate) {
+	// The download can take minutes: off the alert loop.
+	slow.Lock()
+	if slow.updateRestart {
 		d.restart = true
 	}
+	if !slow.updating {
+		slow.updating = true
+		go func() {
+			defer guard("автообновление")
+			restart := false
+			defer func() {
+				slow.Lock()
+				slow.updating = false
+				slow.updateRestart = slow.updateRestart || restart
+				slow.Unlock()
+			}()
+			restart = errors.Is(autoUpdateTick(time.Now()), errRestartForUpdate)
+		}()
+	}
+	slow.Unlock()
+}
+
+// slow holds the checks that may take minutes (package lists, self-update): they
+// run in the background and their events are picked up on the next tick, so a
+// slow apt or download never delays alerts or the CPU sample.
+var slow struct {
+	sync.Mutex
+	updating      bool
+	updateRestart bool
+	secRunning    bool
+	secReady      []Event
+}
+
+func secUpdatesAsync(rules []Rule, now time.Time) []Event {
+	slow.Lock()
+	defer slow.Unlock()
+	out := slow.secReady
+	slow.secReady = nil
+	if !slow.secRunning {
+		slow.secRunning = true
+		go func() {
+			defer guard("обновления безопасности")
+			var ev []Event
+			defer func() {
+				slow.Lock()
+				slow.secRunning = false
+				slow.secReady = append(slow.secReady, ev...)
+				slow.Unlock()
+			}()
+			ev = secUpdatesTick(rules, now)
+		}()
+	}
+	return out
 }
 
 func (d *daemon) sampleCPU() float64 {
@@ -131,7 +185,7 @@ func (d *daemon) tick() {
 		newEvents = append(newEvents, stepRule(d.tracker, r, snap, now)...)
 	}
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
-	newEvents = append(newEvents, secUpdatesTick(rules, time.Now())...)
+	newEvents = append(newEvents, secUpdatesAsync(rules, time.Now())...)
 	d.track(newEvents, now)
 	d.remind(rules, time.Now())
 	d.digestTick(time.Now())

@@ -58,9 +58,10 @@ export async function openConnection(params: ConnectParams): Promise<Connection>
       auth: params.auth,
       verifyHostKey: params.verifyHostKey,
       onDisconnected: params.onDisconnected,
-      connectTimeoutMs: 10_000,
-      keepaliveIntervalMs: 15_000,
-      keepaliveMax: 3,
+      // Slow sshd (UseDNS, GSSAPI, PAM) and jump hosts need more than 10 s.
+      connectTimeoutMs: 15_000,
+      keepaliveIntervalMs: 10_000,
+      keepaliveMax: 2,
     });
   } catch (e) {
     throw mapError(e);

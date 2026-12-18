@@ -98,6 +98,7 @@ func runKubectl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, append(append(pre, "--request-timeout=20s"), args...)...)
+	ownGroup(cmd)
 	cmd.Env = append(append(os.Environ(), "LC_ALL=C", "LANG=C"), env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
