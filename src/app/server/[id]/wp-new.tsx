@@ -19,6 +19,7 @@ import { useShellQuery } from '@/lib/shell-query';
 import { validDomain } from '@/lib/ssl';
 import { createWpSite, validEmail, validLogin, type NewWpOpts } from '@/lib/wp';
 import { useBusyState } from '@/lib/refresh-tracker';
+import { wpSitesChanged } from '@/lib/wp-events';
 
 type Web = NewWpOpts['web'];
 const WEBS: { key: Web; label: string }[] = [
@@ -92,20 +93,24 @@ export default function WpNewScreen() {
         },
         setJob,
       );
+      wpSitesChanged(id);
+      // Either way the next screen is the new site; back from it leads to the list.
+      const openSite = () =>
+        router.replace({ pathname: '/server/[id]/wp-site', params: { id, path: r.path } });
       Alert.alert(
         tr('Сайт готов', 'The site is ready'),
         `${r.url}/wp-admin/\n${tr('Логин', 'Login')}: ${admin.trim()}\n${tr('Пароль', 'Password')}: ${r.password}\n\n${tr('Пароль показывается один раз.', 'The password is shown only once.')}${r.httpsError ? `\n\n${tr('HTTPS не настроился', 'HTTPS failed')}: ${r.httpsError}` : ''}`,
         [
           {
             text: tr('Скопировать пароль', 'Copy the password'),
-            onPress: () => void Clipboard.setStringAsync(r.password),
+            onPress: () => {
+              void Clipboard.setStringAsync(r.password);
+              openSite();
+            },
           },
-          {
-            text: tr('Открыть сайт в приложении', 'Open the site in the app'),
-            onPress: () =>
-              router.replace({ pathname: '/server/[id]/wp-site', params: { id, path: r.path } }),
-          },
+          { text: tr('Открыть сайт', 'Open the site'), onPress: openSite },
         ],
+        { cancelable: false },
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

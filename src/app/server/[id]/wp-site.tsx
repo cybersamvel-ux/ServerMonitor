@@ -47,6 +47,7 @@ import {
   WP_BLUE,
 } from '@/lib/wp';
 import { useBusyState } from '@/lib/refresh-tracker';
+import { wpSitesChanged } from '@/lib/wp-events';
 
 type Nav = 'wp-ext' | 'wp-security' | 'wp-users' | 'wp-tools' | 'wp-backups';
 
@@ -225,6 +226,7 @@ export default function WpSiteScreen() {
       setJob(null);
       try {
         await removeSite(s, path, { info, dropDb, backup }, setJob);
+        wpSitesChanged(id);
         const rules = rulesQ.data?.rules;
         if (rules && wpRule(rules, path)) {
           const next = rules.filter((r) => !(r.metric === 'wp_updates' && r.target === path));

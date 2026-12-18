@@ -1,5 +1,5 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -24,6 +24,7 @@ import {
   type WpSite,
 } from '@/lib/wp';
 import { useBusyState } from '@/lib/refresh-tracker';
+import { onWpSitesChanged } from '@/lib/wp-events';
 
 /** WordPress sites found on the server. */
 export default function WordPressScreen() {
@@ -40,6 +41,9 @@ export default function WordPressScreen() {
       seen.current = true;
     }, [refresh]),
   );
+  // A site created or removed on another screen: reload right away, even before the
+  // list is back in front.
+  useEffect(() => onWpSitesChanged((sid) => sid === id && refresh()), [id, refresh]);
 
   const install = async () => {
     const s = getServer(id);
