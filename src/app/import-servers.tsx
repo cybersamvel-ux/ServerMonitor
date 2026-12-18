@@ -24,12 +24,9 @@ import { eachLimited } from '@/lib/updates';
 type Auth = 'password' | 'phone';
 type Check = { state: 'wait' | 'ok' | 'fail'; message?: string };
 
-const EXAMPLE = `203.0.113.10 root MyPass123
-203.0.113.11:2222 admin Secret Web 2
-198.51.100.7;ubuntu;pass;База
-IP: 198.51.100.8
-Логин: root
-Пароль: …`;
+const EXAMPLE = `192.0.2.10 root password
+192.0.2.11 admin password
+192.0.2.12:2222 user password`;
 
 /** Many servers at once: pasted list, CSV or ~/.ssh/config; then a connection check. */
 export default function ImportServersScreen() {
@@ -190,8 +187,8 @@ export default function ImportServersScreen() {
       keyboardShouldPersistTaps="handled">
       <ThemedText style={{ color: theme.textSecondary }}>
         {tr(
-          'Вставьте список доступов: по серверу в строке — «IP логин пароль [имя]», «IP:порт:логин:пароль» или через «;» / «|» / табуляцию. Подходит и письмо хостера (IP: …, Логин: …, Пароль: …), CSV с заголовком и ~/.ssh/config. Строки [Группа] — папки.',
-          'Paste an access list: one server per line — “IP login password [name]”, “IP:port:login:password” or separated by “;” / “|” / tab. A hosting e-mail (IP: …, Login: …, Password: …), a CSV with a header and ~/.ssh/config work too. [Group] lines make folders.',
+          'По серверу в строке: IP, логин, пароль. Порт — через двоеточие после IP.',
+          'One server per line: IP, login, password. Add a port after the IP with a colon.',
         )}
       </ThemedText>
       <Input
@@ -218,7 +215,7 @@ export default function ImportServersScreen() {
         </View>
       </View>
 
-      <Field label={tr('Логин, если в строке его нет', 'Login when a line has none')}>
+      <Field label={tr('Логин по умолчанию', 'Default login')}>
         <Input value={defaultUser} onChangeText={setDefaultUser} placeholder="root" />
       </Field>
       <Field label={tr('Вход', 'Login')}>
@@ -234,13 +231,10 @@ export default function ImportServersScreen() {
       <Field
         label={
           auth === 'password'
-            ? tr('Пароль, если в строке его нет', 'Password when a line has none')
+            ? tr('Пароль по умолчанию', 'Default password')
             : tr('Пароль для sudo', 'Password for sudo')
         }
-        hint={tr(
-          'Для строк без своего пароля. Хранится в связке ключей телефона.',
-          'For lines without their own password. Kept in the phone keychain.',
-        )}>
+        hint={tr('Для строк, где пароль не указан.', 'For lines without a password.')}>
         <Input value={password} onChangeText={setPassword} secureTextEntry placeholder="••••••" />
       </Field>
       {auth === 'password' && (
@@ -254,11 +248,11 @@ export default function ImportServersScreen() {
           <Switch value={toPhoneKey} onValueChange={setToPhoneKey} />
         </View>
       )}
-      <Field label={tr('Группа для всех (необязательно)', 'Group for all (optional)')}>
+      <Field label={tr('Группа (необязательно)', 'Group (optional)')}>
         <Input
           value={group}
           onChangeText={setGroup}
-          placeholder={tr('из списка', 'from the list')}
+          placeholder={tr('Например, Клиент', 'For example, Client')}
         />
       </Field>
 
