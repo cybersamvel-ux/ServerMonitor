@@ -37,6 +37,10 @@ const STALE_MS = 25_000;
 const MAX_CONNECTING = 4;
 
 type Entry = {
+  /** Key in `entries`: the server id, or id~term for the terminal connection. */
+  mapKey: string;
+  /** Shells open over this connection. */
+  shells: number;
   key: string;
   conn: Connection | null;
   connecting: Promise<Connection> | null;
@@ -56,15 +60,28 @@ function emit() {
   listeners.forEach((l) => l());
 }
 
-function entryFor(server: Server): Entry {
+/**
+ * Lanes: commands of the screens go over one connection, terminals over a second
+ * one. Each shell is a session channel and OpenSSH allows 10 per connection
+ * (MaxSessions): with tabs they would otherwise take the channels the screens need.
+ */
+type Lane = 'cmd' | 'term';
+const laneKey = (serverId: string, lane: Lane) => (lane === 'term' ? `${serverId}~term` : serverId);
+/** Shells on one terminal connection (MaxSessions 10, one channel kept for a probe). */
+const MAX_SHELLS = 8;
+
+function entryFor(server: Server, lane: Lane = 'cmd'): Entry {
   const key = connectionKey(server);
-  let entry = entries.get(server.id);
+  const mapKey = laneKey(server.id, lane);
+  let entry = entries.get(mapKey);
   if (entry && entry.key !== key) {
-    closeEntry(server.id);
+    closeEntry(mapKey);
     entry = undefined;
   }
   if (!entry) {
     entry = {
+      mapKey,
+      shells: 0,
       key,
       conn: null,
       connecting: null,
@@ -75,7 +92,7 @@ function entryFor(server: Server): Entry {
       pending: new Set(),
       lastUsed: 0,
     };
-    entries.set(server.id, entry);
+    entries.set(mapKey, entry);
   }
   return entry;
 }
@@ -262,8 +279,8 @@ export async function connectTo(
   };
 }
 
-async function getConnection(server: Server): Promise<Connection> {
-  const entry = entryFor(server);
+async function getConnection(server: Server, lane: Lane = 'cmd'): Promise<Connection> {
+  const entry = entryFor(server, lane);
   if (entry.conn?.isConnected) {
     const conn = entry.conn;
     // Idle for a while: the socket may be dead without the phone knowing.
@@ -298,7 +315,7 @@ async function getConnection(server: Server): Promise<Connection> {
         }
       },
       onDisconnected: () => {
-        if (entries.get(server.id)?.conn === conn) {
+        if (entries.get(entry.mapKey)?.conn === conn) {
           entry.conn = null;
           emit();
         }
@@ -311,7 +328,7 @@ async function getConnection(server: Server): Promise<Connection> {
       return await attempt();
     } catch (e) {
       // The radio often needs a moment after waking up: one more try.
-      if (!retryable(e) || entries.get(server.id) !== entry) throw e;
+      if (!retryable(e) || entries.get(entry.mapKey) !== entry) throw e;
       await sleep(1_500);
       return attempt();
     }
@@ -320,7 +337,7 @@ async function getConnection(server: Server): Promise<Connection> {
   entry.connecting = promise;
   try {
     const conn = await promise;
-    if (entries.get(server.id) !== entry) {
+    if (entries.get(entry.mapKey) !== entry) {
       // Server was edited/removed while connecting.
       conn.disconnect().catch(() => {});
       throw new SshClientError('UNKNOWN', tr('Подключение отменено', 'Connection cancelled'));
@@ -523,8 +540,8 @@ export function exec(server: Server, command: string): Promise<ExecResult> {
 }
 
 /** Mark the server as in use. Returns a release function. */
-export function acquire(server: Server): () => void {
-  const entry = entryFor(server);
+export function acquire(server: Server, lane: Lane = 'cmd'): () => void {
+  const entry = entryFor(server, lane);
   entry.refs++;
   if (entry.idleTimer) {
     clearTimeout(entry.idleTimer);
@@ -535,15 +552,16 @@ export function acquire(server: Server): () => void {
     if (released) return;
     released = true;
     entry.refs--;
-    if (entry.refs <= 0 && entries.get(server.id) === entry) {
-      entry.idleTimer = setTimeout(() => closeEntry(server.id), IDLE_MS);
+    if (entry.refs <= 0 && entries.get(entry.mapKey) === entry) {
+      entry.idleTimer = setTimeout(() => closeEntry(entry.mapKey), IDLE_MS);
     }
   };
 }
 
 /** Close the pooled connection of one server (it reconnects on next use). */
 export function closeServer(serverId: string) {
-  closeEntry(serverId);
+  closeEntry(laneKey(serverId, 'cmd'));
+  closeEntry(laneKey(serverId, 'term'));
 }
 
 export function closeAll() {
@@ -566,11 +584,12 @@ export async function revalidateAll() {
 
 /** Number of currently open SSH connections (for display/debugging). */
 export function openConnectionCount() {
-  let n = 0;
-  entries.forEach((e) => {
-    if (e.conn?.isConnected) n++;
+  // Servers connected (a terminal's own connection doesn't count twice).
+  const ids = new Set<string>();
+  entries.forEach((e, k) => {
+    if (e.conn?.isConnected) ids.add(k.replace(/~term$/, ''));
   });
-  return n;
+  return ids.size;
 }
 
 export function subscribeConnections(listener: () => void) {
@@ -579,10 +598,12 @@ export function subscribeConnections(listener: () => void) {
 }
 
 onServerChange((id, kind) => {
-  const entry = entries.get(id);
   const server = getServer(id);
-  if (!entry) return;
-  if (kind === 'removed' || !server || connectionKey(server) !== entry.key) closeEntry(id);
+  for (const k of [laneKey(id, 'cmd'), laneKey(id, 'term')]) {
+    const entry = entries.get(k);
+    if (entry && (kind === 'removed' || !server || connectionKey(server) !== entry.key))
+      closeEntry(k);
+  }
 });
 
 AppState.addEventListener('change', (state) => {
@@ -665,9 +686,25 @@ export async function openShell(
       'UNAVAILABLE',
       tr('В демо-режиме терминала нет', 'No terminal in demo mode'),
     );
-  const release = acquire(server);
+  const entry = entryFor(server, 'term');
+  if (entry.shells >= MAX_SHELLS)
+    throw new SshClientError(
+      'UNAVAILABLE',
+      tr(
+        `Открыто слишком много терминалов на этом сервере (максимум ${MAX_SHELLS}). Закройте лишние вкладки.`,
+        `Too many terminals are open on this server (at most ${MAX_SHELLS}). Close some tabs.`,
+      ),
+    );
+  entry.shells++;
+  let shellDone = false;
+  const shellGone = () => {
+    if (shellDone) return;
+    shellDone = true;
+    entry.shells--;
+  };
+  const release = acquire(server, 'term');
   try {
-    const conn = await getConnection(server);
+    const conn = await getConnection(server, 'term');
     if (typeof conn.openShell !== 'function')
       throw new SshClientError(
         'UNAVAILABLE',
@@ -679,11 +716,13 @@ export async function openShell(
     return await conn.openShell(options, {
       onData: events.onData,
       onClosed: (code) => {
+        shellGone();
         release();
         events.onClosed?.(code);
       },
     });
   } catch (e) {
+    shellGone();
     release();
     throw e;
   }
