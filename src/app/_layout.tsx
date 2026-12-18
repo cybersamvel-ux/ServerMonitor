@@ -189,6 +189,10 @@ export default function RootLayout() {
           />
           <Stack.Screen name="server/[id]/backups" options={{ title: tr('Бэкапы', 'Backups') }} />
           <Stack.Screen name="groups" options={{ title: tr('Группы', 'Groups') }} />
+          <Stack.Screen
+            name="dashboard-layout"
+            options={{ title: tr('Экран сервера', 'Server screen') }}
+          />
         </Stack>
         <SiriIntents />
         <AnimatedSplashOverlay />

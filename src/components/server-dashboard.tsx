@@ -1,11 +1,14 @@
 import { tr, locale } from '@/lib/i18n';
 import { router, Stack, type Href } from 'expo-router';
-import { type SymbolViewProps } from 'expo-symbols';
+import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { AgentCard } from '@/components/agent-card';
 import { supports, type Feature } from '@/lib/capabilities';
+import { showSheet } from '@/lib/action-sheet';
+import { ALL_TOOLS } from '@/lib/tools';
+import { ToolPanel } from '@/components/tool-panel';
 import { redetectPlatform, useServerPlatform } from '@/lib/platform';
 import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
@@ -46,273 +49,6 @@ import { removeServer, useServer } from '@/lib/servers';
 import { selectServer } from '@/lib/wide-layout';
 
 const POLL_MS = 3000;
-
-const BASIC_TOOLS: {
-  path: string;
-  title: string;
-  hint: string;
-  color: string;
-  icon: SymbolViewProps['name'];
-}[] = [
-  {
-    path: 'notes',
-    title: tr('Группа, метки, заметки', 'Group, tags, notes'),
-    hint: tr('Провайдер, тариф, день оплаты', 'Provider, plan, billing day'),
-    color: '#FFCC00',
-    icon: { ios: 'note.text', android: 'sticky_note_2', web: 'sticky_note_2' },
-  },
-  {
-    path: 'syslog',
-    title: tr('Логи сервера', 'Server logs'),
-    hint: tr('Журнал системы, входы, ядро', 'System journal, logins, kernel'),
-    color: '#34C759',
-    icon: { ios: 'doc.text.magnifyingglass', android: 'article', web: 'article' },
-  },
-  {
-    path: 'traffic',
-    title: tr('Трафик', 'Traffic'),
-    hint: tr('Скорость сети, соединения', 'Network speed, connections'),
-    color: '#5AC8FA',
-    icon: { ios: 'arrow.up.arrow.down', android: 'swap_vert', web: 'swap_vert' },
-  },
-  {
-    path: 'sites',
-    title: tr('Сайты', 'Sites'),
-    hint: tr('Открываются ли, раз в минуту', 'Are they up, checked every minute'),
-    color: '#34C759',
-    icon: { ios: 'globe', android: 'public', web: 'public' },
-  },
-  {
-    path: 'processes',
-    title: tr('Процессы', 'Processes'),
-    hint: tr('Кто грузит CPU и память', 'What uses CPU and memory'),
-    color: '#FF2D55',
-    icon: { ios: 'cpu.fill', android: 'memory', web: 'memory' },
-  },
-  {
-    path: 'files',
-    title: tr('Файлы и конфиги', 'Files & configs'),
-    hint: tr(
-      'Папки, скачать, загрузить, правка конфигов',
-      'Folders, download, upload, edit configs',
-    ),
-    color: '#007AFF',
-    icon: { ios: 'folder.fill', android: 'folder', web: 'folder' },
-  },
-  {
-    path: 'snippets',
-    title: tr('Команды', 'Commands'),
-    hint: tr('Сохранённые команды, запуск на серверах', 'Saved commands, run on servers'),
-    color: '#34C759',
-    icon: { ios: 'terminal.fill', android: 'terminal', web: 'terminal' },
-  },
-  {
-    path: 'terminal',
-    title: tr('Терминал', 'Terminal'),
-    hint: tr('Интерактивная консоль SSH', 'Interactive SSH console'),
-    color: '#1C1C1E',
-    icon: { ios: 'apple.terminal.fill', android: 'terminal', web: 'terminal' },
-  },
-  {
-    path: 'schedule',
-    title: tr('Расписание', 'Schedule'),
-    hint: tr('Cron и таймеры systemd', 'Cron and systemd timers'),
-    color: '#5856D6',
-    icon: { ios: 'calendar.badge.clock', android: 'event_repeat', web: 'event_repeat' },
-  },
-  {
-    path: 'disk',
-    title: tr('Диск', 'Disk'),
-    hint: tr('Что занимает место, очистка', 'Disk usage, cleanup'),
-    color: '#FF9500',
-    icon: { ios: 'internaldrive.fill', android: 'storage', web: 'storage' },
-  },
-  {
-    path: 'updates',
-    title: tr('Обновления', 'Updates'),
-    hint: tr('Пакеты, обновления безопасности', 'Packages, security updates'),
-    color: '#007AFF',
-    icon: { ios: 'arrow.down.app.fill', android: 'system_update_alt', web: 'system_update_alt' },
-  },
-  {
-    path: 'ssl',
-    title: tr('SSL-сертификаты', 'SSL certificates'),
-    hint: tr('Срок действия, автопродление', 'Expiry, auto-renewal'),
-    color: '#30B0C7',
-    icon: { ios: 'lock.fill', android: 'lock', web: 'lock' },
-  },
-  {
-    path: 'webserver',
-    title: tr('Веб-сервер', 'Web server'),
-    hint: tr(
-      'nginx, Apache, Caddy: сайты, конфиг, ошибки',
-      'nginx, Apache, Caddy: sites, config, errors',
-    ),
-    color: '#34C759',
-    icon: { ios: 'server.rack', android: 'dns', web: 'dns' },
-  },
-  {
-    path: 'apps',
-    title: tr('Проекты', 'Projects'),
-    hint: tr(
-      'Node, Python, Go из папки — на своих портах',
-      'Node, Python, Go from a folder — on their own ports',
-    ),
-    color: '#AF52DE',
-    icon: { ios: 'shippingbox.fill', android: 'deployed_code', web: 'deployed_code' },
-  },
-  {
-    path: 'langs',
-    title: tr('Языки и версии', 'Languages'),
-    hint: tr(
-      'Node, Python, Go, Rust, Java, .NET, PHP: версии и основная',
-      'Node, Python, Go, Rust, Java, .NET, PHP: versions and the main one',
-    ),
-    color: '#FF2D55',
-    icon: { ios: 'chevron.left.forwardslash.chevron.right', android: 'code', web: 'code' },
-  },
-  {
-    path: 'ports',
-    title: tr('Карта портов', 'Port map'),
-    hint: tr('Кто слушает порты, домены, доступ снаружи', 'Who listens, domains, outside access'),
-    color: '#0A84FF',
-    icon: { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
-  },
-  {
-    path: 'domains',
-    title: tr('Домены', 'Domains'),
-    hint: tr('DNS и срок регистрации', 'DNS and registration expiry'),
-    color: '#5856D6',
-    icon: { ios: 'network', android: 'language', web: 'language' },
-  },
-  {
-    path: 'databases',
-    title: tr('Базы данных', 'Databases'),
-    hint: 'PostgreSQL, MySQL, Redis',
-    color: '#FF9500',
-    icon: { ios: 'cylinder.split.1x2.fill', android: 'database', web: 'database' },
-  },
-  {
-    path: 'git',
-    title: 'GitHub / GitLab',
-    hint: tr('Вход, репозитории, pull, CI', 'Login, repositories, pull, CI'),
-    color: '#24292F',
-    icon: { ios: 'arrow.triangle.branch', android: 'fork_right', web: 'fork_right' },
-  },
-  {
-    path: 'wp',
-    title: 'WordPress',
-    hint: tr('Обновления, плагины, безопасность, бэкапы', 'Updates, plugins, security, backups'),
-    color: '#21759B',
-    icon: { ios: 'w.circle.fill', android: 'language', web: 'language' },
-  },
-  {
-    path: 'k8s',
-    title: 'Kubernetes',
-    hint: tr('Поды, деплойменты, Helm, k3s', 'Pods, deployments, Helm, k3s'),
-    color: '#326CE5',
-    icon: { ios: 'helm', android: 'sailing', web: 'sailing' },
-  },
-  {
-    path: 'panel',
-    title: tr('Панель хостинга', 'Hosting panel'),
-    hint: tr(
-      'ISPmanager, Hestia, FASTPANEL, cPanel, Plesk…',
-      'ISPmanager, Hestia, FASTPANEL, cPanel, Plesk…',
-    ),
-    color: '#FF6C2C',
-    icon: { ios: 'square.grid.3x3.fill', android: 'dashboard', web: 'dashboard' },
-  },
-  {
-    path: 'runtimes',
-    title: tr('Среды запуска', 'Runtimes'),
-    hint: tr(
-      'PM2, Supervisor, Podman, LXD, Proxmox, Laravel, Django…',
-      'PM2, Supervisor, Podman, LXD, Proxmox, Laravel, Django…',
-    ),
-    color: '#2B037A',
-    icon: { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' },
-  },
-  {
-    path: 'tunnel',
-    title: tr('Туннель', 'Tunnel'),
-    hint: tr('Открыть веб-панель без публичного порта', 'Open a web panel without a public port'),
-    color: '#5856D6',
-    icon: { ios: 'arrow.left.arrow.right.circle.fill', android: 'swap_horiz', web: 'swap_horiz' },
-  },
-  {
-    path: 'security',
-    title: tr('Безопасность', 'Security'),
-    hint: tr('Аудит SSH, обновлений, учётных записей', 'Audit of SSH, updates, accounts'),
-    color: '#34C759',
-    icon: { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
-  },
-  {
-    path: 'users',
-    title: tr('Пользователи', 'Users'),
-    hint: tr('Учётные записи, sudo, ключи', 'Accounts, sudo, keys'),
-    color: '#AF52DE',
-    icon: { ios: 'person.2.fill', android: 'group', web: 'group' },
-  },
-  {
-    path: 'logins',
-    title: tr('Кто заходил', 'Logins'),
-    hint: tr('Сессии, входы, попытки взлома', 'Sessions, logins, break-in attempts'),
-    color: '#5856D6',
-    icon: { ios: 'person.badge.key.fill', android: 'manage_accounts', web: 'manage_accounts' },
-  },
-];
-
-const TOOLS: {
-  path: string;
-  title: string;
-  hint: string;
-  color: string;
-  icon: SymbolViewProps['name'];
-}[] = [
-  {
-    path: 'docker',
-    title: 'Docker',
-    hint: tr('Контейнеры и логи', 'Containers and logs'),
-    color: '#0A84FF',
-    icon: { ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' },
-  },
-  {
-    path: 'network',
-    title: tr('Порты и файрвол', 'Ports & firewall'),
-    hint: tr('Открытые порты, правила ufw', 'Open ports, ufw rules'),
-    color: '#FF9500',
-    icon: { ios: 'network.badge.shield.half.filled', android: 'shield', web: 'shield' },
-  },
-  {
-    path: 'services',
-    title: tr('Сервисы', 'Services'),
-    hint: 'systemd',
-    color: '#8E8E93',
-    icon: { ios: 'gearshape.2.fill', android: 'settings', web: 'settings' },
-  },
-  {
-    path: 'swap',
-    title: 'Swap',
-    hint: tr('Файл подкачки, swappiness', 'Swap file, swappiness'),
-    color: '#AF52DE',
-    icon: { ios: 'memorychip.fill', android: 'memory', web: 'memory' },
-  },
-  {
-    path: 'report',
-    title: tr('История и отчёт', 'History & report'),
-    hint: tr('Графики за месяц, аптайм, пики', 'Monthly charts, uptime, peaks'),
-    color: '#30B0C7',
-    icon: { ios: 'chart.xyaxis.line', android: 'monitoring', web: 'monitoring' },
-  },
-  {
-    path: 'alerts',
-    title: tr('Алерты', 'Alerts'),
-    hint: tr('Правила и уведомления', 'Rules and notifications'),
-    color: '#FF3B30',
-    icon: { ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' },
-  },
-];
 
 /**
  * A server's main screen. `embedded`: shown in the right column of the wide
@@ -388,6 +124,22 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
     else router.back();
   };
 
+  const serverMenu = () =>
+    showSheet(server.name, undefined, [
+      {
+        text: tr('Изменить сервер', 'Edit server'),
+        run: () => router.push({ pathname: '/add-server', params: { id: server.id } }),
+      },
+      {
+        text: tr('Группа, метки, заметки', 'Group, tags, notes'),
+        run: () => router.push(`/server/${server.id}/notes` as Href),
+      },
+      {
+        text: tr('Настроить экран', 'Customise this screen'),
+        run: () => router.push('/dashboard-layout'),
+      },
+    ]);
+
   return (
     <Screen
       // Live metrics come first and have their own placeholders: the slower cards below
@@ -410,27 +162,13 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
           <ThemedText type="subtitle" numberOfLines={1} style={styles.embeddedTitle}>
             {server.name}
           </ThemedText>
-          <Pressable
-            hitSlop={8}
-            onPress={() => router.push({ pathname: '/add-server', params: { id: server.id } })}>
-            <ThemedText style={[styles.headerAction, { color: theme.accent }]}>
-              {tr('Изменить', 'Edit')}
-            </ThemedText>
-          </Pressable>
+          <MoreButton onPress={serverMenu} />
         </View>
       ) : (
         <Stack.Screen
           options={{
             title: server.name,
-            headerRight: () => (
-              <Pressable
-                hitSlop={8}
-                onPress={() => router.push({ pathname: '/add-server', params: { id: server.id } })}>
-                <ThemedText style={[styles.headerAction, { color: theme.accent }]}>
-                  {tr('Изменить', 'Edit')}
-                </ThemedText>
-              </Pressable>
-            ),
+            headerRight: () => <MoreButton onPress={serverMenu} />,
           }}
         />
       )}
@@ -641,50 +379,38 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
         minutes={historyMinutes}
       />
 
-      {/* Management: shell tools always, agent tools once it's installed */}
-      <ListSection header={tr('Управление', 'Management')}>
-        {[...BASIC_TOOLS, ...(agent?.installed ? TOOLS : [])]
-          .filter((t) => supports(platform, t.path as Feature))
-          .map((t) => (
-            <ListRow
-              key={t.path}
-              icon={t.icon}
-              iconColor={t.color}
-              title={t.title}
-              subtitle={
-                t.path === 'notes' &&
-                (server?.group || server?.tags?.length || server?.notes?.provider)
-                  ? [
-                      server?.group,
-                      server?.tags?.join(', '),
-                      server?.notes?.provider,
-                      server?.notes?.payDay
-                        ? tr(
-                            `оплата ${server.notes.payDay}-го`,
-                            `billing on day ${server.notes.payDay}`,
-                          )
-                        : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : t.path === 'updates' && m?.rebootRequired
-                    ? tr('Нужна перезагрузка', 'Reboot required')
-                    : t.path === 'disk' && disk != null && disk >= 85
-                      ? tr(
-                          `Занято ${Math.round(disk)}% — пора почистить`,
-                          `${Math.round(disk)}% used — time to clean up`,
-                        )
-                      : t.hint
-              }
-              chevron
-              onPress={() =>
-                t.path === 'snippets'
-                  ? router.push({ pathname: '/snippets', params: { servers: server.id } })
-                  : router.push(`/server/${server.id}/${t.path}` as Href)
-              }
-            />
-          ))}
-      </ListSection>
+      {/* Tools: favourites, then by section; agent tools once it's installed */}
+      <ToolPanel
+        tools={ALL_TOOLS.filter(
+          (t) => (!t.agent || agent?.installed) && supports(platform, t.path as Feature),
+        )}
+        subtitle={(t) =>
+          t.path === 'notes' && (server?.group || server?.tags?.length || server?.notes?.provider)
+            ? [
+                server?.group,
+                server?.tags?.join(', '),
+                server?.notes?.provider,
+                server?.notes?.payDay
+                  ? tr(`оплата ${server.notes.payDay}-го`, `billing on day ${server.notes.payDay}`)
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : t.path === 'updates' && m?.rebootRequired
+              ? tr('Нужна перезагрузка', 'Reboot required')
+              : t.path === 'disk' && disk != null && disk >= 85
+                ? tr(
+                    `Занято ${Math.round(disk)}% — пора почистить`,
+                    `${Math.round(disk)}% used — time to clean up`,
+                  )
+                : t.hint
+        }
+        onOpen={(t) =>
+          t.path === 'snippets'
+            ? router.push({ pathname: '/snippets', params: { servers: server.id } })
+            : router.push(`/server/${server.id}/${t.path}` as Href)
+        }
+      />
 
       <AgentCard server={server} onChange={setAgent} />
 
@@ -910,3 +636,21 @@ const styles = StyleSheet.create({
   chartSub: { fontSize: 12, lineHeight: 16 },
   chartValue: { fontSize: 28, lineHeight: 32, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });
+
+function MoreButton({ onPress }: { onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      hitSlop={8}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={tr('Действия с сервером', 'Server actions')}
+      style={({ pressed }) => pressed && { opacity: 0.5 }}>
+      <SymbolView
+        name={{ ios: 'ellipsis.circle', android: 'more_vert', web: 'more_vert' }}
+        size={22}
+        tintColor={theme.accent}
+      />
+    </Pressable>
+  );
+}

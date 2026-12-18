@@ -13,12 +13,20 @@ export function ListSection({
   footer,
   children,
   plain,
+  collapsed,
+  onHeaderPress,
+  headerRight,
 }: {
   header?: string;
   footer?: string;
-  children: ReactNode;
+  children?: ReactNode;
   /** Rows without icons: separators start at the left edge. */
   plain?: boolean;
+  /** Foldable section: tapping the header calls this; `collapsed` hides the rows. */
+  onHeaderPress?: () => void;
+  collapsed?: boolean;
+  /** Shown at the right end of the header line. */
+  headerRight?: ReactNode;
 }) {
   const theme = useTheme();
   const rows = Children.toArray(children);
@@ -27,36 +35,61 @@ export function ListSection({
   const animate = rows.length <= ANIMATED_ROWS_MAX;
   return (
     <Animated.View style={styles.section} layout={SECTION_LAYOUT}>
-      {header && (
-        <ThemedText type="small" themeColor="textSecondary" style={styles.header}>
-          {header.toUpperCase()}
-        </ThemedText>
+      {header && (onHeaderPress || headerRight) ? (
+        <Pressable
+          onPress={onHeaderPress}
+          disabled={!onHeaderPress}
+          accessibilityRole={onHeaderPress ? 'button' : undefined}
+          accessibilityState={onHeaderPress ? { expanded: !collapsed } : undefined}
+          style={({ pressed }) => [styles.headerRow, pressed && { opacity: 0.6 }]}>
+          <ThemedText type="small" themeColor="textSecondary" style={styles.headerText}>
+            {header.toUpperCase()}
+          </ThemedText>
+          {headerRight}
+          {onHeaderPress && (
+            <SymbolView
+              name={{ ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }}
+              size={11}
+              weight="semibold"
+              tintColor={theme.textSecondary}
+              style={{ transform: [{ rotate: collapsed ? '-90deg' : '0deg' }] }}
+            />
+          )}
+        </Pressable>
+      ) : (
+        header && (
+          <ThemedText type="small" themeColor="textSecondary" style={styles.header}>
+            {header.toUpperCase()}
+          </ThemedText>
+        )
       )}
-      <Animated.View
-        style={[styles.group, { backgroundColor: theme.backgroundElement }]}
-        layout={SECTION_LAYOUT}>
-        {rows.map((row, i) => (
-          // Keyed by the row's own key, so a removed or added item doesn't repaint its
-          // neighbours: the row itself fades in or out and the rest slide into place.
-          <Animated.View
-            key={isValidElement(row) && row.key != null ? row.key : i}
-            entering={animate ? ROW_IN : undefined}
-            exiting={animate ? ROW_OUT : undefined}
-            layout={animate ? SECTION_LAYOUT : undefined}>
-            {i > 0 && (
-              <View
-                style={[
-                  styles.separator,
-                  plain && styles.separatorPlain,
-                  { backgroundColor: theme.border },
-                ]}
-              />
-            )}
-            {row}
-          </Animated.View>
-        ))}
-      </Animated.View>
-      {footer && (
+      {!collapsed && rows.length > 0 && (
+        <Animated.View
+          style={[styles.group, { backgroundColor: theme.backgroundElement }]}
+          layout={SECTION_LAYOUT}>
+          {rows.map((row, i) => (
+            // Keyed by the row's own key, so a removed or added item doesn't repaint its
+            // neighbours: the row itself fades in or out and the rest slide into place.
+            <Animated.View
+              key={isValidElement(row) && row.key != null ? row.key : i}
+              entering={animate ? ROW_IN : undefined}
+              exiting={animate ? ROW_OUT : undefined}
+              layout={animate ? SECTION_LAYOUT : undefined}>
+              {i > 0 && (
+                <View
+                  style={[
+                    styles.separator,
+                    plain && styles.separatorPlain,
+                    { backgroundColor: theme.border },
+                  ]}
+                />
+              )}
+              {row}
+            </Animated.View>
+          ))}
+        </Animated.View>
+      )}
+      {footer && !collapsed && (
         <ThemedText type="small" themeColor="textSecondary" style={styles.footer}>
           {footer}
         </ThemedText>
@@ -150,6 +183,14 @@ export function InfoRow({ label, value, mono }: { label: string; value: string; 
 const styles = StyleSheet.create({
   section: { gap: 6 },
   header: { fontSize: 13, lineHeight: 18, paddingHorizontal: Spacing.three },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: Spacing.three,
+    minHeight: 24,
+  },
+  headerText: { fontSize: 13, lineHeight: 18, flex: 1 },
   footer: { fontSize: 13, lineHeight: 18, paddingHorizontal: Spacing.three },
   group: { borderRadius: 12, overflow: 'hidden' },
   separator: { height: StyleSheet.hairlineWidth, marginLeft: 16 + 30 + 12 },

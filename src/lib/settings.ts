@@ -33,6 +33,14 @@ export type AppSettings = {
   terminalTheme: string;
   /** Terminal font id. */
   terminalFontFamily: string;
+  /** Server screen: favourite tool tiles, in order. */
+  dashFavorites: string[];
+  /** Server screen: tools the user hid. */
+  dashHidden: string[];
+  /** Server screen: order of tool sections. */
+  dashSectionOrder: string[];
+  /** Server screen: folded tool sections. */
+  dashCollapsed: string[];
 };
 
 export type DigestSettings = { every: 'off' | 'day' | 'week'; at: string; weekday: string };
@@ -59,6 +67,10 @@ const DEFAULTS: AppSettings = {
   terminalTmux: false,
   terminalTheme: 'default',
   terminalFontFamily: 'menlo',
+  dashFavorites: ['terminal', 'files', 'syslog', 'docker'],
+  dashHidden: [],
+  dashSectionOrder: [],
+  dashCollapsed: [],
 };
 
 let current: AppSettings = DEFAULTS;
