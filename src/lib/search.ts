@@ -184,6 +184,22 @@ export function screenItems(): SearchItem[] {
       '#5856D6',
     ),
     x(
+      'alerts',
+      tr('Алерты и боты', 'Alerts and bots'),
+      '/alerts',
+      'a-chat ачат telegram телеграм бот bot канал почта ntfy webhook уведомления тишина доступность',
+      ic('bell.fill', 'notifications'),
+      '#1A62F2',
+    ),
+    x(
+      'alerts-rules',
+      tr('Правила алертов для многих серверов', 'Alert rules for many servers'),
+      '/alerts-rules',
+      'cpu диск память порог массово bulk threshold',
+      ic('slider.horizontal.3', 'tune'),
+      '#FF9500',
+    ),
+    x(
       'groups',
       tr('Группы серверов', 'Server groups'),
       '/groups',

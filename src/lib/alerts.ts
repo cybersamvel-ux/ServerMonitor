@@ -241,6 +241,20 @@ export function eventMessage(e: Pick<AlertEvent, 'message' | 'messageEn'>) {
   return isEn && e.messageEn ? e.messageEn : e.message;
 }
 
+/**
+ * What is wrong right now: the latest event of each rule, when it is "firing".
+ * `on` = ids of the enabled rules; a rule turned off while firing never resolves
+ * (agents before 0.3.6), so it doesn't count.
+ */
+export function firingNow(events: AlertEvent[], on: Set<string> | null, clearedAt = 0) {
+  const last = new Map<string, AlertEvent>();
+  for (const e of events.filter((x) => x.ts > clearedAt).sort((a, b) => b.ts - a.ts)) {
+    const k = `${e.ruleId}|${e.subject ?? ''}`;
+    if (!last.has(k)) last.set(k, e);
+  }
+  return [...last.values()].filter((e) => e.state === 'firing' && (!on || on.has(e.ruleId)));
+}
+
 export function newRuleId() {
   return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 }

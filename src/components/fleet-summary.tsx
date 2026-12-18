@@ -47,6 +47,7 @@ export function FleetSummary({
   servers,
   states,
   connections,
+  onAlerts,
   onCompare,
   onFleet,
   onImport,
@@ -55,6 +56,8 @@ export function FleetSummary({
   servers: Server[];
   states: MonitorState[];
   connections: number;
+  /** Shows the "alerts and bots" row. */
+  onAlerts?: () => void;
   /** Shows the "compare over the week" row at the bottom of the card. */
   onCompare?: () => void;
   /** Shows the "bulk operations" row. */
@@ -240,6 +243,37 @@ export function FleetSummary({
         </>
       )}
 
+      {onAlerts && (
+        <>
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <Pressable
+            onPress={onAlerts}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
+            <View style={[styles.compareIcon, { backgroundColor: '#1A62F2' }]}>
+              <SymbolView
+                name={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
+                size={15}
+                weight="semibold"
+                tintColor="#fff"
+              />
+            </View>
+            <View style={styles.compareText}>
+              <ThemedText style={styles.compareTitle}>
+                {tr('Алерты и боты', 'Alerts and bots')}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
+                {tr('A-chat, Telegram, правила и тишина', 'A-chat, Telegram, rules and mute')}
+              </ThemedText>
+            </View>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
+        </>
+      )}
       {onCompare && (
         <>
           <View style={[styles.divider, { backgroundColor: theme.border }]} />

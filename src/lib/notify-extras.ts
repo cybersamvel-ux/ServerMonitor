@@ -9,11 +9,13 @@ import { Alert } from 'react-native';
 import { logAction } from './action-log';
 import { AgentError, agentAtLeast, base64Encode, runAgent } from './agent';
 import type { AlertRule } from './alerts';
+import { hostTarget } from './bulk-alerts';
 import { setMaintenance, syncQuietHours, untilText } from './maintenance';
 import { getPushToken, previousPushTokens } from './notifications';
 import { allServers, serversReady, type Server } from './servers';
 import { getSettings, type DigestSettings } from './settings';
 import { isEn, tr } from './i18n';
+import { timeZone } from './time-zone';
 
 export const NOTIFY_MIN_AGENT = '0.3.0';
 
@@ -148,14 +150,6 @@ export type PushStatus = {
   digest?: { every: 'day' | 'week'; at: number; weekday?: number; tz?: string };
 };
 
-function timeZone() {
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz && /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return tz;
-  } catch {}
-  return String(-new Date().getTimezoneOffset());
-}
-
 function digestArgs(token: string, d: DigestSettings) {
   if (d.every === 'off') return ['push', 'digest', token, 'off'];
   return d.every === 'day'
@@ -231,14 +225,11 @@ export async function sendDigestNow() {
 
 // ---------- one server watches another ----------
 
-export const hostTarget = (s: Server) =>
-  `${s.host.includes(':') ? `[${s.host}]` : s.host}:${s.port || 22}`;
-
-async function getRules(server: Server) {
+export async function getRules(server: Server) {
   return (await runAgent<{ rules: AlertRule[] }>(server, ['alerts', 'get'], { root: true })).rules;
 }
 
-async function setRules(server: Server, rules: AlertRule[]) {
+export async function setRules(server: Server, rules: AlertRule[]) {
   await runAgent(server, ['alerts', 'set', base64Encode(JSON.stringify({ rules }))], {
     root: true,
   });

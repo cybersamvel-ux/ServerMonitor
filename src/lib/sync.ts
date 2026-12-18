@@ -25,6 +25,13 @@ import {
   subscribeGroups,
   type HomeView,
 } from './groups';
+import {
+  adoptGlobalChannels,
+  exportGlobalChannels,
+  mergeChannels,
+  onGlobalChannelsChange,
+  type SharedChannels,
+} from './global-channels';
 import { tr } from './i18n';
 import {
   getSettings,
@@ -66,6 +73,8 @@ type Doc = {
   deviceKey?: DeviceKey;
   /** Preferences and group folders: the newer `at` wins as a whole. */
   prefs?: Prefs;
+  /** Bots and channels shared by many servers, with their tokens. */
+  channels?: SharedChannels;
 };
 type Prefs = {
   at: number;
@@ -264,6 +273,7 @@ async function localDoc(): Promise<Doc> {
     snippets: await allSnippets(),
     deviceKey: (await loadDeviceKey()) ?? undefined,
     prefs: { at: prefsAt, ...currentPrefs() },
+    channels: await exportGlobalChannels(),
   };
 }
 
@@ -292,6 +302,7 @@ export function mergeDocs(a: Doc, b: Doc | null): Doc {
     snippets,
     deviceKey: a.deviceKey ?? b.deviceKey,
     prefs: (a.prefs?.at ?? 0) >= (b.prefs?.at ?? 0) ? (a.prefs ?? b.prefs) : b.prefs,
+    channels: mergeChannels(a.channels, b.channels),
   };
 }
 
@@ -327,6 +338,7 @@ async function applyLocal(doc: Doc) {
     await saveItem(DELETED_KEY, JSON.stringify(doc.deleted));
     await mergeSnippets(doc.snippets);
     if (doc.deviceKey) await adoptDeviceKey(doc.deviceKey);
+    await adoptGlobalChannels(doc.channels);
     if (doc.prefs && doc.prefs.at > prefsAt) {
       updateSettings(doc.prefs.settings);
       applySyncedGroups(doc.prefs.groups);
@@ -387,6 +399,7 @@ export async function initSync() {
   if (!ICloudKv) return;
   ICloudKv.addListener('onChange', () => status.enabled && syncNow());
   onServerChange(() => schedule());
+  onGlobalChannelsChange(() => schedule());
   prefsAt = Number((await loadItem(PREFS_AT_KEY)) ?? 0) || 0;
   await Promise.all([settingsReady, groupsReady]);
   prefsJson = JSON.stringify(currentPrefs());

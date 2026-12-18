@@ -117,6 +117,9 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+/** Any change of the list, a new server included. */
+export const subscribeServers = subscribe;
+
 export function useServers() {
   const list = useSyncExternalStore(
     subscribe,

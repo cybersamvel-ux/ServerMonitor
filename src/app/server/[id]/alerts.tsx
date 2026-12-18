@@ -1,8 +1,7 @@
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
-  ActivityIndicator,
   Platform,
   Pressable,
   StyleSheet,
@@ -70,20 +69,10 @@ import {
   type ContainerMetric,
   type ServerMetric,
   eventMessage,
+  firingNow,
   ruleLabel,
 } from '@/lib/alerts';
-import {
-  backgroundAvailable,
-  checkAlertsNow,
-  loadAlertSettings,
-  setBackgroundChecks,
-  triggerBackgroundForTesting,
-} from '@/lib/background';
-import {
-  getPushToken,
-  requestNotificationPermission,
-  showLocalNotification,
-} from '@/lib/notifications';
+import { getPushToken } from '@/lib/notifications';
 import { getServer, updateServer, useServer } from '@/lib/servers';
 import {
   SERVICE_STATE,
@@ -237,13 +226,6 @@ export default function AlertsScreen() {
   const [picking, setPicking] = useState(!!serviceParam);
   const [search, setSearch] = useState(serviceParam ? shortService(serviceParam) : '');
 
-  const [bg, setBg] = useState<{ enabled: boolean; available: boolean } | null>(null);
-  useEffect(() => {
-    Promise.all([loadAlertSettings(), backgroundAvailable()]).then(([s, available]) =>
-      setBg({ enabled: s.background, available }),
-    );
-  }, []);
-
   const dockerOk = supportsDocker(version.data?.version);
   const netOk = agentAtLeast(version.data?.version, '0.2.4');
   const sslOk = agentAtLeast(version.data?.version, '0.2.5');
@@ -298,39 +280,6 @@ export default function AlertsScreen() {
       syncNotifyPrefs(s);
       await run(['push', 'test']);
     }
-  };
-
-  const testLocal = async () => {
-    if (!(await requestNotificationPermission())) {
-      notify(
-        tr('Нет разрешения', 'No permission'),
-        tr(
-          'Разрешите уведомления для приложения в настройках телефона.',
-          'Allow notifications for the app in your phone settings.',
-        ),
-      );
-      return;
-    }
-    await showLocalNotification(
-      tr('🔔 Проверка уведомлений', '🔔 Notification test'),
-      tr('Если вы это видите, уведомления работают.', 'If you see this, notifications work.'),
-      { serverId: id },
-    );
-  };
-
-  const toggleBackground = async (enabled: boolean) => {
-    if (enabled && !(await requestNotificationPermission())) {
-      notify(
-        tr('Нет разрешения', 'No permission'),
-        tr(
-          'Разрешите уведомления в настройках телефона.',
-          'Allow notifications in your phone settings.',
-        ),
-      );
-      return;
-    }
-    await setBackgroundChecks(enabled);
-    setBg((s) => (s ? { ...s, enabled } : s));
   };
 
   // ---------- services ----------
@@ -418,16 +367,9 @@ export default function AlertsScreen() {
   const enabledCount = rules.filter((r) => r.enabled).length;
   const clearedAt = server?.eventsClearedAt ?? 0;
   const evs = (events.data ?? []).filter((e) => e.ts > clearedAt).sort((a, b) => b.ts - a.ts);
-  const lastByKey = new Map<string, AlertEvent>();
-  for (const e of evs) {
-    const k = `${e.ruleId}|${e.subject ?? ''}`;
-    if (!lastByKey.has(k)) lastByKey.set(k, e);
-  }
   // A rule turned off or deleted while firing never resolves (agents before 0.3.6): not firing.
   const savedOn = q.data ? new Set(q.data.rules.filter((r) => r.enabled).map((r) => r.id)) : null;
-  const firing = [...lastByKey.values()].filter(
-    (e) => e.state === 'firing' && (!savedOn || savedOn.has(e.ruleId)),
-  );
+  const firing = firingNow(events.data ?? [], savedOn, clearedAt);
   const daemonDown = !!info.data && !info.data.daemonRunning;
   const statusColor =
     daemonDown || firing.length ? theme.danger : muted ? theme.textSecondary : theme.success;
@@ -1308,10 +1250,10 @@ export default function AlertsScreen() {
 
         {/* Phone */}
         <Group
-          header={tr('Как уведомления попадают на телефон', 'How notifications reach the phone')}
+          header={tr('Куда приходят алерты', 'Where alerts go')}
           footer={tr(
-            'Push приходит сразу: агент сам отправляет его на телефон. Фоновая проверка — запасной путь: телефон сам заходит на серверы примерно раз в 15 минут, когда разрешит система.',
-            'Push arrives instantly: the agent sends it to the phone itself. Background checks are a fallback: the phone checks the servers about every 15 minutes, when the system allows.',
+            'Фоновая проверка, тихие часы и сводка общие для телефона: они в «Алерты и боты» на главном экране.',
+            'Background checks, quiet hours and the digest are phone-wide: see Alerts and bots on the home screen.',
           )}>
           <View style={styles.row}>
             <IconBox icon={{ ios: 'bolt.fill', android: 'bolt', web: 'bolt' }} color="#FF9500" />
@@ -1338,13 +1280,10 @@ export default function AlertsScreen() {
             <IconBox icon={{ ios: 'message.fill', android: 'chat', web: 'chat' }} color="#1A62F2" />
             <View style={styles.flex}>
               <ThemedText style={styles.title}>
-                {tr('A-chat, Telegram, почта и другие', 'A-chat, Telegram, e-mail and more')}
+                {tr('Боты и каналы: A-chat, Telegram…', 'Bots and channels: A-chat, Telegram…')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {tr(
-                  'ещё каналы: для команды или если push не дошёл',
-                  'more channels: for a team, or when a push is lost',
-                )}
+                {tr('общие и свои только для этого сервера', "shared ones and this server's own")}
               </ThemedText>
             </View>
             <SymbolView
@@ -1353,78 +1292,6 @@ export default function AlertsScreen() {
               tintColor={theme.textSecondary}
             />
           </Pressable>
-          <View style={styles.row}>
-            <IconBox
-              icon={{ ios: 'arrow.clockwise', android: 'sync', web: 'sync' }}
-              color="#34C759"
-            />
-            <View style={styles.flex}>
-              <ThemedText style={styles.title}>
-                {tr('Фоновая проверка', 'Background check')}
-              </ThemedText>
-              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {bg && !bg.available && Platform.OS !== 'web'
-                  ? tr(
-                      'запрещена системой (энергосбережение)',
-                      'blocked by the system (power saving)',
-                    )
-                  : tr('все серверы, примерно раз в 15 мин', 'all servers, about every 15 min')}
-              </ThemedText>
-            </View>
-            {bg ? (
-              <Switch
-                value={bg.enabled}
-                disabled={!bg.available}
-                onValueChange={toggleBackground}
-              />
-            ) : (
-              <ActivityIndicator />
-            )}
-          </View>
-          <View style={styles.row}>
-            <IconBox
-              icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
-              color="#FF3B30"
-            />
-            <View style={styles.flex}>
-              <ThemedText style={styles.title}>{tr('Проверка', 'Test')}</ThemedText>
-              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {tr('приходят ли уведомления', 'whether notifications arrive')}
-              </ThemedText>
-            </View>
-            <SmallButton label={tr('Тест', 'Test')} onPress={testLocal} />
-            <SmallButton
-              label={tr('Опросить', 'Check now')}
-              onPress={async () => {
-                const n = await checkAlertsNow();
-                notify(
-                  tr('Готово', 'Done'),
-                  n
-                    ? tr(`Новых алертов: ${n}`, `New alerts: ${n}`)
-                    : tr('Новых алертов нет', 'No new alerts'),
-                );
-              }}
-            />
-          </View>
-          {__DEV__ && Platform.OS !== 'web' && (
-            <View style={styles.row}>
-              <ThemedText style={[styles.flex, styles.sub, { color: theme.textSecondary }]}>
-                {tr('Разработка: запустить фоновую задачу', 'Dev: run the background task')}
-              </ThemedText>
-              <SmallButton
-                label={tr('Фон', 'Background')}
-                onPress={async () => {
-                  const ok = await triggerBackgroundForTesting();
-                  notify(
-                    tr('Фоновая задача', 'Background task'),
-                    ok
-                      ? tr('Запущена — смотрите уведомления', 'Started — watch for notifications')
-                      : tr('Не удалось запустить', "Couldn't start"),
-                  );
-                }}
-              />
-            </View>
-          )}
         </Group>
 
         {dirty && <View style={styles.saveSpacer} />}

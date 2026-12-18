@@ -1,66 +1,38 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, StyleSheet, Switch, View } from 'react-native';
+import { ActivityIndicator, Switch } from 'react-native';
 
-import { Button } from '@/components/button';
+import { AchatPromo, CHANNEL_KINDS, kindOf } from '@/components/channel-kinds';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ScreenSkeleton } from '@/components/skeleton';
-import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import {
-  ACHAT_INSTALL,
+  botSummary,
   CHANNELS_ARGS,
   CHANNELS_MIN_AGENT,
   channelTarget,
+  formOf,
   KIND_LABEL,
   removeChannel,
+  saveChannel,
   setChannelEnabled,
   testChannel,
   type Channel,
   type ChannelKind,
 } from '@/lib/channels';
+import {
+  pushedTo,
+  setOverride,
+  useGlobalChannels,
+  type GlobalChannel,
+  type Override,
+} from '@/lib/global-channels';
 import { tr } from '@/lib/i18n';
 import { getServer, type Server } from '@/lib/servers';
-
-const KINDS: { kind: ChannelKind; icon: SymbolViewProps['name']; color: string; hint: string }[] = [
-  {
-    kind: 'achat',
-    icon: { ios: 'message.fill', android: 'chat', web: 'chat' },
-    color: '#1A62F2',
-    hint: tr('Личный чат, группа, тема или канал', 'A private chat, group, topic or channel'),
-  },
-  {
-    kind: 'telegram',
-    icon: { ios: 'paperplane.fill', android: 'send', web: 'send' },
-    color: '#229ED9',
-    hint: tr('Личный чат, группа или канал', 'A private chat, group or channel'),
-  },
-  {
-    kind: 'ntfy',
-    icon: { ios: 'bell.fill', android: 'notifications', web: 'notifications' },
-    color: '#338574',
-    hint: tr('Приложение ntfy или свой сервер', 'The ntfy app or your own server'),
-  },
-  {
-    kind: 'email',
-    icon: { ios: 'envelope.fill', android: 'mail', web: 'mail' },
-    color: '#FF9500',
-    hint: tr('Через ваш SMTP-сервер', 'Through your SMTP server'),
-  },
-  {
-    kind: 'webhook',
-    icon: { ios: 'link', android: 'webhook', web: 'webhook' },
-    color: '#AF52DE',
-    hint: tr('Slack, Discord, Mattermost или свой адрес', 'Slack, Discord, Mattermost or your own'),
-  },
-];
-const kindOf = (k: ChannelKind) => KINDS.find((x) => x.kind === k) ?? KINDS[0];
 
 /** A-chat, Telegram, ntfy, e-mail and webhooks the agent sends alerts to besides the phone. */
 export default function ChannelsScreen() {
@@ -72,6 +44,8 @@ export default function ChannelsScreen() {
     root: true,
   });
   const [busy, setBusy] = useState<string | null>(null);
+  const global = useGlobalChannels();
+  const shared = global.channels.filter((c) => !c.servers || c.servers.includes(id));
 
   // Back from the form: show what was saved there.
   const first = useRef(true);
@@ -89,7 +63,11 @@ export default function ChannelsScreen() {
       params: { id, kind, ...(channel ? { channel } : {}) },
     });
 
-  const act = async (c: Channel, fn: (s: Server) => Promise<unknown>, done?: string) => {
+  const act = async (
+    c: Pick<Channel, 'id' | 'kind'>,
+    fn: (s: Server) => Promise<unknown>,
+    done?: string,
+  ) => {
     const s = getServer(id);
     if (!s || busy) return;
     setBusy(c.id);
@@ -104,6 +82,38 @@ export default function ChannelsScreen() {
     }
   };
 
+  const override = async (c: GlobalChannel, patch: Override) => {
+    if (busy) return;
+    setBusy(c.id);
+    try {
+      await setOverride(c.id, id, patch);
+    } finally {
+      setBusy(null);
+      refresh();
+    }
+  };
+  const sharedMenu = (c: GlobalChannel, level: 'all' | 'critical') =>
+    showSheet(c.form.name || KIND_LABEL[c.form.kind], undefined, [
+      {
+        text: tr('Отправить проверку', 'Send a test'),
+        run: () =>
+          void act(
+            { id: c.id, kind: c.form.kind },
+            (s) => testChannel(s, c.id),
+            tr('Отправлено, проверьте чат.', 'Sent, check the chat.'),
+          ),
+      },
+      level === 'all'
+        ? {
+            text: tr('Только важные с этого сервера', 'Critical only from this server'),
+            run: () => void override(c, { level: 'critical' }),
+          }
+        : {
+            text: tr('Все алерты с этого сервера', 'All alerts from this server'),
+            run: () => void override(c, { level: 'all' }),
+          },
+    ]);
+
   const menu = (c: Channel) =>
     showSheet(c.name || KIND_LABEL[c.kind], channelTarget(c), [
       {
@@ -115,6 +125,19 @@ export default function ChannelsScreen() {
             tr('Отправлено, проверьте канал.', 'Sent, check the channel.'),
           ),
       },
+      ...(c.bot
+        ? [
+            {
+              text: tr('Перезапустить бота', 'Restart the bot'),
+              run: () =>
+                void act(
+                  c,
+                  (s) => saveChannel(s, { ...formOf(c.kind, c), rev: Date.now() }, c.id),
+                  tr('Бот перезапускается.', 'The bot is restarting.'),
+                ),
+            },
+          ]
+        : []),
       { text: tr('Изменить', 'Edit'), run: () => edit(c.kind, c.id) },
       {
         text: tr('Удалить', 'Delete'),
@@ -137,7 +160,12 @@ export default function ChannelsScreen() {
 
   const status = (c: Channel) => {
     if (c.state?.error) return tr(`Ошибка: ${c.state.error}`, `Error: ${c.state.error}`);
-    return c.level === 'critical' ? tr('только важные', 'critical only') : '';
+    return [
+      c.level === 'critical' ? tr('только важные', 'critical only') : '',
+      botSummary(formOf(c.kind, c)),
+    ]
+      .filter(Boolean)
+      .join(' · ');
   };
 
   if (version.data && !ok)
@@ -160,54 +188,68 @@ export default function ChannelsScreen() {
     );
 
   const list = q.data?.channels;
-  const hasAchat = !!list?.some((c) => c.kind === 'achat');
+  const own = (list ?? []).filter((c) => !global.channels.some((g) => g.id === c.id));
+  const hasAchat =
+    own.some((c) => c.kind === 'achat') || shared.some((c) => c.form.kind === 'achat');
   return (
     <Screen refreshing={q.loading && !!list} onRefresh={refresh}>
       <ErrorText error={version.error ?? q.error} />
       {!list && !version.error && !q.error && <ScreenSkeleton sections={[2, 4]} />}
-      {list && !hasAchat && (
-        <ListSection>
-          <View style={styles.promo}>
-            <View style={styles.promoHead}>
-              <View style={styles.promoIcon}>
-                <SymbolView
-                  name={{ ios: 'message.fill', android: 'chat', web: 'chat' }}
-                  size={24}
-                  tintColor="#ffffff"
-                />
-              </View>
-              <View style={styles.flex}>
-                <ThemedText type="smallBold" style={styles.promoTitle}>
-                  {tr('Алерты в A-chat', 'Alerts in A-chat')}
-                </ThemedText>
-                <ThemedText type="small" themeColor="textSecondary">
-                  {tr(
-                    'Себе, в группу команды или в канал. Бот настраивается за минуту.',
-                    'To yourself, a team group or a channel. The bot takes a minute to set up.',
-                  )}
-                </ThemedText>
-              </View>
-            </View>
-            <Button
-              title={tr('Подключить A-chat', 'Connect A-chat')}
-              onPress={() => edit('achat')}
-            />
-            <Button
-              title={tr('Скачать A-chat', 'Get A-chat')}
-              variant="secondary"
-              onPress={() => Linking.openURL(ACHAT_INSTALL).catch(() => {})}
-            />
-          </View>
+      {list && !hasAchat && <AchatPromo onConnect={() => edit('achat')} />}
+      {shared.length > 0 && (
+        <ListSection
+          header={tr('Общие боты и каналы', 'Shared bots and channels')}
+          footer={tr(
+            'Настроены сразу для многих серверов в «Алерты и боты» на главном экране. Здесь можно выключить их только для этого сервера или оставить важное.',
+            'Set up for many servers in “Alerts and bots” on the home screen. Here they can be switched off, or limited to critical alerts, for this server only.',
+          )}>
+          {shared.map((c) => {
+            const o = c.overrides[id];
+            const p = pushedTo(global.pushed, c.id, id);
+            const level = o?.level ?? c.form.level;
+            return (
+              <ListRow
+                key={c.id}
+                icon={kindOf(c.form.kind).icon}
+                iconColor={
+                  c.form.enabled && o?.enabled !== false
+                    ? kindOf(c.form.kind).color
+                    : theme.textSecondary
+                }
+                title={c.form.name || KIND_LABEL[c.form.kind]}
+                subtitle={[
+                  !c.form.enabled && tr('выключен для всех', 'off for all'),
+                  level === 'critical' && tr('только важные', 'critical only'),
+                  botSummary(c.form),
+                  p?.error && tr(`не отправлено: ${p.error}`, `not sent: ${p.error}`),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                right={
+                  busy === c.id ? (
+                    <ActivityIndicator />
+                  ) : (
+                    <Switch
+                      value={c.form.enabled && o?.enabled !== false}
+                      disabled={!!busy || !c.form.enabled}
+                      onValueChange={(on) => void override(c, { enabled: on })}
+                    />
+                  )
+                }
+                onPress={busy ? undefined : () => sharedMenu(c, level)}
+              />
+            );
+          })}
         </ListSection>
       )}
-      {!!list?.length && (
+      {own.length > 0 && (
         <ListSection
-          header={tr('Куда приходят алерты', 'Where alerts go')}
+          header={tr('Только у этого сервера', 'This server only')}
           footer={tr(
             'Не дошло — сервер повторяет до часа. Тишина действует и на каналы, тихие часы — только на телефон.',
             "If one doesn't get through, the server retries for up to an hour. Mute applies to channels too, quiet hours only to the phone.",
           )}>
-          {list.map((c) => (
+          {own.map((c) => (
             <ListRow
               key={c.id}
               icon={kindOf(c.kind).icon}
@@ -232,12 +274,16 @@ export default function ChannelsScreen() {
       )}
       {list && (
         <ListSection
-          header={hasAchat ? tr('Добавить', 'Add') : tr('Другие каналы', 'Other channels')}
+          header={
+            hasAchat
+              ? tr('Добавить для этого сервера', 'Add for this server')
+              : tr('Другие каналы', 'Other channels')
+          }
           footer={tr(
             'Сообщения отправляет сам сервер, телефон может быть выключен. Токены и пароли хранятся только на сервере.',
             'The server sends the messages itself, the phone may be off. Tokens and passwords are kept only on the server.',
           )}>
-          {KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
+          {CHANNEL_KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
             <ListRow
               key={k.kind}
               icon={k.icon}
@@ -253,23 +299,3 @@ export default function ChannelsScreen() {
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  promo: { padding: Spacing.three, gap: Spacing.two },
-  promoHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.three,
-    marginBottom: Spacing.one,
-  },
-  promoIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: '#1A62F2',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  promoTitle: { fontSize: 17, lineHeight: 22 },
-  flex: { flex: 1 },
-});

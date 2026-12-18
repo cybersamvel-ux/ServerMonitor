@@ -11,6 +11,7 @@ import { getPushToken } from './notifications';
 import { allServers, updateServer, type Server } from './servers';
 import { QUIET_DEFAULT, getSettings, type QuietHours } from './settings';
 import { tr } from './i18n';
+import { timeZone } from './time-zone';
 
 export { isMuted } from './servers';
 export { QUIET_DEFAULT, type QuietHours };
@@ -97,14 +98,6 @@ export async function setMaintenanceMany(servers: Server[], until: number | null
 }
 
 // ---------- quiet hours ----------
-
-function timeZone() {
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz && /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return tz;
-  } catch {}
-  return String(-new Date().getTimezoneOffset());
-}
 
 /** Sends this phone's quiet hours to one server's agent (silently skips old agents). */
 export async function syncQuietHours(server: Server, q = getSettings().quietHours) {

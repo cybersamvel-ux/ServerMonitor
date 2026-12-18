@@ -13,6 +13,7 @@ import { TextPromptHost } from '@/components/text-prompt';
 import { Colors } from '@/constants/theme';
 import { useAlertNotifications } from '@/hooks/use-alert-notifications';
 import { initPurchases } from '@/lib/purchases';
+import { initGlobalChannels } from '@/lib/global-channels';
 import { initSync } from '@/lib/sync';
 import { endOrphanActivities, watchIncidents } from '@/lib/live-activity';
 import { resumeLeftoverJobs } from '@/lib/job-resume';
@@ -22,6 +23,7 @@ import { SiriIntents } from '@/lib/siri';
 SplashScreen.preventAutoHideAsync();
 initPurchases();
 initSync();
+initGlobalChannels();
 initWidgetData();
 endOrphanActivities();
 watchIncidents();
@@ -57,6 +59,12 @@ export default function RootLayout() {
             name="add-server"
             options={{ presentation: 'modal', title: tr('Сервер', 'Server') }}
           />
+          <Stack.Screen name="alerts" options={{ title: tr('Алерты и боты', 'Alerts and bots') }} />
+          <Stack.Screen
+            name="alerts-rules"
+            options={{ title: tr('Правила алертов', 'Alert rules') }}
+          />
+          <Stack.Screen name="bot" options={{ title: tr('Бот', 'Bot') }} />
           <Stack.Screen name="server/[id]/index" options={{ title: tr('Сервер', 'Server') }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />
           <Stack.Screen
@@ -76,7 +84,7 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/alerts" options={{ title: tr('Алерты', 'Alerts') }} />
           <Stack.Screen
             name="server/[id]/channels"
-            options={{ title: tr('Каналы уведомлений', 'Alert channels') }}
+            options={{ title: tr('Боты и каналы', 'Bots and channels') }}
           />
           <Stack.Screen
             name="server/[id]/channel-edit"

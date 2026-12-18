@@ -717,6 +717,11 @@ export default function ServersScreen() {
           servers={servers}
           states={states}
           connections={openConnections}
+          onAlerts={
+            servers.some((s) => s.host !== 'demo') && !selecting
+              ? () => router.push('/alerts')
+              : undefined
+          }
           onCompare={
             servers.filter((s) => s.host !== 'demo').length > 1 && !selecting
               ? () => router.push('/compare')

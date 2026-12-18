@@ -3,6 +3,7 @@
  * snippets (and optionally this phone's SSH key) in one file encrypted with
  * a password of the user's choice.
  */
+import { adoptGlobalChannels, exportGlobalChannels, type SharedChannels } from './global-channels';
 import { tr } from '@/lib/i18n';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
@@ -29,6 +30,7 @@ type Payload = {
   servers: { server: Server; secret: SshSecret | null }[];
   snippets: Snippet[];
   deviceKey?: DeviceKey;
+  channels?: SharedChannels['items'];
 };
 
 function random(n: number) {
@@ -61,6 +63,7 @@ export async function exportServers(password: string, withDeviceKey: boolean) {
       list.map(async (s) => ({ server: portable(s), secret: await loadSecret(s.id) })),
     ),
     snippets: await allSnippets(),
+    channels: (await exportGlobalChannels()).items,
   };
   if (withDeviceKey) payload.deviceKey = (await loadDeviceKey()) ?? undefined;
   const sealed = await seal(JSON.stringify(payload), password, random);
@@ -125,6 +128,32 @@ export async function importServers(file: Sealed, password: string): Promise<Imp
     );
     if (secret) await saveSecret(id, secret);
     syncPayReminder(added).catch(() => {});
+  }
+  if (data.channels) {
+    // The servers may have other ids here.
+    const to = (id: string) => idMap.get(id) ?? id;
+    const items = Object.fromEntries(
+      Object.entries(data.channels).map(([id, x]) => [
+        id,
+        {
+          ...x,
+          channel: {
+            ...x.channel,
+            servers: x.channel.servers?.map(to) ?? null,
+            overrides: Object.fromEntries(
+              Object.entries(x.channel.overrides).map(([s, o]) => [to(s), o]),
+            ),
+            form: {
+              ...x.channel.form,
+              members: x.channel.form.members.map((m) =>
+                m.servers ? { ...m, servers: m.servers.map(to) } : m,
+              ),
+            },
+          },
+        },
+      ]),
+    );
+    await adoptGlobalChannels({ items, deleted: {} });
   }
   const snippets = Array.isArray(data.snippets) ? await mergeSnippets(data.snippets) : 0;
   const deviceKey = data.deviceKey ? await adoptDeviceKey(data.deviceKey) : false;

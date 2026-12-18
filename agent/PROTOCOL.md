@@ -60,6 +60,17 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 
 Вебхук получает POST с JSON `{ text, title, body, host, state: firing|resolved|info|test, ruleId, metric, target, critical, ts }`;
 с `secret` — заголовок `X-ServerMonitor-Signature: sha256=<HMAC-SHA256 тела>`. Slack и Discord узнаются по адресу и получают свой формат.
+Бот (`achat`, `telegram`), дополнительные поля `set`:
+
+- `bot`: нет — только алерты, `read` — команды просмотра и тишина, `control` — ещё логи, перезапуск и перезагрузка.
+- `members`: `[{ id, name, role: read|control, servers: [ключи], alerts }]` — люди с личным доступом. Пустой список: в группе управляют её администраторы. Непустой: только люди с `control`. `servers` пусто = видит все.
+- `peers`: `[{ k, n }]` — серверы, у которых этот же бот, и `self` — ключ этого. Каждый агент читает одни и те же сообщения, отвечает тот, чей ключ в кнопке; прочитанное подтверждается не раньше чем через 90 с.
+- `rev`: другое значение перезапускает чтение бота. `digest`: `{ every: day|week, at: минуты, weekday: 0–6, tz }`, есть у всех каналов.
+
+`bot <id>` → `{ bot, name, webhook, error, run: { started, at, error }, chats }`; `unhook <id>` снимает вебхук.
+Команды чата: /status /servers /all /alerts /history /docker /services /sites /traffic /report /mute /unmute /restart /logs /reboot /id. Чужим бот сообщает только номер их чата.
+Состояние: `bot-chats.json`, `bot-runs.json`, `bot-reboot.json`.
+
 Неотправленное лежит в `channels-outbox.json` и повторяется через 30 с, 1, 2, затем каждые 5 минут, до часа.
 
 ### Docker

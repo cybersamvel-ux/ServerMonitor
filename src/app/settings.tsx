@@ -331,9 +331,20 @@ export default function SettingsScreen() {
           <ListSection
             header={tr('Уведомления', 'Notifications')}
             footer={tr(
-              'Что именно присылать, настраивается для каждого сервера на экране «Алерты».',
-              'What to send is set up per server on the Alerts screen.',
+              'Боты, правила и тишина для многих серверов — в «Алерты и боты», для одного — на его экране «Алерты».',
+              'Bots, rules and mute for many servers are in Alerts and bots, for one server on its Alerts screen.',
             )}>
+            <ListRow
+              icon={{ ios: 'message.fill', android: 'chat', web: 'chat' }}
+              iconColor="#1A62F2"
+              title={tr('Алерты и боты', 'Alerts and bots')}
+              subtitle={tr(
+                'A-chat, Telegram и правила для всех серверов',
+                'A-chat, Telegram and rules for all servers',
+              )}
+              chevron
+              onPress={() => router.push('/alerts')}
+            />
             <ListRow
               icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
               iconColor={theme.danger}

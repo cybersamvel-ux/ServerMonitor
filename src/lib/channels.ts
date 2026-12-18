@@ -8,11 +8,27 @@ import { Platform } from 'react-native';
 import { base64Encode, runAgent, runAgentPayload } from './agent';
 import { isEn, tr } from './i18n';
 import type { Server } from './servers';
+import { DIGEST_DEFAULT, type DigestSettings } from './settings';
+import { timeZone } from './time-zone';
 
 export const CHANNELS_MIN_AGENT = '0.4.1';
 
 export type ChannelKind = 'achat' | 'telegram' | 'ntfy' | 'email' | 'webhook';
 export type MailSecurity = 'tls' | 'starttls' | 'none';
+
+/** What the chat may do with the server: nothing, look, or also restart things. */
+export type BotAccess = 'off' | 'read' | 'control';
+
+/** A person with access of their own, besides the connected chat. */
+export type BotMember = {
+  id: number;
+  name?: string;
+  role: 'read' | 'control';
+  /** Servers they see; none = all. Ids in the app, short keys on the agent. */
+  servers?: string[];
+  /** Also gets the alerts in their private chat with the bot. */
+  alerts?: boolean;
+};
 
 export type Channel = {
   id: string;
@@ -34,6 +50,10 @@ export type Channel = {
   hasPass?: boolean;
   hasSecret?: boolean;
   hasUrl?: boolean;
+  bot?: 'read' | 'control';
+  members?: BotMember[];
+  rev?: number;
+  digest?: { every: 'day' | 'week'; at: number; weekday?: number; tz?: string };
   /** Last deliveries, unix seconds. */
   state?: { okAt?: number; failAt?: number; error?: string };
 };
@@ -57,7 +77,38 @@ export type ChannelForm = {
   pass: string;
   from: string;
   to: string;
+  bot: BotAccess;
+  members: BotMember[];
+  digest: DigestSettings;
+  /** Changed to restart the bot. */
+  rev?: number;
 };
+
+export const isBotKind = (kind: ChannelKind): kind is BotKind =>
+  kind === 'achat' || kind === 'telegram';
+
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const pad = (n: number) => String(n).padStart(2, '0');
+
+function digestForm(d: Channel['digest']): DigestSettings {
+  if (!d) return DIGEST_DEFAULT;
+  return {
+    every: d.every,
+    at: `${pad(Math.floor(d.at / 60))}:${pad(d.at % 60)}`,
+    weekday: WEEKDAYS[d.weekday ?? 1] ?? 'mon',
+  };
+}
+
+function digestPayload(d: DigestSettings) {
+  if (d.every === 'off') return undefined;
+  const [h, m] = d.at.split(':').map(Number);
+  return {
+    every: d.every,
+    at: h * 60 + m,
+    weekday: Math.max(0, WEEKDAYS.indexOf(d.weekday)),
+    tz: timeZone(),
+  };
+}
 
 export const KIND_LABEL: Record<ChannelKind, string> = {
   achat: 'A-chat',
@@ -89,6 +140,11 @@ export function formOf(kind: ChannelKind, c?: Channel): ChannelForm {
     pass: '',
     from: c?.from ?? '',
     to: c?.to ?? '',
+    // A new bot answers questions right away; changing things is a choice.
+    bot: c ? (c.bot ?? 'off') : 'read',
+    members: c?.members ?? [],
+    digest: digestForm(c?.digest),
+    rev: c?.rev,
   };
 }
 
@@ -132,6 +188,7 @@ export function channelPayload(f: ChannelForm, id: string) {
     enabled: f.enabled,
     level: f.level,
     lang: isEn ? 'en' : 'ru',
+    digest: digestPayload(f.digest),
   };
   switch (f.kind) {
     case 'achat':
@@ -142,6 +199,9 @@ export function channelPayload(f: ChannelForm, id: string) {
         token: t(f.token),
         chat: t(f.chat),
         thread: num(f.thread),
+        ...(f.bot === 'off'
+          ? {}
+          : { bot: f.bot, members: f.members.length ? f.members : undefined, rev: f.rev }),
       };
     case 'ntfy':
       return { ...base, url: t(f.url), topic: t(f.topic), token: t(f.token) };
@@ -177,6 +237,18 @@ export function channelTarget(c: Channel) {
     case 'webhook':
       return c.host ?? '';
   }
+}
+
+/** What the bot lets people do, in one line; '' = alerts only. */
+export function botSummary(f: Pick<ChannelForm, 'kind' | 'bot' | 'members'>) {
+  if (!isBotKind(f.kind) || f.bot === 'off') return '';
+  const people = f.members.length;
+  return [
+    f.bot === 'control' ? tr('управление', 'control') : tr('просмотр', 'view only'),
+    people ? tr(`людей: ${people}`, `people: ${people}`) : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
 }
 
 export const CHANNELS_ARGS = ['push', 'channel', 'list'];
@@ -226,6 +298,31 @@ export function findBotChats(server: Server, f: ChannelForm, id?: string) {
       url: f.url.trim() || undefined,
     }),
   );
+}
+
+/** State of a saved bot as one server sees it. */
+export type BotStatus = {
+  bot?: string;
+  name?: string;
+  /** The messenger refused the token, or the server can't reach it. */
+  error?: string;
+  webhook?: boolean;
+  chats: BotChat[];
+  /** When this server's agent last read the bot's messages, unix seconds. */
+  run?: { started: number; at: number; error?: string };
+  /** The run is recent: the agent is reading the bot right now. */
+  reading?: boolean;
+};
+
+export async function botStatus(server: Server, id: string): Promise<BotStatus> {
+  const s = await runAgent<BotStatus>(server, ['push', 'channel', 'bot', id], { root: true });
+  // The agent notes its reading once a minute.
+  return { ...s, reading: !!s.run && Date.now() / 1000 - s.run.at < 180 };
+}
+
+/** Removes the bot's webhook, which keeps the agent from reading messages. */
+export function botUnhook(server: Server, id: string) {
+  return runAgent(server, ['push', 'channel', 'unhook', id], { root: true });
 }
 
 /** Opens the bot's chat, or the app's own picker of a group or channel to add it to. */

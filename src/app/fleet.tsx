@@ -1,13 +1,11 @@
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -18,8 +16,9 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, Input } from '@/components/ui';
-import { ALL_ORIENTATIONS, MaxContentWidth, Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useHeaderInset } from '@/components/screen';
+import { ScopeSection, useServerScope } from '@/components/server-scope';
 import { useTheme } from '@/hooks/use-theme';
 import {
   actionLabel,
@@ -41,13 +40,11 @@ import { getSettings } from '@/lib/settings';
 import { runOn, useSnippets, type RunResult } from '@/lib/snippets';
 import { upgradeMany, type BulkResult } from '@/lib/updates';
 import { logAction } from '@/lib/action-log';
-import { groupColor, groupNames, useGroupsState } from '@/lib/groups';
 import { pl, tr } from '@/lib/i18n';
-import { ordered, useServers, type Server } from '@/lib/servers';
+import { type Server } from '@/lib/servers';
 import type { FoundSite } from '@/lib/site-discovery';
 
 type Tab = 'command' | 'updates' | 'agent' | 'ips' | 'domains' | 'services';
-type Scope = { kind: 'all' } | { kind: 'group'; name: string } | { kind: 'pick' };
 
 const check = { ios: 'checkmark', android: 'check', web: 'check' } as const;
 
@@ -58,21 +55,9 @@ const check = { ios: 'checkmark', android: 'check', web: 'check' } as const;
 export default function FleetScreen() {
   const inset = useHeaderInset();
   const theme = useTheme();
-  const { servers: all } = useServers();
-  const groups = useGroupsState();
-  const real = useMemo(() => ordered(all).filter((s) => s.host !== 'demo'), [all]);
-  const names = groupNames(real, groups).filter((g) => real.some((s) => s.group === g));
-  const [scope, setScope] = useState<Scope>({ kind: 'all' });
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [picking, setPicking] = useState(false);
+  const scope = useServerScope();
+  const { servers } = scope;
   const [tab, setTab] = useState<Tab | null>(null);
-
-  const servers =
-    scope.kind === 'all'
-      ? real
-      : scope.kind === 'group'
-        ? real.filter((s) => s.group === scope.name)
-        : real.filter((s) => picked.has(s.id));
   const scopeKey = servers.map((s) => s.id).join(',');
   const tick = (on: boolean) =>
     on ? (
@@ -148,40 +133,7 @@ export default function FleetScreen() {
       contentContainerStyle={[styles.content, inset.padTop ? { paddingTop: inset.padTop } : null]}
       {...inset.scrollProps}
       keyboardShouldPersistTaps="handled">
-      <ListSection header={tr('1. Серверы', '1. Servers')}>
-        <ListRow
-          icon={{ ios: 'square.stack.3d.up.fill', android: 'layers', web: 'layers' }}
-          iconColor="#5856D6"
-          title={tr('Все серверы', 'All servers')}
-          subtitle={`${real.length}`}
-          right={tick(scope.kind === 'all')}
-          onPress={() => setScope({ kind: 'all' })}
-        />
-        {names.map((g) => (
-          <ListRow
-            key={g}
-            icon={{ ios: 'folder.fill', android: 'folder', web: 'folder' }}
-            iconColor={groupColor(g, groups)}
-            title={g}
-            subtitle={`${real.filter((s) => s.group === g).length}`}
-            right={tick(scope.kind === 'group' && scope.name === g)}
-            onPress={() => setScope({ kind: 'group', name: g })}
-          />
-        ))}
-        <ListRow
-          icon={{ ios: 'checklist', android: 'checklist', web: 'checklist' }}
-          iconColor="#34C759"
-          title={tr('Выбрать вручную', 'Choose by hand')}
-          subtitle={
-            scope.kind === 'pick'
-              ? tr(`Выбрано: ${picked.size}`, `Chosen: ${picked.size}`)
-              : undefined
-          }
-          right={tick(scope.kind === 'pick')}
-          chevron
-          onPress={() => setPicking(true)}
-        />
-      </ListSection>
+      <ScopeSection scope={scope} header={tr('1. Серверы', '1. Servers')} />
 
       <ListSection header={tr('2. Что сделать', '2. What to do')}>
         {actions.map((a) => (
@@ -224,117 +176,7 @@ export default function FleetScreen() {
           )}
         </View>
       )}
-
-      <ServerPicker
-        visible={picking}
-        servers={real}
-        picked={picked}
-        onClose={(next) => {
-          setPicking(false);
-          if (next) {
-            setPicked(next);
-            setScope({ kind: 'pick' });
-          }
-        }}
-      />
     </ScrollView>
-  );
-}
-
-/** Sheet with every server and a checkbox each. */
-function ServerPicker({
-  visible,
-  servers,
-  picked,
-  onClose,
-}: {
-  visible: boolean;
-  servers: Server[];
-  picked: Set<string>;
-  onClose: (next: Set<string> | null) => void;
-}) {
-  const theme = useTheme();
-  const [sel, setSel] = useState<Set<string>>(picked);
-  const [q, setQ] = useState('');
-  const query = q.trim().toLowerCase();
-  const shown = query
-    ? servers.filter((s) =>
-        `${s.name} ${s.host} ${s.group ?? ''} ${(s.tags ?? []).join(' ')}`
-          .toLowerCase()
-          .includes(query),
-      )
-    : servers;
-  const toggle = (id: string) =>
-    setSel((cur) => {
-      const n = new Set(cur);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
-  const allShown = shown.length > 0 && shown.every((s) => sel.has(s.id));
-  return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      supportedOrientations={ALL_ORIENTATIONS}
-      onShow={() => setSel(new Set(picked))}
-      onRequestClose={() => onClose(null)}>
-      <View style={[styles.sheet, { backgroundColor: theme.background }]}>
-        <View style={styles.sheetBar}>
-          <Pressable onPress={() => onClose(null)} hitSlop={10}>
-            <ThemedText style={{ color: theme.accent }}>{tr('Отмена', 'Cancel')}</ThemedText>
-          </Pressable>
-          <ThemedText style={styles.sheetTitle}>
-            {tr(`Выбрано: ${sel.size}`, `Chosen: ${sel.size}`)}
-          </ThemedText>
-          <Pressable onPress={() => onClose(sel)} hitSlop={10}>
-            <ThemedText style={{ color: theme.accent, fontWeight: '600' }}>
-              {tr('Готово', 'Done')}
-            </ThemedText>
-          </Pressable>
-        </View>
-        <ScrollView contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
-          <Input value={q} onChangeText={setQ} placeholder={tr('Поиск', 'Search')} />
-          <ListSection
-            headerRight={
-              <Pressable
-                hitSlop={8}
-                onPress={() =>
-                  setSel((cur) => {
-                    const n = new Set(cur);
-                    shown.forEach((s) => (allShown ? n.delete(s.id) : n.add(s.id)));
-                    return n;
-                  })
-                }>
-                <ThemedText style={{ color: theme.accent, fontSize: 13 }}>
-                  {allShown ? tr('Снять все', 'Clear all') : tr('Выбрать все', 'Select all')}
-                </ThemedText>
-              </Pressable>
-            }
-            header={tr('Серверы', 'Servers')}>
-            {shown.map((s) => (
-              <ListRow
-                key={s.id}
-                icon={
-                  sel.has(s.id)
-                    ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
-                    : {
-                        ios: 'circle',
-                        android: 'radio_button_unchecked',
-                        web: 'radio_button_unchecked',
-                      }
-                }
-                iconColor={sel.has(s.id) ? theme.accent : theme.textSecondary}
-                title={s.name}
-                subtitle={[s.group, s.host].filter(Boolean).join(' · ')}
-                onPress={() => toggle(s.id)}
-              />
-            ))}
-          </ListSection>
-        </ScrollView>
-      </View>
-    </Modal>
   );
 }
 
@@ -965,21 +807,4 @@ const styles = StyleSheet.create({
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   flex: { flex: 1 },
   step: { fontSize: 13, fontWeight: '600', textTransform: 'uppercase', marginLeft: 16 },
-  sheet: { flex: 1 },
-  sheetBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  sheetTitle: { fontWeight: '600' },
-  sheetContent: {
-    padding: Spacing.three,
-    gap: Spacing.three,
-    paddingBottom: 40,
-    width: '100%',
-    maxWidth: MaxContentWidth,
-    alignSelf: 'center',
-  },
 });
