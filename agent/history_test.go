@@ -59,3 +59,26 @@ func TestHistoryStoreAndSummary(t *testing.T) {
 		t.Errorf("after prune: %d", len(p))
 	}
 }
+
+// A tick that writes a point resets the accumulator while holding its lock: the
+// reset must keep the lock, or the deferred Unlock dies with "unlock of unlocked mutex".
+func TestHistoryTickWritesAndKeepsLock(t *testing.T) {
+	stateDir = filepath.Join(t.TempDir(), "state")
+	hist.Lock()
+	hist.histData = histData{}
+	hist.Unlock()
+	t0 := time.Now()
+	historyTick(t0, 10)
+	historyTick(t0.Add(histEvery), 20) // writes a point and resets
+	historyTick(t0.Add(histEvery+15*time.Second), 30)
+	hist.Lock()
+	n := hist.n
+	hist.Unlock()
+	if n != 1 {
+		t.Fatalf("after the reset the next sample starts a new period: n=%d, want 1", n)
+	}
+	files, _ := filepath.Glob(filepath.Join(historyDir(), "*.jsonl"))
+	if len(files) == 0 {
+		t.Fatal("no history point written")
+	}
+}

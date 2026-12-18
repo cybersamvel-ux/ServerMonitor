@@ -31,8 +31,14 @@ type histPoint [8]float64
 
 func historyDir() string { return filepath.Join(stateDir, "history") }
 
+// The mutex stays outside the data: resetting the data while it is held must not
+// overwrite the lock (that made the deferred Unlock crash: "unlock of unlocked mutex").
 type histAcc struct {
 	sync.Mutex
+	histData
+}
+
+type histData struct {
 	start         time.Time
 	n             int
 	cpuSum, cpuMx float64
@@ -98,7 +104,7 @@ func historyTick(now time.Time, cpu float64) {
 		p[6] = math.Round(float64(rx-hist.rx0) / sec)
 		p[7] = math.Round(float64(tx-hist.tx0) / sec)
 	}
-	hist = histAcc{}
+	hist.histData = histData{}
 	hist.start = now
 	hist.rx0, hist.tx0, hist.hasNet = netTotals()
 	if err := appendHistory(now, p); err != nil {
