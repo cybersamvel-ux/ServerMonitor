@@ -7,6 +7,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import {
@@ -280,7 +281,7 @@ export default function DockerNetworkScreen() {
         ov.refresh();
       }}>
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4, 3]} />}
       {q.data && (
         <>
           <ListSection

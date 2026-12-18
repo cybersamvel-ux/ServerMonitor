@@ -1,12 +1,13 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { Chip, ErrorText, Input, notify } from '@/components/ui';
+import { SkeletonSection } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import {
   cloneRepo,
@@ -173,11 +174,7 @@ export default function GitCloneScreen() {
             />
           </View>
           <ErrorText error={list.error} />
-          {list.loading && !list.data && (
-            <View style={styles.pad}>
-              <ActivityIndicator />
-            </View>
-          )}
+          {list.loading && !list.data && <SkeletonSection rows={5} header={false} />}
           {shown.slice(0, 100).map((r) => (
             <ListRow
               key={r.path}

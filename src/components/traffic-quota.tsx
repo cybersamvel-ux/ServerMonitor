@@ -1,9 +1,10 @@
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
+import { Skeleton } from '@/components/skeleton';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
@@ -117,7 +118,10 @@ export function TrafficQuota({
     return q.error ? (
       <ThemedText style={[styles.sub, { color: theme.danger }]}>{q.error.message}</ThemedText>
     ) : (
-      <ActivityIndicator style={styles.loader} />
+      <View style={styles.skeleton}>
+        <Skeleton width="70%" height={13} />
+        <Skeleton height={8} radius={4} />
+      </View>
     );
   }
 
@@ -480,6 +484,7 @@ function SaveButton({ disabled, onPress }: { disabled: boolean; onPress: () => v
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   loader: { marginVertical: 16 },
+  skeleton: { gap: 10, marginVertical: 8 },
   card: { borderRadius: 16, padding: 16, gap: 10 },
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },

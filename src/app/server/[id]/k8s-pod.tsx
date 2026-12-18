@@ -1,12 +1,13 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton, SkeletonLines } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
@@ -94,7 +95,7 @@ export default function KubePodScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={refresh}>
       <Stack.Screen options={{ title: name }} />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton card={110} sections={[4]} />}
       <ErrorText error={q.error} />
       {q.data && !pod && (
         <ThemedText themeColor="textSecondary" style={styles.center}>
@@ -157,7 +158,7 @@ export default function KubePodScreen() {
           </View>
           <View style={[styles.logBox, { backgroundColor: theme.backgroundElement }]}>
             {logs.loading && !logs.data ? (
-              <ActivityIndicator />
+              <SkeletonLines lines={6} />
             ) : (
               <ScrollView nestedScrollEnabled style={styles.logScroll}>
                 <ScrollView horizontal nestedScrollEnabled>

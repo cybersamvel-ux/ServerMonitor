@@ -17,6 +17,7 @@ import {
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { logAction } from '@/lib/action-log';
 import { runShell } from '@/lib/agent';
@@ -264,7 +265,7 @@ export default function SshKeysScreen() {
       </View>
 
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4]} />}
 
       {q.data && (
         <>

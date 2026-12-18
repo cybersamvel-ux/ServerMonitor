@@ -6,6 +6,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { Chip, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import {
@@ -104,7 +105,7 @@ export default function GitReleasesScreen() {
       )}
 
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[5]} />}
       {q.data && q.data.length === 0 && (
         <ListSection>
           <ListRow

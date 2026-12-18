@@ -1,11 +1,12 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet } from 'react-native';
+import { Alert } from 'react-native';
 
 import { JobLog } from '@/components/job-log';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet } from '@/lib/action-sheet';
 import {
   composeAction,
@@ -209,7 +210,7 @@ export default function ComposeScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[3, 4]} />}
       {running && <JobLog title={`${RUNNING_TEXT[running.a]} · ${running.p}`} job={job} running />}
       {q.data && !projects.length && (
         <ListSection
@@ -264,7 +265,3 @@ export default function ComposeScreen() {
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
-});

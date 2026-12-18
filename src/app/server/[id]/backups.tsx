@@ -16,6 +16,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Field, Input } from '@/components/ui';
+import { ScreenSkeleton, skeletonRows } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { LOGINS_MIN_AGENT } from '@/lib/alerts';
@@ -162,7 +163,7 @@ export default function BackupsScreen() {
   if (!version.data && version.loading)
     return (
       <Screen>
-        <ActivityIndicator style={styles.loader} />
+        <ScreenSkeleton sections={[3, 3]} />
       </Screen>
     );
 
@@ -201,7 +202,7 @@ export default function BackupsScreen() {
           'The agent checks every minute, even when the app is closed, and notifies you if there’s no fresh backup for longer than the set period. A folder is judged by its newest file; a service by its last successful run. Tap to change the period.',
         )}>
         {!status && loading ? (
-          <ActivityIndicator style={styles.inner} />
+          skeletonRows(3)
         ) : list.length ? (
           list.map((b) => {
             const age = b.last ? now - b.last : null;
@@ -251,7 +252,7 @@ export default function BackupsScreen() {
           'Looks for systemd services with backup, restic, borg etc. in the name, restic and Borg repositories, and common backup folders. For your own script: have it run touch /var/backups/.done at the end, and watch that file.',
         )}>
         {detect.loading && !cand ? (
-          <ActivityIndicator style={styles.inner} />
+          skeletonRows(3)
         ) : cand && cand.found.length ? (
           cand.found.map((c) => (
             <ListRow

@@ -8,6 +8,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -204,7 +205,7 @@ export default function DockerSiteScreen() {
         )}
       </ThemedText>
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[3, 3]} />}
 
       {!!sites.data?.length && (
         <ListSection header={tr('Уже настроены', 'Already set up')}>

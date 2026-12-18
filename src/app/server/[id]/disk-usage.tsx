@@ -17,6 +17,7 @@ import { PathBar } from '@/components/path-bar';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { duCommand, parseDu, type DuEntry } from '@/lib/disk';
 import { supports, unsupportedText } from '@/lib/capabilities';
@@ -168,7 +169,6 @@ export default function DiskUsageScreen() {
 
       {!d && q.loading && (
         <View style={styles.loading}>
-          <ActivityIndicator />
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
             {path === '/'
               ? tr(
@@ -179,6 +179,7 @@ export default function DiskUsageScreen() {
           </ThemedText>
         </View>
       )}
+      {!d && q.loading && <ScreenSkeleton sections={[8]} />}
       <ErrorText error={q.error} />
 
       {d && (

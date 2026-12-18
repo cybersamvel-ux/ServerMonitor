@@ -16,6 +16,7 @@ import {
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useDeviceKey } from '@/lib/device-key';
 import { pl, tr } from '@/lib/i18n';
@@ -244,7 +245,7 @@ export default function LoginsScreen() {
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
-      {!d && q.loading && <ActivityIndicator style={styles.loader} />}
+      {!d && q.loading && <ScreenSkeleton card={100} sections={[5]} />}
       <ErrorText error={q.error} />
 
       {d && (

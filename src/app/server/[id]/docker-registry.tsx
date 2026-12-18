@@ -6,6 +6,7 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { Chip, confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import {
   loginsCommand,
@@ -82,7 +83,7 @@ export default function DockerRegistryScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: tr('Реестры образов', 'Image registries') }} />
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[3]} />}
       {q.data && (
         <ListSection
           header={tr('Вход выполнен', 'Logged in')}

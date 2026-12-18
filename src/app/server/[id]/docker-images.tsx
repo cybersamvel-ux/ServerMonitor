@@ -7,6 +7,7 @@ import { JobLog } from '@/components/job-log';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
+import { skeletonRows } from '@/components/skeleton';
 import {
   composeAction,
   composeCommand,
@@ -152,7 +153,7 @@ export default function DockerImagesScreen() {
             'Спрашиваю реестры о текущих версиях тегов. Это не скачивание и не тратит лимит Docker Hub.',
             'Asking registries for the current tag versions. Nothing is downloaded and the Docker Hub limit is not used.',
           )}>
-          <ActivityIndicator style={styles.inner} />
+          {skeletonRows(3)}
         </ListSection>
       )}
       {running && (

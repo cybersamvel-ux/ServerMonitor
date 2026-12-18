@@ -8,6 +8,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import {
@@ -166,7 +167,7 @@ export default function DockerVolumesScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: tr('Тома и бэкапы', 'Volumes and backups') }} />
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[5]} />}
       {busy && <JobLog title={tr('Выполняю…', 'Working…')} job={job} running />}
       {dl && (
         <ThemedText type="small" themeColor="textSecondary">

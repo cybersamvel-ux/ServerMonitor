@@ -20,6 +20,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useDeviceKey } from '@/lib/device-key';
 import { useNow } from '@/lib/maintenance';
@@ -242,7 +243,7 @@ export default function UsersScreen() {
   return (
     <Screen refreshing={q.loading && !!info} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !info && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !info && <ScreenSkeleton sections={[5]} />}
       {info && (
         <>
           <ListSection

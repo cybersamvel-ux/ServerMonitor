@@ -1,12 +1,13 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { SymbolView } from 'expo-symbols';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, ErrorText, Input } from '@/components/ui';
+import { SkeletonSection } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -174,7 +175,7 @@ export default function DockerHubScreen() {
           placeholder={tr('Фильтр тегов, напр. alpine', 'Filter tags, e.g. alpine')}
         />
         <ErrorText error={error} />
-        {tagsLoading && !tags && <ActivityIndicator />}
+        {tagsLoading && !tags && <SkeletonSection rows={4} header={false} icon={false} />}
         {tags && (
           <ListSection
             header={tr('Теги', 'Tags')}
@@ -307,7 +308,7 @@ export default function DockerHubScreen() {
           }}
         />
       ) : null}
-      {loading && <ActivityIndicator style={styles.spinner} />}
+      {loading && <SkeletonSection rows={4} header={false} />}
       {!loading && !error && repos.length === 0 && (
         <ThemedText type="small" themeColor="textSecondary">
           {tr('Ничего не нашлось', 'Nothing found')}

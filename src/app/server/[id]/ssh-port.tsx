@@ -18,6 +18,7 @@ import { Button } from '@/components/button';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { Skeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { refreshServer } from '@/lib/monitor';
 import { getServer, useServer } from '@/lib/servers';
@@ -124,7 +125,7 @@ export default function SshPortScreen() {
           {info ? (
             <ThemedText style={[styles.value, styles.num]}>{info.ports.join(', ')}</ThemedText>
           ) : (
-            <ActivityIndicator />
+            <Skeleton width={56} height={18} />
           )}
         </View>
         {info && (

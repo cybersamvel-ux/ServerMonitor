@@ -7,6 +7,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
@@ -110,7 +111,7 @@ export default function WordPressScreen() {
   return (
     <Screen refreshing={q.loading && !!ov} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: 'WordPress' }} />
-      {q.loading && !ov && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !ov && <ScreenSkeleton card={100} sections={[4]} />}
       <ErrorText error={q.error} />
       {ov && (
         <>

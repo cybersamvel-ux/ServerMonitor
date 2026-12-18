@@ -20,6 +20,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   SCHEDULE_COMMAND,
@@ -219,7 +220,7 @@ export default function ScheduleScreen() {
   return (
     <Screen refreshing={q.loading && !!d} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !d && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !d && <ScreenSkeleton sections={[4, 4]} />}
 
       {d && (
         <>

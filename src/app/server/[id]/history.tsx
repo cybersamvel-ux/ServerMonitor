@@ -7,6 +7,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
@@ -108,7 +109,7 @@ export default function AlertHistoryScreen() {
         }}
       />
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
 
       {q.data && all.length === 0 && (
         <View style={styles.empty}>

@@ -8,6 +8,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { execInContainer, inspectCommand, parseInspect } from '@/lib/docker-tools';
 import { showSheet } from '@/lib/action-sheet';
@@ -175,7 +176,7 @@ export default function ContainerScreen() {
     <Screen refreshing={q.loading && !!d} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: d?.name ?? tr('Контейнер', 'Container') }} />
       <ErrorText error={q.error} />
-      {q.loading && !d && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !d && <ScreenSkeleton card={120} sections={[4, 3]} />}
       {d && (
         <>
           <ListSection>

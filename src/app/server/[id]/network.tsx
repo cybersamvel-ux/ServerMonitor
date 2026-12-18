@@ -1,16 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Switch,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { Fail2banCard } from '@/components/fail2ban-card';
@@ -21,6 +12,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { PanelNotice } from '@/components/panel-notice';
+import { ScreenSkeleton, SkeletonSection } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useAgentQuery } from '@/lib/agent';
@@ -282,7 +274,7 @@ export default function FirewallScreen() {
       onRefresh={refreshAll}>
       {linux && <PanelNotice serverId={id} area="firewall" />}
       <ErrorText error={linux ? fw.error : null} />
-      {linux && fw.loading && !f && <ActivityIndicator style={styles.loader} />}
+      {linux && fw.loading && !f && <ScreenSkeleton card={90} sections={[3]} />}
       {!linux && (
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
           <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
@@ -518,7 +510,7 @@ export default function FirewallScreen() {
       )}
       {/* Exposure */}
       <ErrorText error={ports.error} />
-      {ports.loading && !ports.data && <ActivityIndicator style={styles.loader} />}
+      {ports.loading && !ports.data && <SkeletonSection rows={5} />}
       {ports.data && (
         <ListSection
           header={tr('Доступ из интернета', 'Internet access')}

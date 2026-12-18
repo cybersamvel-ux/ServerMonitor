@@ -15,6 +15,7 @@ import {
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { Skeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   AUDIT_COMMAND,
@@ -274,7 +275,7 @@ export default function SecurityScreen() {
         <View style={styles.head}>
           <View style={[styles.scoreBox, { borderColor: scoreColor }]}>
             {score == null ? (
-              <ActivityIndicator />
+              <Skeleton width={34} height={22} />
             ) : (
               <ThemedText style={[styles.score, { color: scoreColor }]}>{score}</ThemedText>
             )}

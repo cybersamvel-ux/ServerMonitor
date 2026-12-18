@@ -21,6 +21,7 @@ import { LogRow } from '@/components/log-row';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { locale, pl, tr } from '@/lib/i18n';
 import { logged } from '@/lib/action-log';
@@ -261,7 +262,9 @@ export default function SystemLogsScreen() {
       />
       <ErrorText error={q.error} />
       {!q.data && !q.error ? (
-        <ActivityIndicator style={styles.loader} />
+        <View style={styles.skeleton}>
+          <ScreenSkeleton sections={[10]} icon={false} />
+        </View>
       ) : (
         <FlatList
           ref={listRef}
@@ -598,6 +601,7 @@ const styles = StyleSheet.create({
   pillTextSmall: { fontSize: 12, lineHeight: 16 },
   levels: { marginHorizontal: 16 },
   loader: { marginTop: 32 },
+  skeleton: { padding: 16 },
   list: { paddingVertical: 8 },
   empty: { padding: 32 },
   emptyText: { textAlign: 'center', fontSize: 14, lineHeight: 20 },

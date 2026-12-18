@@ -7,6 +7,7 @@ import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
@@ -172,7 +173,7 @@ export default function KubeWorkloadScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={refresh}>
       <Stack.Screen options={{ title: name }} />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton card={110} sections={[4]} />}
       <ErrorText error={q.error} />
       {q.data && !w && (
         <ThemedText themeColor="textSecondary" style={styles.center}>

@@ -8,6 +8,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { logged } from '@/lib/action-log';
@@ -251,7 +252,7 @@ export default function ServicesScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
 
       {q.data && (
         <>

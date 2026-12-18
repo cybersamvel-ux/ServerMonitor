@@ -17,6 +17,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { PanelNotice } from '@/components/panel-notice';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { locale, pl, tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
@@ -373,7 +374,7 @@ export default function SslScreen() {
       </View>
 
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton card={90} sections={[4]} />}
 
       {stale.length > 0 && info?.webServer && (
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>

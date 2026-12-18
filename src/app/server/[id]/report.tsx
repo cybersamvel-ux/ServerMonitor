@@ -1,7 +1,7 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, Share, StyleSheet, View } from 'react-native';
+import { Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
@@ -9,6 +9,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import type { AlertEvent } from '@/lib/alerts';
@@ -103,7 +104,7 @@ export default function ReportScreen() {
         />
       )}
       <ErrorText error={q.error} />
-      {ok && q.loading && !h && <ActivityIndicator style={styles.loader} />}
+      {ok && q.loading && !h && <ScreenSkeleton card={160} sections={[4]} />}
 
       {h && s && !s.from && (
         <ListSection

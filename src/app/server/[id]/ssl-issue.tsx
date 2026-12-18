@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, Switch, View } from 'react-native';
+import { Alert, StyleSheet, Switch, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -9,6 +9,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Field, Input } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   CADDY_SITES_COMMAND,
@@ -244,7 +245,7 @@ export default function SslIssueScreen() {
     return (
       <Screen>
         <ErrorText error={p.error ?? w.error} />
-        {(p.loading || w.loading) && <ActivityIndicator style={styles.loader} />}
+        {(p.loading || w.loading) && <ScreenSkeleton sections={[3]} />}
       </Screen>
     );
 

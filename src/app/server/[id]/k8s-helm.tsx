@@ -8,6 +8,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton, skeletonRows } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
@@ -230,9 +231,7 @@ export default function KubeHelmScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: 'Helm' }} />
-      {q.loading && q.data === null && !q.error && (
-        <ActivityIndicator style={{ marginTop: Spacing.four }} />
-      )}
+      {q.loading && q.data === null && !q.error && <ScreenSkeleton sections={[5]} />}
       <ErrorText error={q.error} />
       {!q.loading && !q.error && q.data === null && (
         <ListSection
@@ -286,7 +285,7 @@ export default function KubeHelmScreen() {
       {open && (
         <>
           <ListSection header={tr(`История · ${open.name}`, `History · ${open.name}`)}>
-            {hist.loading && !hist.data && <ActivityIndicator style={{ margin: Spacing.three }} />}
+            {hist.loading && !hist.data && skeletonRows(3, { icon: false })}
             {(hist.data ?? []).map((h, i) => (
               <ListRow
                 key={h.revision}

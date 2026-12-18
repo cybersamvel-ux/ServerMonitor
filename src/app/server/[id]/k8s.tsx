@@ -9,6 +9,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
@@ -329,7 +330,7 @@ export default function KubeScreen() {
         }}
       />
 
-      {q.loading && !ov && !q.error && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !ov && !q.error && <ScreenSkeleton card={120} sections={[4]} />}
 
       {noKube && (
         <>

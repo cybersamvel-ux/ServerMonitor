@@ -7,6 +7,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { SkeletonLines, skeletonRows } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   CLEANUP_SCAN,
@@ -235,7 +236,7 @@ export default function DiskScreen() {
             )}
           </>
         ) : fs.loading ? (
-          <ActivityIndicator />
+          <SkeletonLines lines={3} />
         ) : null}
       </View>
       <ErrorText error={fs.error} />
@@ -323,12 +324,14 @@ export default function DiskScreen() {
       </ThemedText>
       <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
         {!clean.data && clean.loading ? (
-          <View style={styles.loadingRow}>
-            <ActivityIndicator />
-            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {tr('Считаю, что можно удалить…', 'Checking what can be removed…')}
-            </ThemedText>
-          </View>
+          <>
+            <View style={styles.loadingRow}>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {tr('Считаю, что можно удалить…', 'Checking what can be removed…')}
+              </ThemedText>
+            </View>
+            {skeletonRows(3, { icon: false })}
+          </>
         ) : items.length === 0 ? (
           <View style={styles.loadingRow}>
             <SymbolView

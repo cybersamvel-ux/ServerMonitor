@@ -11,6 +11,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { logAction } from '@/lib/action-log';
 import { runShell } from '@/lib/agent';
@@ -322,7 +323,7 @@ export default function TunnelScreen() {
         </ThemedText>
       )}
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4]} />}
       {q.data && (
         <>
           <ListSection

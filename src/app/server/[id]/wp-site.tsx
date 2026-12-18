@@ -8,6 +8,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
@@ -341,10 +342,10 @@ export default function WpSiteScreen() {
       <Stack.Screen options={{ title: host || 'WordPress' }} />
       {q.loading && !d && (
         <>
-          <ActivityIndicator style={{ marginTop: Spacing.four }} />
           <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
             {tr('Проверяем обновления…', 'Checking for updates…')}
           </ThemedText>
+          <ScreenSkeleton card={110} sections={[4, 3]} />
         </>
       )}
       {q.error instanceof NoWpCliError ? (

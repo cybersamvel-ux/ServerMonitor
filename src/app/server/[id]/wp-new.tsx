@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListSection } from '@/components/grouped-list';
@@ -9,6 +9,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, Input } from '@/components/ui';
+import { SkeletonLines } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { parseWebDetect, WEB_DETECT } from '@/lib/docker-extras';
 import { isEn, tr } from '@/lib/i18n';
@@ -172,7 +173,7 @@ export default function WpNewScreen() {
         }>
         <View style={styles.form}>
           {detect.loading && !d ? (
-            <ActivityIndicator />
+            <SkeletonLines lines={2} />
           ) : (
             <View style={styles.chips}>
               {WEBS.map((w) => (

@@ -31,6 +31,7 @@ import { SITES_MIN_AGENT } from '@/lib/sites';
 import { useShellQuery } from '@/lib/shell-query';
 import { useDeviceKey } from '@/lib/device-key';
 import { SegmentedControl } from '@/components/segmented-control';
+import { ScreenSkeleton, SkeletonSection } from '@/components/skeleton';
 import {
   ANY_CONTAINER,
   CONTAINER_METRICS,
@@ -555,7 +556,7 @@ export default function AlertsScreen() {
           </Notice>
         )}
         <ErrorText error={q.error} />
-        {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+        {q.loading && !q.data && <ScreenSkeleton sections={[3, 4]} />}
 
         {q.data && (
           <>
@@ -1167,7 +1168,7 @@ export default function AlertsScreen() {
                     style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
                     {tr('Нажмите на сервис, чтобы следить за ним', 'Tap a service to watch it')}
                   </ThemedText>
-                  {systemd.loading && !systemd.data && <ActivityIndicator />}
+                  {systemd.loading && !systemd.data && <SkeletonSection rows={4} header={false} />}
                   <ErrorText error={systemd.error} />
                   {candidates.map((s) => {
                     const k = serviceKind(s);

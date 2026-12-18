@@ -1,11 +1,12 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { tr } from '@/lib/i18n';
 import { configListCommand, kubeSelection, parseConfigList, type ConfigItem } from '@/lib/k8s';
@@ -79,7 +80,7 @@ export default function KubeConfigScreen() {
         clearButtonMode="while-editing"
         style={styles.search}
       />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
       <ErrorText error={q.error} />
       {secrets.length > 0 && (
         <ListSection header={`Secrets · ${secrets.length}`}>{secrets.map(row)}</ListSection>

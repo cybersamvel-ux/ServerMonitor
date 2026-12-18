@@ -7,6 +7,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton, skeletonRows } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import {
@@ -237,7 +238,7 @@ export default function GitRepoScreen() {
       }}>
       <Stack.Screen options={{ title: path?.split('/').pop() ?? 'git' }} />
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator />}
+      {q.loading && !q.data && <ScreenSkeleton card={110} sections={[4, 3]} />}
       {d === null && (
         <ThemedText themeColor="textSecondary">
           {tr('Это не git-репозиторий', 'Not a git repository')}
@@ -462,11 +463,7 @@ export default function GitRepoScreen() {
           {remote && loggedIn && (
             <>
               <ListSection header={remote.forge === 'github' ? 'GitHub Actions' : 'GitLab CI'}>
-                {info.loading && !info.data && (
-                  <View style={styles.pad}>
-                    <ActivityIndicator />
-                  </View>
-                )}
+                {info.loading && !info.data && skeletonRows(3)}
                 <ErrorText error={info.error} />
                 {typeof info.data?.runs === 'string' && (
                   <ListRow

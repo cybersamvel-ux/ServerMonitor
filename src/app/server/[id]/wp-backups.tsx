@@ -8,7 +8,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet } from '@/lib/action-sheet';
 import { download } from '@/lib/files';
 import { when } from '@/lib/history';
@@ -151,7 +151,7 @@ export default function WpBackupsScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: tr('Бэкапы', 'Backups') }} />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4]} />}
       <ErrorText error={q.error} />
       <ListSection
         header={tr(`На сервере · ${list.length}`, `On the server · ${list.length}`)}

@@ -1,11 +1,11 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Linking, StyleSheet } from 'react-native';
+import { Linking, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet, type SheetOption } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import {
@@ -111,7 +111,7 @@ export default function KubeNetScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: tr('Сервисы и Ingress', 'Services & Ingress') }} />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4, 3]} />}
       <ErrorText error={q.error} />
       {q.data && (
         <>

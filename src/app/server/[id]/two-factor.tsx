@@ -3,16 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Linking,
-  Platform,
-  Pressable,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import QRCode from 'react-native-qrcode-svg';
 
@@ -20,6 +11,7 @@ import { Button } from '@/components/button';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -200,7 +192,7 @@ export default function TwoFactorScreen() {
                     )}
             </ThemedText>
           </View>
-          {!st && q.loading && <ActivityIndicator />}
+          {!st && q.loading && <ScreenSkeleton card={100} sections={[3]} />}
         </View>
         {st && !st.enabled && (
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>

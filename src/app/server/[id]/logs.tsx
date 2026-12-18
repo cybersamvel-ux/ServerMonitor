@@ -21,6 +21,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { LogRow } from '@/components/log-row';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { describeContainer } from '@/lib/docker-format';
@@ -306,7 +307,9 @@ export default function LogsScreen() {
 
       <ErrorText error={q.error} />
       {!q.data && !q.error ? (
-        <ActivityIndicator style={styles.loader} />
+        <View style={styles.skeleton}>
+          <ScreenSkeleton sections={[10]} icon={false} />
+        </View>
       ) : (
         <FlatList
           ref={listRef}
@@ -551,6 +554,7 @@ const styles = StyleSheet.create({
   levelCount: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
   bold: { fontWeight: '600' },
   loader: { marginTop: 32 },
+  skeleton: { padding: 16 },
   list: { paddingVertical: 8 },
   empty: { padding: 32 },
   emptyText: { textAlign: 'center', fontSize: 14, lineHeight: 20 },

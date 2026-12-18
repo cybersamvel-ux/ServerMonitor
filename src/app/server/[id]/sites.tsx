@@ -20,6 +20,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   agentAtLeast,
@@ -422,7 +423,7 @@ export default function SitesScreen() {
       )}
 
       {(!q.data && q.loading) || (!version.data && version.loading) ? (
-        <ActivityIndicator style={styles.loader} />
+        <ScreenSkeleton sections={[5]} />
       ) : null}
       <ErrorText error={q.error ?? version.error} />
 

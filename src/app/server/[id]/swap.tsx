@@ -8,6 +8,7 @@ import { InfoRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { logged } from '@/lib/action-log';
@@ -177,7 +178,7 @@ export default function SwapScreen() {
   return (
     <Screen refreshing={q.loading && !!s} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !s && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !s && <ScreenSkeleton card={150} sections={[2, 3]} />}
       {s && (
         <>
           {/* Usage */}

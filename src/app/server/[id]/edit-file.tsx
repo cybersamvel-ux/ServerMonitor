@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/button';
 import { ThemedText } from '@/components/themed-text';
+import { SkeletonCard } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { CheckError, applyFile, checkerFor, fileStamp, saveFile } from '@/lib/config-edit';
@@ -265,7 +266,7 @@ export default function EditFileScreen() {
           <Button title={tr('Повторить', 'Retry')} variant="secondary" onPress={load} />
         </View>
       ) : !loaded ? (
-        <ActivityIndicator style={styles.loader} />
+        <SkeletonCard height={320} lines={9} />
       ) : (
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
           {wrap ? (

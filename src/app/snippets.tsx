@@ -21,6 +21,7 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { getServer, useServers, type Server } from '@/lib/servers';
 import {
@@ -196,7 +197,7 @@ export default function SnippetsScreen() {
           `Нажмите на команду, чтобы запустить или изменить её. Хранятся на телефоне, выполняются через SSH не дольше ${RUN_TIMEOUT_SEC / 60} мин, без интерактивного ввода.`,
           `Tap a command to run or edit it. Stored on the phone, run over SSH for up to ${RUN_TIMEOUT_SEC / 60} min, no interactive input.`,
         )}>
-        {!snippets && <ActivityIndicator style={styles.loader} />}
+        {!snippets && <ScreenSkeleton sections={[5]} />}
         {snippets?.map((s, i) => (
           <ListRow
             key={s.id}

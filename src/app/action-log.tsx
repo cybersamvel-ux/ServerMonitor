@@ -1,11 +1,12 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { clearActionLog, useActionLog, type ActionEntry } from '@/lib/action-log';
 import { usePrivacy } from '@/lib/privacy';
@@ -88,7 +89,7 @@ export default function ActionLogScreen() {
       </ThemedText>
 
       {!all ? (
-        <ActivityIndicator style={styles.loader} />
+        <ScreenSkeleton sections={[6]} />
       ) : all.length === 0 ? (
         <View style={[styles.card, styles.empty, { backgroundColor: theme.backgroundElement }]}>
           <SymbolView

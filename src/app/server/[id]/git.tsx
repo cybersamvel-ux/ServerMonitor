@@ -7,6 +7,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton, SkeletonSection } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import {
   FORGE_CLI,
@@ -207,7 +208,7 @@ export default function GitScreen() {
       }}>
       <Stack.Screen options={{ title: 'GitHub / GitLab' }} />
       <ErrorText error={st.error} />
-      {st.loading && !st.data && <ActivityIndicator />}
+      {st.loading && !st.data && <ScreenSkeleton sections={[3]} />}
       {busy?.startsWith('install-') && (
         <JobLog title={tr('Установка…', 'Installing…')} job={job} running />
       )}
@@ -228,11 +229,7 @@ export default function GitScreen() {
           onPress={() => go('/server/[id]/git-clone')}
           chevron
         />
-        {repos.loading && repos.data === undefined && (
-          <View style={styles.pad}>
-            <ActivityIndicator />
-          </View>
-        )}
+        {repos.loading && repos.data === undefined && <SkeletonSection rows={4} header={false} />}
         {repos.error ? (
           <View style={styles.pad}>
             <ErrorText error={repos.error} />

@@ -1,12 +1,13 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet } from 'react-native';
+import { ActivityIndicator, Alert } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { PanelInstall } from '@/components/panel-install';
 import { openPanelPage } from '@/components/panel-open';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { tr } from '@/lib/i18n';
 import { ADAPTERS, TESTED } from '@/lib/panel-adapters';
 import { PANELS_COMMAND, parsePanels, type Panel } from '@/lib/panels';
@@ -65,7 +66,7 @@ export default function PanelScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4, 3]} />}
       {q.data && !q.data.length && <PanelInstall serverId={id} onInstalled={q.refresh} />}
       {q.data?.map((p) => {
         const a = ADAPTERS[p.id];
@@ -185,7 +186,3 @@ function PanelBlock({
     </>
   );
 }
-
-const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
-});

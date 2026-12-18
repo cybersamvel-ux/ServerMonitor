@@ -1,10 +1,11 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
+import { skeletonRows } from '@/components/skeleton';
 import {
   checkFromPhone,
   countryRu,
@@ -102,32 +103,26 @@ export default function SiteCheckScreen() {
           'Проверка через check-host.net: их серверы в разных странах открывают сайт. Помогает понять, сайт лежит для всех или недоступен только у вас (провайдер, блокировка). Текст на странице здесь не проверяется. Потяните вниз — проверить ещё раз.',
           'Checked via check-host.net: their servers in different countries open the site. This shows whether the site is down for everyone or only unreachable for you (ISP, blocking). Page text isn’t checked here. Pull down to check again.',
         )}>
-        {!nodes && !error ? (
-          <ActivityIndicator style={styles.inner} />
-        ) : (
-          nodes?.map((n) => (
-            <ListRow
-              key={n.node}
-              icon={{ ios: 'globe.europe.africa.fill', android: 'public', web: 'public' }}
-              iconColor={!n.result ? '#8E8E93' : n.result.ok ? '#34C759' : '#FF3B30'}
-              title={`${countryRu(n.country)}${n.city ? `, ${n.city}` : ''}`}
-              subtitle={
-                !n.result
-                  ? tr('проверяю…', 'checking…')
-                  : n.result.code
-                    ? `${tr('код', 'code')} ${n.result.code} · ${durationText(Math.round(n.result.seconds * 1000))}${n.result.ok ? '' : ` · ${n.result.message}`}`
-                    : n.result.message
-              }
-              right={!n.result ? <ActivityIndicator /> : undefined}
-            />
-          ))
-        )}
+        {!nodes && !error
+          ? skeletonRows(5, { icon: false })
+          : nodes?.map((n) => (
+              <ListRow
+                key={n.node}
+                icon={{ ios: 'globe.europe.africa.fill', android: 'public', web: 'public' }}
+                iconColor={!n.result ? '#8E8E93' : n.result.ok ? '#34C759' : '#FF3B30'}
+                title={`${countryRu(n.country)}${n.city ? `, ${n.city}` : ''}`}
+                subtitle={
+                  !n.result
+                    ? tr('проверяю…', 'checking…')
+                    : n.result.code
+                      ? `${tr('код', 'code')} ${n.result.code} · ${durationText(Math.round(n.result.seconds * 1000))}${n.result.ok ? '' : ` · ${n.result.message}`}`
+                      : n.result.message
+                }
+                right={!n.result ? <ActivityIndicator /> : undefined}
+              />
+            ))}
       </ListSection>
       <ErrorText error={error} />
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  inner: { padding: 16 },
-});

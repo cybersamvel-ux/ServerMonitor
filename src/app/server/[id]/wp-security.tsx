@@ -6,6 +6,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
@@ -96,7 +97,7 @@ export default function WpSecurityScreen() {
   return (
     <Screen refreshing={q.loading && !!r} onRefresh={() => (q.refresh(), det.refresh())}>
       <Stack.Screen options={{ title: tr('Безопасность', 'Security') }} />
-      {q.loading && !r && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !r && <ScreenSkeleton card={100} sections={[5]} />}
       <ErrorText error={q.error} />
       {r && (
         <>

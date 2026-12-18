@@ -7,6 +7,7 @@ import { PanelForm } from '@/components/panel-form';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
@@ -140,7 +141,7 @@ export function SectionList({
     <Screen refreshing={loading && !!items} onRefresh={load}>
       <Stack.Screen options={{ title: sec.title }} />
       <ErrorText error={error} />
-      {loading && !items && <ActivityIndicator style={styles.loader} />}
+      {loading && !items && <ScreenSkeleton sections={[5]} />}
 
       {viewing && (
         <ListSection header={viewing.title}>

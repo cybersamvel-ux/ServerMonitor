@@ -1,11 +1,12 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { AgentError, runAgent } from '@/lib/agent';
 import { HISTORY_MIN_AGENT, PERIODS, uptimeColor, type History } from '@/lib/history';
@@ -92,7 +93,7 @@ export default function CompareScreen() {
           { value: 'uptime', label: tr('Простои', 'Downtime') },
         ]}
       />
-      {!rows && <ActivityIndicator style={styles.loader} />}
+      {!rows && <ScreenSkeleton sections={[5]} />}
       {rows && (
         <ListSection
           footer={tr(

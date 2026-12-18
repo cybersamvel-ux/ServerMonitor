@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { InfoRow, ListSection } from '@/components/grouped-list';
@@ -8,6 +8,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -115,7 +116,7 @@ export default function GitDeployScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: tr('Автодеплой', 'Autodeploy') }} />
       <ErrorText error={q.error} />
-      {q.loading && !st && <ActivityIndicator />}
+      {q.loading && !st && <ScreenSkeleton sections={[3, 4]} />}
       {st && (
         <>
           <ListSection

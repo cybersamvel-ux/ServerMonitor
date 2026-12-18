@@ -6,7 +6,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet, type SheetOption } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
@@ -212,7 +212,7 @@ export default function WpExtScreen() {
       <Stack.Screen
         options={{ title: kind === 'theme' ? tr('Темы', 'Themes') : tr('Плагины', 'Plugins') }}
       />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
       <ErrorText error={q.error} />
       {q.data && (
         <ListSection

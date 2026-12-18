@@ -19,6 +19,7 @@ import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
@@ -346,7 +347,7 @@ export default function ProcessesScreen() {
         onChange={setSort}
       />
 
-      {!d && q.loading && <ActivityIndicator style={styles.loader} />}
+      {!d && q.loading && <ScreenSkeleton sections={[8]} />}
       <ErrorText error={q.error} />
 
       {d && (

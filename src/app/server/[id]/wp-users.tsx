@@ -7,6 +7,7 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
@@ -96,7 +97,7 @@ export default function WpUsersScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title: tr('Пользователи', 'Users') }} />
-      {q.loading && !q.data && <ActivityIndicator style={{ marginTop: Spacing.four }} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[4]} />}
       <ErrorText error={q.error} />
       {q.data && (
         <ListSection

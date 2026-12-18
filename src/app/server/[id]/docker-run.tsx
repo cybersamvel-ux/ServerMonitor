@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, StyleSheet, TextInput, View } from 'react-native';
+import { Linking, StyleSheet, TextInput, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListSection } from '@/components/grouped-list';
@@ -9,6 +9,7 @@ import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { runShell, useAgentQuery } from '@/lib/agent';
@@ -345,7 +346,7 @@ export default function DockerRunScreen() {
       <Screen>
         <Stack.Screen options={{ title }} />
         {entropy === 'wait' ? (
-          <ActivityIndicator style={styles.loader} />
+          <ScreenSkeleton sections={[3]} icon={false} />
         ) : (
           <ErrorText
             error={tr(
@@ -360,7 +361,7 @@ export default function DockerRunScreen() {
     return (
       <Screen>
         <Stack.Screen options={{ title }} />
-        <ActivityIndicator style={styles.loader} />
+        <ScreenSkeleton sections={[2, 4, 3]} icon={false} />
       </Screen>
     );
   if (loadErr)

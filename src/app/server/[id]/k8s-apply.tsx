@@ -1,12 +1,13 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, Input, notify } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
@@ -118,9 +119,7 @@ export default function KubeApplyScreen() {
   return (
     <Screen>
       <Stack.Screen options={{ title: name ? name : tr('Манифест', 'Manifest') }} />
-      {current.loading && kind && !current.data && (
-        <ActivityIndicator style={{ marginTop: Spacing.four }} />
-      )}
+      {current.loading && kind && !current.data && <ScreenSkeleton sections={[3]} icon={false} />}
       <ErrorText error={current.error ?? loadError} />
       <ListSection
         header="YAML"

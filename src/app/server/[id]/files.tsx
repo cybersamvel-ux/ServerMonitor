@@ -23,6 +23,7 @@ import { Screen } from '@/components/screen';
 import { PathBar } from '@/components/path-bar';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { EXISTING_COMMAND, checkerFor } from '@/lib/config-edit';
 import {
@@ -416,7 +417,7 @@ export default function FilesScreen() {
       />
 
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[8]} />}
 
       {atTop && !win && (
         <ListSection header={tr('Папки', 'Folders')}>

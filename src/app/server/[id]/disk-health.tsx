@@ -1,11 +1,12 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet } from 'react-native';
+import { Alert } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { HEALTH_COMMAND, installSmartmontools, parseHealth, type Drive } from '@/lib/disk-health';
 import { tr } from '@/lib/i18n';
@@ -72,7 +73,7 @@ export default function DiskHealthScreen() {
   return (
     <Screen refreshing={q.loading && !!h} onRefresh={q.refresh}>
       <ErrorText error={q.error} />
-      {q.loading && !h && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !h && <ScreenSkeleton card={110} sections={[3]} />}
       {h && (
         <>
           <ListSection
@@ -181,7 +182,3 @@ export default function DiskHealthScreen() {
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
-});

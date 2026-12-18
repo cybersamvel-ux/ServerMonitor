@@ -5,7 +5,6 @@ import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import {
   ActionSheetIOS,
-  ActivityIndicator,
   Alert,
   AppState,
   Platform,
@@ -21,6 +20,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { TrafficQuota, useTrafficStatus } from '@/components/traffic-quota';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
 import { KNOWN_PORTS } from '@/lib/firewall';
@@ -178,7 +178,7 @@ export default function TrafficScreen() {
   return (
     <Screen>
       <ErrorText error={!s ? live.error : null} />
-      {!s && !live.error && <ActivityIndicator style={styles.loader} />}
+      {!s && !live.error && <ScreenSkeleton card={180} sections={[3]} />}
 
       {s && (
         <>

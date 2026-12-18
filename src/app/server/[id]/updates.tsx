@@ -21,6 +21,7 @@ import { Screen } from '@/components/screen';
 import { useServerReboot } from '@/components/server-reboot';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { pl, tr } from '@/lib/i18n';
 import { supports, unsupportedText } from '@/lib/capabilities';
@@ -700,7 +701,7 @@ export default function UpdatesScreen() {
       </View>
 
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton card={110} sections={[6]} />}
 
       {/* Reboot */}
       {(reboot || rebooting) && (

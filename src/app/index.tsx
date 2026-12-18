@@ -42,6 +42,7 @@ import { SegmentedControl } from '@/components/segmented-control';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui';
+import { SkeletonCard } from '@/components/skeleton';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -538,7 +539,11 @@ export default function ServersScreen() {
           ListHeaderComponent={header}
           ListEmptyComponent={
             !loaded ? (
-              <ActivityIndicator style={styles.loader} />
+              <View style={styles.skeleton}>
+                <SkeletonCard height={150} />
+                <SkeletonCard height={150} />
+                <SkeletonCard height={150} />
+              </View>
             ) : servers.length === 0 ? (
               <EmptyServers />
             ) : (
@@ -736,6 +741,7 @@ const styles = StyleSheet.create({
   },
   separator: { height: Spacing.two + 4 },
   loader: { marginTop: Spacing.five },
+  skeleton: { gap: Spacing.three },
   nothing: { paddingVertical: Spacing.five },
   center: { textAlign: 'center' },
   barSpace: { height: 90 },

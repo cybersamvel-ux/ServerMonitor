@@ -8,6 +8,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText } from '@/components/ui';
 import { PanelNotice } from '@/components/panel-notice';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet } from '@/lib/action-sheet';
 import {
   ADMINER_PORT,
@@ -459,7 +460,7 @@ export default function DatabasesScreen() {
     <Screen refreshing={q.loading && !!q.data} onRefresh={refreshAll}>
       <PanelNotice serverId={id} area="databases" />
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ActivityIndicator style={styles.loader} />}
+      {q.loading && !q.data && <ScreenSkeleton sections={[3, 3]} />}
       {q.data && !dbs.length && (
         <ListSection
           footer={tr(

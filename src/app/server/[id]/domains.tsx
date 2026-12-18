@@ -8,6 +8,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet } from '@/lib/action-sheet';
 import {
   daysTo,
@@ -199,7 +200,7 @@ export default function DomainsScreen() {
     return (
       <Screen>
         <ErrorText error={w.error} />
-        <ActivityIndicator style={styles.loader} />
+        {!w.error && <ScreenSkeleton sections={[4, 3]} />}
       </Screen>
     );
 
