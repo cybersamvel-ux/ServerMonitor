@@ -13,6 +13,7 @@ import { ensurePlatform, isWindows } from '../platform';
 import { loadSecret } from '../secrets';
 import type { Server } from '../servers';
 import { getSettings } from '../settings';
+import { loadItem, saveItem } from '../storage';
 import { exec, openShell } from '../ssh/connection-manager';
 import type { Shell } from '../ssh/types';
 
@@ -121,6 +122,79 @@ let version = 0;
 function changed() {
   version++;
   watchers.forEach((f) => f());
+  persistRestorable();
+}
+
+// ---------- restore after the app restarts ----------
+// tmux sessions keep running on the server: the dock offers them again after the
+// app was closed, and opening one attaches to the same tmux session.
+
+type Saved = Pick<Session, 'key' | 'serverId' | 'target' | 'tab' | 'title' | 'openedAt'>;
+const RESTORE_KEY = 'terminal.restore.v1';
+let restorable = new Map<string, Saved>();
+let restoreLoaded = false;
+let lastSaved = '';
+
+function persistRestorable() {
+  if (!restoreLoaded) return;
+  const list: Saved[] = [
+    ...[...restorable.values()].filter((r) => !sessions.has(r.key)),
+    ...[...sessions.values()]
+      .filter((s) => s.tmux && s.target.kind === 'host')
+      .map(({ key, serverId, target, tab, title, openedAt }) => ({
+        key,
+        serverId,
+        target,
+        tab,
+        title,
+        openedAt,
+      })),
+  ];
+  const json = JSON.stringify(list);
+  if (json === lastSaved) return;
+  lastSaved = json;
+  saveItem(RESTORE_KEY, json).catch(() => {});
+}
+
+void loadItem(RESTORE_KEY)
+  .then((raw) => {
+    if (raw) restorable = new Map((JSON.parse(raw) as Saved[]).map((r) => [r.key, r]));
+  })
+  .catch(() => {})
+  .finally(() => {
+    restoreLoaded = true;
+    changed();
+  });
+
+/** Placeholder for a tmux session left from the last run (no shell yet). */
+function placeholder(r: Saved): Session {
+  return {
+    ...r,
+    state: 'closed',
+    tmux: true,
+    chunks: [],
+    size: 0,
+    shell: null,
+    passwordSent: false,
+    cols: 80,
+    rows: 24,
+  };
+}
+
+/** Forget a session left from the last run; a non-root one's tmux session is ended too. */
+async function dropRestorable(key: string) {
+  const r = restorable.get(key);
+  if (!r) return;
+  restorable.delete(key);
+  changed();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { getServer } = require('../servers') as typeof import('../servers');
+  const server = getServer(r.serverId);
+  if (server && r.target.kind === 'host' && !r.target.root)
+    await exec(
+      server,
+      `tmux kill-session -t ${TMUX_SESSION}${r.tab ? `-${r.tab + 1}` : ''} 2>/dev/null; true`,
+    ).catch(() => {});
 }
 
 export function getSession(key: string) {
@@ -278,7 +352,8 @@ export function listenSession(key: string, fn: (chunk: Uint8Array) => void) {
 /** Ends the shell and forgets the session. */
 export async function closeSession(key: string) {
   const s = sessions.get(key);
-  if (!s) return;
+  if (!s) return dropRestorable(key);
+  restorable.delete(key);
   sessions.delete(key);
   changed();
   await s.shell?.close().catch(() => {});
@@ -390,7 +465,10 @@ export function serverTabs(serverId: string) {
 
 /** Sessions worth reopening from the dock: running, or in tmux (comes back after a drop). */
 export function dockSessions() {
-  return [...sessions.values()].filter((s) => s.state !== 'closed' || s.tmux);
+  return [
+    ...[...sessions.values()].filter((s) => s.state !== 'closed' || s.tmux),
+    ...[...restorable.values()].filter((r) => !sessions.has(r.key)).map(placeholder),
+  ];
 }
 
 let dockHidden = false;

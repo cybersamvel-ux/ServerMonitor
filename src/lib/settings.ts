@@ -108,6 +108,28 @@ function subscribe(l: () => void) {
   };
 }
 
+export const subscribeSettings = subscribe;
+
+/** Preferences shared between the user's devices (not the passcode or Face ID). */
+export const SYNCED_SETTINGS = [
+  'theme',
+  'refreshSeconds',
+  'hideAddresses',
+  'autoUpdateAgent',
+  'safeUpdates',
+  'quietHours',
+  'repeatMin',
+  'digest',
+  'terminalFont',
+  'terminalTmux',
+  'terminalTheme',
+  'terminalFontFamily',
+  'dashFavorites',
+  'dashHidden',
+  'dashSectionOrder',
+  'dashCollapsed',
+] as const satisfies readonly (keyof AppSettings)[];
+
 export function useSettings() {
   return useSyncExternalStore(subscribe, getSettings, getSettings);
 }

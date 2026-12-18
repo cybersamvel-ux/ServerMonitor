@@ -18,7 +18,22 @@ import { AppState } from 'react-native';
 
 import { ICloudKv } from '../../modules/icloud-kv';
 import { adoptDeviceKey, loadDeviceKey, type DeviceKey } from './device-key';
+import {
+  applySyncedGroups,
+  getGroupsState,
+  groupsReady,
+  subscribeGroups,
+  type HomeView,
+} from './groups';
 import { tr } from './i18n';
+import {
+  getSettings,
+  settingsReady,
+  subscribeSettings,
+  SYNCED_SETTINGS,
+  updateSettings,
+  type AppSettings,
+} from './settings';
 import { randomBytes } from './random';
 import { deleteSecret, loadSecret, saveSecret, type SshSecret } from './secrets';
 import {
@@ -49,6 +64,13 @@ type Doc = {
   deleted: Record<string, number>;
   snippets: Snippet[];
   deviceKey?: DeviceKey;
+  /** Preferences and group folders: the newer `at` wins as a whole. */
+  prefs?: Prefs;
+};
+type Prefs = {
+  at: number;
+  settings: Partial<AppSettings>;
+  groups: { order: string[]; colors: Record<string, string>; view: HomeView };
 };
 type Envelope = { v: 1; salt: string; iv: string; data: string };
 
@@ -197,6 +219,36 @@ onServerChange((id, kind) => {
   schedule();
 });
 
+// ---------- preferences ----------
+
+const PREFS_AT_KEY = 'sync.prefsAt.v1';
+let prefsAt = 0;
+let prefsJson: string | null = null;
+
+function currentPrefs(): Omit<Prefs, 'at'> {
+  const s = getSettings();
+  const g = getGroupsState();
+  return {
+    settings: Object.fromEntries(SYNCED_SETTINGS.map((k) => [k, s[k]])) as Partial<AppSettings>,
+    groups: { order: g.order, colors: g.colors, view: g.view },
+  };
+}
+
+/** A real change of shared preferences on this device (not a load or an incoming sync). */
+function notePrefsChange() {
+  if (applying) return;
+  const json = JSON.stringify(currentPrefs());
+  if (prefsJson === null) {
+    prefsJson = json;
+    return;
+  }
+  if (json === prefsJson) return;
+  prefsJson = json;
+  prefsAt = Date.now();
+  saveItem(PREFS_AT_KEY, String(prefsAt)).catch(() => {});
+  schedule();
+}
+
 async function localDoc(): Promise<Doc> {
   await serversReady;
   const servers: Record<string, Entry> = {};
@@ -211,6 +263,7 @@ async function localDoc(): Promise<Doc> {
     deleted: await loadDeleted(),
     snippets: await allSnippets(),
     deviceKey: (await loadDeviceKey()) ?? undefined,
+    prefs: { at: prefsAt, ...currentPrefs() },
   };
 }
 
@@ -238,6 +291,7 @@ export function mergeDocs(a: Doc, b: Doc | null): Doc {
     deleted,
     snippets,
     deviceKey: a.deviceKey ?? b.deviceKey,
+    prefs: (a.prefs?.at ?? 0) >= (b.prefs?.at ?? 0) ? (a.prefs ?? b.prefs) : b.prefs,
   };
 }
 
@@ -273,6 +327,13 @@ async function applyLocal(doc: Doc) {
     await saveItem(DELETED_KEY, JSON.stringify(doc.deleted));
     await mergeSnippets(doc.snippets);
     if (doc.deviceKey) await adoptDeviceKey(doc.deviceKey);
+    if (doc.prefs && doc.prefs.at > prefsAt) {
+      updateSettings(doc.prefs.settings);
+      applySyncedGroups(doc.prefs.groups);
+      prefsAt = doc.prefs.at;
+      prefsJson = JSON.stringify(currentPrefs());
+      await saveItem(PREFS_AT_KEY, String(prefsAt));
+    }
   } finally {
     applying = false;
   }
@@ -326,6 +387,11 @@ export async function initSync() {
   if (!ICloudKv) return;
   ICloudKv.addListener('onChange', () => status.enabled && syncNow());
   onServerChange(() => schedule());
+  prefsAt = Number((await loadItem(PREFS_AT_KEY)) ?? 0) || 0;
+  await Promise.all([settingsReady, groupsReady]);
+  prefsJson = JSON.stringify(currentPrefs());
+  subscribeSettings(notePrefsChange);
+  subscribeGroups(notePrefsChange);
   AppState.addEventListener('change', (s) => s === 'active' && status.enabled && syncNow());
   if (on) syncNow();
 }

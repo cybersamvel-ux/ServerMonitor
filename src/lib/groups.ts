@@ -39,7 +39,7 @@ function set(next: Partial<GroupsState>) {
   saveItem(KEY, JSON.stringify(state)).catch(() => {});
 }
 
-(async () => {
+export const groupsReady = (async () => {
   try {
     const raw = await loadItem(KEY);
     if (raw) {
@@ -52,6 +52,17 @@ function set(next: Partial<GroupsState>) {
 function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
+}
+
+export const subscribeGroups = subscribe;
+
+/** From another device (sync): group order and colours; folding stays per device. */
+export function applySyncedGroups(g: {
+  order: string[];
+  colors: Record<string, string>;
+  view?: HomeView;
+}) {
+  set({ order: g.order, colors: g.colors, ...(g.view ? { view: g.view } : {}) });
 }
 
 export function useGroupsState() {
