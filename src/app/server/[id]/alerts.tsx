@@ -1332,6 +1332,30 @@ export default function AlertsScreen() {
               onPress={enablePush}
             />
           </View>
+          <Pressable
+            onPress={() => router.push({ pathname: '/server/[id]/channels', params: { id } })}
+            style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+            <IconBox
+              icon={{ ios: 'paperplane.fill', android: 'send', web: 'send' }}
+              color="#0A84FF"
+            />
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>
+                {tr('Telegram, ntfy, почта, вебхук', 'Telegram, ntfy, e-mail, webhook')}
+              </ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {tr(
+                  'ещё каналы: для команды или если push не дошёл',
+                  'more channels: for a team, or when a push is lost',
+                )}
+              </ThemedText>
+            </View>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
           <View style={styles.row}>
             <IconBox
               icon={{ ios: 'arrow.clockwise', android: 'sync', web: 'sync' }}

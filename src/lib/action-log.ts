@@ -146,6 +146,13 @@ const AGENT_LABELS: [RegExp, (a: string[]) => string][] = [
     (a) => (a[2] === '0' ? tr('Тишина выключена', 'Mute off') : tr('Включена тишина', 'Mute on')),
   ],
   [/^push quiet/, () => tr('Тихие часы', 'Quiet hours')],
+  [
+    /^push channel (set|remove)/,
+    (a) =>
+      a[2] === 'remove'
+        ? tr('Канал уведомлений удалён', 'Alert channel removed')
+        : tr('Канал уведомлений сохранён', 'Alert channel saved'),
+  ],
   // Never show the key or the secret: fixed titles only.
   [
     /^push fcm/,
@@ -189,7 +196,7 @@ const SERVICE_VERB: Record<string, string> = {
 
 /** Read-only agent calls aren't journalled. */
 const READ_ONLY =
-  /^(version|info|metrics|docker (ps|stats|logs|inspect)|service (list|status|logs)|firewall status|swap status|alerts (get|defaults|events$|events --|check)|push (status|test|lang)|traffic status|sites (list|check))/;
+  /^(version|info|metrics|docker (ps|stats|logs|inspect)|service (list|status|logs)|firewall status|swap status|alerts (get|defaults|events$|events --|check)|push (status|test|lang|channel (list|test|chats))|traffic status|sites (list|check))/;
 
 /** Human title for a changing agent call, or null for reads. */
 export function describeAgentArgs(args: string[]): string | null {

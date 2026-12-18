@@ -187,7 +187,11 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 		return
 	}
 	f, err := loadPush()
-	if err != nil || len(f.Tokens) == 0 || f.RepeatMin <= 0 {
+	if err != nil || f.RepeatMin <= 0 {
+		return
+	}
+	channels := activeChannels()
+	if len(f.Tokens) == 0 && len(channels) == 0 {
 		return
 	}
 	if f.MuteUntil > now.Unix() {
@@ -212,6 +216,10 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 			body := eventText(e, lg) + TL(lg, " · уже ", " · for ") + formatDuration(mins*60, lg)
 			return title, body
 		}
+		queueChannels(channels, channelMsg{
+			Host: d.host, State: "firing", RuleID: e.RuleID, Metric: r.Metric,
+			Target: eventTarget(e, r), Critical: channelCriticalMetrics[r.Metric], TS: e.TS,
+		}, text, now)
 		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), criticalMetrics[r.Metric])
 		decorate(m, r.Metric, eventTarget(a.Event, r), "firing")
 		msgs = append(msgs, m...)

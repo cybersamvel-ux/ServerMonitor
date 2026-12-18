@@ -367,6 +367,10 @@ type pushStatus struct {
 }
 
 func cmdPush(sub string, args []string) (any, error) {
+	if sub == "channel" {
+		// Locks by itself, only around file changes: a test may wait for the network.
+		return cmdChannel(args)
+	}
 	return withStateLock(func() (any, error) { return cmdPushLocked(sub, args) })
 }
 

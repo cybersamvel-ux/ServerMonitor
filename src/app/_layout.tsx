@@ -75,6 +75,14 @@ export default function RootLayout() {
           />
           <Stack.Screen name="server/[id]/alerts" options={{ title: tr('Алерты', 'Alerts') }} />
           <Stack.Screen
+            name="server/[id]/channels"
+            options={{ title: tr('Каналы уведомлений', 'Alert channels') }}
+          />
+          <Stack.Screen
+            name="server/[id]/channel-edit"
+            options={{ title: tr('Канал', 'Channel') }}
+          />
+          <Stack.Screen
             name="server/[id]/history"
             options={{ title: tr('История алертов', 'Alert history') }}
           />

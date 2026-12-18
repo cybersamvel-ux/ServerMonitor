@@ -50,21 +50,26 @@ export function shq(value: string) {
  * Servers with doas (Alpine, OpenBSD-style) use `doas -n` (doas can't take
  * a password on stdin, so it needs a nopass rule). Windows has no sudo: an
  * administrator's SSH session is already elevated.
+ * `input` is one line for the command's stdin; it follows the password, which
+ * sudo leaves unread when it doesn't ask, so the reader takes the last line.
  */
-export async function withSudo(server: Server, command: string) {
-  if (server.username === 'root' || server.host === 'demo') return command;
+export async function withSudo(server: Server, command: string, input?: string) {
+  const feed = input == null ? '' : `printf '%s\\n' ${shq(input)}`;
+  const piped = feed ? `${feed} | ` : '';
+  if (server.username === 'root' || server.host === 'demo') return piped + command;
   const p = await ensurePlatform(server);
   if (isWindows(p ?? undefined)) return command;
   // sudo's secure_path (RHEL, AlmaLinux, CentOS, Rocky) leaves out /usr/local/bin,
   // where k3s, kubectl, helm, wp and other installers put their programs.
   const cmd = `PATH="/usr/local/sbin:/usr/local/bin:$PATH"; export PATH\n${command}`;
-  if (p?.sudo === 'doas') return `doas -n sh -c ${shq(cmd)}`;
+  if (p?.sudo === 'doas') return `${piped}doas -n sh -c ${shq(cmd)}`;
   const secret = await loadSecret(server.id);
   // With key login a saved password is still there for sudo.
   if (secret?.password) {
-    return `printf '%s\\n' ${shq(secret.password)} | sudo -S -p '' sh -c ${shq(cmd)}`;
+    const password = `printf '%s\\n' ${shq(secret.password)}`;
+    return `${feed ? `{ ${password}; ${feed}; }` : password} | sudo -S -p '' sh -c ${shq(cmd)}`;
   }
-  return `sudo -n sh -c ${shq(cmd)}`;
+  return `${piped}sudo -n sh -c ${shq(cmd)}`;
 }
 
 export function sudoError(stderr: string): AgentError | null {
@@ -170,6 +175,32 @@ export async function runAgent<T>(server: Server, args: string[], opts: { root?:
     const res = await exec(server, command);
     return parseResponse<T>(res.stdout, res.stderr, res.exitCode);
   });
+}
+
+/**
+ * `smagent <args> -` as root with a base64 payload on stdin: tokens and passwords
+ * in arguments would stay in the server's sudo log.
+ */
+export async function agentPayloadCommand(server: Server, args: string[], payload: string) {
+  const p = (await ensurePlatform(server)) ?? undefined;
+  // No sudo and no log of it there: the payload goes the usual way.
+  if (isWindows(p)) return agentCommand(server, [...args, payload], true);
+  const lang = isEn ? 'SMAGENT_LANG=en ' : '';
+  const line = [agentBinPath(p), ...args, '-'].map(shq).join(' ');
+  if (server.username !== 'root' && getServer(server.id)?.agentSudo)
+    return `printf '%s\\n' ${shq(payload)} | ${lang}${p?.sudo === 'doas' ? 'doas' : 'sudo'} -n ${line}`;
+  return withSudo(server, lang + line, payload);
+}
+
+export async function runAgentPayload<T>(server: Server, args: string[], payload: string) {
+  if (server.host === 'demo') return demoAgent<T>(args);
+  const command = await agentPayloadCommand(server, args, payload);
+  const go = async () => {
+    const res = await exec(server, command);
+    return parseResponse<T>(res.stdout, res.stderr, res.exitCode);
+  };
+  const title = describeAgentArgs(args);
+  return title ? logged(server, title, go) : go();
 }
 
 export type AgentVersion = { version: string; commit: string };
@@ -718,6 +749,7 @@ async function demoAgent<T>(args: string[]): Promise<T> {
       if (sub === 'check') return done({ firing: [] });
       break;
     case 'push':
+      if (sub === 'channel') return done({ channels: [], chats: [] });
       return done(sub === 'test' ? { sent: 0 } : {});
     case 'sites': {
       if (sub === 'list') return done({ sites: demoDb.sites });
