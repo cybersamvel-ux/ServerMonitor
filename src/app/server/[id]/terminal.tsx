@@ -10,9 +10,9 @@ import {
   AppState,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
@@ -20,8 +20,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { Button } from '@/components/button';
-import { ThemedText } from '@/components/themed-text';
-import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
 import { updateSettings, useSettings } from '@/lib/settings';
@@ -77,7 +75,6 @@ export default function TerminalScreen() {
   const params = useLocalSearchParams<Params>();
   const { id } = params;
   const server = useServer(id);
-  const theme = useTheme();
   const settings = useSettings();
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
@@ -106,6 +103,8 @@ export default function TerminalScreen() {
   const size = useRef({ cols: 80, rows: 24 });
   const [ctrl, setCtrl] = useState(false);
   const [alt, setAlt] = useState(false);
+  const [line, setLine] = useState('');
+  const [combos, setCombos] = useState(false);
   // The first font size the page was built with; later changes go through smFont.
   const [html] = useState(() => terminalPage(settings.terminalFont));
 
@@ -290,32 +289,52 @@ export default function TerminalScreen() {
       ? `${server?.name ?? ''}${target.root ? ' · root' : ''}`
       : targetTitle(target);
 
+  // Line input: typed text goes out on Return; with Ctrl/Alt on, one typed letter is sent
+  // as that combination right away.
+  const onLine = (text: string) => {
+    if ((ctrl || alt) && text.length === line.length + 1 && text.startsWith(line)) {
+      send(text.slice(-1));
+      return;
+    }
+    setLine(text);
+  };
+  const submitLine = () => {
+    writeSession(key, `${line}\r`);
+    setLine('');
+  };
+  const combo = (data: string) => {
+    writeSession(key, data);
+    setCombos(false);
+  };
+
   return (
     <View style={[styles.fill, { backgroundColor: TERM_BG, paddingTop: headerHeight }]}>
       <Stack.Screen
         options={{
           title,
+          headerTintColor: '#fff',
+          headerTitleStyle: { color: '#fff' },
           headerRight: () => (
             <Pressable onPress={menu} hitSlop={10}>
               <SymbolView
                 name={{ ios: 'ellipsis.circle', android: 'more_vert', web: 'more_vert' }}
                 size={22}
-                tintColor={theme.accent}
+                tintColor="#fff"
               />
             </Pressable>
           ),
         }}
       />
       {state !== 'open' && (
-        <View style={[styles.banner, { backgroundColor: theme.backgroundElement }]}>
+        <View style={styles.banner}>
           {state === 'connecting' ? (
             <>
-              <ActivityIndicator />
-              <ThemedText style={styles.bannerText}>{tr('Подключаюсь…', 'Connecting…')}</ThemedText>
+              <ActivityIndicator color={CHROME.text} />
+              <Text style={styles.bannerText}>{tr('Подключаюсь…', 'Connecting…')}</Text>
             </>
           ) : (
             <>
-              <ThemedText style={styles.bannerText} numberOfLines={3}>
+              <Text style={styles.bannerText} numberOfLines={3}>
                 {session?.error ??
                   (session?.exitCode != null
                     ? tr(
@@ -323,7 +342,7 @@ export default function TerminalScreen() {
                         `Session ended (code ${session.exitCode})`,
                       )
                     : tr('Соединение прервалось', 'The connection dropped'))}
-              </ThemedText>
+              </Text>
               <Button
                 title={
                   session?.tmux ? tr('Подключиться', 'Reconnect') : tr('Новый сеанс', 'New session')
@@ -344,7 +363,6 @@ export default function TerminalScreen() {
         hideKeyboardAccessoryView
         scrollEnabled={false}
         bounces={false}
-
         automaticallyAdjustContentInsets={false}
         contentInsetAdjustmentBehavior="never"
         setSupportMultipleWindows={false}
@@ -352,54 +370,149 @@ export default function TerminalScreen() {
       />
       <View
         style={[
-          styles.keybar,
-          {
-            backgroundColor: theme.backgroundElement,
-            marginBottom: keyboard,
-            paddingBottom: keyboard ? 4 : Math.max(insets.bottom, 4),
-          },
+          styles.bottom,
+          { marginBottom: keyboard, paddingBottom: keyboard ? 6 : Math.max(insets.bottom, 6) },
         ]}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="always">
+        {combos && (
+          <View style={styles.combos}>
+            {COMBOS.map((c) => (
+              <Pressable
+                key={c.label}
+                onPress={() => (c.data === 'paste' ? (setCombos(false), paste()) : combo(c.data))}
+                style={({ pressed }) => [styles.combo, pressed && styles.pressed]}>
+                <Text style={styles.comboKey}>{c.label}</Text>
+                <Text style={styles.comboHint} numberOfLines={1}>
+                  {c.hint}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        <View style={styles.keyRow}>
           <Key label="Esc" onPress={() => send(KEYS.esc)} />
           <Key label="Tab" onPress={() => send(KEYS.tab)} />
           <Key label="Ctrl" active={ctrl} onPress={() => setCtrl((v) => !v)} />
           <Key label="Alt" active={alt} onPress={() => setAlt((v) => !v)} />
-          <Key label="↑" onPress={() => send(KEYS.up)} />
-          <Key label="↓" onPress={() => send(KEYS.down)} />
-          <Key label="←" onPress={() => send(KEYS.left)} />
-          <Key label="→" onPress={() => send(KEYS.right)} />
           <Key label="^C" onPress={() => writeSession(key, KEYS.ctrlC)} />
-          <Key label="^D" onPress={() => writeSession(key, KEYS.ctrlD)} />
+          <Key label="Home" small onPress={() => send(KEYS.home)} />
+          <Key label="↑" onPress={() => send(KEYS.up)} />
+          <Key label="End" small onPress={() => send(KEYS.end)} />
+        </View>
+        <View style={styles.keyRow}>
           <Key label="|" onPress={() => send('|')} />
-          <Key label="~" onPress={() => send('~')} />
           <Key label="/" onPress={() => send('/')} />
+          <Key label="~" onPress={() => send('~')} />
           <Key label="-" onPress={() => send('-')} />
-          <Key label="Home" onPress={() => send(KEYS.home)} />
-          <Key label="End" onPress={() => send(KEYS.end)} />
-          <Key label="PgUp" onPress={() => send(KEYS.pgup)} />
-          <Key label="PgDn" onPress={() => send(KEYS.pgdn)} />
-          <Key label={tr('Вставить', 'Paste')} onPress={paste} />
-          <Key label="⌨" onPress={() => js(keyboard ? 'window.smBlur()' : 'window.smFocus()')} />
-        </ScrollView>
+          <Key label="⌃…" active={combos} onPress={() => setCombos((v) => !v)} />
+          <Key label="←" onPress={() => send(KEYS.left)} />
+          <Key label="↓" onPress={() => send(KEYS.down)} />
+          <Key label="→" onPress={() => send(KEYS.right)} />
+        </View>
+        <View style={styles.inputRow}>
+          <TextInput
+            value={line}
+            onChangeText={onLine}
+            onSubmitEditing={submitLine}
+            submitBehavior="submit"
+            placeholder={tr('Команда — Enter отправит', 'Command — Return sends it')}
+            placeholderTextColor={CHROME.hint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            returnKeyType="send"
+            keyboardAppearance="dark"
+            style={styles.input}
+          />
+          <Pressable
+            onPress={submitLine}
+            hitSlop={6}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
+            <SymbolView
+              name={{ ios: 'return', android: 'keyboard_return', web: 'keyboard_return' }}
+              size={18}
+              tintColor={CHROME.text}
+            />
+          </Pressable>
+          <Pressable
+            onPress={() => js(keyboard ? 'window.smBlur()' : 'window.smFocus()')}
+            hitSlop={6}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
+            <SymbolView
+              name={
+                keyboard
+                  ? {
+                      ios: 'keyboard.chevron.compact.down',
+                      android: 'keyboard_hide',
+                      web: 'keyboard_hide',
+                    }
+                  : { ios: 'keyboard', android: 'keyboard', web: 'keyboard' }
+              }
+              size={18}
+              tintColor={CHROME.text}
+            />
+          </Pressable>
+        </View>
       </View>
     </View>
   );
 }
 
-function Key({ label, active, onPress }: { label: string; active?: boolean; onPress: () => void }) {
-  const theme = useTheme();
+/** Terminal chrome: always dark, whatever the app theme. */
+const CHROME = {
+  bar: '#16191e',
+  key: '#2b3038',
+  keyPressed: '#3a404a',
+  text: '#e8eaed',
+  hint: '#8b929c',
+  accent: '#0A84FF',
+};
+
+const COMBOS: { label: string; hint: string; data: string }[] = [
+  { label: 'Ctrl+C', hint: tr('прервать', 'interrupt'), data: '\x03' },
+  { label: 'Ctrl+D', hint: tr('выход / конец ввода', 'exit / end of input'), data: '\x04' },
+  { label: 'Ctrl+Z', hint: tr('в фон', 'suspend'), data: '\x1a' },
+  { label: 'Ctrl+L', hint: tr('очистить экран', 'clear screen'), data: '\x0c' },
+  { label: 'Ctrl+R', hint: tr('поиск в истории', 'history search'), data: '\x12' },
+  { label: 'Ctrl+A', hint: tr('в начало строки', 'line start'), data: '\x01' },
+  { label: 'Ctrl+E', hint: tr('в конец строки', 'line end'), data: '\x05' },
+  { label: 'Ctrl+U', hint: tr('стереть строку', 'erase line'), data: '\x15' },
+  { label: 'Ctrl+W', hint: tr('стереть слово', 'erase word'), data: '\x17' },
+  { label: 'Ctrl+K', hint: tr('стереть до конца', 'erase to end'), data: '\x0b' },
+  { label: 'Ctrl+O', hint: tr('nano: сохранить', 'nano: save'), data: '\x0f' },
+  { label: 'Ctrl+X', hint: tr('nano: выйти', 'nano: exit'), data: '\x18' },
+  { label: ':wq', hint: tr('vim: сохранить, выйти', 'vim: save, quit'), data: '\x1b:wq\r' },
+  { label: ':q!', hint: tr('vim: выйти без записи', 'vim: quit, discard'), data: '\x1b:q!\r' },
+  { label: 'Ctrl+B [', hint: tr('tmux: листать', 'tmux: scroll'), data: '\x02[' },
+  { label: 'PgUp', hint: tr('страница вверх', 'page up'), data: KEYS.pgup },
+  { label: 'PgDn', hint: tr('страница вниз', 'page down'), data: KEYS.pgdn },
+  { label: tr('Вставить', 'Paste'), hint: tr('из буфера', 'from clipboard'), data: 'paste' },
+];
+
+function Key({
+  label,
+  active,
+  small,
+  onPress,
+}: {
+  label: string;
+  active?: boolean;
+  small?: boolean;
+  onPress: () => void;
+}) {
   return (
     <Pressable
       onPress={onPress}
       style={({ pressed }) => [
         styles.key,
-        { backgroundColor: active ? theme.accent : theme.background },
-        pressed && { opacity: 0.6 },
+        { backgroundColor: active ? CHROME.accent : pressed ? CHROME.keyPressed : CHROME.key },
       ]}>
-      <Text style={[styles.keyText, { color: active ? '#fff' : theme.text }]}>{label}</Text>
+      <Text
+        style={[styles.keyText, small && styles.keySmall]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.7}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -412,17 +525,57 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    backgroundColor: CHROME.bar,
   },
-  bannerText: { flex: 1, fontSize: 13 },
-  keybar: { paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#0003' },
+  bannerText: { flex: 1, fontSize: 13, color: CHROME.text },
+  bottom: {
+    backgroundColor: CHROME.bar,
+    paddingTop: 6,
+    paddingHorizontal: 4,
+    gap: 5,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#ffffff1a',
+  },
+  keyRow: { flexDirection: 'row', gap: 5 },
   key: {
-    minWidth: 40,
-    height: 34,
-    paddingHorizontal: 10,
-    marginLeft: 6,
+    flex: 1,
+    height: 36,
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 2,
   },
-  keyText: { fontSize: 14, fontWeight: '600' },
+  keyText: { fontSize: 15, fontWeight: '600', color: CHROME.text },
+  keySmall: { fontSize: 12 },
+  combos: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingBottom: 2 },
+  combo: {
+    width: '32.4%',
+    flexGrow: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: CHROME.key,
+  },
+  comboKey: { fontSize: 14, fontWeight: '700', color: CHROME.text, fontFamily: 'Menlo' },
+  comboHint: { fontSize: 11, color: CHROME.hint, marginTop: 1 },
+  pressed: { opacity: 0.6 },
+  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  input: {
+    flex: 1,
+    height: 38,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    backgroundColor: '#0d0f12',
+    color: CHROME.text,
+    fontFamily: 'Menlo',
+    fontSize: 14,
+  },
+  iconBtn: {
+    width: 40,
+    height: 38,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CHROME.key,
+  },
 });
