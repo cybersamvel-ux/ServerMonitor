@@ -77,7 +77,8 @@ import {
 import { getSettings, settingsReady, useSettings } from '@/lib/settings';
 import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 import { rebootMany, rebootPreflightMany } from '@/lib/power';
-import { describeBulk, upgradeMany } from '@/lib/updates';
+import { installAgent } from '@/lib/agent';
+import { describeBulk, eachLimited, upgradeMany } from '@/lib/updates';
 import { pl, tr } from '@/lib/i18n';
 import { dockSessions, setDockHidden, useSessionsVersion } from '@/lib/terminal/sessions';
 import { showSheet } from '@/lib/action-sheet';
@@ -377,6 +378,61 @@ export default function ServersScreen() {
   };
 
   const bulkMute = () => showMaintenanceSheet(chosen, setBulk);
+
+  const bulkAgent = () => {
+    const list = chosen.filter((s) => s.host !== 'demo');
+    const m = list.length;
+    if (!m) return;
+    Alert.alert(
+      tr('Установить агент?', 'Install the agent?'),
+      tr(
+        `smagent с GitHub на ${m} ${pl(m, 'сервер', 'сервера', 'серверов', 'server', 'servers')}. Где он уже есть — обновится. Нужен root или sudo.`,
+        `smagent from GitHub on ${m} ${pl(m, 'сервер', 'сервера', 'серверов', 'server', 'servers')}. Updated where present. Needs root or sudo.`,
+      ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Установить', 'Install'),
+          onPress: async () => {
+            let done = 0;
+            const failed: string[] = [];
+            setBulk(tr(`Агент: 0 из ${m}`, `Agent: 0 of ${m}`));
+            await withActivity(
+              'bulk-agent',
+              {
+                title: tr('Установка агента', 'Agent install'),
+                server: `${m} ${pl(m, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`,
+                step: tr(`0 из ${m}`, `0 of ${m}`),
+                progress: 0,
+              },
+              (progress) =>
+                eachLimited(list, async (s) => {
+                  try {
+                    await installAgent(s);
+                  } catch {
+                    failed.push(s.name);
+                  }
+                  done++;
+                  setBulk(tr(`Агент: ${done} из ${m}`, `Agent: ${done} of ${m}`));
+                  progress(tr(`${done} из ${m}`, `${done} of ${m}`), done / m);
+                }),
+            );
+            setBulk(null);
+            setSelected(null);
+            Alert.alert(
+              tr('Установка агента', 'Agent install'),
+              failed.length
+                ? tr(
+                    `Готово: ${m - failed.length} из ${m}. Не удалось: ${failed.join(', ')}`,
+                    `Done: ${m - failed.length} of ${m}. Failed: ${failed.join(', ')}`,
+                  )
+                : tr(`Установлен на ${m}`, `Installed on ${m}`),
+            );
+          },
+        },
+      ],
+    );
+  };
 
   const bulkReboot = () => {
     const list = chosen.filter((s) => s.host !== 'demo');
@@ -957,6 +1013,12 @@ export default function ServersScreen() {
                 }
               />
               <BarAction
+                icon={{ ios: 'cpu', android: 'memory', web: 'memory' }}
+                label={tr('Агент', 'Agent')}
+                disabled={!n}
+                onPress={bulkAgent}
+              />
+              <BarAction
                 icon={{ ios: 'folder', android: 'folder', web: 'folder' }}
                 label={tr('Группа', 'Group')}
                 disabled={!n}
@@ -1190,16 +1252,18 @@ const styles = StyleSheet.create({
   skeleton: { gap: Spacing.three },
   nothing: { paddingVertical: Spacing.five },
   center: { textAlign: 'center' },
-  barSpace: { height: 90 },
+  barSpace: { height: 170 },
   dockRoom: { paddingBottom: 64 },
   actionBar: {
     position: 'absolute',
     left: 16,
     right: 16,
     borderRadius: 20,
-    paddingVertical: 10,
-    paddingHorizontal: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    rowGap: 4,
     minHeight: 64,
     alignItems: 'center',
     shadowColor: '#000',
@@ -1208,7 +1272,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
   },
-  barAction: { flex: 1, alignItems: 'center', gap: 4 },
+  barAction: { width: '25%', alignItems: 'center', gap: 4, paddingVertical: 6 },
   barLabel: { fontSize: 11, lineHeight: 14, fontWeight: '600' },
   bulkRow: {
     flex: 1,

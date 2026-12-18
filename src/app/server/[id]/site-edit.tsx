@@ -5,6 +5,7 @@ import { ActivityIndicator, Linking, Pressable, StyleSheet, Switch, View } from 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
+import { BulkResults } from '@/components/panel-bulk';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, ErrorText, Field, Input, notify } from '@/components/ui';
@@ -118,6 +119,9 @@ export default function SiteEditScreen() {
   });
   const [loaded, setLoaded] = useState(false);
   const [aliasText, setAliasText] = useState('');
+  /** New site only: more domains, each becomes its own site with the same settings. */
+  const [batchText, setBatchText] = useState('');
+  const [batch, setBatch] = useState<{ domain: string; ok: boolean; message: string }[]>([]);
   const [allowText, setAllowText] = useState('');
   const [authOn, setAuthOn] = useState(false);
   const [password, setPassword] = useState('');
@@ -168,6 +172,23 @@ export default function SiteEditScreen() {
         }
       : null,
   };
+  const batchDomains = [
+    ...new Set(
+      batchText
+        .split(/[\s,;]+/)
+        .map((x) =>
+          x
+            .trim()
+            .toLowerCase()
+            .replace(/^https?:\/\//, '')
+            .replace(/\/.*$/, ''),
+        )
+        .filter((x) => x && x !== spec.domain.trim().toLowerCase()),
+    ),
+  ];
+  const badBatch = batchDomains.filter(
+    (x) => !/^[a-z0-9*]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9-]+)+$/.test(x),
+  );
   const errs = web ? specErrors(full, web) : [];
   const authNeedsPw = authOn && !password && !existing?.spec.auth?.hash;
   // Other managed sites already serving these names.
@@ -206,6 +227,37 @@ export default function SiteEditScreen() {
         setCurrent(full.domain);
         setLoaded(true);
       }
+      // The same site for each extra domain; a folder named after the domain follows it.
+      const extra = isNew ? batchDomains : [];
+      const got: typeof batch = [];
+      for (const dom of extra) {
+        const one: SiteSpec = {
+          ...full,
+          domain: dom,
+          aliases: [],
+          root: full.root.split(full.domain).join(dom),
+        };
+        try {
+          const x = await applySite(s, web, one, { email: email.trim() || undefined }, setJob);
+          got.push({
+            domain: dom,
+            ok: true,
+            message: x.httpsError
+              ? tr('сайт есть, сертификат не выпущен', 'site saved, no certificate')
+              : x.https
+                ? 'HTTPS'
+                : 'HTTP',
+          });
+        } catch (e) {
+          got.push({
+            domain: dom,
+            ok: false,
+            message: (e instanceof Error ? e.message : String(e)).split('\n').slice(-1)[0],
+          });
+        }
+        setBatch([...got]);
+      }
+      if (extra.length) serverChanged('sites', id);
       sites.refresh();
     } catch (e) {
       setError(e);
@@ -341,6 +393,36 @@ export default function SiteEditScreen() {
                 value={spec.www}
                 onChange={(www) => set({ www })}
               />
+              {isNew && (
+                <>
+                  <Input
+                    multiline
+                    value={batchText}
+                    onChangeText={setBatchText}
+                    placeholder={tr(
+                      'Ещё сайты с такими же настройками — по домену в строке (необязательно)',
+                      'More sites with the same settings — one domain per line (optional)',
+                    )}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    style={styles.batch}
+                    textAlignVertical="top"
+                  />
+                  {batchDomains.length > 0 && (
+                    <ThemedText
+                      type="small"
+                      style={{ color: badBatch.length ? theme.danger : theme.textSecondary }}>
+                      {badBatch.length
+                        ? tr(`Неверный домен: ${badBatch[0]}`, `Invalid domain: ${badBatch[0]}`)
+                        : tr(
+                            `Будет создано сайтов: ${batchDomains.length + 1}. Каждый — отдельно, со своим сертификатом.`,
+                            `Sites to create: ${batchDomains.length + 1}. Each separately, with its own certificate.`,
+                          )}
+                    </ThemedText>
+                  )}
+                </>
+              )}
               {clash && (
                 <ThemedText type="small" style={{ color: theme.danger }}>
                   {tr(
@@ -659,6 +741,11 @@ export default function SiteEditScreen() {
             <JobLog title={tr('Настраиваю сайт…', 'Setting up the site…')} job={job} running />
           )}
           <ErrorText error={error} />
+          {batch.length > 0 && (
+            <BulkResults
+              rows={batch.map((b) => ({ line: b.domain, ok: b.ok, message: b.message }))}
+            />
+          )}
           {done && (
             <View style={[styles.note, { backgroundColor: theme.backgroundElement }]}>
               <ThemedText style={{ color: theme.success }}>
@@ -682,9 +769,26 @@ export default function SiteEditScreen() {
             </ThemedText>
           ) : null}
           <Button
-            title={isNew ? tr('Создать сайт', 'Create site') : tr('Сохранить', 'Save')}
+            title={
+              isNew
+                ? batchDomains.length
+                  ? tr(
+                      `Создать сайты: ${batchDomains.length + 1}`,
+                      `Create sites: ${batchDomains.length + 1}`,
+                    )
+                  : tr('Создать сайт', 'Create site')
+                : tr('Сохранить', 'Save')
+            }
             loading={busy}
-            disabled={busy || !web || !webBlocked.ok || errs.length > 0 || authNeedsPw || !!clash}
+            disabled={
+              busy ||
+              !web ||
+              !webBlocked.ok ||
+              errs.length > 0 ||
+              authNeedsPw ||
+              !!clash ||
+              (isNew && badBatch.length > 0)
+            }
             onPress={save}
           />
           {existing && (
@@ -731,6 +835,7 @@ function SwitchRow({
 }
 
 const styles = StyleSheet.create({
+  batch: { minHeight: 80 },
   pad: { paddingHorizontal: Spacing.three },
   form: { padding: Spacing.three, gap: Spacing.two },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },

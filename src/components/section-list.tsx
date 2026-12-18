@@ -1,8 +1,9 @@
 import { Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { BulkResults, PanelBulkAdd, type BulkRow } from '@/components/panel-bulk';
 import { PanelForm } from '@/components/panel-form';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -13,7 +14,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import type { ItemAction, LoginResult, PanelItem, PanelSection } from '@/lib/panel-adapters';
-import { getServer } from '@/lib/servers';
+import { getServer, type Server } from '@/lib/servers';
 import { useBusyState } from '@/lib/refresh-tracker';
 
 const TONE = { ok: '#34C759', warn: '#FF9500', bad: '#FF3B30' } as const;
@@ -40,6 +41,82 @@ export function SectionList({
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<{ item: PanelItem; action: ItemAction } | null>(null);
   const [busy, setBusy] = useBusyState(false, `SectionList.busy:${sec?.key ?? ''}`);
+  const [bulkAdding, setBulkAdding] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [results, setResults] = useState<BulkRow[]>([]);
+  const [picked, setPicked] = useState<Set<string> | null>(null);
+
+  /** Runs `fn` for each entry one after another (panels lock their own config). */
+  const runMany = async <T,>(
+    list: T[],
+    name: (x: T) => string,
+    fn: (s: Server, x: T) => Promise<string | void>,
+  ) => {
+    const s = getServer(id);
+    if (!s || !list.length) return;
+    setBusy(true);
+    setResults([]);
+    const out: BulkRow[] = [];
+    for (const x of list) {
+      setProgress(tr(`${out.length} из ${list.length}…`, `${out.length} of ${list.length}…`));
+      try {
+        const msg = await fn(s, x);
+        out.push({
+          line: name(x),
+          ok: true,
+          message: (msg || tr('готово', 'done')).split('\n')[0],
+        });
+      } catch (e) {
+        out.push({
+          line: name(x),
+          ok: false,
+          message: (e instanceof Error ? e.message : String(e)).split('\n').slice(-2).join(' '),
+        });
+      }
+      setResults([...out]);
+    }
+    setProgress(null);
+    setBusy(false);
+    load();
+  };
+
+  /** Actions every chosen item has, by label: plain runs only (no form, login or view). */
+  const chosen = items?.filter((it) => picked?.has(it.id)) ?? [];
+  const commonActions = chosen.length
+    ? (chosen[0].actions ?? []).filter(
+        (a) =>
+          a.run &&
+          !a.fields?.length &&
+          chosen.every((it) =>
+            it.actions?.some((b) => b.label === a.label && b.run && !b.fields?.length),
+          ),
+      )
+    : [];
+  const runOnChosen = (label: string, destructive?: boolean) => {
+    const list = chosen;
+    Alert.alert(
+      `${label}: ${list.length}`,
+      list
+        .map((it) => it.title.trim())
+        .slice(0, 12)
+        .join('\n') + (list.length > 12 ? `\n… ${list.length - 12}` : ''),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: label,
+          style: destructive ? 'destructive' : 'default',
+          onPress: () => {
+            setPicked(null);
+            void runMany(
+              list,
+              (it) => it.title.trim(),
+              (srv, it) => it.actions!.find((a) => a.label === label)!.run!(srv, {}),
+            );
+          },
+        },
+      ],
+    );
+  };
 
   /** Fetches the list; state changes only once the panel answers. */
   const fetchItems = useCallback(() => {
@@ -187,45 +264,153 @@ export function SectionList({
             />
           </ListSection>
         ) : (
-          <ListSection>
-            <ListRow
-              icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
-              iconColor={theme.accent}
-              title={sec.add.label}
-              onPress={() => {
-                const s = getServer(id);
-                if (!sec.add!.fields.length) {
-                  if (s) void run(sec.add!.label, () => sec.add!.run(s, {}));
-                } else setAdding(true);
-              }}
-            />
-          </ListSection>
+          !bulkAdding && (
+            <ListSection>
+              <ListRow
+                icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+                iconColor={theme.accent}
+                title={sec.add.label}
+                onPress={() => {
+                  const s = getServer(id);
+                  if (!sec.add!.fields.length) {
+                    if (s) void run(sec.add!.label, () => sec.add!.run(s, {}));
+                  } else setAdding(true);
+                }}
+              />
+              {sec.add.fields.length > 0 && (
+                <ListRow
+                  icon={{
+                    ios: 'list.bullet.rectangle',
+                    android: 'playlist_add',
+                    web: 'playlist_add',
+                  }}
+                  iconColor={theme.accent}
+                  title={tr('Добавить списком', 'Add from a list')}
+                  subtitle={tr('Много сразу, по одному в строке', 'Many at once, one per line')}
+                  onPress={() => {
+                    setResults([]);
+                    setBulkAdding(true);
+                  }}
+                />
+              )}
+            </ListSection>
+          )
         ))}
 
+      {sec.add && bulkAdding && (
+        <PanelBulkAdd
+          fields={sec.add.fields}
+          label={sec.add.label}
+          busy={busy}
+          progress={progress}
+          results={results}
+          onCancel={() => {
+            setBulkAdding(false);
+            setResults([]);
+          }}
+          onSubmit={(rows) =>
+            runMany(
+              rows,
+              (r) => r.line,
+              (srv, r) => sec.add!.run(srv, r.values),
+            )
+          }
+        />
+      )}
+
+      {!bulkAdding && results.length > 0 && <BulkResults rows={results} />}
+      {!bulkAdding && progress && (
+        <ThemedText style={[styles.empty, { color: theme.textSecondary }]}>{progress}</ThemedText>
+      )}
+
       {items && (
-        <ListSection header={`${sec.title} · ${items.length}`} footer={sec.footer}>
+        <ListSection
+          header={
+            picked
+              ? tr(
+                  `Выбрано: ${picked.size} из ${items.length}`,
+                  `Chosen: ${picked.size} of ${items.length}`,
+                )
+              : `${sec.title} · ${items.length}`
+          }
+          headerRight={
+            items.length > 1 &&
+            items.some((it) => it.actions?.some((a) => a.run && !a.fields?.length)) ? (
+              <Pressable
+                hitSlop={8}
+                disabled={busy}
+                onPress={() =>
+                  setPicked((cur) =>
+                    !cur
+                      ? new Set()
+                      : cur.size < items.length
+                        ? new Set(items.map((it) => it.id))
+                        : null,
+                  )
+                }>
+                <ThemedText style={{ color: theme.accent, fontSize: 13 }}>
+                  {!picked
+                    ? tr('Выбрать', 'Select')
+                    : picked.size < items.length
+                      ? tr('Выбрать все', 'Select all')
+                      : tr('Готово', 'Done')}
+                </ThemedText>
+              </Pressable>
+            ) : undefined
+          }
+          footer={sec.footer}>
           {items.length ? (
             items.map((it) => (
               <ListRow
                 key={it.id}
-                icon={sec.icon as never}
-                iconColor={it.tone ? TONE[it.tone] : sec.color}
+                icon={
+                  picked
+                    ? picked.has(it.id)
+                      ? {
+                          ios: 'checkmark.circle.fill',
+                          android: 'check_circle',
+                          web: 'check_circle',
+                        }
+                      : {
+                          ios: 'circle',
+                          android: 'radio_button_unchecked',
+                          web: 'radio_button_unchecked',
+                        }
+                    : (sec.icon as never)
+                }
+                iconColor={
+                  picked
+                    ? picked.has(it.id)
+                      ? theme.accent
+                      : theme.textSecondary
+                    : it.tone
+                      ? TONE[it.tone]
+                      : sec.color
+                }
                 title={it.title}
                 subtitle={it.subtitle}
-                chevron={!!it.actions?.length}
+                chevron={!picked && !!it.actions?.length}
                 onPress={
-                  it.actions?.length && !busy
+                  picked
                     ? () =>
-                        showSheet(
-                          it.title.trim(),
-                          it.subtitle,
-                          it.actions!.map((a) => ({
-                            text: a.label,
-                            destructive: a.destructive,
-                            run: () => start(it, a),
-                          })),
-                        )
-                    : undefined
+                        setPicked((cur) => {
+                          const n = new Set(cur);
+                          if (n.has(it.id)) n.delete(it.id);
+                          else n.add(it.id);
+                          return n;
+                        })
+                    : it.actions?.length && !busy
+                      ? () =>
+                          showSheet(
+                            it.title.trim(),
+                            it.subtitle,
+                            it.actions!.map((a) => ({
+                              text: a.label,
+                              destructive: a.destructive,
+                              run: () => start(it, a),
+                            })),
+                          )
+                      : undefined
                 }
               />
             ))
@@ -234,6 +419,36 @@ export function SectionList({
               {tr('Пусто', 'Empty')}
             </ThemedText>
           )}
+        </ListSection>
+      )}
+      {picked && (
+        <ListSection
+          header={tr('С выбранными', 'With the chosen')}
+          footer={
+            chosen.length && !commonActions.length
+              ? tr('У выбранных нет общего действия.', 'The chosen have no action in common.')
+              : undefined
+          }>
+          {commonActions.map((a) => (
+            <ListRow
+              key={a.label}
+              icon={
+                a.destructive
+                  ? { ios: 'trash', android: 'delete', web: 'delete' }
+                  : { ios: 'bolt.fill', android: 'bolt', web: 'bolt' }
+              }
+              iconColor={a.destructive ? theme.danger : theme.accent}
+              title={`${a.label} (${chosen.length})`}
+              titleColor={a.destructive ? theme.danger : undefined}
+              onPress={busy ? undefined : () => runOnChosen(a.label, a.destructive)}
+            />
+          ))}
+          <ListRow
+            icon={{ ios: 'xmark.circle.fill', android: 'close', web: 'close' }}
+            iconColor={theme.textSecondary}
+            title={tr('Отменить выбор', 'Cancel selection')}
+            onPress={() => setPicked(null)}
+          />
         </ListSection>
       )}
       {busy && <ActivityIndicator />}
