@@ -37,7 +37,9 @@ body,.xterm-screen,.xterm-rows{-webkit-user-select:none;user-select:none;-webkit
   window.smFont=function(n){term.options.fontSize=n;refit()};
   window.smFontFamily=function(f){term.options.fontFamily=f;refit()};
   window.smTheme=function(t){term.options.theme=t;document.body.style.background=t.background;document.documentElement.style.background=t.background};
-  window.smFocus=function(){term.focus()};
+  // After the app hid the keyboard natively the textarea still counts as focused in JS, so a
+  // plain focus() is a no-op: blur it first, then focus again.
+  window.smFocus=function(){var t=term.textarea;if(t&&document.activeElement===t)t.blur();setTimeout(function(){term.focus()},0)};
   window.smBlur=function(){term.blur()};
   window.smReset=function(){term.reset()};
   window.smCopy=function(){var t=term.getSelection();if(!t){var b=term.buffer.active,lines=[];for(var i=0;i<b.length;i++){var l=b.getLine(i);if(l)lines.push(l.translateToString(true))}t=lines.join('\\n').replace(/\\s+$/,'')}post({t:'copy',d:t})};
