@@ -4,8 +4,10 @@ import * as TaskManager from 'expo-task-manager';
 
 import { flushWidget, noteAlert, setWidgetHealth } from './widget-data';
 import { AgentError, runAgent } from './agent';
+import { alertAbout, alertCategory, alertHeadline } from './alert-links';
 import { eventMessage, type AlertEvent } from './alerts';
 import { showLocalNotification } from './notifications';
+import { tellServerName } from './notify-extras';
 import { allServers, isMuted, serversReady, type Server } from './servers';
 import { phoneOnline } from './network-watch';
 import { closeAll } from './ssh/connection-manager';
@@ -45,9 +47,19 @@ async function presentedPushes() {
   try {
     const list = await Notifications.getPresentedNotificationsAsync();
     return list.flatMap((n) => {
-      const d = n.request.content.data as { serverHostname?: string; ruleId?: string } | undefined;
+      const d = n.request.content.data as
+        | { serverHostname?: string; serverId?: string; ruleId?: string; ts?: number | string }
+        | undefined;
       return d?.serverHostname && d.ruleId
-        ? [{ host: d.serverHostname, rule: d.ruleId, at: n.date }]
+        ? [
+            {
+              host: d.serverHostname,
+              server: d.serverId,
+              rule: d.ruleId,
+              at: n.date,
+              ts: Number(d.ts) || 0,
+            },
+          ]
         : [];
     });
   } catch {
@@ -113,37 +125,43 @@ async function doCheck(): Promise<number> {
             else if ((down[server.id] ?? 0) < 0) setWidgetHealth(server.id, 'ok', '');
             for (const ev of fresh) {
               if (ev.state !== 'resolved') noteAlert(server.id, eventMessage(ev));
+              // A push names a container's alert "rule|container".
+              const rule = ev.subject ? `${ev.ruleId}|${ev.subject}` : ev.ruleId;
               if (
-                server.agentHostname &&
                 pushed.some(
                   (p) =>
-                    p.host === server.agentHostname &&
-                    p.rule === ev.ruleId &&
-                    Math.abs(p.at - ev.ts) < 10 * 60_000,
+                    (p.server
+                      ? p.server === server.id
+                      : !!server.agentHostname && p.host === server.agentHostname) &&
+                    p.rule === rule &&
+                    (p.ts ? p.ts === ev.ts : Math.abs(p.at - ev.ts) < 10 * 60_000),
                 )
               )
                 continue;
-              const prefix = ev.state === 'firing' ? '🔴' : ev.state === 'info' ? '🔑' : '✅';
+              const about = alertAbout(ev);
               await showLocalNotification(
-                `${prefix} ${server.name}`,
+                alertHeadline(server, ev),
                 eventMessage(ev),
-                { serverId: server.id },
-                ev.state === 'resolved' ? undefined : 'alert',
+                { serverId: server.id, ...about },
+                alertCategory(about),
               );
               shown++;
             }
             lastSeen[server.id] = Math.max(since, ...events.map((e) => e.ts));
             if ((down[server.id] ?? 0) < 0) {
               await showLocalNotification(
-                `✅ ${server.name}`,
-                tr('Сервер снова на связи', 'Server is back online'),
-                {
-                  serverId: server.id,
-                },
+                tr(`✅ ${server.name}: снова на связи`, `✅ ${server.name}: back online`),
+                tr(
+                  'Телефон снова подключается к серверу',
+                  'The phone can connect to the server again',
+                ),
+                { serverId: server.id, ruleId: 'unreachable', state: 'resolved' },
               );
               shown++;
             }
             delete down[server.id];
+            // Awaited: the background task closes the connections when it's done.
+            await withTimeout(tellServerName(server), 5000).catch(() => {});
           } catch (e) {
             if (isUnreachable(e) && !server.poweredOffAt) {
               unreachable.push({ server, error: e });
@@ -167,12 +185,12 @@ async function doCheck(): Promise<number> {
           continue;
         }
         await showLocalNotification(
-          `🔴 ${server.name}`,
+          tr(`🔴 ${server.name}: Сервер недоступен`, `🔴 ${server.name}: Server unreachable`),
           tr(
-            `Сервер недоступен с телефона: ${error instanceof Error ? error.message : 'нет ответа'}`,
-            `Server unreachable from the phone: ${error instanceof Error ? error.message : 'no response'}`,
+            `Телефон не может подключиться: ${error instanceof Error ? error.message : 'нет ответа'}`,
+            `The phone can't connect: ${error instanceof Error ? error.message : 'no response'}`,
           ),
-          { serverId: server.id },
+          { serverId: server.id, ruleId: 'unreachable', state: 'firing' },
           'alert',
         );
         down[server.id] = -1;

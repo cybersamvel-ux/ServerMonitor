@@ -193,6 +193,15 @@ func (d *daemon) tick() {
 	}
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
 	newEvents = append(newEvents, secUpdatesAsync(rules, time.Now())...)
+	for i := range newEvents {
+		if newEvents[i].Metric == "" {
+			for _, r := range rules {
+				if r.ID == newEvents[i].RuleID {
+					describeEvent(&newEvents[i], r)
+				}
+			}
+		}
+	}
 	d.track(newEvents, now)
 	d.remind(rules, time.Now())
 	d.digestTick(time.Now())
@@ -226,29 +235,23 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 	if f.MuteUntil > now.Unix() {
 		return // maintenance mode: events are in the log, no pushes
 	}
-	metric := map[string]string{}
 	byID := map[string]Rule{}
 	for _, r := range rules {
-		metric[r.ID] = r.Metric
 		byID[r.ID] = r
 	}
+	name := f.serverName(d.host)
 	var msgs []pushMessage
 	for _, e := range events {
-		text := func(lg lang) (string, string) {
-			title := d.host + ": " + ruleTitle(e.RuleID, e.RuleName, lg)
-			if e.State == "resolved" {
-				title = d.host + TL(lg, ": решено — ", ": resolved — ") + ruleTitle(e.RuleID, e.RuleName, lg)
-			}
-			return title, eventText(e, lg)
+		if e.Metric == "" {
+			describeEvent(&e, byID[e.RuleID])
 		}
+		text := func(lg lang) (string, string) { return eventTitle(e, lg), alertBody(e, name, lg) }
+		critical := criticalMetrics[e.Metric]
 		queueChannels(channels, channelMsg{
-			Host: d.host, State: e.State, RuleID: e.RuleID, Metric: metric[e.RuleID],
-			Target: eventTarget(e, byID[e.RuleID]), Critical: channelCriticalMetrics[metric[e.RuleID]], TS: e.TS,
-		}, text, now)
-		critical := e.State == "firing" && criticalMetrics[metric[e.RuleID]]
-		m := alertMessages(f, now, text, ruleKey(e.RuleID, e.Subject), critical)
-		decorate(m, metric[e.RuleID], eventTarget(e, byID[e.RuleID]), e.State)
-		msgs = append(msgs, m...)
+			Host: d.host, State: e.State, RuleID: e.RuleID, Metric: e.Metric,
+			Target: e.Target, Critical: critical, TS: e.TS,
+		}, channelText(text, alertSubject(e, name)), now)
+		msgs = append(msgs, d.eventPushes(f, now, e, text, e.State == "firing" && critical)...)
 	}
 	if len(msgs) == 0 {
 		return

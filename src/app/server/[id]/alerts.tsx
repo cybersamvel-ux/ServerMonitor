@@ -73,7 +73,8 @@ import {
   ruleLabel,
 } from '@/lib/alerts';
 import { getPushToken } from '@/lib/notifications';
-import { getServer, updateServer, useServer } from '@/lib/servers';
+import { alertAbout, alertHref } from '@/lib/alert-links';
+import { allServers, getServer, updateServer, useServer } from '@/lib/servers';
 import {
   SERVICE_STATE,
   SYSTEM_SERVICE,
@@ -448,7 +449,17 @@ export default function AlertsScreen() {
             </View>
           </View>
           {firing.map((e) => (
-            <View key={e.id} style={[styles.firing, { backgroundColor: `${theme.danger}14` }]}>
+            <Pressable
+              key={e.id}
+              accessibilityRole="button"
+              onPress={() => {
+                const s = getServer(id);
+                if (s) router.push(alertHref(s, alertAbout(e), allServers()));
+              }}
+              style={({ pressed }) => [
+                styles.firing,
+                { backgroundColor: `${theme.danger}14`, opacity: pressed ? 0.6 : 1 },
+              ]}>
               <View style={[styles.dot, { backgroundColor: theme.danger }]} />
               <ThemedText style={[styles.flex, styles.sub]} numberOfLines={2}>
                 {eventMessage(e)}
@@ -456,7 +467,7 @@ export default function AlertsScreen() {
               <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                 {ago(e.ts)}
               </ThemedText>
-            </View>
+            </Pressable>
           ))}
           <View style={[styles.divider, { backgroundColor: theme.border }]} />
           <View style={styles.cardRow}>

@@ -67,7 +67,7 @@ func TestSiteStateAndRule(t *testing.T) {
 	tr := NewTracker()
 	snap := Snapshot{Sites: map[string]siteResult{"example.com": {OK: false, Error: "HTTP 502"}, "ok.com": {OK: true}}}
 	ev := stepRule(tr, r, snap, 1000)
-	if len(ev) != 1 || ev[0].Message != "Сайт example.com не отвечает: HTTP 502" || ev[0].Subject != "example.com" {
+	if len(ev) != 1 || ev[0].Message != "Сайт example.com отвечает ошибкой: HTTP 502" || ev[0].Subject != "example.com" {
 		t.Fatalf("firing: %+v", ev)
 	}
 	snap.Sites["example.com"] = siteResult{OK: true}

@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -202,6 +203,12 @@ func fcmMessage(m pushMessage) map[string]any {
 	if m.Data.Target != "" {
 		data["target"] = m.Data.Target
 	}
+	if m.Data.ServerID != "" {
+		data["serverId"] = m.Data.ServerID
+	}
+	if m.Data.State != "" {
+		data["state"], data["ts"] = m.Data.State, strconv.FormatInt(m.Data.TS, 10)
+	}
 	aps := map[string]any{}
 	if m.Sound != "" {
 		aps["sound"] = m.Sound
@@ -212,7 +219,11 @@ func fcmMessage(m pushMessage) map[string]any {
 	if m.InterruptionLevel != "" {
 		aps["interruption-level"] = m.InterruptionLevel
 	}
-	androidNote := map[string]any{"channel_id": "alerts"}
+	channel := m.ChannelID
+	if channel == "" {
+		channel = "alerts"
+	}
+	androidNote := map[string]any{"channel_id": channel}
 	if m.Sound != "" {
 		androidNote["sound"] = "default"
 	}

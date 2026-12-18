@@ -55,6 +55,13 @@ export type AlertEvent = {
   messageEn?: string;
   /** Container a "*" rule fired for. */
   subject?: string;
+  /** Agent 0.4.2+: what it is about and its headline. */
+  metric?: AlertMetric;
+  target?: string;
+  /** host_down: the name of the watched server. */
+  host?: string;
+  title?: string;
+  titleEn?: string;
 };
 
 /** Target of a container rule meaning "each container". */

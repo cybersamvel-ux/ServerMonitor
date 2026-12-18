@@ -95,6 +95,7 @@ const DEFAULT_NAMES_EN: Record<string, string> = {
 };
 
 function eventRuleName(e: AlertEvent) {
+  if (e.title) return (isEn && e.titleEn) || e.title;
   return (isEn && DEFAULT_NAMES_EN[e.ruleId]) || e.ruleName;
 }
 

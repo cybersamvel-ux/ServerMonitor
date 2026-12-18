@@ -3,7 +3,7 @@
  */
 import * as Notifications from 'expo-notifications';
 
-import { requestNotificationPermission } from './notifications';
+import { ALERTS_CHANNEL, requestNotificationPermission } from './notifications';
 import { getServer, onServerChange, type Server } from './servers';
 import { tr } from './i18n';
 
@@ -39,13 +39,14 @@ export async function syncPayReminder(server: Server, ask = true) {
     content: {
       title: tr(`💳 Оплата: ${server.name}`, `💳 Payment: ${server.name}`),
       body: `${dueText(n.payDay)}${what ? ` (${what})` : ''}.`,
-      data: { serverId: server.id },
+      data: { serverId: server.id, ruleId: 'payment' },
     },
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.MONTHLY,
       day: reminderDay(n.payDay),
       hour: 10,
       minute: 0,
+      channelId: ALERTS_CHANNEL,
     },
   });
   return true;

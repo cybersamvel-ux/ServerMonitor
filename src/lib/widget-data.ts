@@ -193,11 +193,20 @@ export function initWidgetData() {
   // Alerts that arrive while the app is open (agent pushes, local checks).
   Notifications.addNotificationReceivedListener((n) => {
     const c = n.request.content;
-    const data = (c.data ?? {}) as { serverId?: string; serverHostname?: string };
+    const data = (c.data ?? {}) as {
+      serverId?: string;
+      serverHostname?: string;
+      ruleId?: string;
+      state?: string;
+    };
+    // Good news, digests and reminders aren't problems.
+    if (data.state === 'resolved' || /^(digest|agent-update|payment)$/.test(data.ruleId ?? ''))
+      return;
+
     const server =
       allServers().find((x) => x.id === data.serverId) ??
       allServers().find((x) => x.agentHostname && x.agentHostname === data.serverHostname);
-    if (server && c.body && c.categoryIdentifier !== 'digest') noteAlert(server.id, c.body);
+    if (server && c.body) noteAlert(server.id, c.body);
   });
   // The watch asks for fresh data: poll every server once, then send.
   WatchConnect?.addListener('onRefreshRequest', () => {

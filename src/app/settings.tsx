@@ -1084,8 +1084,8 @@ function QuietHoursSection() {
     <ListSection
       header={tr('Тихие часы', 'Quiet hours')}
       footer={tr(
-        'Ночью алерты приходят без звука и не будят экран — кроме важных: заполнен диск, кончилась память, упал контейнер или сервис. Работает и с закрытым приложением: время хранит агент на каждом сервере (нужна версия 0.2.7+).',
-        'At night alerts arrive silently and don’t wake the screen — except important ones: disk full, out of memory, a container or service down. Works with the app closed too: each server’s agent keeps the schedule (needs version 0.2.7+).',
+        'Ночью алерты приходят без звука и не будят экран — кроме важных: недоступен сервер или сайт, заполнен или сломан диск, кончилась память, упал контейнер или сервис. Работает и с закрытым приложением: время хранит агент на каждом сервере (нужна версия 0.2.7+).',
+        'At night alerts arrive silently and don’t wake the screen — except important ones: a server or site down, a full or failing disk, out of memory, a container or service down. Works with the app closed too: each server’s agent keeps the schedule (needs version 0.2.7+).',
       )}>
       <ListRow
         icon={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }}

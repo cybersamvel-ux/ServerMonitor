@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -80,6 +81,14 @@ func queueChannels(list []channel, m channelMsg, text pushText, now time.Time) {
 		}
 		x := m
 		x.Title, x.Body = text(parseLang(c.Lang))
+		// A bot shared by several servers knows this one's name in the app.
+		for _, p := range c.Peers {
+			if p.K == c.Self && m.Host != "" {
+				if rest, ok := strings.CutPrefix(x.Title, m.Host+": "); ok {
+					x.Title = p.N + ": " + rest
+				}
+			}
+		}
 		it := channelItem{Channel: c.ID, Msg: x, First: now.Unix(), Next: now.Unix()}
 		for _, to := range append([]int64{0}, c.alertMembers()...) {
 			it.ID, it.To = randomID(), to

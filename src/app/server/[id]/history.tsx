@@ -1,4 +1,4 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
@@ -11,8 +11,9 @@ import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
+import { alertAbout, alertHref } from '@/lib/alert-links';
 import { eventMessage, type AlertEvent } from '@/lib/alerts';
-import { updateServer, useServer } from '@/lib/servers';
+import { allServers, updateServer, useServer } from '@/lib/servers';
 import { isEn, locale, pl, tr } from '@/lib/i18n';
 
 type Filter = 'all' | 'firing' | 'resolved';
@@ -56,6 +57,10 @@ export default function AlertHistoryScreen() {
     if (last?.label === label) last.items.push(e);
     else days.push({ label, items: [e] });
   }
+
+  const open = (e: AlertEvent) => {
+    if (server) router.push(alertHref(server, alertAbout(e), allServers()));
+  };
 
   const clear = () =>
     Alert.alert(
@@ -159,7 +164,10 @@ export default function AlertHistoryScreen() {
                       {i > 0 && (
                         <View style={[styles.separator, { backgroundColor: theme.border }]} />
                       )}
-                      <View style={styles.row}>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => open(e)}
+                        style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
                         <SymbolView
                           name={
                             info
@@ -190,15 +198,17 @@ export default function AlertHistoryScreen() {
                                 ? tr('сработало', 'fired')
                                 : tr('прошло', 'resolved')}
                             {/* Default rules have Russian names; the English message says enough. */}
-                            {e.ruleName && !(isEn && e.ruleId.startsWith('default-'))
-                              ? ` · ${e.ruleName}`
-                              : ''}
+                            {e.title
+                              ? ` · ${isEn && e.titleEn ? e.titleEn : e.title}`
+                              : e.ruleName && !(isEn && e.ruleId.startsWith('default-'))
+                                ? ` · ${e.ruleName}`
+                                : ''}
                           </ThemedText>
                         </View>
                         <ThemedText style={[styles.time, { color: theme.textSecondary }]}>
                           {time(e.ts)}
                         </ThemedText>
-                      </View>
+                      </Pressable>
                     </View>
                   );
                 })}

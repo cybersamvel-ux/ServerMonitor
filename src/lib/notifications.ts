@@ -7,14 +7,21 @@ import { tr } from './i18n';
 import { loadItem, saveItem } from './storage';
 
 export const ALERTS_CHANNEL = 'alerts';
+/** Agent pushes during quiet hours and digests: no sound (agent 0.4.2+). */
+const QUIET_CHANNEL = 'quiet';
 
 Notifications.setNotificationHandler({
   handleNotification: async (n) => {
     // A push from a muted server (e.g. its token removal failed) stays silent.
-    const data = n.request.content.data as { serverHostname?: string } | undefined;
+    const data = n.request.content.data as
+      { serverHostname?: string; serverId?: string } | undefined;
     const muted =
       !!data?.serverHostname &&
-      allServers().some((s) => isMuted(s) && s.agentHostname === data.serverHostname);
+      allServers().some(
+        (s) =>
+          isMuted(s) &&
+          (data.serverId ? s.id === data.serverId : s.agentHostname === data.serverHostname),
+      );
     return {
       shouldPlaySound: !muted,
       shouldSetBadge: false,
@@ -32,6 +39,12 @@ async function ensureChannel() {
     importance: Notifications.AndroidImportance.HIGH,
     vibrationPattern: [0, 250, 250, 250],
   });
+  await Notifications.setNotificationChannelAsync(QUIET_CHANNEL, {
+    name: tr('Без звука: ночь и сводки', 'Silent: quiet hours and digests'),
+    // eslint-disable-next-line import/namespace -- same as above
+    importance: Notifications.AndroidImportance.LOW,
+    sound: null,
+  });
 }
 
 export async function requestNotificationPermission(): Promise<boolean> {
@@ -40,6 +53,13 @@ export async function requestNotificationPermission(): Promise<boolean> {
   if (current.granted) return true;
   const asked = await Notifications.requestPermissionsAsync();
   return asked.granted;
+}
+
+/** Notifications are already allowed (asks nothing). */
+export async function pushAllowed() {
+  if (!(await Notifications.getPermissionsAsync()).granted) return false;
+  await ensureChannel();
+  return true;
 }
 
 /**
@@ -116,7 +136,15 @@ export async function showLocalNotification(
 ) {
   await ensureChannel();
   await Notifications.scheduleNotificationAsync({
-    content: { title, body, data, sound: 'default', categoryIdentifier },
-    trigger: null,
+    content: {
+      title,
+      body,
+      // The native side takes no undefined values.
+      data: data && JSON.parse(JSON.stringify(data)),
+      sound: 'default',
+      categoryIdentifier,
+    },
+    // Without a channel Android puts it into its own, quieter one.
+    trigger: Platform.OS === 'android' ? { channelId: ALERTS_CHANNEL } : null,
   });
 }

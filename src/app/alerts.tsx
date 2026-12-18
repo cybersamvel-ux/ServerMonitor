@@ -11,6 +11,7 @@ import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { useFleetAlerts } from '@/hooks/use-fleet-alerts';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, runAgent, type AgentVersion } from '@/lib/agent';
+import { alertAbout, alertHref } from '@/lib/alert-links';
 import { eventMessage, type AlertRule } from '@/lib/alerts';
 import { planWatch, watchersIn } from '@/lib/bulk-alerts';
 import { botSummary, KIND_LABEL, type ChannelKind } from '@/lib/channels';
@@ -178,7 +179,7 @@ export default function AllAlertsScreen() {
             title={server.name}
             subtitle={eventMessage(e)}
             chevron
-            onPress={() => router.push(`/server/${server.id}/alerts` as Href)}
+            onPress={() => router.push(alertHref(server, alertAbout(e), servers))}
           />
         ))}
         {!firing.length && (

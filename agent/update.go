@@ -346,9 +346,9 @@ func announceUpdate() {
 	}
 	host, _ := os.Hostname()
 	text := func(lg lang) (string, string) {
-		return host, TL(lg, "Агент обновлён: ", "Agent updated: ") + from + " → " + version
+		return TL(lg, "агент обновлён", "agent updated"), TL(lg, "Версия ", "Version ") + from + " → " + version
 	}
-	queueChannels(activeChannels(), channelMsg{Host: host, State: "info", RuleID: "agent-update", TS: nowMs()}, text, time.Now())
+	queueChannels(activeChannels(), channelMsg{Host: host, State: "info", RuleID: "agent-update", TS: nowMs()}, channelText(text, f.serverName(host)), time.Now())
 	if len(f.Tokens) == 0 {
 		return
 	}
@@ -357,6 +357,7 @@ func announceUpdate() {
 		msgs[i].Sound = ""
 		msgs[i].InterruptionLevel = "passive"
 	}
+	f.address(msgs, host, "⬆️", "")
 	_, dead, _ := sendPush(msgs)
 	pruneDeadTokens(dead)
 }

@@ -56,7 +56,7 @@ func TestStepLogins(t *testing.T) {
 	if err != nil || len(ev) != 1 {
 		t.Fatalf("events: %+v %v", ev, err)
 	}
-	if ev[0].State != "info" || ev[0].Subject != "sam@203.0.114.8" || ev[0].Message != "Вход sam с нового адреса 203.0.114.8, по паролю" {
+	if ev[0].State != "info" || ev[0].Subject != "sam@203.0.114.8" || ev[0].Message != "Вошли под sam с нового адреса 203.0.114.8, по паролю" {
 		t.Fatalf("%+v", ev[0])
 	}
 	// Nothing new: no events, offset kept.

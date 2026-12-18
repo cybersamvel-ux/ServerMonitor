@@ -58,7 +58,8 @@ const CRITICAL: Record<string, string> = {
 const describe = (s: Service) => s.description || short(s.name);
 
 export default function ServicesScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // `find`: opened from an alert about this service.
+  const { id, find } = useLocalSearchParams<{ id: string; find?: string }>();
   const theme = useTheme();
   const q = useAgentQuery<Service[]>(id, ['services'], { pollMs: 15_000 });
   const platform = useServerPlatform(id);
@@ -72,7 +73,7 @@ export default function ServicesScreen() {
   const [autoBusy, setAutoBusy] = useBusyState<string | null>(null, 'autoBusy');
   const autoOf = (name: string) =>
     auto.data?.get(name) ?? auto.data?.get(`${name}.service`) ?? auto.data?.get(short(name));
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(find ?? '');
   const [filter, setFilter] = useState<Filter>('all');
   const [showSystem, setShowSystem] = useState(false);
 

@@ -3,15 +3,17 @@
  * digest, and one server watching another from outside (agent 0.3.0+).
  */
 import * as Notifications from 'expo-notifications';
-import { router, type Href } from 'expo-router';
+import { router } from 'expo-router';
 import { Alert } from 'react-native';
 
 import { logAction } from './action-log';
 import { AgentError, agentAtLeast, base64Encode, runAgent } from './agent';
+import { alertHref } from './alert-links';
 import type { AlertRule } from './alerts';
 import { hostTarget } from './bulk-alerts';
 import { setMaintenance, syncQuietHours, untilText } from './maintenance';
-import { getPushToken, previousPushTokens } from './notifications';
+import { getPushToken, previousPushTokens, pushAllowed } from './notifications';
+import { loadItem, saveItem } from './storage';
 import { allServers, serversReady, type Server } from './servers';
 import { getSettings, type DigestSettings } from './settings';
 import { isEn, tr } from './i18n';
@@ -53,8 +55,10 @@ export async function registerNotificationActions() {
 type PushData = {
   serverId?: string;
   serverHostname?: string;
+  ruleId?: string;
   metric?: string;
   target?: string;
+  state?: string;
 };
 
 async function agentVersion(server: Server) {
@@ -67,16 +71,26 @@ const isOld = (e: unknown) => e instanceof AgentError && e.code === 'BAD_ARGS';
 async function serverOf(data: PushData | undefined) {
   await serversReady;
   return (
+    // The server's own id first: two servers may have the same hostname.
     allServers().find((s) => s.id === data?.serverId) ??
     allServers().find((s) => s.agentHostname && s.agentHostname === data?.serverHostname)
   );
 }
 
+let handled = '';
+
 /** A tap or a button on an alert notification. */
 export async function handleNotificationResponse(response: Notifications.NotificationResponse) {
+  // A tap that started the app comes twice: as the last response and to the listener.
+  const key = `${response.notification.request.identifier}|${response.notification.date}|${response.actionIdentifier}`;
+  if (key === handled) return;
+  handled = key;
   const data = response.notification.request.content.data as PushData | undefined;
   const server = await serverOf(data);
-  if (!server) return;
+  if (!server) {
+    router.push('/alerts');
+    return;
+  }
   const action = response.actionIdentifier;
   if (action === MUTE) {
     const until = Date.now() + 60 * 60_000;
@@ -106,6 +120,7 @@ export async function handleNotificationResponse(response: Notifications.Notific
   }
   if (action === RESTART && data?.target) {
     const isService = data.metric === 'service_down';
+    const name = data.target.replace(/\.service$/, '');
     const what = isService
       ? tr(`Сервис ${data.target}`, `Service ${data.target}`)
       : tr(`Контейнер ${data.target}`, `Container ${data.target}`);
@@ -121,8 +136,8 @@ export async function handleNotificationResponse(response: Notifications.Notific
       Alert.alert(
         tr('Перезапущен', 'Restarted'),
         tr(
-          `${server.name}: ${what.toLowerCase()} перезапущен.`,
-          `${server.name}: ${what.toLowerCase()} restarted.`,
+          `${server.name}: ${isService ? 'сервис' : 'контейнер'} ${name} перезапущен.`,
+          `${server.name}: ${isService ? 'service' : 'container'} ${name} restarted.`,
         ),
       );
     } catch (e) {
@@ -136,10 +151,42 @@ export async function handleNotificationResponse(response: Notifications.Notific
         e instanceof Error ? e.message : String(e),
       );
     }
-    router.push(`/server/${server.id}/${isService ? 'services' : 'docker'}` as Href);
-    return;
   }
-  router.push(`/server/${server.id}/alerts` as Href);
+  router.push(alertHref(server, data ?? {}, allServers()));
+}
+
+// ---------- the server's name in pushes (agent 0.4.2+) ----------
+
+const NAMES_KEY = 'push.serverNames.v1';
+
+/**
+ * Tells the agent what this phone calls the server and its id: pushes then show that
+ * name instead of the hostname and open exactly this server. `always`: even if already told.
+ */
+export async function tellServerName(server: Server, always = false) {
+  if (server.host === 'demo' || server.alertsMuted || !(await pushAllowed())) return;
+  const token = await getPushToken().catch(() => null);
+  if (!token) return;
+  const told = JSON.parse((await loadItem(NAMES_KEY)) ?? '{}') as Record<string, string>;
+  const now = `${token}|${server.name}`;
+  if (!always && told[server.id] === now) return;
+  const ok = await runAgent(
+    server,
+    ['push', 'phone', token, server.id, base64Encode(server.name)],
+    { root: true },
+  ).then(
+    () => true,
+    () => false, // an older agent, or no connection: next time
+  );
+  if (!ok) return;
+  const latest = JSON.parse((await loadItem(NAMES_KEY)) ?? '{}') as Record<string, string>;
+  await saveItem(NAMES_KEY, JSON.stringify({ ...latest, [server.id]: now }));
+}
+
+/** A renamed server: its pushes get the new name. */
+export async function tellRenamed(server: Server) {
+  const told = JSON.parse((await loadItem(NAMES_KEY)) ?? '{}') as Record<string, string>;
+  if (told[server.id]) await tellServerName(server);
 }
 
 // ---------- reminders and digest: kept by the agent ----------
@@ -180,6 +227,7 @@ export async function syncNotifyPrefs(server: Server) {
     await runAgent(server, ['push', 'lang', token, isEn ? 'en' : 'ru'], { root: true }).catch(
       () => {},
     );
+    await tellServerName(server, true);
     await runAgent(server, digestArgs(token, s.digest), { root: true });
     return true;
   } catch (e) {
