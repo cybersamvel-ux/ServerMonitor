@@ -30,3 +30,20 @@ describe('bulkValues', () => {
     expect(bulkValues(fields, 'c.com;bob', {})[0].values.owner).toBe('bob');
   });
 });
+
+describe('bulkValues edge cases', () => {
+  it('ignores words past the last field and keeps CRLF lines apart', () => {
+    const rows = bulkValues(fields, 'a.com web 8.1 extra\r\nb.com web\r\n', {});
+    expect(rows.map((r) => r.values.domain)).toEqual(['a.com', 'b.com']);
+    expect(rows[0].values.php).toBe('8.1');
+    expect(rows[1].values.php).toBe('8.2');
+  });
+
+  it('a line value wins over the shared one', () => {
+    expect(bulkValues(fields, 'a.com bob', { owner: 'web' })[0].values.owner).toBe('bob');
+  });
+
+  it('nothing pasted gives no rows', () => {
+    expect(bulkValues(fields, '  \n# only a comment\n', { owner: 'web' })).toEqual([]);
+  });
+});

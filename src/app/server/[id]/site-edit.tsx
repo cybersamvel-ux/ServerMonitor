@@ -6,6 +6,7 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { BulkResults } from '@/components/panel-bulk';
+import { parseDomainList, specFor, takenDomains } from '@/lib/site-batch';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, ErrorText, Field, Input, notify } from '@/components/ui';
@@ -172,23 +173,9 @@ export default function SiteEditScreen() {
         }
       : null,
   };
-  const batchDomains = [
-    ...new Set(
-      batchText
-        .split(/[\s,;]+/)
-        .map((x) =>
-          x
-            .trim()
-            .toLowerCase()
-            .replace(/^https?:\/\//, '')
-            .replace(/\/.*$/, ''),
-        )
-        .filter((x) => x && x !== spec.domain.trim().toLowerCase()),
-    ),
-  ];
-  const badBatch = batchDomains.filter(
-    (x) => !/^[a-z0-9*]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9-]+)+$/.test(x),
-  );
+  const { domains: batchDomains, bad: badList } = parseDomainList(batchText, spec.domain);
+  const takenBatch = takenDomains(batchDomains, sites.data ?? []);
+  const badBatch = [...badList, ...takenBatch];
   const errs = web ? specErrors(full, web) : [];
   const authNeedsPw = authOn && !password && !existing?.spec.auth?.hash;
   // Other managed sites already serving these names.
@@ -231,12 +218,7 @@ export default function SiteEditScreen() {
       const extra = isNew ? batchDomains : [];
       const got: typeof batch = [];
       for (const dom of extra) {
-        const one: SiteSpec = {
-          ...full,
-          domain: dom,
-          aliases: [],
-          root: full.root.split(full.domain).join(dom),
-        };
+        const one = specFor(full, dom);
         try {
           const x = await applySite(s, web, one, { email: email.trim() || undefined }, setJob);
           got.push({
@@ -414,7 +396,12 @@ export default function SiteEditScreen() {
                       type="small"
                       style={{ color: badBatch.length ? theme.danger : theme.textSecondary }}>
                       {badBatch.length
-                        ? tr(`Неверный домен: ${badBatch[0]}`, `Invalid domain: ${badBatch[0]}`)
+                        ? badList.length
+                          ? tr(`Неверный домен: ${badList[0]}`, `Invalid domain: ${badList[0]}`)
+                          : tr(
+                              `Уже есть сайт: ${takenBatch.join(', ')}`,
+                              `A site already exists: ${takenBatch.join(', ')}`,
+                            )
                         : tr(
                             `Будет создано сайтов: ${batchDomains.length + 1}. Каждый — отдельно, со своим сертификатом.`,
                             `Sites to create: ${batchDomains.length + 1}. Each separately, with its own certificate.`,
