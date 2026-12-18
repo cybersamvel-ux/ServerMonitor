@@ -761,7 +761,15 @@ export default function ServersScreen() {
         scrollY={scrollY}
         title={tr('Серверы', 'Servers')}
         onSettings={() => router.push('/settings')}
-        onAdd={() => router.push('/add-server')}
+        onAdd={() =>
+          showSheet(tr('Добавить', 'Add'), undefined, [
+            { text: tr('Один сервер', 'One server'), run: () => router.push('/add-server') },
+            {
+              text: tr('Импорт списка (CSV, ssh config)', 'Import a list (CSV, ssh config)'),
+              run: () => router.push('/import-servers'),
+            },
+          ])
+        }
         onSelect={servers.length > 1 ? () => startSelect() : undefined}
         selection={
           selecting

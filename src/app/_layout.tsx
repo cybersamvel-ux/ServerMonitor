@@ -193,6 +193,10 @@ export default function RootLayout() {
           <Stack.Screen name="server/[id]/backups" options={{ title: tr('Бэкапы', 'Backups') }} />
           <Stack.Screen name="groups" options={{ title: tr('Группы', 'Groups') }} />
           <Stack.Screen
+            name="import-servers"
+            options={{ presentation: 'modal', title: tr('Импорт серверов', 'Import servers') }}
+          />
+          <Stack.Screen
             name="search"
             options={{ presentation: 'modal', title: tr('Поиск', 'Search') }}
           />

@@ -71,6 +71,11 @@ export function EmptyServers() {
           onPress={() => router.push('/add-server')}
         />
         <Button
+          title={tr('Импорт списка серверов', 'Import a server list')}
+          variant="secondary"
+          onPress={() => router.push('/import-servers')}
+        />
+        <Button
           title={tr('Посмотреть демо', 'Try the demo')}
           variant="secondary"
           onPress={() =>
