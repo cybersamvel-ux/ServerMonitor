@@ -93,7 +93,6 @@ export type Session = {
   chunks: Uint8Array[];
   size: number;
   shell: Shell | null;
-  listeners: Set<(chunk: Uint8Array) => void>;
   passwordSent: boolean;
   cols: number;
   rows: number;
@@ -101,6 +100,8 @@ export type Session = {
 
 const KEEP_BYTES = 256 * 1024;
 const sessions = new Map<string, Session>();
+/** Output listeners by session key: a screen may subscribe before its session exists. */
+const listeners = new Map<string, Set<(chunk: Uint8Array) => void>>();
 const watchers = new Set<() => void>();
 let version = 0;
 
@@ -158,7 +159,6 @@ export async function startSession(
     chunks: [],
     size: 0,
     shell: null,
-    listeners: new Set(),
     passwordSent: false,
     cols: size.cols,
     rows: size.rows,
@@ -209,7 +209,7 @@ export async function startSession(
           }
           seen += chunk.length;
           keep(s, chunk);
-          s.listeners.forEach((f) => f(chunk));
+          listeners.get(key)?.forEach((f) => f(chunk));
         },
         onClosed: (code) => {
           s.shell = null;
@@ -249,11 +249,12 @@ export function resizeSession(key: string, cols: number, rows: number) {
 
 /** Live output; returns an unsubscribe. */
 export function listenSession(key: string, fn: (chunk: Uint8Array) => void) {
-  const s = sessions.get(key);
-  if (!s) return () => {};
-  s.listeners.add(fn);
+  let set = listeners.get(key);
+  if (!set) listeners.set(key, (set = new Set()));
+  set.add(fn);
   return () => {
-    s.listeners.delete(fn);
+    set.delete(fn);
+    if (!set.size) listeners.delete(key);
   };
 }
 

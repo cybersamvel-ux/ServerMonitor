@@ -172,14 +172,16 @@ export default function TerminalScreen() {
   // Page ready: replay what the session already showed, then follow it.
   useEffect(() => {
     if (!page) return;
-    const s = getSession(key);
-    if (s?.chunks.length) push(joinChunks(s.chunks));
     const off = listenSession(key, push);
-    if (!s || s.state === 'closed') {
-      if (!s?.error) connect();
-    }
+    const s = getSession(key);
+    if (s && s.state !== 'closed') {
+      if (s.chunks.length) push(joinChunks(s.chunks));
+    } else if (!s?.error) {
+      // Nothing running (or it ended while the screen was closed): a fresh shell.
+      clearSessionHistory(key);
+      connect();
+    } else if (s.chunks.length) push(joinChunks(s.chunks));
     return off;
-    // The listener must follow the session object, which a reconnect keeps.
   }, [page, key, push, connect]);
 
   // Back from the background: the OS closed the connection meanwhile.
@@ -250,6 +252,12 @@ export default function TerminalScreen() {
     connect();
   };
 
+  /** Ends the session and closes the screen. */
+  const leave = () => {
+    void closeSession(key);
+    if (router.canGoBack()) router.back();
+  };
+
   const end = () =>
     Alert.alert(
       tr('Завершить сеанс?', 'End the session?'),
@@ -268,8 +276,7 @@ export default function TerminalScreen() {
           text: tr('Завершить', 'End'),
           style: 'destructive',
           onPress: () => {
-            js('window.smReset()');
-            void closeSession(key);
+            leave();
           },
         },
       ],
@@ -332,6 +339,16 @@ export default function TerminalScreen() {
   };
 
   const state = session?.state ?? 'connecting';
+
+  // The shell ended normally (exit, Ctrl+D): close the screen like a terminal window.
+  // Only a shell this screen saw running: one that ended earlier gets a fresh start instead.
+  const exited = state === 'closed' && session?.exitCode === 0 && !session.error;
+  const sawOpen = useRef(false);
+  useEffect(() => {
+    if (state === 'open') sawOpen.current = true;
+    if (exited && sawOpen.current) leave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, exited]);
   const title =
     target.kind === 'host'
       ? `${server?.name ?? ''}${target.root ? ' · root' : ''}`
@@ -435,6 +452,7 @@ export default function TerminalScreen() {
                 }
                 onPress={session?.tmux ? connect : restart}
               />
+              <Button title={tr('Закрыть', 'Close')} variant="secondary" onPress={leave} />
             </>
           )}
         </View>
