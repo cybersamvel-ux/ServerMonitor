@@ -6,27 +6,46 @@
  */
 import { logged } from './action-log';
 import { base64Encode, runShell, shq } from './agent';
-import type { Forge } from './git-forge';
+import { type Forge, forgeError, G, GIT_ENV, gitJob, HOME, OWN, validPath } from './git-forge';
+import { composeScript, type ComposeProject } from './docker-tools';
 import { tr } from './i18n';
 import { runJob, type JobProgress } from './jobs';
+import { editCrontab, startCron } from './schedule';
 import type { Server } from './servers';
 
-const HOME = 'export HOME="${HOME:-/root}"';
-const G = "git -c safe.directory='*'";
 export const DEPLOY_DIR = '/usr/local/lib/smdeploy';
 export const DEPLOY_LOG_DIR = '/var/log/smdeploy';
 
 export type RemoteRef = { forge: Forge; host: string; slug: string };
 
-const validPath = (p: string) => /^\/[^\0\n'"`$\\]*$/.test(p) && !p.includes('/../');
-
-/** Stable short name for a repository path: /opt/my app → opt-my-app. */
-export const deployId = (path: string) =>
+const slugOf = (path: string) =>
   path
     .replace(/^\/+|\/+$/g, '')
     .replace(/[^A-Za-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60) || 'root';
+
+/**
+ * Stable short name for a repository path: /opt/app → opt-app. When another path would
+ * give the same one (/opt/my-app and /opt/my/app), a hash of the path is added.
+ */
+export function deployId(path: string) {
+  const slug = slugOf(path);
+  const p = path.replace(/\/+$/, '');
+  if (`/${slug.replace(/-/g, '/')}` === p) return slug;
+  let h = 5381;
+  for (const c of p) h = (Math.imul(h, 33) ^ c.codePointAt(0)!) >>> 0;
+  return `${slug}-${h.toString(36)}`;
+}
+
+/** $ID: the repository's deploy script; older app versions named it without the hash. */
+const resolveId = (path: string) => {
+  const id = deployId(path);
+  const old = slugOf(path);
+  return old === id
+    ? `ID=${id}`
+    : `ID=${id}; [ ! -f ${DEPLOY_DIR}/${id}.sh ] && grep -qxF ${shq(`# ServerMonitor autodeploy: ${path}`)} ${DEPLOY_DIR}/${old}.sh 2>/dev/null && ID=${old}`;
+};
 
 // ---------- autodeploy ----------
 
@@ -37,7 +56,19 @@ export type DeployConfig = {
   command: string;
 };
 
-export const DEFAULT_COMPOSE_CMD = 'docker compose up -d --build --remove-orphans';
+export const DEFAULT_COMPOSE_CMD = 'docker compose up -d --build';
+
+/** Rebuilds the project the way it was started: its own files and name, if it runs already. */
+export function composeCommandFor(projects: ComposeProject[]) {
+  if (projects.length !== 1) return DEFAULT_COMPOSE_CMD;
+  const p = projects[0];
+  const own = p.files.length === 1 && /\/(docker-)?compose\.ya?ml$/.test(p.files[0]);
+  if ((own && !p.envFiles) || p.mixed) return DEFAULT_COMPOSE_CMD;
+  return composeScript(p, ['up -d --build'])
+    .split('\n')
+    .at(-1)!
+    .replace(/ 2>&1$/, '');
+}
 
 export type DeployState = {
   enabled: boolean;
@@ -47,52 +78,76 @@ export type DeployState = {
   log: string[];
   /** Last run: time (unix s), result and commits. */
   last: { time: number; ok: boolean; from: string; to: string } | null;
+  /** Why the last check could not even look at the repository. */
+  error?: string;
 };
 
-/** The script cron runs: fetch, and on new commits pull + command, logged. */
-function deployScript(path: string, cmd: string) {
+/** The script cron runs: fetch, and on new commits fast-forward + command, logged. */
+export function deployScript(path: string, cmd: string) {
   const id = deployId(path);
-  const log = `${DEPLOY_LOG_DIR}/${id}.log`;
   return `#!/bin/sh
 # ServerMonitor autodeploy: ${path}
 # SM_CMD_B64=${base64Encode(cmd)}
-export HOME="\${HOME:-/root}"
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-L=${shq(log)}
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin:$PATH"
+L=${DEPLOY_LOG_DIR}/${id}.log
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
-LOCK=/tmp/smdeploy-${id}.lock
-# A lock older than an hour is left from a crash.
-[ -d "$LOCK" ] && find "$LOCK" -maxdepth 0 -mmin +60 -exec rmdir {} \\; 2>/dev/null
-mkdir "$LOCK" 2>/dev/null || exit 0
-trap 'rmdir "$LOCK"' EXIT
-cd ${shq(path)} || { echo "=== $(date +%s) FAIL - - ${tr('папки нет', 'no folder')}" >> "$L"; exit 1; }
-GIT_TERMINAL_PROMPT=0 ${G} fetch -q origin 2>>"$L" || exit 1
-A=$(${G} rev-parse --short HEAD)
-B=$(${G} rev-parse --short '@{u}' 2>/dev/null) || exit 1
-[ "$A" = "$B" ] && [ -z "$SM_FORCE" ] && exit 0
-{
-  echo "--- $(date '+%Y-%m-%d %H:%M:%S') $A -> $B"
-  ok=1
-  ${G} pull --ff-only 2>&1 || ok=0
-  O=$(stat -c %u:%g . 2>/dev/null || stat -f %u:%g .); [ "$O" = "0:0" ] || chown -R "$O" . 2>/dev/null
-  if [ "$ok" = 1 ]; then
-    C=$(sed -n 's/^# SM_CMD_B64=//p' "$SELF" | base64 -d 2>/dev/null)
-    [ -n "$C" ] && { echo "$ $C"; sh -c "$C" 2>&1 || ok=0; }
+say() { [ -z "$SM_MANUAL" ] || printf '%s\\n' "$1"; }
+# The check itself failed: kept apart, or it would push the deploys out of the log.
+bad() { printf '%s\\n' "$1" > "$L.err"; say "$1"; exit 1; }
+LOCK="$L.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  p=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && { [ ! -d /proc/self ] || grep -q "${id}" "/proc/$p/cmdline" 2>/dev/null; }; then
+    say "${tr('Деплой уже выполняется', 'A deploy is already running')}"; [ -z "$SM_MANUAL" ]; exit
   fi
-  if [ "$ok" = 1 ]; then echo "=== $(date +%s) OK $A $B"; else echo "=== $(date +%s) FAIL $A $B"; fi
-} >> "$L" 2>&1
+  # Left from a crash or a reboot.
+  rm -f "$LOCK/pid"
+fi
+echo $$ > "$LOCK/pid"
+trap 'rm -f "$LOCK/pid" "$SMG" "$M"; rmdir "$LOCK" 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+${GIT_ENV}
+${OWN}
+cd ${shq(path)} 2>/dev/null || bad "${tr('Папки репозитория нет', 'The repository folder is gone')}"
+own_start
+F=$(${G} fetch -q 2>&1) || bad "$(printf '%s' "$F" | tail -n 3)"
+own_git
+B=$(${G} rev-parse --short '@{u}' 2>/dev/null) || bad "${tr('У ветки нет связи с удалённой', 'The branch has no remote one')}"
+rm -f "$L.err"
+A=$(${G} rev-parse --short HEAD)
+# Commits of the server's own are not news: only what it doesn't have yet.
+if [ "$(${G} rev-list --count 'HEAD..@{u}')" = 0 ] && [ -z "$SM_FORCE" ]; then
+  say "${tr('Новых коммитов нет', 'No new commits')}: $A"; exit 0
+fi
+OUT=$(${G} merge --ff-only '@{u}' 2>&1); R=$?
+own_tree
+# The same failure again: it is in the log already.
+[ $R != 0 ] && [ -z "$SM_MANUAL" ] && tail -n 1 "$L" 2>/dev/null | grep -q " FAIL $A $B$" && exit 1
+run() {
+  echo "--- $(date '+%Y-%m-%d %H:%M:%S') $A -> $B"
+  printf '%s\\n' "$OUT"
+  if [ $R = 0 ]; then
+    C=$(sed -n 's/^# SM_CMD_B64=//p' "$SELF" | base64 -d 2>/dev/null)
+    if [ -n "$C" ]; then printf '$ %s\\n' "$C"; (unset GIT_CONFIG_GLOBAL; sh -c "$C") </dev/null || R=$?; fi
+  fi
+  if [ $R = 0 ]; then echo "=== $(date +%s) OK $A $B"; else echo "=== $(date +%s) FAIL $A $B"; fi
+}
+if [ -n "$SM_MANUAL" ]; then run 2>&1 | tee -a "$L"; else run >> "$L" 2>&1; fi
+tail -n 1 "$L" | grep -q '^=== [0-9]* OK '; R=$?
 tail -n 1000 "$L" > "$L.tmp" && mv "$L.tmp" "$L"
+exit $R
 `;
 }
 
 export function deployStateCommand(path: string) {
   if (!validPath(path)) throw new Error(tr('Некорректный путь', 'Invalid path'));
-  const id = deployId(path);
-  return `S=${DEPLOY_DIR}/${id}.sh
+  return `${resolveId(path)}
+S=${DEPLOY_DIR}/$ID.sh; L=${DEPLOY_LOG_DIR}/$ID.log
 if [ -f "$S" ]; then echo "script=1"; sed -n 's/^# SM_CMD_B64=//p' "$S" | sed 's/^/cmd=/'; fi
-crontab -l 2>/dev/null | grep "# sm-deploy:${id}\\$" | head -n 1 | sed 's/^/cron=/'
+crontab -l 2>/dev/null | grep -v '^#' | grep "# sm-deploy:$ID\$" | head -n 1 | sed 's/^/cron=/'
+[ -f "$S" ] && [ -s "$L.err" ] && head -n 4 "$L.err" | sed 's/^/err=/'
 echo "@@LOG"
-tail -n 80 ${DEPLOY_LOG_DIR}/${id}.log 2>/dev/null
+tail -n 80 "$L" 2>/dev/null
 echo "__DEPLOY_OK__"`;
 }
 
@@ -118,7 +173,9 @@ export function parseDeployState(stdout: string): DeployState {
     .filter((l) => l.length);
   const lastLine = [...log].reverse().find((l) => l.startsWith('=== '));
   const m = lastLine?.match(/^=== (\d+) (OK|FAIL) (\S+) (\S+)/);
+  const error = [...head.matchAll(/^err=(.*)$/gm)].map((x) => x[1]).join('\n');
   return {
+    ...(error && { error }),
     enabled: /^script=1/m.test(head) && !!cron,
     every: min ? Number(min) : null,
     command,
@@ -128,71 +185,76 @@ export function parseDeployState(stdout: string): DeployState {
 }
 
 const cronLine = (id: string, every: number) =>
-  `${every === 60 ? '0 *' : every === 1 ? '* *' : `*/${every} *`} * * * ${DEPLOY_DIR}/${id}.sh # sm-deploy:${id}`;
+  `${every === 60 ? '0 *' : every === 1 ? '* *' : `*/${every} *`} * * * ${DEPLOY_DIR}/${id}.sh >/dev/null 2>&1 # sm-deploy:${id}`;
+
+/** Which script is the repository's now, when there is one. */
+async function currentId(server: Server, path: string) {
+  const r = await runShell(
+    server,
+    `${resolveId(path)}; [ -f ${DEPLOY_DIR}/$ID.sh ] && echo "id=$ID"; echo __ID_OK__`,
+    { root: true },
+  );
+  if (!r.stdout.includes('__ID_OK__'))
+    throw new Error(r.stderr.trim() || tr('Сервер не ответил', 'The server did not answer'));
+  return r.stdout.match(/^id=([\w-]+)/m)?.[1] ?? deployId(path);
+}
+
+const notJob = (id: string) => (l: string) => !l.trimEnd().endsWith(`# sm-deploy:${id}`);
 
 export function enableDeploy(server: Server, path: string, cfg: DeployConfig) {
   if (!validPath(path)) throw new Error(tr('Некорректный путь', 'Invalid path'));
   if (/[\n\r]/.test(cfg.command))
     throw new Error(tr('Команда должна быть одной строкой', 'The command must be one line'));
   const id = deployId(path);
+  const file = `${DEPLOY_DIR}/${id}.sh`;
   const script = deployScript(path, cfg.command.trim());
-  const cmd = `set -e
-command -v crontab >/dev/null 2>&1 || { echo "${tr('Нет cron (crontab) на сервере', 'No cron (crontab) on the server')}"; exit 1; }
-mkdir -p ${DEPLOY_DIR} ${DEPLOY_LOG_DIR}
-printf %s ${base64Encode(script)} | base64 -d > ${DEPLOY_DIR}/${id}.sh
-chmod 700 ${DEPLOY_DIR}/${id}.sh
-CUR=$(crontab -l 2>/dev/null | grep -v "# sm-deploy:${id}\\$" || true)
-{ [ -n "$CUR" ] && printf '%s\\n' "$CUR"; echo ${shq(cronLine(id, cfg.every))}; } | crontab -
-echo __DONE__`;
   return logged(server, tr(`Автодеплой ${path}`, `Autodeploy ${path}`), async () => {
-    const r = await runShell(server, `${cmd} 2>&1`, { root: true });
+    const old = await currentId(server, path);
+    const r = await runShell(
+      server,
+      // The log has the commands' output, the command may have secrets: root only.
+      `umask 077; mkdir -p ${DEPLOY_DIR} ${DEPLOY_LOG_DIR} && chmod 700 ${DEPLOY_DIR} ${DEPLOY_LOG_DIR} && echo ${base64Encode(script)} | base64 -d > ${file}.new && sh -n ${file}.new && chmod 700 ${file}.new && mv ${file}.new ${file} && echo __DONE__`,
+      { root: true },
+    );
     if (!r.stdout.includes('__DONE__'))
       throw new Error(
-        r.stdout.trim().split('\n').slice(-3).join('\n') || tr('Не получилось', "Didn't work"),
+        r.stderr.trim().split('\n').slice(-3).join('\n') || tr('Не получилось', "Didn't work"),
       );
+    await startCron(server);
+    await editCrontab(server, 'root', (lines) => [
+      ...lines.filter(notJob(id)).filter(notJob(old)),
+      cronLine(id, cfg.every),
+    ]);
+    if (old !== id) await runShell(server, `rm -f ${DEPLOY_DIR}/${old}.sh`, { root: true });
   });
 }
 
 export function disableDeploy(server: Server, path: string) {
   if (!validPath(path)) throw new Error(tr('Некорректный путь', 'Invalid path'));
-  const id = deployId(path);
-  return logged(server, tr(`Автодеплой выключен: ${path}`, `Autodeploy off: ${path}`), () =>
-    runShell(
-      server,
-      `CUR=$(crontab -l 2>/dev/null | grep -v "# sm-deploy:${id}\\$"); if [ -n "$CUR" ]; then printf '%s\\n' "$CUR" | crontab -; else crontab -r 2>/dev/null; fi; rm -f ${DEPLOY_DIR}/${id}.sh; echo __DONE__`,
-      { root: true },
-    ),
-  );
+  return logged(server, tr(`Автодеплой выключен: ${path}`, `Autodeploy off: ${path}`), async () => {
+    const id = await currentId(server, path);
+    await editCrontab(server, 'root', (lines) => lines.filter(notJob(id)));
+    await runShell(server, `rm -f ${DEPLOY_DIR}/${id}.sh ${DEPLOY_LOG_DIR}/${id}.log.err`, {
+      root: true,
+    });
+  });
 }
 
 /** Runs the deploy script now; `force` runs the command even without new commits. */
-export async function runDeployNow(
+export function runDeployNow(
   server: Server,
   path: string,
   force: boolean,
   onProgress?: (j: JobProgress) => void,
 ) {
-  const id = deployId(path);
-  const L = `${DEPLOY_LOG_DIR}/${id}.log`;
-  const script = `${HOME}
-echo "==> ${tr('Деплой', 'Deploy')}"
-N=$(wc -l < ${L} 2>/dev/null || echo 0)
-${force ? 'SM_FORCE=1 ' : ''}sh ${DEPLOY_DIR}/${id}.sh
-rc=$?
-tail -n +$((N + 1)) ${L} 2>/dev/null | tail -n 60
-tail -n 1 ${L} 2>/dev/null | grep -q '^=== [0-9]* FAIL' && exit 1
-exit $rc`;
-  const job = await runJob(server, tr(`Деплой ${path}`, `Deploy ${path}`), script, onProgress, {
-    maxMinutes: 30,
-  });
-  if (job.rc !== 0)
-    throw new Error(
-      job.lines
-        .filter((l) => !l.startsWith('==> '))
-        .slice(-4)
-        .join('\n') || tr('Деплой не удался', 'Deploy failed'),
-    );
-  return job;
+  if (!validPath(path)) throw new Error(tr('Некорректный путь', 'Invalid path'));
+  return gitJob(
+    server,
+    tr(`Деплой ${path}`, `Deploy ${path}`),
+    `${resolveId(path)}\nSM_MANUAL=1 ${force ? 'SM_FORCE=1 ' : ''}sh ${DEPLOY_DIR}/$ID.sh`,
+    onProgress,
+    { maxMinutes: 60 },
+  );
 }
 
 // ---------- deploy key ----------
@@ -222,6 +284,47 @@ export function parseKeyState(stdout: string): KeyState {
   };
 }
 
+/** Sets origin and its SSH command; puts the old ones back when fetch doesn't work with them. */
+const SWITCH = String.raw`switch_origin() {
+  OU=$(${G} remote get-url origin); OC=$(${G} config --local --get core.sshCommand)
+  ${G} remote set-url origin "$1"
+  if [ -n "$2" ]; then ${G} config core.sshCommand "$2"; else ${G} config --unset core.sshCommand; fi
+  ${G} fetch -q origin 2>&1; rc=$?
+  if [ $rc != 0 ]; then
+    ${G} remote set-url origin "$OU"
+    if [ -n "$OC" ]; then ${G} config core.sshCommand "$OC"; else ${G} config --unset core.sshCommand; fi
+    echo "${tr('Проверка не прошла, адрес репозитория оставлен прежним', 'The check failed, the repository’s address is left as it was')}"
+  fi
+  own_git
+  return $rc
+}`;
+
+/** Back to https with the account's token. The key stays in the forge's settings. */
+export function removeDeployKey(
+  server: Server,
+  path: string,
+  r: RemoteRef,
+  onProgress?: (j: JobProgress) => void,
+) {
+  if (!validPath(path)) throw new Error(tr('Некорректный путь', 'Invalid path'));
+  return gitJob(
+    server,
+    tr(`Ключ развёртывания убран: ${r.slug}`, `Deploy key off: ${r.slug}`),
+    `${GIT_ENV}
+${OWN}
+${SWITCH}
+trap 'rm -f "$SMG" "$M"' EXIT
+cd ${shq(path)} || exit 1
+own_start
+K=$(${G} config --local --get core.sshCommand | grep -oE '[^ "]*/\\.ssh/sm-deploy-[A-Za-z0-9-]+' | head -n 1)
+switch_origin ${shq(`https://${r.host}/${r.slug}.git`)} "" || exit 1
+[ -n "$K" ] && rm -f "$K" "$K.pub"
+echo "${tr('Готово: репозиторий тянется по токену', 'Done: the repository pulls with the token')}"`,
+    onProgress,
+    { maxMinutes: 5 },
+  );
+}
+
 /**
  * Creates an ed25519 key for this repository, adds it to GitHub / GitLab as
  * a deploy key (read-only unless `write`), and switches the repository's
@@ -241,7 +344,10 @@ export async function setupDeployKey(
     r.forge === 'github'
       ? `GH_HOST=${shq(r.host)} gh repo deploy-key add "$K.pub" -R ${shq(r.slug)} --title "${title} $(hostname)"${write ? ' --allow-write' : ''} > "$T" 2>&1 || ADD_FAIL=1; cat "$T"`
       : `glab api --hostname ${shq(r.host)} -X POST "projects/${encodeURIComponent(r.slug)}/deploy_keys" -f title="${title} $(hostname)" -f key="$(cat "$K.pub")" -F can_push=${write} >/dev/null 2>"$T" || { cat "$T"; ADD_FAIL=1; }`;
-  const script = `${HOME}
+  const script = `${GIT_ENV}
+${OWN}
+${SWITCH}
+trap 'rm -f "$SMG" "$M"' EXIT
 set -e
 K="$HOME/.ssh/sm-deploy-${id}"
 T=$(mktemp)
@@ -260,11 +366,18 @@ if [ -n "$ADD_FAIL" ]; then
 fi
 echo "==> ${tr('Переключаю origin на SSH', 'Switching origin to SSH')}"
 cd ${shq(path)}
-${G} config core.sshCommand "ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-${G} remote set-url origin ${shq(`git@${r.host.replace(/:\d+$/, '')}:${r.slug}.git`)}
-GIT_TERMINAL_PROMPT=0 ${G} fetch -q origin 2>&1 || { echo "${tr('git fetch по ключу не прошёл', 'git fetch with the key failed')}"; exit 1; }
+set +e
+own_start
+U=${shq(`git@${r.host.replace(/:\d+$/, '')}:${r.slug}.git`)}
+${
+  // A GitLab of one's own may listen for SSH on another port.
+  r.forge === 'gitlab'
+    ? `X=$(glab api --hostname ${shq(r.host)} "projects/${encodeURIComponent(r.slug)}" 2>/dev/null | grep -o '"ssh_url_to_repo":"[^"]*"' | head -n 1 | cut -d'"' -f4); [ -n "$X" ] && U=$X`
+    : ':'
+}
+switch_origin "$U" "ssh -i $K -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new" || exit 1
 echo "${tr('Готово: репозиторий тянется по ключу', 'Done: the repository pulls with the key')}"`;
-  const job = await runJob(
+  return gitJob(
     server,
     tr(`Ключ развёртывания ${r.slug}`, `Deploy key ${r.slug}`),
     script,
@@ -273,14 +386,6 @@ echo "${tr('Готово: репозиторий тянется по ключу'
       maxMinutes: 5,
     },
   );
-  if (job.rc !== 0)
-    throw new Error(
-      job.lines
-        .filter((l) => !l.startsWith('==> ') && !l.startsWith('ssh-ed25519'))
-        .slice(-4)
-        .join('\n') || tr('Не получилось', "Didn't work"),
-    );
-  return job;
 }
 
 // ---------- releases ----------
@@ -301,7 +406,7 @@ const RE_TAG = /^[A-Za-z0-9._\-/+]+$/;
 export function releasesCommand(r: RemoteRef) {
   const enc = encodeURIComponent(r.slug);
   return r.forge === 'github'
-    ? `${HOME}; timeout 30 gh api --hostname ${shq(r.host)} "repos/${r.slug}/releases?per_page=30" 2>&1`
+    ? `${HOME}; timeout 30 gh api --hostname ${shq(r.host)} "repos/${r.slug}/releases?per_page=30" --jq 'map({tag_name,name,published_at,created_at,prerelease,draft,html_url,assets:(.assets|map({name,size,download_count}))})' 2>&1`
     : `${HOME}; timeout 30 glab api --hostname ${shq(r.host)} "projects/${enc}/releases?per_page=30" 2>&1`;
 }
 
@@ -309,8 +414,7 @@ export function parseReleases(forge: Forge, stdout: string): Release[] {
   const i = stdout.indexOf('[');
   if (i < 0)
     throw new Error(
-      stdout.trim().split('\n').slice(-2).join('\n') ||
-        tr('Не удалось получить релизы', 'Could not get releases'),
+      forgeError(stdout) || tr('Не удалось получить релизы', 'Could not get releases'),
     );
   const rows = JSON.parse(stdout.slice(i)) as Record<string, unknown>[];
   return rows.map((x) => {
@@ -357,7 +461,9 @@ export const extractDir = (dir: string, asset: string) =>
  * leading "/" and refuse "../"), unzip / bsdtar / python3 for zip. One
  * top-level folder in the archive is lifted up, so X holds the files.
  */
-const EXTRACT = String.raw`rm -rf "$X.sm-tmp"; mkdir -p "$X.sm-tmp"
+const EXTRACT = String.raw`# What is there already may be in use: it stays, the new one goes next to it.
+[ -e "$X" ] && X="$X-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$X.sm-tmp"
 case "$A" in
   *.zip|*.ZIP)
     if command -v unzip >/dev/null 2>&1; then unzip -q -o "$A" -d "$X.sm-tmp"
@@ -371,7 +477,8 @@ esac || { rm -rf "$X.sm-tmp"; echo "__NOEXTRACT__"; exit 1; }
 # One folder at the top (app-1.2/…): use its contents.
 n=$(ls -A "$X.sm-tmp" | wc -l)
 if [ "$n" -eq 1 ] && [ -d "$X.sm-tmp/$(ls -A "$X.sm-tmp")" ]; then S="$X.sm-tmp/$(ls -A "$X.sm-tmp")"; else S="$X.sm-tmp"; fi
-rm -rf "$X"; mv "$S" "$X"; rm -rf "$X.sm-tmp"
+mv "$S" "$X"; rm -rf "$X.sm-tmp"
+echo "__DIR__$X"
 echo "==> ${'$'}{X}"
 ls -la "$X" | head -n 20`;
 
@@ -407,17 +514,21 @@ A=${shq(`${dir.replace(/\/+$/, '')}/${asset}`)}; X=${shq(extractDir(dir, asset))
 ${EXTRACT}`
       : ''
   }`;
-  const job = await runJob(
-    server,
-    tr(`Релиз ${tag}: ${asset}`, `Release ${tag}: ${asset}`),
-    script,
-    onProgress,
-    {
-      maxMinutes: 30,
-    },
-  );
-  if (job.rc !== 0) {
-    const text = job.lines.join('\n');
+  let lines: string[] = [];
+  try {
+    const job = await runJob(
+      server,
+      tr(`Релиз ${tag}: ${asset}`, `Release ${tag}: ${asset}`),
+      script,
+      (j) => {
+        lines = j.lines;
+        onProgress?.(j);
+      },
+      { maxMinutes: 60 },
+    );
+    lines = job.lines;
+  } catch (e) {
+    const text = lines.join('\n');
     if (text.includes('__NOEXTRACT__'))
       throw new Error(
         text.includes('NO_UNZIP')
@@ -430,14 +541,9 @@ ${EXTRACT}`
               'Downloaded, but the archive did not extract — it may be damaged or not an archive.',
             ),
       );
-    throw new Error(
-      job.lines
-        .filter((l) => !l.startsWith('==> '))
-        .slice(-4)
-        .join('\n') || tr('Не удалось скачать', 'Download failed'),
-    );
+    throw e;
   }
   return opts.extract && isArchive(asset)
-    ? extractDir(dir, asset)
+    ? (lines.find((l) => l.startsWith('__DIR__'))?.slice(7) ?? extractDir(dir, asset))
     : `${dir.replace(/\/+$/, '')}/${asset}`;
 }

@@ -12,7 +12,7 @@ import { ScreenSkeleton } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
-  DEFAULT_COMPOSE_CMD,
+  composeCommandFor,
   deployStateCommand,
   disableDeploy,
   enableDeploy,
@@ -20,12 +20,15 @@ import {
   runDeployNow,
   type DeployConfig,
 } from '@/lib/git-deploy';
+import { COMPOSE_PROJECTS_COMMAND, composeProjects, gitError, projectsIn } from '@/lib/git-forge';
 import { when } from '@/lib/history';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
+
+const parseP = (r: { stdout: string }) => composeProjects(r.stdout);
 
 const EVERY: DeployConfig['every'][] = [1, 5, 15, 60];
 
@@ -50,9 +53,12 @@ export default function GitDeployScreen() {
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [job, setJob] = useTaskState<JobProgress | null>('job', null);
 
+  const projects = useShellQuery(id, COMPOSE_PROJECTS_COMMAND, parseP, { root: true });
+  const composeCmd = composeCommandFor(path ? projectsIn(path, projects.data ?? []) : []);
+
   const st = q.data;
   const curEvery = every ?? ((st?.every as DeployConfig['every']) || 5);
-  const curCmd = command ?? (st?.enabled ? st.command : compose === '1' ? DEFAULT_COMPOSE_CMD : '');
+  const curCmd = command ?? (st?.enabled ? st.command : compose === '1' ? composeCmd : '');
   const changed = !!st?.enabled && (curEvery !== st.every || curCmd.trim() !== st.command);
 
   const server = () => (id ? getServer(id) : undefined);
@@ -134,6 +140,12 @@ export default function GitDeployScreen() {
                   : tr('выключен', 'off')
               }
             />
+            {!!st.error && (
+              <InfoRow
+                label={tr('Проверка не удаётся', 'The check fails')}
+                value={gitError(st.error) || st.error}
+              />
+            )}
             {st.last && (
               <InfoRow
                 label={tr('Последний деплой', 'Last deploy')}
@@ -173,7 +185,7 @@ export default function GitDeployScreen() {
                 )}
               />
               <View style={styles.row}>
-                <Chip label="docker compose up" onPress={() => setCommand(DEFAULT_COMPOSE_CMD)} />
+                <Chip label="docker compose up" onPress={() => setCommand(composeCmd)} />
                 <Chip
                   label="npm ci && npm run build"
                   onPress={() => setCommand('npm ci && npm run build')}

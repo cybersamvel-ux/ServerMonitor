@@ -28,12 +28,11 @@ import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 /** Releases of a GitHub / GitLab repository; download assets to the server. */
 export default function GitReleasesScreen() {
-  const { id, forge, host, slug, path } = useLocalSearchParams<{
+  const { id, forge, host, slug } = useLocalSearchParams<{
     id: string;
     forge: Forge;
     host: string;
     slug: string;
-    path?: string;
   }>();
   const remote = { forge, host, slug };
   const q = useShellQuery(
@@ -45,7 +44,7 @@ export default function GitReleasesScreen() {
     },
   );
   const [open, setOpen] = useState<string | null>(null);
-  const [dir, setDir] = useState(path ? `${path}/releases` : '/opt/downloads');
+  const [dir, setDir] = useState('/opt/downloads');
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [saved, setSaved] = useState<string | null>(null);

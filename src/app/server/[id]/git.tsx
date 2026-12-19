@@ -1,6 +1,6 @@
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import type { SymbolViewProps } from 'expo-symbols';
-
+import { useCallback, useRef } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -15,6 +15,7 @@ import {
   forgeLogout,
   GIT_STATUS_COMMAND,
   installForge,
+  installGit,
   uninstallForge,
   LOCAL_REPOS_COMMAND,
   parseGitStatus,
@@ -49,17 +50,34 @@ export default function GitScreen() {
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [job, setJob] = useTaskState<JobProgress | null>('job', null);
 
+  const refreshSt = st.refresh;
+  const refreshRepos = repos.refresh;
+  // Back from another screen: a login or a clone made there must show here.
+  const seen = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (seen.current) {
+        refreshSt();
+        refreshRepos();
+      }
+      seen.current = true;
+    }, [refreshSt, refreshRepos]),
+  );
+
   const go = (pathname: string, params: Record<string, string> = {}) =>
     router.push({ pathname: pathname as never, params: { id, ...params } });
 
-  const install = async (forge: Forge) => {
+  const install = async (forge: Forge | 'git') => {
     const s = id ? getServer(id) : undefined;
     if (!s) return;
     setBusy(`install-${forge}`);
     setJob(null);
     try {
-      await installForge(s, platform, forge, setJob);
+      await (forge === 'git'
+        ? installGit(s, platform, setJob)
+        : installForge(s, platform, forge, setJob));
       st.refresh();
+      repos.refresh();
     } catch (e) {
       notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
     } finally {
@@ -109,7 +127,10 @@ export default function GitScreen() {
     };
     showSheet(
       tr(`Удалить ${cli}?`, `Remove ${cli}?`),
-      tr('Склонированные репозитории и git останутся.', 'Cloned repositories and git itself stay.'),
+      tr(
+        `Склонированные репозитории и git останутся. Но приватные из ${FORGE_NAME[forge]} перестанут обновляться по токену, автодеплой тоже. Репозитории с ключом развёртывания продолжат работать.`,
+        `Cloned repositories and git itself stay. But private ones from ${FORGE_NAME[forge]} stop updating with the token, autodeploy too. Repositories with a deploy key keep working.`,
+      ),
       [
         {
           text: tr(`Удалить ${cli} и выйти из аккаунтов`, `Remove ${cli} and log out`),
@@ -159,9 +180,25 @@ export default function GitScreen() {
                   web: 'account_circle',
                 }}
                 iconColor={a.user ? '#34C759' : '#FF9500'}
-                title={a.user ?? tr('Токен не работает', 'The token does not work')}
-                subtitle={a.host}
-                onPress={() => go('/server/[id]/git-clone', { forge, host: a.host })}
+                title={
+                  a.user ??
+                  (a.bad
+                    ? tr('Токен не работает', 'The token does not work')
+                    : tr('Не удалось проверить', 'Could not check'))
+                }
+                subtitle={
+                  a.user
+                    ? a.host
+                    : a.bad
+                      ? tr(`${a.host} · войти заново`, `${a.host} · log in again`)
+                      : tr(`${a.host} не ответил серверу`, `${a.host} did not answer the server`)
+                }
+                onPress={() =>
+                  go(a.bad ? '/server/[id]/git-login' : '/server/[id]/git-clone', {
+                    forge,
+                    host: a.host,
+                  })
+                }
                 right={
                   busy === `${forge}:${a.host}` ? (
                     <ActivityIndicator />
@@ -219,8 +256,8 @@ export default function GitScreen() {
       <ListSection
         header={tr('Репозитории на сервере', 'Repositories on the server')}
         footer={tr(
-          `Ищу в ${SEARCH_DIRS.join(', ')} (до 4 уровней). Статус «отстаёт» — по последней проверке, обновите его в репозитории.`,
-          `Searching ${SEARCH_DIRS.join(', ')} (4 levels deep). “Behind” is as of the last fetch — refresh it in the repository.`,
+          `Ищу в ${SEARCH_DIRS.join(', ')} и папках запущенных проектов Compose. «↓» — сколько коммитов не подтянуто по последней проверке.`,
+          `Searching ${SEARCH_DIRS.join(', ')} and the folders of running Compose projects. “↓” is how many commits are not pulled as of the last fetch.`,
         )}>
         <ListRow
           icon={{ ios: 'square.and.arrow.down.fill', android: 'download', web: 'download' }}
@@ -241,7 +278,9 @@ export default function GitScreen() {
             icon={{ ios: 'exclamationmark.triangle', android: 'warning', web: 'warning' }}
             iconColor="#FF9500"
             title={tr('git не установлен', 'git is not installed')}
-            subtitle={tr('Поставится вместе с gh или glab', 'Installed together with gh or glab')}
+            subtitle={tr('Нажмите, чтобы установить', 'Tap to install')}
+            right={busy === 'install-git' ? <ActivityIndicator /> : undefined}
+            onPress={busy ? undefined : () => install('git')}
           />
         )}
         {repos.data?.map((r) => (
@@ -251,7 +290,7 @@ export default function GitScreen() {
             iconColor={r.behind ? '#FF9500' : r.dirty ? '#FFCC00' : '#34C759'}
             title={r.path}
             subtitle={[
-              `${r.branch}${r.behind ? ` · ↓${r.behind}` : ''}${r.ahead ? ` · ↑${r.ahead}` : ''}${r.dirty ? ` · ${tr('изменено', 'changed')} ${r.dirty}` : ''}`,
+              `${r.branch === 'HEAD' ? tr('без ветки', 'no branch') : r.branch}${r.behind ? ` · ↓${r.behind}` : ''}${r.ahead ? ` · ↑${r.ahead}` : ''}${r.dirty ? ` · ${tr('изменено', 'changed')} ${r.dirty}` : ''}`,
               r.subject ? `${r.subject}${r.lastCommit ? ` · ${when(r.lastCommit)}` : ''}` : '',
             ]
               .filter(Boolean)

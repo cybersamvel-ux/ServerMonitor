@@ -23,13 +23,18 @@ import { useBusyState } from '@/lib/refresh-tracker';
 
 /** Token login for gh / glab on the server. */
 export default function GitLoginScreen() {
-  const { id, forge: f } = useLocalSearchParams<{ id: string; forge?: string }>();
+  const {
+    id,
+    forge: f,
+    host: h,
+  } = useLocalSearchParams<{ id: string; forge?: string; host?: string }>();
   const [forge, setForge] = useState<Forge>(f === 'gitlab' ? 'gitlab' : 'github');
-  const [host, setHost] = useState(DEFAULT_HOST[forge]);
+  const [host, setHost] = useState(h || DEFAULT_HOST[forge]);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useBusyState(false, 'busy');
 
   const pick = (x: Forge) => {
+    if (x === forge) return;
     setForge(x);
     setHost(DEFAULT_HOST[x]);
   };
@@ -69,7 +74,15 @@ export default function GitLoginScreen() {
           </View>
           <Input
             value={host}
-            onChangeText={(v) => setHost(v.trim().toLowerCase())}
+            onChangeText={(v) =>
+              setHost(
+                v
+                  .trim()
+                  .toLowerCase()
+                  .replace(/^https?:\/\//, '')
+                  .replace(/\/.*$/, ''),
+              )
+            }
             autoCapitalize="none"
             autoCorrect={false}
             placeholder={tr(

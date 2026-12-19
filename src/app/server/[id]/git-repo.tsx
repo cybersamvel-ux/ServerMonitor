@@ -11,6 +11,9 @@ import { ScreenSkeleton, skeletonRows } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import {
+  ciLabel,
+  COMPOSE_PROJECTS_COMMAND,
+  composeProjects,
   FORGE_NAME,
   forgeInfoCommand,
   GIT_STATUS_COMMAND,
@@ -18,6 +21,7 @@ import {
   parseGitStatus,
   parseRemote,
   parseRepoDetails,
+  projectsIn,
   repoAction,
   repoDetailsCommand,
   rerunCi,
@@ -28,6 +32,7 @@ import {
   deployStateCommand,
   parseDeployState,
   parseKeyState,
+  removeDeployKey,
   setupDeployKey,
 } from '@/lib/git-deploy';
 import { when } from '@/lib/history';
@@ -38,6 +43,8 @@ import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const CI_COLOR = { ok: '#34C759', fail: '#FF3B30', running: '#0A84FF', other: '#8E8E93' };
+
+const parseP = (r: { stdout: string }) => composeProjects(r.stdout);
 
 /** One repository on the server: status, pull, branches, log, CI and PRs. */
 export default function GitRepoScreen() {
@@ -84,28 +91,23 @@ export default function GitRepoScreen() {
     }
   };
 
-  const pull = async () => {
-    const r = q.data?.repo;
-    if (r?.dirty) {
-      notify(
-        tr('Есть локальные изменения', 'There are local changes'),
-        tr(
-          'Сначала отложите их (кнопка «Отложить изменения») — потом подтяните и при желании верните.',
-          'Stash them first (“Stash changes”) — then pull and restore them if you want.',
-        ),
-      );
-      return;
-    }
-    await run({ kind: 'pull' });
-  };
-
   const switchBranch = () => {
     const d = q.data;
     if (!d) return;
-    if (d.repo.dirty) {
+    if (d.repo.dirty > d.repo.untracked) {
       notify(
         tr('Есть локальные изменения', 'There are local changes'),
         tr('Отложите их, прежде чем менять ветку.', 'Stash them before switching branches.'),
+      );
+      return;
+    }
+    if (d.branches.length < 2) {
+      notify(
+        tr('Других веток нет', 'No other branches'),
+        tr(
+          'Если ветка появилась недавно, сначала нажмите «Проверить обновления».',
+          'If the branch is new, tap “Fetch” first.',
+        ),
       );
       return;
     }
@@ -116,6 +118,7 @@ export default function GitRepoScreen() {
     showSheet(
       tr('Сменить ветку', 'Switch branch'),
       tr(`Сейчас: ${d.repo.branch}`, `Now: ${d.repo.branch}`),
+      // Recent ones first; more than a sheet can hold are switched to in the terminal.
       [...local, ...remoteOnly].slice(0, 20).map((b) => ({
         text: b.name,
         run: () => run({ kind: 'switch', branch: b.name }),
@@ -128,8 +131,8 @@ export default function GitRepoScreen() {
       !(await confirmAction(
         tr('Отложить изменения?', 'Stash changes?'),
         tr(
-          'Локальные изменения уберутся в git stash — их можно вернуть кнопкой «Вернуть изменения».',
-          'Local changes go to git stash — bring them back with “Restore changes”.',
+          'Файлы вернутся к виду из репозитория, а ваши правки уйдут в git stash, их вернёт кнопка «Вернуть изменения». Новые файлы, которых нет в репозитории, останутся на месте.',
+          'The files go back to how they are in the repository, and your edits go to git stash: “Restore changes” brings them back. New files that are not in the repository stay in place.',
         ),
         tr('Отложить', 'Stash'),
         false,
@@ -139,20 +142,29 @@ export default function GitRepoScreen() {
     await run({ kind: 'stash' });
   };
 
-  const composeUp = async () => {
-    if (
-      !(await confirmAction(
-        tr('Пересобрать и запустить?', 'Rebuild and start?'),
-        tr(
-          'docker compose up -d --build в папке репозитория: изменившиеся сервисы пересоберутся и перезапустятся.',
-          'docker compose up -d --build in the repository folder: changed services are rebuilt and restarted.',
-        ),
-        tr('Запустить', 'Start'),
-        false,
-      ))
-    )
-      return;
-    await run({ kind: 'compose-up' });
+  const projects = useShellQuery(id, COMPOSE_PROJECTS_COMMAND, parseP, { root: true });
+  const mine = path ? projectsIn(path, projects.data ?? []) : [];
+
+  const composeUp = () => {
+    const note = tr(
+      'Изменившиеся сервисы пересоберутся и перезапустятся. Тома и данные не трогаются.',
+      'Changed services are rebuilt and restarted. Volumes and data are not touched.',
+    );
+    showSheet(
+      tr('Пересобрать и запустить?', 'Rebuild and start?'),
+      note,
+      mine.length
+        ? mine.map((p) => ({
+            text: p.name,
+            run: () => run({ kind: 'compose-up', project: p }),
+          }))
+        : [
+            {
+              text: tr('Пересобрать и запустить', 'Rebuild and start'),
+              run: () => run({ kind: 'compose-up' }),
+            },
+          ],
+    );
   };
 
   const deploy = useShellQuery(
@@ -172,24 +184,29 @@ export default function GitRepoScreen() {
     },
   );
   const [keyBusy, setKeyBusy] = useBusyState(false, 'keyBusy');
-  // Back from the autodeploy screen: show its new state.
+  // Back from the autodeploy or login screen: show the new state.
   const seen = useRef(false);
   const refreshDeploy = deploy.refresh;
+  const refreshSt = st.refresh;
   useFocusEffect(
     useCallback(() => {
-      if (seen.current) refreshDeploy();
+      if (seen.current) {
+        refreshDeploy();
+        refreshSt();
+      }
       seen.current = true;
-    }, [refreshDeploy]),
+    }, [refreshDeploy, refreshSt]),
   );
 
   const addKey = () => {
     const s = id ? getServer(id) : undefined;
     if (!s || !path || !remote) return;
-    const go = async (write: boolean) => {
+    const go = async (write: boolean | null) => {
       setKeyBusy(true);
       setJob(null);
       try {
-        await setupDeployKey(s, path, remote, write, setJob);
+        if (write == null) await removeDeployKey(s, path, remote, setJob);
+        else await setupDeployKey(s, path, remote, write, setJob);
         key.refresh();
         q.refresh();
       } catch (e) {
@@ -198,6 +215,23 @@ export default function GitRepoScreen() {
         setKeyBusy(false);
       }
     };
+    if (key.data?.inUse) {
+      showSheet(
+        tr('Ключ развёртывания', 'Deploy key'),
+        tr(
+          `Репозиторий тянется по своему SSH-ключу. Можно вернуть вход по токену: ключ удалится с сервера, а из настроек репозитория в ${FORGE_NAME[remote.forge]} его уберите сами.`,
+          `The repository pulls with its own SSH key. You can go back to the token: the key is deleted from the server; remove it from the repository settings in ${FORGE_NAME[remote.forge]} yourself.`,
+        ),
+        [
+          {
+            text: tr('Вернуть вход по токену', 'Go back to the token'),
+            destructive: true,
+            run: () => go(null),
+          },
+        ],
+      );
+      return;
+    }
     showSheet(
       tr('Ключ развёртывания', 'Deploy key'),
       tr(
@@ -233,7 +267,9 @@ export default function GitRepoScreen() {
       refreshing={q.loading && !!q.data}
       onRefresh={() => {
         q.refresh();
+        st.refresh();
         info.refresh();
+        projects.refresh();
         deploy.refresh();
         key.refresh();
       }}>
@@ -250,7 +286,14 @@ export default function GitRepoScreen() {
         <>
           <ListSection>
             <InfoRow label={tr('Папка', 'Folder')} value={r.path} mono />
-            <InfoRow label={tr('Ветка', 'Branch')} value={r.branch} />
+            <InfoRow
+              label={tr('Ветка', 'Branch')}
+              value={
+                r.branch === 'HEAD'
+                  ? tr('без ветки (отдельный коммит)', 'no branch (detached)')
+                  : r.branch
+              }
+            />
             {!!r.remote && <InfoRow label="origin" value={r.remote} mono />}
             <InfoRow
               label={tr('Статус', 'Status')}
@@ -285,14 +328,14 @@ export default function GitRepoScreen() {
               )}
               tone="accent"
               disabled={!!busy}
-              onPress={pull}
+              onPress={() => run({ kind: 'pull' })}
             />
             <Chip
               label={tr('Сменить ветку', 'Switch branch')}
               disabled={!!busy}
               onPress={switchBranch}
             />
-            {r.dirty > 0 && (
+            {r.dirty > r.untracked && (
               <Chip
                 label={tr('Отложить изменения', 'Stash changes')}
                 disabled={!!busy}
@@ -306,9 +349,9 @@ export default function GitRepoScreen() {
                 onPress={() => run({ kind: 'stash-pop' })}
               />
             )}
-            {r.compose && (
+            {(r.compose || mine.length > 0) && (
               <Chip
-                label={tr('docker compose up', 'docker compose up')}
+                label={tr('Пересобрать и запустить', 'Rebuild and start')}
                 disabled={!!busy}
                 onPress={composeUp}
               />
@@ -330,7 +373,13 @@ export default function GitRepoScreen() {
           )}
 
           {d.changes.length > 0 && (
-            <ListSection header={tr('Изменения', 'Changes')}>
+            <ListSection
+              header={tr('Изменения', 'Changes')}
+              footer={
+                r.dirty > 50
+                  ? tr(`Показаны 50 из ${r.dirty}.`, `50 of ${r.dirty} are shown.`)
+                  : undefined
+              }>
               {d.changes.slice(0, 50).map((c) => (
                 <ListRow
                   key={c.file}
@@ -348,7 +397,13 @@ export default function GitRepoScreen() {
                       ? tr('новый файл', 'new file')
                       : c.code.includes('D')
                         ? tr('удалён', 'deleted')
-                        : tr('изменён', 'modified')
+                        : c.code.includes('R')
+                          ? tr('переименован', 'renamed')
+                          : c.code.includes('U')
+                            ? tr('конфликт', 'conflict')
+                            : c.code.startsWith('A')
+                              ? tr('добавлен', 'added')
+                              : tr('изменён', 'modified')
                   }
                 />
               ))}
@@ -367,12 +422,19 @@ export default function GitRepoScreen() {
             }>
             <ListRow
               icon={{ ios: 'arrow.triangle.2.circlepath', android: 'autorenew', web: 'autorenew' }}
-              iconColor={deploy.data?.enabled ? '#34C759' : '#8E8E93'}
+              iconColor={
+                !deploy.data?.enabled
+                  ? '#8E8E93'
+                  : deploy.data.error || deploy.data.last?.ok === false
+                    ? '#FF3B30'
+                    : '#34C759'
+              }
               title={tr('Автодеплой', 'Autodeploy')}
               subtitle={
                 deploy.data?.enabled
                   ? [
                       tr(`каждые ${deploy.data.every} мин`, `every ${deploy.data.every} min`),
+                      deploy.data.error ? tr('проверка не удаётся', 'the check fails') : '',
                       deploy.data.last
                         ? `${deploy.data.last.ok ? '✓' : '✗'} ${when(deploy.data.last.time)}`
                         : '',
@@ -407,7 +469,7 @@ export default function GitRepoScreen() {
                 }
                 right={keyBusy ? <ActivityIndicator /> : undefined}
                 onPress={keyBusy || busy ? undefined : addKey}
-                chevron={!key.data?.inUse}
+                chevron
               />
             )}
             {remote && loggedIn && (
@@ -427,7 +489,6 @@ export default function GitRepoScreen() {
                       forge: remote.forge,
                       host: remote.host,
                       slug: remote.slug,
-                      path: r.path,
                     },
                   })
                 }
@@ -453,7 +514,7 @@ export default function GitRepoScreen() {
                 onPress={() =>
                   router.push({
                     pathname: '/server/[id]/git-login',
-                    params: { id, forge: remote.forge },
+                    params: { id, forge: remote.forge, host: remote.host },
                   })
                 }
                 chevron
@@ -497,11 +558,11 @@ export default function GitRepoScreen() {
                         }
                         iconColor={CI_COLOR[c.status]}
                         title={c.title || c.id}
-                        subtitle={[c.branch, c.label, c.time ? when(c.time / 1000) : '']
+                        subtitle={[c.branch, ciLabel(c.label), c.time ? when(c.time / 1000) : '']
                           .filter(Boolean)
                           .join(' · ')}
                         onPress={() =>
-                          showSheet(c.title || c.id, c.label, [
+                          showSheet(c.title || c.id, ciLabel(c.label), [
                             ...(c.status === 'fail'
                               ? [
                                   {

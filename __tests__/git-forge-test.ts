@@ -8,6 +8,10 @@ import {
   parseRemote,
   parseRemoteRepos,
   parseRepoDetails,
+  cloneTarget,
+  forgeError,
+  gitError,
+  repoActionScript,
 } from '@/lib/git-forge';
 
 const fixture = (name: string) =>
@@ -93,6 +97,7 @@ describe('parseLocalRepos', () => {
       branch: 'HEAD',
       remote: '',
       dirty: 0,
+      untracked: 0,
       ahead: 0,
       behind: 0,
       hasUpstream: false,
@@ -459,7 +464,7 @@ __FORGE_OK__
 `;
     const r = parseForgeInfo('github', out);
     expect(r.runs).toMatch(/HTTP 404/);
-    expect(r.prs).toMatch(/Could not resolve/);
+    expect(r.prs).toMatch(/не может соединиться/);
   });
 
   test('timeout: empty section text', () => {
@@ -529,4 +534,55 @@ describe('parseRepoDetails: names as git status really prints them', () => {
     expect(d.log).toEqual([]);
     expect(d.stashes).toBe(0);
   });
+});
+
+describe('errors in plain words', () => {
+  test('git', () => {
+    expect(
+      gitError(
+        'error: Your local changes to the following files would be overwritten by merge:\n\ta\n\tb\n\tc\n\td\nAborting',
+      ),
+    ).toMatch(/^Обновление меняет файлы/);
+    expect(gitError("fatal: could not read Username for 'https://github.com'")).toMatch(
+      /^Нет доступа/,
+    );
+    expect(gitError("fatal: 'x' does not appear to be a git repository\nPlease make sure")).toBe(
+      "fatal: 'x' does not appear to be a git repository",
+    );
+  });
+  test('tokens never show', () => {
+    expect(forgeError('boom ghp_abcDEF123 and glpat-x-y_z')).toBe('boom ghp_*** and glpat-***');
+    expect(forgeError('error validating token: HTTP 401: Bad credentials')).toMatch(/не подошёл/);
+    expect(forgeError("missing required scope 'read:org'")).toMatch(/не хватает прав: read:org/);
+  });
+});
+
+test('repositories page by page; a refused token is an error, not an empty list', () => {
+  const a =
+    '{"nameWithOwner":"o/a","description":null,"isPrivate":true,"updatedAt":"2026-01-01T00:00:00Z","url":"u"}';
+  expect(parseRemoteRepos('github', `${a}\n${a}\n__LIST_OK__`)).toHaveLength(2);
+  expect(parseRemoteRepos('github', '\n__LIST_OK__')).toEqual([]);
+  expect(
+    parseRemoteRepos(
+      'gitlab',
+      '[{"path_with_namespace":"g/a"}]\n[{"path_with_namespace":"g/b"}]\n__LIST_OK__',
+    ),
+  ).toHaveLength(2);
+  expect(() =>
+    parseRemoteRepos(
+      'github',
+      '{"message":"Bad credentials","status":"401"}gh: Bad credentials (HTTP 401)\n__FAIL__1\n__LIST_OK__',
+    ),
+  ).toThrow(/не подошёл/);
+});
+
+test('actions leave the rest of the folder alone', () => {
+  const kinds = ['fetch', 'pull', 'stash', 'stash-pop', 'compose-up'] as const;
+  for (const kind of kinds) {
+    const s = repoActionScript('/opt/app', { kind });
+    expect(s).not.toMatch(/chown -R|--remove-orphans|push -u/);
+  }
+  expect(() => repoActionScript('/opt/app', { kind: 'switch', branch: '-x' })).toThrow();
+  expect(() => repoActionScript('/opt/app', { kind: 'switch', branch: 'a$(x)' })).toThrow();
+  expect(cloneTarget('/opt', 'https://github.com/o/app.git/')).toBe('/opt/app');
 });

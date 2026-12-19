@@ -74,7 +74,7 @@ export default function GitCloneScreen() {
   };
 
   return (
-    <Screen>
+    <Screen refreshing={list.loading && !!list.data} onRefresh={list.refresh}>
       <Stack.Screen options={{ title: tr('Клонировать', 'Clone') }} />
       <ListSection
         header={tr('Что клонировать', 'What to clone')}
@@ -165,7 +165,16 @@ export default function GitCloneScreen() {
       )}
 
       {forge && host && (
-        <ListSection header={`${FORGE_NAME[forge]} · ${host}`}>
+        <ListSection
+          header={`${FORGE_NAME[forge]} · ${host}`}
+          footer={
+            shown.length > 100
+              ? tr(
+                  `Показаны 100 из ${shown.length}, остальные найдёт фильтр.`,
+                  `100 of ${shown.length} are shown, the filter finds the rest.`,
+                )
+              : undefined
+          }>
           <View style={styles.pad}>
             <Input
               value={filter}
@@ -176,6 +185,13 @@ export default function GitCloneScreen() {
           </View>
           <ErrorText error={list.error} />
           {list.loading && !list.data && <SkeletonSection rows={5} header={false} />}
+          {list.data && shown.length === 0 && (
+            <ListRow
+              icon={{ ios: 'tray', android: 'inbox', web: 'inbox' }}
+              iconColor="#8E8E93"
+              title={tr('Репозиториев не нашлось', 'No repositories found')}
+            />
+          )}
           {shown.slice(0, 100).map((r) => (
             <ListRow
               key={r.path}

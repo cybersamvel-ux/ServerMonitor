@@ -2,7 +2,10 @@ import fs from 'fs';
 import path from 'path';
 
 import {
+  composeCommandFor,
+  DEFAULT_COMPOSE_CMD,
   deployId,
+  deployScript,
   extractDir,
   isArchive,
   parseDeployState,
@@ -239,10 +242,39 @@ describe('parseReleases', () => {
 describe('deployId / isArchive / extractDir', () => {
   test('deployId', () => {
     expect(deployId('/opt/app')).toBe('opt-app');
-    expect(deployId('/opt/my app/')).toBe('opt-my-app');
-    expect(deployId('/')).toBe('root');
-    expect(deployId('/srv/Сайт')).toBe('srv');
-    expect(deployId(`/${'a'.repeat(100)}`)).toHaveLength(60);
+    expect(deployId('/opt/app/')).toBe('opt-app');
+    expect(deployId('/opt/my/app')).toBe('opt-my-app');
+    // Paths that would give the same name get a hash.
+    const ids = ['/opt/my-app', '/opt/my app', '/opt/my_app', '/opt/сайт', '/opt/блог'].map(
+      deployId,
+    );
+    expect(new Set(ids).size).toBe(5);
+    for (const id of ids) expect(id).toMatch(/^opt(-my-app)?-[a-z0-9]+$/);
+    expect(deployId(`/${'a'.repeat(80)}`)).not.toBe(deployId(`/${'a'.repeat(81)}`));
+  });
+
+  test('the script fast-forwards only to what is new and gives back only its own files', () => {
+    const s = deployScript('/opt/app', 'echo 1');
+    expect(s).toContain("rev-list --count 'HEAD..@{u}'");
+    expect(s).not.toMatch(/chown -R|undefined/);
+  });
+
+  test('a check that fails is shown', () => {
+    const s = parseDeployState(
+      'script=1\ncmd=\ncron=* * * * * /x.sh >/dev/null 2>&1 # sm-deploy:a\nerr=fatal: x\n@@LOG\n__DEPLOY_OK__\n',
+    );
+    expect(s).toMatchObject({ enabled: true, every: 1, error: 'fatal: x' });
+  });
+
+  test('compose command: own files and name of a project started in another way', () => {
+    const p = { name: 'shop', status: '', running: 1, total: 1, services: [], dir: '/opt/app' };
+    expect(composeCommandFor([])).toBe(DEFAULT_COMPOSE_CMD);
+    expect(composeCommandFor([{ ...p, files: ['/opt/app/compose.yml'] }])).toBe(
+      DEFAULT_COMPOSE_CMD,
+    );
+    expect(composeCommandFor([{ ...p, files: ['/opt/app/a.yml', '/opt/app/b.yml'] }])).toBe(
+      "docker compose -p 'shop' --project-directory '/opt/app' -f '/opt/app/a.yml' -f '/opt/app/b.yml' up -d --build",
+    );
   });
 
   test('isArchive and extractDir', () => {
