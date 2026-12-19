@@ -14,26 +14,26 @@ import {
 } from 'react-native';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 
+import { ListRow, ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
-import { TrafficQuota, useTrafficStatus } from '@/components/traffic-quota';
+import { formatTraffic, TrafficQuota, useTrafficStatus } from '@/components/traffic-quota';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
-import { KNOWN_PORTS } from '@/lib/firewall';
 import { pl, tr } from '@/lib/i18n';
 import { platformOf } from '@/lib/platform';
 import { useLevelColor } from '@/lib/levels';
-import { formatBytes } from '@/lib/metrics';
 import { usePrivacy } from '@/lib/privacy';
 import { getServer } from '@/lib/servers';
 import {
   trafficCommand,
-  formatMbit,
+  formatSpeed,
   formatRate,
+  groupConns,
   isMainIface,
   isPrivateIp,
   isVirtual,
@@ -129,23 +129,9 @@ export default function TrafficScreen() {
   const physical = ifaces.filter((i) => !isVirtual(i.name));
   const virtual = ifaces.filter((i) => isVirtual(i.name));
 
-  // Who talks to the server and to which service.
-  const conns = (s?.conns ?? []).filter((c) => c.peerIp !== '127.0.0.1' && c.peerIp !== '::1');
-  const byPeer = new Map<string, { count: number; ports: Set<number> }>();
-  const byPort = new Map<number, number>();
-  let outgoing = 0;
-  for (const c of conns) {
-    const p = byPeer.get(c.peerIp) ?? { count: 0, ports: new Set<number>() };
-    p.count++;
-    p.ports.add(c.localPort);
-    byPeer.set(c.peerIp, p);
-    // Outgoing connections use high local ports; count server-side ports only.
-    if (c.localPort < 32768) byPort.set(c.localPort, (byPort.get(c.localPort) ?? 0) + 1);
-    else outgoing++;
-  }
-  const peers = [...byPeer.entries()].sort((a, b) => b[1].count - a[1].count);
-  const ports = [...byPort.entries()].sort((a, b) => b[1] - a[1]);
-  const busiest = peers[0]?.[1].count ?? 0;
+  const { total, outgoing, services, peers } = groupConns(s ?? { conns: null, listen: null });
+  const busiest = peers[0]?.count ?? 0;
+  const docker = (s?.ifaces ?? []).some((i) => /^(docker|br-)/.test(i.name));
 
   const peerActions = (ip: string) => {
     const copy = async () => {
@@ -231,7 +217,7 @@ export default function TrafficScreen() {
                 color={theme.success}
                 fullScale
               />
-              <View style={styles.overlay}>
+              <View style={styles.overlay} pointerEvents="none">
                 <LineChart
                   values={norm(live.tx)}
                   slots={HISTORY}
@@ -242,9 +228,15 @@ export default function TrafficScreen() {
               </View>
             </View>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {`${tr('Пик за 2 мин', '2-min peak')}: ↓ ${formatMbit(peakRx)} · ↑ ${formatMbit(peakTx)}`}
+              {tr(
+                `Пик за 2 минуты: ↓ ${formatSpeed(peakRx)}, ↑ ${formatSpeed(peakTx)}`,
+                `2-minute peak: ↓ ${formatSpeed(peakRx)}, ↑ ${formatSpeed(peakTx)}`,
+              )}
               {capacity > 0
-                ? ` · ${tr('порт', 'port')} ${capacity >= 1000 ? `${capacity / 1000} ${tr('Гбит/с', 'Gbit/s')}` : `${capacity} ${tr('Мбит/с', 'Mbit/s')}`}`
+                ? tr(
+                    `. Порт ${formatSpeed(capacity * 125_000)}.`,
+                    `. Port ${formatSpeed(capacity * 125_000)}.`,
+                  )
                 : ''}
             </ThemedText>
           </View>
@@ -256,19 +248,34 @@ export default function TrafficScreen() {
 
           {/* Connections */}
           <Section
-            title={`${tr('СОЕДИНЕНИЯ', 'CONNECTIONS')} · ${conns.length}`}
+            title={`${tr('СОЕДИНЕНИЯ', 'CONNECTIONS')} · ${total}`}
             footer={
               s.conns == null
                 ? undefined
-                : view === 'services'
-                  ? tr(
-                      `Входящие TCP-соединения по сервисам сервера${outgoing ? `; ещё ${outgoing} исходящих` : ''}.`,
-                      `Incoming TCP connections by server service${outgoing ? `; plus ${outgoing} outgoing` : ''}.`,
-                    )
-                  : tr(
-                      'Нажмите на адрес, чтобы скопировать его или открыть файрвол. Сотни соединений с одного адреса — похоже на бота или атаку.',
-                      'Tap an address to copy it or open the firewall. Hundreds of connections from one address look like a bot or an attack.',
-                    )
+                : [
+                    view === 'services'
+                      ? outgoing
+                        ? tr(
+                            `Кто подключён к сервисам сервера. Ещё ${outgoing} ${pl(outgoing, 'соединение открыл', 'соединения открыл', 'соединений открыл', '', '')} сам сервер.`,
+                            `Who is connected to the server's services. The server itself opened ${outgoing} more.`,
+                          )
+                        : tr(
+                            'Кто подключён к сервисам сервера.',
+                            "Who is connected to the server's services.",
+                          )
+                      : tr(
+                          'Нажмите на адрес, чтобы скопировать его или открыть файрвол. Сотни соединений с одного адреса похожи на бота или атаку.',
+                          'Tap an address to copy it or open the firewall. Hundreds of connections from one address look like a bot or an attack.',
+                        ),
+                    docker
+                      ? tr(
+                          'Соединения прямо с контейнерами Docker здесь могут быть не видны.',
+                          'Connections straight to Docker containers may not be visible here.',
+                        )
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
             }>
             {s.conns == null ? (
               <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -288,17 +295,17 @@ export default function TrafficScreen() {
                     options={[
                       {
                         value: 'services',
-                        label: `${tr('Сервисы', 'Services')} · ${ports.length}`,
+                        label: `${tr('Сервисы', 'Services')} · ${services.length}`,
                       },
                       { value: 'peers', label: `${tr('Адреса', 'Addresses')} · ${peers.length}` },
                     ]}
                   />
                 </View>
                 {view === 'services' ? (
-                  ports.length === 0 ? (
+                  services.length === 0 ? (
                     <Empty text={tr('Входящих соединений нет', 'No incoming connections')} />
                   ) : (
-                    ports.slice(0, 10).map(([port, count]) => (
+                    services.slice(0, 12).map(({ port, name, count }) => (
                       <Row key={port}>
                         <View
                           style={[styles.portBadge, { backgroundColor: theme.backgroundSelected }]}>
@@ -307,9 +314,9 @@ export default function TrafficScreen() {
                           </ThemedText>
                         </View>
                         <ThemedText style={[styles.title, styles.flex]} numberOfLines={1}>
-                          {KNOWN_PORTS[port] ?? tr('Порт', 'Port')}
+                          {name || tr('Неизвестный сервис', 'Unknown service')}
                         </ThemedText>
-                        <Count n={count} max={ports[0][1]} color={theme.accent} />
+                        <Count n={count} max={services[0].count} color={theme.accent} />
                       </Row>
                     ))
                   )
@@ -317,11 +324,8 @@ export default function TrafficScreen() {
                   <Empty text={tr('Никто не подключён', 'No one is connected')} />
                 ) : (
                   <>
-                    {peers.slice(0, showAllPeers ? 50 : 8).map(([ip, p]) => {
-                      const hot = p.count >= 50;
-                      const services = [...p.ports]
-                        .filter((x) => x < 32768)
-                        .map((x) => KNOWN_PORTS[x] ?? String(x));
+                    {peers.slice(0, showAllPeers ? 50 : 8).map(({ ip, count, uses, opened }) => {
+                      const hot = count >= 50;
                       return (
                         <Pressable
                           key={ip}
@@ -341,16 +345,20 @@ export default function TrafficScreen() {
                                 numberOfLines={1}>
                                 {[
                                   isPrivateIp(ip) ? tr('внутренняя сеть', 'private network') : null,
-                                  services.length
-                                    ? services.join(', ')
-                                    : tr('исходящее', 'outgoing'),
+                                  uses.join(', '),
+                                  opened.length
+                                    ? tr(
+                                        `сервер подключён к ${opened.join(', ')}`,
+                                        `the server is connected to ${opened.join(', ')}`,
+                                      )
+                                    : null,
                                 ]
                                   .filter(Boolean)
                                   .join(' · ')}
                               </ThemedText>
                             </View>
                             <Count
-                              n={p.count}
+                              n={count}
                               max={busiest}
                               color={hot ? theme.danger : theme.textSecondary}
                             />
@@ -411,6 +419,28 @@ export default function TrafficScreen() {
                 virtual.map((i) => <IfaceRow key={i.name} iface={i} rate={s.rates[i.name]} />)}
             </View>
           </Section>
+
+          <ListSection>
+            <ListRow
+              icon={{ ios: 'chart.xyaxis.line', android: 'show_chart', web: 'show_chart' }}
+              iconColor="#30B0C7"
+              title={tr('История и отчёт', 'History & report')}
+              subtitle={tr('Трафик за день, неделю и месяц', 'Traffic for a day, week and month')}
+              onPress={() => router.push(`/server/${id}/report`)}
+              chevron
+            />
+            <ListRow
+              icon={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
+              iconColor="#FF3B30"
+              title={tr('Алерты', 'Alerts')}
+              subtitle={tr(
+                'Когда канал забит или трафик кончается',
+                'When the link is saturated or traffic runs out',
+              )}
+              onPress={() => router.push(`/server/${id}/alerts`)}
+              chevron
+            />
+          </ListSection>
         </>
       )}
     </Screen>
@@ -478,7 +508,7 @@ function Speed({
         <ThemedText style={[styles.small, { color }]}>{arrow} </ThemedText>
         {label}
       </ThemedText>
-      <ThemedText style={[styles.speedValue, { color }]}>{formatMbit(value)}</ThemedText>
+      <ThemedText style={[styles.speedValue, { color }]}>{formatSpeed(value)}</ThemedText>
       <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
         {formatRate(value)}
       </ThemedText>
@@ -501,7 +531,7 @@ function IfaceRow({
       <View style={styles.flex}>
         <ThemedText style={[styles.title, { fontFamily: MONO }]}>{iface.name}</ThemedText>
         <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          {tr('всего', 'total')} ↓ {formatBytes(iface.rx)} · ↑ {formatBytes(iface.tx)}
+          {tr('всего', 'total')} ↓ {formatTraffic(iface.rx)} · ↑ {formatTraffic(iface.tx)}
         </ThemedText>
       </View>
       <View style={styles.rates}>

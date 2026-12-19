@@ -10,8 +10,8 @@ import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { isEn, locale, tr } from '@/lib/i18n';
 import { useLevelColor } from '@/lib/levels';
+import { forecast, lastDays, type DayTotal } from '@/lib/traffic';
 
-type DayTotal = { date: string; rx: number; tx: number };
 export type TrafficStatus = {
   config: {
     iface: string;
@@ -61,15 +61,6 @@ export function formatTraffic(bytes: number) {
 const dateLabel = (iso: string) =>
   new Date(`${iso}T00:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'long' });
 
-const daysBetween = (a: string, b: string) =>
-  Math.round((new Date(`${b}T00:00:00`).getTime() - new Date(`${a}T00:00:00`).getTime()) / 864e5);
-
-/** YYYY-MM-DD in the phone's time zone. */
-const localDate = (ms: number) => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
 const countBytes = (c: TrafficStatus['config']['count'], d: DayTotal) =>
   c === 'in' ? d.rx : c === 'out' ? d.tx : d.rx + d.tx;
 
@@ -98,8 +89,21 @@ export function TrafficQuota({
   const levelColor = useLevelColor();
   const { run, busy } = useAgentAction(serverId);
   const [editing, setEditing] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
 
-  if (version.error) return null;
+  if (version.error && !version.data)
+    return (
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+        <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+          {(version.error as { code?: string }).code === 'NOT_INSTALLED'
+            ? tr(
+                'Трафик за месяц и лимит тарифа считает агент. Установите его на экране сервера.',
+                "The agent counts monthly traffic and the plan's quota. Install it on the server screen.",
+              )
+            : version.error.message}
+        </ThemedText>
+      </View>
+    );
   if (version.data && !supported) {
     return (
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -129,13 +133,12 @@ export function TrafficQuota({
   // When the data was fetched; keeps render pure.
   const now = q.updatedAt ?? s.since;
   const pct = s.quotaBytes > 0 ? (s.used / s.quotaBytes) * 100 : null;
-  const elapsed = Math.max(1, daysBetween(s.periodStart, localDate(now)) + 1);
-  const total = Math.max(elapsed, daysBetween(s.periodStart, s.periodEnd));
   const startedLate = s.since > new Date(`${s.periodStart}T00:00:00`).getTime() + 864e5;
-  const countedDays = startedLate ? Math.max(1, (now - s.since) / 864e5) : elapsed;
-  const forecast = (s.used / countedDays) * total;
+  const byEnd = forecast(s, now);
+  const over = byEnd != null && s.quotaBytes > 0 && byEnd > s.quotaBytes;
   const color = pct == null ? theme.accent : levelColor(pct);
-  const recent = s.days.slice(-14);
+  const recent = lastDays(s.days, 14);
+  const day = recent.find((d) => d.date === picked) ?? recent[recent.length - 1];
   const maxDay = Math.max(1, ...recent.map((d) => countBytes(cfg.count, d)));
 
   const save = (args: string[]) => run(['traffic', 'set', ...args], { onDone: q.refresh });
@@ -146,8 +149,8 @@ export function TrafficQuota({
         <View style={styles.flex}>
           <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
             {tr(
-              `С ${dateLabel(s.periodStart)} по ${dateLabel(s.periodEnd)} · ${s.iface}`,
-              `${dateLabel(s.periodStart)} – ${dateLabel(s.periodEnd)} · ${s.iface}`,
+              `С ${dateLabel(s.periodStart)} до ${dateLabel(s.periodEnd)}`,
+              `${dateLabel(s.periodStart)} – ${dateLabel(s.periodEnd)}`,
             )}
           </ThemedText>
           <ThemedText style={styles.big}>
@@ -162,6 +165,8 @@ export function TrafficQuota({
         <Pressable
           hitSlop={8}
           onPress={() => setEditing((v) => !v)}
+          accessibilityRole="button"
+          accessibilityLabel={tr('Лимит и учёт', 'Quota and counting')}
           style={[styles.gear, { backgroundColor: theme.backgroundSelected }]}>
           <SymbolView
             name={
@@ -183,22 +188,46 @@ export function TrafficQuota({
         </View>
       )}
 
-      <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-        {pct != null
-          ? tr(
-              `${Math.round(pct)}% лимита · прогноз к концу периода ~${formatTraffic(forecast)}${forecast > s.quotaBytes ? ' — превысит лимит' : ''}`,
-              `${Math.round(pct)}% of quota · forecast for the period ~${formatTraffic(forecast)}${forecast > s.quotaBytes ? ' — over the quota' : ''}`,
-            )
-          : tr(
-              `Лимит не задан · прогноз к концу периода ~${formatTraffic(forecast)}`,
-              `No quota set · forecast for the period ~${formatTraffic(forecast)}`,
-            )}
-        {cfg.count !== 'both'
-          ? cfg.count === 'out'
-            ? tr(' · считается только исходящий', ' · outgoing only')
-            : tr(' · считается только входящий', ' · incoming only')
-          : ''}
-      </ThemedText>
+      <View>
+        {pct != null && (
+          <Fact
+            label={tr('Израсходовано', 'Used')}
+            value={`${Math.round(pct)}%`}
+            color={pct >= 80 ? color : undefined}
+          />
+        )}
+        <Fact
+          label={tr('Входящий', 'Incoming')}
+          value={`↓ ${formatTraffic(s.rx)}`}
+          dim={cfg.count === 'out'}
+        />
+        <Fact
+          label={tr('Исходящий', 'Outgoing')}
+          value={`↑ ${formatTraffic(s.tx)}`}
+          dim={cfg.count === 'in'}
+        />
+        {byEnd != null && (
+          <Fact
+            label={
+              over
+                ? tr('К концу периода, больше лимита', 'By the end, over the quota')
+                : tr('К концу периода', 'By the end of the period')
+            }
+            value={`≈ ${formatTraffic(byEnd)}`}
+            color={over ? theme.danger : undefined}
+          />
+        )}
+        {!!s.prevStart && (
+          <Fact label={tr('Прошлый период', 'Last period')} value={formatTraffic(s.prevUsed)} />
+        )}
+      </View>
+      {cfg.count !== 'both' && (
+        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+          {cfg.count === 'out'
+            ? tr('В лимит идёт только исходящий.', 'Only outgoing counts towards the quota.')
+            : tr('В лимит идёт только входящий.', 'Only incoming counts towards the quota.')}
+        </ThemedText>
+      )}
       {pct == null && !editing && (
         <Pressable onPress={() => setEditing(true)} hitSlop={6}>
           <ThemedText style={[styles.sub, { color: theme.accent }]}>
@@ -223,41 +252,49 @@ export function TrafficQuota({
         </ThemedText>
       )}
 
-      {/* Last 14 days */}
+      {/* Last 14 days, a tap shows the day's numbers */}
       {recent.length > 1 && (
-        <View style={styles.bars}>
-          {recent.map((d) => {
-            const v = countBytes(cfg.count, d);
-            return (
-              <View key={d.date} style={styles.barCol}>
+        <View style={styles.days}>
+          <View style={styles.dayHead}>
+            <ThemedText style={styles.dayName}>
+              {s.counting && day === recent[recent.length - 1]
+                ? tr('Сегодня', 'Today')
+                : dateLabel(day.date)}
+            </ThemedText>
+            <ThemedText style={[styles.sub, styles.number, { color: theme.textSecondary }]}>
+              {`↓ ${formatTraffic(day.rx)}  ↑ ${formatTraffic(day.tx)}`}
+            </ThemedText>
+          </View>
+          <View style={styles.bars}>
+            {recent.map((d) => (
+              <Pressable
+                key={d.date}
+                onPress={() => setPicked(d.date)}
+                accessibilityRole="button"
+                accessibilityLabel={`${dateLabel(d.date)}: ${formatTraffic(countBytes(cfg.count, d))}`}
+                style={styles.barCol}>
                 <View
                   style={[
                     styles.bar,
                     {
-                      height: Math.max(2, (v / maxDay) * 44),
+                      height: Math.max(2, (countBytes(cfg.count, d) / maxDay) * 52),
                       backgroundColor: theme.accent,
-                      opacity: d === recent[recent.length - 1] ? 1 : 0.55,
+                      opacity: d === day ? 1 : 0.4,
                     },
                   ]}
                 />
-              </View>
-            );
-          })}
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.dayHead}>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              {dateLabel(recent[0].date)}
+            </ThemedText>
+            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+              {s.counting ? tr('сегодня', 'today') : dateLabel(recent[recent.length - 1].date)}
+            </ThemedText>
+          </View>
         </View>
-      )}
-      {recent.length > 1 && (
-        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          {tr(
-            `По дням, ${recent.length} дн. · сегодня ${formatTraffic(countBytes(cfg.count, recent[recent.length - 1]))}`,
-            `Daily, ${recent.length} days · today ${formatTraffic(countBytes(cfg.count, recent[recent.length - 1]))}`,
-          )}
-          {s.prevStart
-            ? tr(
-                ` · прошлый период ${formatTraffic(s.prevUsed)}`,
-                ` · last period ${formatTraffic(s.prevUsed)}`,
-              )
-            : ''}
-        </ThemedText>
       )}
 
       {editing && (
@@ -279,6 +316,31 @@ export function TrafficQuota({
           }
         />
       )}
+    </View>
+  );
+}
+
+function Fact({
+  label,
+  value,
+  color,
+  dim,
+}: {
+  label: string;
+  value: string;
+  color?: string;
+  /** Not counted by the hosting plan. */
+  dim?: boolean;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={[styles.fact, dim && styles.dim]}>
+      <ThemedText style={[styles.factText, styles.flex, { color: theme.textSecondary }]}>
+        {label}
+      </ThemedText>
+      <ThemedText style={[styles.factText, styles.number, { color: color ?? theme.text }]}>
+        {value}
+      </ThemedText>
     </View>
   );
 }
@@ -495,8 +557,15 @@ const styles = StyleSheet.create({
   fill: { height: '100%', borderRadius: 4 },
   sub: { fontSize: 13, lineHeight: 18 },
   small: { fontSize: 12, lineHeight: 16 },
-  bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 46, marginTop: 4 },
-  barCol: { flex: 1, justifyContent: 'flex-end' },
+  number: { fontVariant: ['tabular-nums'] },
+  fact: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 3 },
+  factText: { fontSize: 15, lineHeight: 20 },
+  dim: { opacity: 0.5 },
+  days: { gap: 4, marginTop: 4 },
+  dayHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  dayName: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
+  bars: { flexDirection: 'row', alignItems: 'flex-end', height: 60 },
+  barCol: { flex: 1, height: '100%', justifyContent: 'flex-end', paddingHorizontal: 1.5 },
   bar: { borderRadius: 2 },
   settings: { gap: 8, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, marginTop: 4 },
   label: { fontSize: 14, lineHeight: 19, fontWeight: '600', marginTop: 4 },

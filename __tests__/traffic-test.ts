@@ -1,11 +1,17 @@
 /// <reference types="jest" />
+import { execFileSync } from 'child_process';
+
 import { tr } from '@/lib/i18n';
 import {
+  forecast,
   formatMbit,
   formatRate,
+  formatSpeed,
+  groupConns,
   isMainIface,
   isPrivateIp,
   isVirtual,
+  lastDays,
   parseTraffic,
   TRAFFIC_COMMAND,
   trafficCommand,
@@ -225,5 +231,95 @@ describe('interface / address helpers', () => {
     expect(formatRate(50 * 1024 * 1024)).toBe(`50 ${tr('МБ/с', 'MB/s')}`);
     expect(formatMbit(125000)).toBe(`${tr('1,0', '1.0')} ${tr('Мбит/с', 'Mbit/s')}`);
     expect(formatMbit(12_500_000)).toBe(`100 ${tr('Мбит/с', 'Mbit/s')}`);
+  });
+});
+
+describe('listening ports', () => {
+  // HAND-WRITTEN `ss -Htlnp` lines: with a program, without one, IPv6.
+  const SS = `LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=812,fd=6),("nginx",pid=811,fd=6))
+LISTEN 0 4096 [::]:49000 [::]:* users:(("my app",pid=9,fd=3))
+LISTEN 0 4096 127.0.0.1:6379 0.0.0.0:*`;
+
+  test('the shell part names the port and its program', () => {
+    let out: string;
+    try {
+      const part = TRAFFIC_COMMAND.slice(TRAFFIC_COMMAND.indexOf('echo __LISTEN__'));
+      out = execFileSync('bash', ['-c', `ss() { cat <<'X'\n${SS}\nX\n}\n${part}`], {
+        encoding: 'utf8',
+      });
+    } catch (e) {
+      if ((e as { code?: string }).code === 'ENOENT') return; // no bash here
+      throw e;
+    }
+    const s = parseTraffic({ stdout: `__SS__\n${out}` });
+    expect([...s.listen!].sort((a, b) => a[0] - b[0])).toEqual([
+      [443, 'nginx'],
+      [6379, ''],
+      [49000, 'my app'],
+    ]);
+  });
+
+  const conn = (localPort: number, peer: string) => ({
+    local: '10.0.0.1',
+    localPort,
+    peer,
+    peerIp: peer.slice(0, peer.lastIndexOf(':')),
+  });
+  const conns = [
+    conn(443, '198.51.100.1:50000'),
+    conn(443, '198.51.100.1:50001'),
+    conn(49000, '198.51.100.2:50000'),
+    conn(20000, '198.51.100.3:5432'),
+    conn(443, '127.0.0.1:50000'),
+  ];
+
+  test('a service on a high port is incoming, a low outgoing port is not', () => {
+    const g = groupConns({ conns, listen: new Map([[443, 'nginx'], [49000, 'my app']]) });
+    expect([g.total, g.incoming, g.outgoing]).toEqual([4, 3, 1]);
+    expect(g.services).toEqual([
+      { port: 443, name: 'HTTPS', count: 2 },
+      { port: 49000, name: 'my app', count: 1 },
+    ]);
+    expect(g.peers[0]).toEqual({ ip: '198.51.100.1', count: 2, uses: ['HTTPS'], opened: [] });
+    expect(g.peers[2]).toMatchObject({ uses: [], opened: ['PostgreSQL'] });
+  });
+
+  test('without the list the port range decides', () => {
+    expect(groupConns({ conns, listen: null }).incoming).toBe(3);
+    expect(groupConns({ conns: null, listen: null }).total).toBe(0);
+    expect(parseTraffic({ stdout: DEBIAN }).listen).toBeNull();
+  });
+});
+
+describe('billing period', () => {
+  const at = (iso: string) => new Date(`${iso}T00:00:00`).getTime();
+  const p = { used: 100, periodStart: '2026-12-01', periodEnd: '2026-12-31', since: 0 };
+
+  test('forecast goes on at the pace seen so far', () => {
+    expect(forecast(p, at('2026-12-11'))).toBeCloseTo(300, 0);
+    // Counted for 10 days of a period that is 20 days old: only what is left is added.
+    expect(forecast({ ...p, since: at('2026-12-11') }, at('2026-12-21'))).toBeCloseTo(200, 0);
+    expect(forecast(p, at('2026-12-01') + 3600_000)).toBeNull();
+  });
+
+  test('days the agent was off are shown as empty', () => {
+    const days = [
+      { date: '2026-11-29', rx: 1, tx: 1 },
+      { date: '2026-12-02', rx: 2, tx: 2 },
+    ];
+    expect(lastDays(days, 14).map((d) => [d.date, d.rx])).toEqual([
+      ['2026-11-29', 1],
+      ['2026-11-30', 0],
+      ['2026-12-01', 0],
+      ['2026-12-02', 2],
+    ]);
+    expect(lastDays(days, 2)).toHaveLength(2);
+    expect(lastDays([], 14)).toEqual([]);
+  });
+
+  test('speed takes the unit that fits', () => {
+    expect(formatSpeed(500)).toMatch(/^4 (Кбит|Kbit)/);
+    expect(formatSpeed(125_000)).toMatch(/^1[.,]0 (Мбит|Mbit)/);
+    expect(formatSpeed(125_000_000)).toMatch(/^1[.,]0 (Гбит|Gbit)/);
   });
 });

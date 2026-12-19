@@ -3,6 +3,7 @@
  * Get-NetAdapterStatistics) and established connections from `ss`
  * (sockstat, netstat, Get-NetTCPConnection).
  */
+import { KNOWN_PORTS } from './firewall';
 import { isEn, tr } from './i18n';
 import { isWindows, psCommand, type ServerPlatform } from './platform';
 
@@ -18,9 +19,18 @@ export type TrafficSample = {
   /** Speed per interface, measured over ~1 s inside one command. */
   rates: Record<string, Rate>;
   conns: Conn[] | null;
+  /** Ports the server listens on, with the program's name when known; null = unknown. */
+  listen: Map<number, string> | null;
   /** Interfaces whose traffic is already counted elsewhere (bridge/bond ports, VLANs). */
   nested: string[];
 };
+
+/** "port program" of every listening TCP socket. */
+const LISTEN = String.raw`if command -v ss >/dev/null 2>&1; then
+ss -Htlnp 2>/dev/null | awk '{ p = $4; sub(/.*:/, "", p); n = ""; if (index($0, "users:((\"")) { n = $0; sub(/.*users:\(\("/, "", n); sub(/".*/, "", n) } print p, n }'
+elif command -v sockstat >/dev/null 2>&1; then sockstat -46l -P tcp 2>/dev/null | awk 'NR > 1 { p = $6; sub(/.*:/, "", p); print p, $2 }'
+elif command -v netstat >/dev/null 2>&1; then netstat -tlnp 2>/dev/null | awk '$6 == "LISTEN" { p = $4; sub(/.*:/, "", p); n = $7; sub(/^[0-9]*\//, "", n); print p, n }'
+fi | sort -u`;
 
 /**
  * Reads the counters twice, a second apart, so every answer carries a
@@ -46,6 +56,8 @@ export const TRAFFIC_COMMAND = [
   "[ -r /proc/net/vlan/config ] && awk -F'|' 'NR > 2 { gsub(/ /, \"\", $1); print $1 }' /proc/net/vlan/config",
   'echo __SS__',
   'conns',
+  'echo __LISTEN__',
+  LISTEN,
 ].join('\n');
 
 /** Windows: the same sections; names lose spaces so they parse like Unix ones. */
@@ -58,7 +70,11 @@ Start-Sleep -Seconds 1
 '__T2__ ' + ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000000)
 dev
 '__SS__'
-Get-NetTCPConnection -State Established | Where-Object { $_.RemoteAddress -ne '127.0.0.1' -and $_.RemoteAddress -ne '::1' } | ForEach-Object { '0 0 ' + $_.LocalAddress + ':' + $_.LocalPort + ' ' + $_.RemoteAddress + ':' + $_.RemotePort }`;
+Get-NetTCPConnection -State Established | Where-Object { $_.RemoteAddress -ne '127.0.0.1' -and $_.RemoteAddress -ne '::1' } | ForEach-Object { '0 0 ' + $_.LocalAddress + ':' + $_.LocalPort + ' ' + $_.RemoteAddress + ':' + $_.RemotePort }
+'__LISTEN__'
+$names = @{}
+Get-Process | ForEach-Object { $names[[int]$_.Id] = $_.ProcessName }
+Get-NetTCPConnection -State Listen | ForEach-Object { "$($_.LocalPort) $($names[[int]$_.OwningProcess])" } | Sort-Object -Unique`;
 
 /** The traffic command for this server's OS (unknown → Unix). */
 export function trafficCommand(p?: ServerPlatform) {
@@ -95,7 +111,8 @@ function stamp(line: string | undefined) {
 }
 
 export function parseTraffic(r: { stdout: string }): TrafficSample {
-  const [devAll, ss = ''] = r.stdout.split('__SS__');
+  const [devAll, sockets = ''] = r.stdout.split('__SS__');
+  const [ss, listening = ''] = sockets.split('__LISTEN__');
   const [devs, slaves = ''] = devAll.split('__SLAVES__');
   const nested = slaves
     .replace(/\r/g, '')
@@ -125,7 +142,63 @@ export function parseTraffic(r: { stdout: string }): TrafficSample {
       conns.push({ local: lh, localPort: lp, peer: f[3], peerIp: ph });
     }
   }
-  return { at: Date.now(), ifaces, rates, conns, nested };
+  const listen = new Map<number, string>();
+  for (const line of listening.replace(/\r/g, '').split('\n')) {
+    const m = line.trim().match(/^(\d+)\s*(.*)$/);
+    if (m) listen.set(Number(m[1]), m[2] || listen.get(Number(m[1])) || '');
+  }
+  return { at: Date.now(), ifaces, rates, conns, nested, listen: listen.size ? listen : null };
+}
+
+const peerPort = (c: Conn) => splitHostPort(c.peer)[1];
+const isLoopback = (ip: string) => ip.startsWith('127.') || ip === '::1';
+
+export type ServiceConns = { port: number; name: string; count: number };
+export type PeerConns = {
+  ip: string;
+  count: number;
+  /** What the address is connected to on this server. */
+  uses: string[];
+  /** What this server has opened there. */
+  opened: string[];
+};
+
+/** Who is connected to which service, and where the server itself is connected. */
+export function groupConns(s: Pick<TrafficSample, 'conns' | 'listen'>) {
+  const conns = (s.conns ?? []).filter((c) => !isLoopback(c.peerIp));
+  // Without the list of listening ports the usual range of outgoing ones tells them apart.
+  const isIncoming = (c: Conn) => (s.listen ? s.listen.has(c.localPort) : c.localPort < 32768);
+  const portName = (port: number) => KNOWN_PORTS[port] ?? s.listen?.get(port) ?? '';
+  const services = new Map<number, number>();
+  const peers = new Map<string, { count: number; uses: Set<string>; opened: Set<string> }>();
+  let incoming = 0;
+  for (const c of conns) {
+    const p = peers.get(c.peerIp) ?? { count: 0, uses: new Set(), opened: new Set() };
+    peers.set(c.peerIp, p);
+    p.count++;
+    if (isIncoming(c)) {
+      incoming++;
+      services.set(c.localPort, (services.get(c.localPort) ?? 0) + 1);
+      p.uses.add(portName(c.localPort) || String(c.localPort));
+    } else p.opened.add(KNOWN_PORTS[peerPort(c)] ?? String(peerPort(c)));
+  }
+  return {
+    total: conns.length,
+    incoming,
+    outgoing: conns.length - incoming,
+    // Equal counts in a fixed order: the list is redrawn every few seconds.
+    services: [...services]
+      .map(([port, count]): ServiceConns => ({ port, name: portName(port), count }))
+      .sort((a, b) => b.count - a.count || a.port - b.port),
+    peers: [...peers]
+      .map(([ip, p]): PeerConns => ({
+        ip,
+        count: p.count,
+        uses: [...p.uses],
+        opened: [...p.opened],
+      }))
+      .sort((a, b) => b.count - a.count || (a.ip < b.ip ? -1 : 1)),
+  };
 }
 
 /** Interfaces worth showing: no loopback and no per-container veth pairs. */
@@ -154,4 +227,47 @@ export function formatRate(bytesPerSec: number) {
 export function formatMbit(bytesPerSec: number) {
   const mbit = (bytesPerSec * 8) / 1_000_000;
   return `${mbit < 10 ? dec(mbit.toFixed(1)) : Math.round(mbit)} ${tr('Мбит/с', 'Mbit/s')}`;
+}
+
+/** Bits per second in the unit that fits: an idle server is not «0,0 Мбит/с». */
+export function formatSpeed(bytesPerSec: number) {
+  const kbit = (bytesPerSec * 8) / 1000;
+  if (kbit < 1000) return `${Math.round(kbit)} ${tr('Кбит/с', 'Kbit/s')}`;
+  const [v, unit] =
+    kbit < 1e6 ? [kbit / 1e3, tr('Мбит/с', 'Mbit/s')] : [kbit / 1e6, tr('Гбит/с', 'Gbit/s')];
+  return `${v < 10 ? dec(v.toFixed(1)) : Math.round(v)} ${unit}`;
+}
+
+// ---------- billing period ----------
+
+export type DayTotal = { date: string; rx: number; tx: number };
+
+const DAY = 864e5;
+const midnight = (iso: string) => new Date(`${iso}T00:00:00`).getTime();
+
+/**
+ * Traffic by the end of the period at the pace seen so far; null while less than a day
+ * has been counted. `since` (ms): when the agent began to count.
+ */
+export function forecast(
+  o: { used: number; periodStart: string; periodEnd: string; since: number },
+  now: number,
+) {
+  const counted = now - Math.max(midnight(o.periodStart), o.since);
+  if (counted < DAY) return null;
+  return o.used + (o.used / counted) * Math.max(0, midnight(o.periodEnd) - now);
+}
+
+/** The last `n` days up to the newest one; days the agent was off are there with zeroes. */
+export function lastDays(days: DayTotal[], n: number): DayTotal[] {
+  if (!days.length) return [];
+  const known = new Map(days.map((d) => [d.date, d]));
+  const out: DayTotal[] = [];
+  const d = new Date(`${days[days.length - 1].date}T12:00:00Z`);
+  for (; out.length < n; d.setUTCDate(d.getUTCDate() - 1)) {
+    const date = d.toISOString().slice(0, 10);
+    if (date < days[0].date) break;
+    out.unshift(known.get(date) ?? { date, rx: 0, tx: 0 });
+  }
+  return out;
 }
