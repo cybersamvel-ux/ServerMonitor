@@ -121,6 +121,8 @@ export default function TrafficScreen() {
   const peakRx = Math.max(0, ...live.rx);
   const peakTx = Math.max(0, ...live.tx);
   const scale = Math.max(1, peakRx, peakTx);
+  // The first readings fill the chart sooner than two minutes.
+  const slots = Math.max(10, live.rx.length);
   const norm = (v: number[]) => v.map((x) => (x / scale) * 100);
   const capacity = status.q.data?.config.capacityMbit ?? 0;
   const load = capacity > 0 ? ((Math.max(rxNow, txNow) * 8) / 1e6 / capacity) * 100 : null;
@@ -212,7 +214,7 @@ export default function TrafficScreen() {
             <View style={styles.chart}>
               <LineChart
                 values={norm(live.rx)}
-                slots={HISTORY}
+                slots={slots}
                 height={64}
                 color={theme.success}
                 fullScale
@@ -220,7 +222,7 @@ export default function TrafficScreen() {
               <View style={styles.overlay} pointerEvents="none">
                 <LineChart
                   values={norm(live.tx)}
-                  slots={HISTORY}
+                  slots={slots}
                   height={64}
                   color={theme.accent}
                   fullScale
