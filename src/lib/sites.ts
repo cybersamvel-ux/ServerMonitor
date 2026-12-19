@@ -4,9 +4,11 @@
  */
 import { base64Encode, runAgent } from './agent';
 import type { Server } from './servers';
-import { tr } from './i18n';
+import { isEn, tr } from './i18n';
 
 export const SITES_MIN_AGENT = '0.2.8';
+/** The agent takes no more. */
+export const MAX_SITES = 50;
 
 export type Site = { id: string; url: string; keyword?: string };
 
@@ -49,6 +51,20 @@ export async function saveSites(server: Server, sites: Site[]) {
   });
 }
 
+/**
+ * Changes the list as it is on the server now: what another phone or the web server screen
+ * has added meanwhile stays.
+ */
+export async function changeSites(server: Server, change: (now: Site[]) => Site[]) {
+  const { sites } = await runAgent<{ sites: SiteView[] }>(server, ['sites', 'list']);
+  const plain = sites.map(({ id, url, keyword }): Site => ({
+    id,
+    url,
+    ...(keyword ? { keyword } : {}),
+  }));
+  await saveSites(server, change(plain));
+}
+
 /** One check right now, from the server; nothing is saved. */
 export function checkSiteNow(server: Server, site: Pick<Site, 'url' | 'keyword'>) {
   return runAgent<SiteResult>(
@@ -71,9 +87,42 @@ export function typicalMs(r: SiteResult | undefined) {
   return ok.length ? ok[Math.floor(ok.length / 2)] : null;
 }
 
+/** Rounded down: «100%» only when nothing has failed. */
 export function uptimeText(p: number) {
-  if (p >= 99.95) return '100%';
-  return `${p >= 99 ? p.toFixed(2) : p.toFixed(1)}%`.replace('.', ',');
+  const k = p >= 99 ? 100 : 10;
+  return `${String(Math.floor(p * k + 1e-9) / k).replace('.', isEn ? '.' : ',')}%`;
+}
+
+/** The newer of the agent's last check and one made by hand. */
+export function latestResult(site: SiteView, byHand?: SiteResult) {
+  const r = site.result;
+  return byHand && (!r || byHand.checkedAt > r.checkedAt) ? byHand : r;
+}
+
+/** The agent checks every minute: five without one mean it has stopped. */
+export const isStale = (r: SiteResult | undefined, now: number) =>
+  !!r && now - r.checkedAt > 5 * 60_000;
+
+/** Share of failed checks in each of the last 24 hours, oldest first; null = no checks. */
+export function failedShare(r: SiteResult): (number | null)[] {
+  const h = r.history ?? [];
+  return Array.from({ length: 24 }, (_, i) => {
+    const end = h.length - (23 - i) * 60;
+    const part = h.slice(Math.max(0, end - 60), Math.max(0, end));
+    return part.length ? part.filter((v) => v < 0).length / part.length : null;
+  });
+}
+
+/** Response times of successful checks for a chart of at most `n` points. */
+export function responseLine(r: SiteResult | undefined, n: number): number[] {
+  const ok = (r?.history ?? []).filter((v) => v >= 0);
+  const per = Math.max(1, Math.ceil(ok.length / n));
+  const out: number[] = [];
+  for (let i = 0; i < ok.length; i += per) {
+    const part = ok.slice(i, i + per);
+    out.push(Math.round(part.reduce((a, v) => a + v, 0) / part.length));
+  }
+  return out;
 }
 
 /** «5 мин», «3 ч», «2 д». */

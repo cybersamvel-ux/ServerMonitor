@@ -1,7 +1,8 @@
 /**
  * Finds the sites a server serves: nginx (`nginx -T`, else the config files),
  * Apache (`apachectl -S`), Caddyfiles, Traefik routes (our files and Docker
- * labels). Let's Encrypt certificates tell which ones have HTTPS.
+ * labels). A web server in a container that has ports 80/443 or the host's network is
+ * asked inside it. Let's Encrypt certificates tell which ones have HTTPS.
  */
 
 import { tr } from './i18n';
@@ -31,7 +32,12 @@ const CADDY_AWK = String.raw`{ l=$0; sub(/#.*/,"",l) }
 depth==0 && l ~ /\{[[:space:]]*$/ && l !~ /^[[:space:]]*[({]/ { x=l; sub(/\{[[:space:]]*$/,"",x); gsub(/,/," ",x); n=split(x,a," "); for(i=1;i<=n;i++) print "caddy\t" a[i] "\t2" }
 { o=gsub(/\{/,"{",l); c=gsub(/\}/,"}",l); depth+=o-c }`;
 
+// Running config of Caddy from its local admin address: also has what was imported or sent to it.
+const CADDY_API =
+  'U=http://127.0.0.1:2019/config/apps/http/servers; wget -qO- -T 3 $U 2>/dev/null || curl -s -m 3 $U 2>/dev/null';
+
 export const DISCOVER_SITES_COMMAND = String.raw`export LC_ALL=C
+api_hosts() { grep -oE '"host":\[[^]]*\]' | grep -oE '"[^"]+"' | tr -d '"' | awk '$0 != "host" { print "caddy\t" $0 "\t3" }'; }
 B=$(printf '\140')
 if command -v nginx >/dev/null 2>&1; then
   { nginx -T 2>/dev/null || cat /etc/nginx/nginx.conf /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf /etc/nginx/http.d/*.conf /usr/local/etc/nginx/nginx.conf 2>/dev/null; } | awk '${NGINX_AWK}'
@@ -41,6 +47,16 @@ for a in apache2ctl apachectl httpd; do
 done
 for f in /etc/caddy/Caddyfile /opt/caddy/Caddyfile /usr/local/etc/caddy/Caddyfile; do [ -f "$f" ] && awk '${CADDY_AWK}' "$f"; done
 { cat /opt/traefik/dynamic/*.yml 2>/dev/null; command -v docker >/dev/null 2>&1 && docker ps --format '{{.Labels}}' 2>/dev/null; } | grep -oE "Host\(($B[^$B]+$B,? *)+\)" | tr -d '()' | sed 's/^Host//' | tr ',' '\n' | tr -d "$B " | awk 'NF { print "traefik\t" $0 "\t2" }'
+{ ${CADDY_API}; } | api_hosts
+if command -v docker >/dev/null 2>&1; then
+  T=; command -v timeout >/dev/null 2>&1 && T='timeout 8'
+  for c in $(docker ps -q 2>/dev/null | xargs -r docker inspect -f '{{.Id}} {{.HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}' 2>/dev/null | grep -E '^[0-9a-f]+ host |"HostPort":"(80|443)"' | cut -d' ' -f1 | head -12); do
+    $T docker exec $c cat /etc/caddy/Caddyfile 2>/dev/null | awk '${CADDY_AWK}'
+    $T docker exec $c sh -c '${CADDY_API}' 2>/dev/null | api_hosts
+    $T docker exec $c nginx -T 2>/dev/null | awk '${NGINX_AWK}'
+    $T docker exec $c apachectl -S 2>/dev/null | awk '${APACHE_AWK}'
+  done
+fi
 ls /etc/letsencrypt/live 2>/dev/null | awk '{ print "cert\t" $0 }'
 echo __FOUND_OK__`;
 
@@ -91,12 +107,14 @@ export function parseFoundSites(stdout: string): FoundSite[] {
           port === '443' ||
           // Caddy and Traefik serve HTTPS on their own unless told otherwise.
           // Caddy: automatic HTTPS on any port except plain :80.
-          (r.ssl === '2' && port !== '80') ||
+          ((r.ssl === '2' || r.ssl === '3') && port !== '80') ||
           certs.has(a) ||
           certs.has(a.replace(/^www\./, ''))));
     const p = port && port !== '80' && port !== '443' ? `:${port}` : '';
     const url = `${https ? 'https' : 'http'}://${a}${p}`;
     const prev = found.get(a);
+    // The API names hosts without saying how they are served: the config file knows better.
+    if (prev && r.ssl === '3') continue;
     // HTTPS wins over a plain-HTTP block (the usual redirect server).
     if (!prev || (https && prev.url.startsWith('http:')))
       found.set(a, { host: a, url, source: r.source });
