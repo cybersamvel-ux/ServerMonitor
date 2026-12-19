@@ -2,11 +2,11 @@
  * Disk space over plain SSH: filesystems, what takes the space (du with
  * drill-down) and one-tap cleanup with a size preview.
  */
-import { runShell, shq } from './agent';
+import { shq } from './agent';
 import type { Server } from './servers';
-import { logged } from './action-log';
 import { tr } from './i18n';
 import { JOB_RUNNING } from './job-marker';
+import { runJob, type JobProgress } from './jobs';
 
 // ---------- filesystems ----------
 
@@ -158,6 +158,7 @@ export type CleanupId =
   | 'autoremove'
   | 'docker-images'
   | 'docker-build'
+  | 'docker-logs'
   | 'docker-volumes';
 
 export type CleanupItem = {
@@ -168,14 +169,32 @@ export type CleanupItem = {
   size: number;
   /** Package names (autoremove) or volume names (docker-volumes). */
   names?: string[];
-  /** Deletes data someone might need: never preselected. */
-  risky?: boolean;
+  /** Deletes something someone might need: never preselected, and this is said before ticking. */
+  warn?: string;
 };
 
 export type CleanupPm = 'apt' | 'dnf' | 'yum' | 'zypper' | 'pacman' | 'apk' | 'pkg';
 const CLEANUP_PMS: CleanupPm[] = ['apt', 'dnf', 'yum', 'zypper', 'pacman', 'apk', 'pkg'];
 
-export type CleanupScan = { items: CleanupItem[]; pm: CleanupPm | null; docker: boolean };
+/** A deleted file some program still holds open: its space comes back when that one restarts. */
+export type HeldFile = {
+  program: string;
+  pid: number;
+  path: string;
+  size: number;
+  service?: string;
+};
+
+export type CleanupScan = {
+  items: CleanupItem[];
+  pm: CleanupPm | null;
+  docker: boolean;
+  held: HeldFile[];
+};
+
+/** Container logs under this stay: only the big ones are worth emptying. */
+const DOCKER_LOG_MIN_KB = 10_240;
+const DOCKER_LOGS = `R=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null); find "\${R:-/var/lib/docker}/containers" -maxdepth 2 -type f -name '*-json.log*' -size +${DOCKER_LOG_MIN_KB}k`;
 
 /** journald keeps this much after cleanup. */
 const JOURNAL_KEEP_MB = 200;
@@ -219,8 +238,14 @@ export const CLEANUP_SCAN = [
   'if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then',
   '  echo docker=1',
   "  docker system df --format '{{.Type}}|{{.Reclaimable}}' 2>/dev/null | sed 's/^/D /'",
+  `  echo "dlogs $(${DOCKER_LOGS} -exec du -k {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')"`,
   "  echo \"V $(docker volume ls -q -f dangling=true 2>/dev/null | head -50 | tr '\\n' ' ')\"",
   'fi',
+  // Deleted but still open (GNU find): one line per file, not per descriptor.
+  "find /proc/[0-9]*/fd -maxdepth 1 -lname '/*(deleted)' ! -lname '/memfd:*' ! -lname '/dev/*' ! -lname '/proc/*' ! -lname '/SYSV*' ! -lname '/tmp/#*' 2>/dev/null | head -400 | while read -r f; do",
+  '  s=$(stat -L -c "%s %d:%i" "$f" 2>/dev/null) || continue; [ "${s%% *}" -gt 10485760 ] || continue',
+  '  p=${f#/proc/}; p=${p%%/*}; printf "H\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n" "${s%% *}" "${s#* }" "$p" "$(cat /proc/$p/comm 2>/dev/null)" "$(sed -n "s#.*/\\([^/]*\\.service\\).*#\\1#p" /proc/$p/cgroup 2>/dev/null | head -n 1)" "$(readlink "$f" | sed "s/ (deleted)$//")"',
+  'done',
   'echo __CLEAN_OK__',
 ].join('\n');
 
@@ -235,16 +260,34 @@ export function parseDockerSize(s: string) {
 export function parseCleanup(stdout: string): CleanupScan {
   if (!stdout.includes('__CLEAN_OK__'))
     throw new Error(tr('Сервер не ответил на проверку', 'The server didn’t answer the scan'));
-  const scan: CleanupScan = { items: [], pm: null, docker: false };
+  const scan: CleanupScan = { items: [], pm: null, docker: false, held: [] };
+  const inodes = new Set<string>();
+  let logsKb = 0;
   const kb = (v: string | undefined) => (Number(v) || 0) * 1024;
   let volumes: string[] = [];
   const docker: Record<string, number> = {};
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
+    if (line.startsWith('H\t')) {
+      const [, size, inode, pid, program, service, ...path] = line.split('\t');
+      if (!inodes.has(inode) && Number(size))
+        scan.held.push({
+          program,
+          pid: Number(pid),
+          path: path.join('\t'),
+          size: Number(size),
+          ...(service ? { service } : {}),
+        });
+      inodes.add(inode);
+      continue;
+    }
     const [key, ...rest] = line.split(' ');
     switch (key) {
       case 'pm':
         scan.pm = CLEANUP_PMS.includes(rest[0] as CleanupPm) ? (rest[0] as CleanupPm) : null;
+        break;
+      case 'dlogs':
+        logsKb = Number(rest[0]) || 0;
         break;
       case 'docker=1':
         scan.docker = true;
@@ -311,6 +354,7 @@ export function parseCleanup(stdout: string): CleanupScan {
         break;
     }
   }
+  scan.held.sort((a, b) => b.size - a.size);
   const auto = scan.items.find((i) => i.id === 'autoremove');
   if (auto) {
     const kernels = auto.names?.filter((n) => /^(linux-(image|modules|headers)|kernel)/.test(n));
@@ -354,6 +398,20 @@ export function parseCleanup(stdout: string): CleanupScan {
       hint: tr('Промежуточные слои docker build', 'Intermediate docker build layers'),
       size: docker['Build Cache'] ?? 0,
     });
+    if (logsKb)
+      scan.items.push({
+        id: 'docker-logs',
+        title: tr('Docker: логи контейнеров', 'Docker: container logs'),
+        hint: tr(
+          'Файлы логов больше 10 МБ, контейнеры продолжат работать',
+          'Log files over 10 MB; the containers keep running',
+        ),
+        size: logsKb * 1024,
+        warn: tr(
+          'Большие логи контейнеров станут пустыми, старые записи пропадут. Сами контейнеры не остановятся.',
+          'The big container logs become empty and the old records are gone. The containers do not stop.',
+        ),
+      });
     if (volumes.length)
       scan.items.push({
         id: 'docker-volumes',
@@ -364,7 +422,10 @@ export function parseCleanup(stdout: string): CleanupScan {
         ),
         size: docker['Local Volumes'] ?? 0,
         names: volumes,
-        risky: true,
+        warn: tr(
+          'Тома не подключены ни к одному контейнеру, но в них могут лежать данные, например база удалённого контейнера. Вернуть их будет нельзя.',
+          'These volumes are not attached to any container, but may hold data, for example the database of a removed container. They can’t be brought back.',
+        ),
       });
   }
   return scan;
@@ -376,7 +437,8 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
   const names = (item.names ?? []).filter((n) => SAFE_NAME.test(n));
   switch (item.id) {
     case 'journal':
-      return `journalctl --vacuum-size=${JOURNAL_KEEP_MB}M`;
+      // Vacuuming leaves the files being written alone: close them first.
+      return `journalctl --rotate >/dev/null 2>&1; journalctl --vacuum-size=${JOURNAL_KEEP_MB}M`;
     case 'pkgcache':
       switch (pm) {
         case 'apt':
@@ -411,9 +473,13 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
       return 'docker image prune -af';
     case 'docker-build':
       return 'docker builder prune -af';
+    case 'docker-logs':
+      return `${DOCKER_LOGS} -exec truncate -s 0 {} +`;
     case 'docker-volumes':
       // Only the volumes that were unused at scan time; one in use now just fails.
-      return names.length ? `for v in ${names.join(' ')}; do docker volume rm "$v"; done` : 'true';
+      return names.length
+        ? `for v in ${names.join(' ')}; do docker volume rm "$v" || f=1; done; [ -z "$f" ]`
+        : 'true';
   }
 }
 
@@ -422,68 +488,75 @@ const FREE_KB =
   "{ df -kPl 2>/dev/null || df -kP 2>/dev/null; } | awk 'NR>1 {s+=$4} END {print s+0}'";
 
 /**
- * Runs the chosen cleanups one by one; returns bytes actually freed (from
- * df before/after) and the steps that failed.
+ * The cleanups one by one. Runs as a server job: emptying tens of gigabytes takes minutes,
+ * and a dropped connection must not stop apt halfway. Ends with what was freed and which
+ * steps failed ("__FAIL__ n" and the last lines of its output).
  */
-async function runCleanupRaw(
-  server: Server,
-  items: CleanupItem[],
-  pm: CleanupScan['pm'],
-): Promise<{ freed: number; failed: { title: string; error: string }[] }> {
-  const steps = items.map((it, i) =>
-    [
-      `echo "__STEP__ ${i}"`,
-      // Ignore SIGHUP: a dropped connection mustn't stop apt halfway.
-      `nohup sh -c ${shq(cleanupCommand(it, pm))} > "$O" 2>&1 < /dev/null; rc=$?`,
-      `[ $rc = 0 ] || { echo "__FAIL__ ${i}"; tail -3 "$O"; }`,
-    ].join('\n'),
-  );
-  const cmd = [
+export function cleanupScript(items: CleanupItem[], pm: CleanupScan['pm']): string {
+  return [
     'export LC_ALL=C',
     `if ${JOB_RUNNING}; then echo __BUSY__; exit 0; fi`,
-    'O=$(mktemp) || exit 1',
+    'O=$(mktemp) && E=$(mktemp) || exit 1',
     `b=$(${FREE_KB})`,
-    ...steps,
-    'rm -f "$O"',
+    ...items.flatMap((it, i) => [
+      `printf '==> %s\\n' ${shq(it.title)}`,
+      `sh -c ${shq(cleanupCommand(it, pm))} > "$O" 2>&1 < /dev/null || { echo "__FAIL__ ${i}"; grep -v '^[[:space:]]*$' "$O" | tail -n 2; } >> "$E"`,
+    ]),
     `a=$(${FREE_KB})`,
+    'cat "$E"; rm -f "$O" "$E"',
     'echo "__FREED__ $((a - b))"',
   ].join('\n');
-  const r = await runShell(server, cmd, { root: true });
-  if (r.stdout.includes('__BUSY__'))
+}
+
+export type CleanupResult = { freed: number; failed: { title: string; error: string }[] };
+
+export function parseCleanupResult(out: string, items: CleanupItem[]): CleanupResult {
+  if (out.includes('__BUSY__'))
     throw new Error(
       tr(
-        'На сервере идёт обновление пакетов — дождитесь его окончания',
-        'A package update is running on the server — wait for it to finish',
+        'На сервере идёт обновление пакетов, дождитесь его окончания',
+        'A package update is running on the server, wait for it to finish',
       ),
     );
-  const m = r.stdout.match(/__FREED__ (-?\d+)/);
+  const m = out.match(/__FREED__ (-?\d+)/);
   if (!m)
     throw new Error(
-      (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n') ||
+      out.trim().split('\n').slice(-3).join('\n') ||
         tr('Очистка не завершилась', 'Cleanup didn’t finish'),
     );
-  const failed: { title: string; error: string }[] = [];
-  const parts = r.stdout.split(/^__FAIL__ /m).slice(1);
-  for (const p of parts) {
-    const [idx, ...lines] = p.split('\n');
+  const failed: CleanupResult['failed'] = [];
+  for (const part of out.split(/^__FAIL__ /m).slice(1)) {
+    const [idx, ...lines] = part.split('\n');
     const it = items[Number(idx)];
     if (!it) continue;
-    const err = lines
+    const error = lines
       .filter((l) => l.trim() && !l.startsWith('__'))
-      .slice(0, 3)
+      .slice(0, 2)
       .join('\n');
-    failed.push({ title: it.title, error: err || tr('ошибка', 'error') });
+    failed.push({ title: it.title, error: error || tr('ошибка', 'error') });
   }
   return { freed: Math.max(0, Number(m[1]) * 1024), failed };
 }
 
-// ---------- journalled entry points ----------
-
-export function runCleanup(server: Server, items: CleanupItem[], pm: CleanupScan['pm']) {
-  return logged(
+/** Runs the chosen cleanups: the bytes really freed (by df) and the steps that failed. */
+export async function runCleanup(
+  server: Server,
+  items: CleanupItem[],
+  pm: CleanupScan['pm'],
+  onProgress?: (p: JobProgress) => void,
+): Promise<CleanupResult> {
+  const job = await runJob(
     server,
     tr('Очистка диска', 'Disk cleanup'),
-    () => runCleanupRaw(server, items, pm),
-    items.map((i) => i.title).join(', '),
+    cleanupScript(items, pm),
+    onProgress,
   );
+  return parseCleanupResult(job.lines.join('\n'), items);
 }
+
+// ---------- folders ----------
+
+/** Folders changed by deleting from the sizes screen: the ones above it count again. */
+const changed = new Map<string, number>();
+export const markDeleted = (serverId: string, at = Date.now()) => changed.set(serverId, at);
+export const deletedSince = (serverId: string, at: number) => (changed.get(serverId) ?? 0) > at;

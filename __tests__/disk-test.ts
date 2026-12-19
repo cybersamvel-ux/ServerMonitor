@@ -1,4 +1,12 @@
-import { parseCleanup, parseDockerSize, parseDu, parseFilesystems } from '@/lib/disk';
+import {
+  parseCleanup,
+  parseCleanupResult,
+  parseDockerSize,
+  parseDu,
+  parseFilesystems,
+  type CleanupItem,
+} from '@/lib/disk';
+import { forecast, type DiskSample } from '@/lib/disk-history';
 
 // ---------- filesystems ----------
 
@@ -181,10 +189,7 @@ describe('parseDu', () => {
   });
 
   test('timeout: partial, total summed from entries when the folder line is missing', () => {
-    const r = parseDu(
-      '/var',
-      'd\t5000\t/var/lib\nf\t20\t/var/x.log\n__PARTIAL__\n__DU_OK__\n',
-    );
+    const r = parseDu('/var', 'd\t5000\t/var/lib\nf\t20\t/var/x.log\n__PARTIAL__\n__DU_OK__\n');
     expect(r.partial).toBe(true);
     expect(r.total).toBe(5020 * 1024);
   });
@@ -296,7 +301,7 @@ describe('parseCleanup', () => {
     expect(by['docker-images'].size).toBe(1_397_000_000);
     expect(by['docker-build'].size).toBe(526_200_000);
     expect(by['docker-volumes'].size).toBe(1_321_000_000);
-    expect(by['docker-volumes'].risky).toBe(true);
+    expect(by['docker-volumes'].warn).toBeTruthy();
     expect(by['docker-volumes'].names).toEqual([
       '0ea403925c0e121347de9155edc0d5d4ad1d4f95ba2ec13c31e8aba585947775',
       'smt-b-empty',
@@ -305,12 +310,7 @@ describe('parseCleanup', () => {
 
   test('docker without dangling volumes: no volumes item', () => {
     const s = parseCleanup(CLEAN_DOCKER.replace(/^V .*$/m, 'V '));
-    expect(s.items.map((i) => i.id)).toEqual([
-      'oldlogs',
-      'cores',
-      'docker-images',
-      'docker-build',
-    ]);
+    expect(s.items.map((i) => i.id)).toEqual(['oldlogs', 'cores', 'docker-images', 'docker-build']);
   });
 
   test('unknown package manager → null', () => {
@@ -318,7 +318,7 @@ describe('parseCleanup', () => {
   });
 
   test('empty scan with marker', () => {
-    expect(parseCleanup('__CLEAN_OK__')).toEqual({ items: [], pm: null, docker: false });
+    expect(parseCleanup('__CLEAN_OK__')).toEqual({ items: [], pm: null, docker: false, held: [] });
   });
 
   test('no marker: throws', () => {
@@ -350,5 +350,55 @@ describe('parseDockerSize', () => {
   test('garbage', () => {
     expect(parseDockerSize('')).toBe(0);
     expect(parseDockerSize('N/A')).toBe(0);
+  });
+});
+
+describe('deleted files still open, container logs', () => {
+  test('one entry per file, biggest first', () => {
+    const s = parseCleanup(
+      'H\t20971520\t1:5\t10\tnginx\tnginx.service\t/var/log/a b.log\nH\t20971520\t1:5\t11\tnginx\tnginx.service\t/var/log/a b.log\nH\t90971520\t1:6\t12\tjava\t\t/x\ndocker=1\ndlogs 20480\n__CLEAN_OK__',
+    );
+    expect(s.held.map((h) => [h.program, h.pid, h.path])).toEqual([
+      ['java', 12, '/x'],
+      ['nginx', 10, '/var/log/a b.log'],
+    ]);
+    expect(s.held.map((h) => h.service)).toEqual([undefined, 'nginx.service']);
+    expect(s.items.find((i) => i.id === 'docker-logs')).toMatchObject({ size: 20480 * 1024 });
+  });
+});
+
+describe('cleanup result', () => {
+  const items = ['A', 'B'].map((title) => ({ title })) as CleanupItem[];
+  test('freed and failed', () => {
+    expect(parseCleanupResult('==> A\n==> B\n__FAIL__ 1\nno space\n__FREED__ 2\n', items)).toEqual({
+      freed: 2048,
+      failed: [{ title: 'B', error: 'no space' }],
+    });
+    expect(parseCleanupResult('__FREED__ -5', items)).toEqual({ freed: 0, failed: [] });
+  });
+  test('busy or broken: throws', () => {
+    expect(() => parseCleanupResult('__BUSY__', items)).toThrow();
+    expect(() => parseCleanupResult('mktemp: no space', items)).toThrow('no space');
+  });
+});
+
+describe('forecast', () => {
+  const H = 3_600_000;
+  const G = 1e9;
+  const make = (used: (h: number) => number, hours: number, total = 100 * G) =>
+    Array.from({ length: hours }, (_, h) => [h * H, used(h), total] as DiskSample);
+  test('grows 1 GB a day; what programs can take decides', () => {
+    const s = make((h) => 50 * G + (h / 24) * G, 96);
+    const f = forecast(s, 96 * H, 10 * G);
+    expect(f?.kind).toBe('filling');
+    if (f?.kind === 'filling') expect(Math.round(f.days)).toBe(10);
+  });
+  test('a cleanup does not hide the growth after it', () => {
+    const s = make((h) => (h < 48 ? 80 * G : 40 * G + ((h - 48) / 24) * G), 120);
+    expect(forecast(s, 120 * H)?.kind).toBe('filling');
+  });
+  test('the disk was made bigger: old samples go', () => {
+    const s = [...make(() => 10 * G, 48, 20 * G), [49 * H, 10 * G, 100 * G] as DiskSample];
+    expect(forecast(s, 50 * H)?.kind).toBe('collecting');
   });
 });

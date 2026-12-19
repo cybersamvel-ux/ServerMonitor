@@ -55,11 +55,21 @@ export type DiskForecast =
 
 /**
  * Linear trend over the last 14 days. Needs a day of data; growth under
- * 0.05% of the disk a day counts as stable.
+ * 0.05% of the disk a day counts as stable. `avail`: what programs can really still take
+ * (ext4 keeps 5% for root).
  */
-export function forecast(samples: DiskSample[], now: number): DiskForecast | null {
-  const recent = samples.filter((s) => now - s[0] < 14 * 86_400_000);
+export function forecast(samples: DiskSample[], now: number, avail?: number): DiskForecast | null {
+  const last = samples[samples.length - 1];
+  // Samples from before the disk was resized don't count.
+  let recent = samples.filter((s) => now - s[0] < 14 * 86_400_000 && s[2] === last[2]);
   if (!recent.length) return null;
+  // A cleanup would hide the growth: look only at what came after the last big one, once
+  // there is a day of it.
+  for (let i = recent.length - 1; i > 0; i--)
+    if (recent[i - 1][1] - recent[i][1] > recent[i][2] * 0.03) {
+      if (recent[recent.length - 1][0] - recent[i][0] >= 86_400_000) recent = recent.slice(i);
+      break;
+    }
   const span = recent[recent.length - 1][0] - recent[0][0];
   if (recent.length < 4 || span < 86_400_000)
     return { kind: 'collecting', hours: Math.max(0, Math.round(span / 3_600_000)) };
@@ -77,7 +87,7 @@ export function forecast(samples: DiskSample[], now: number): DiskForecast | nul
   const perDay = den > 0 ? num / den : 0;
   const [, used, total] = recent[n - 1];
   if (perDay <= total * 0.0005) return { kind: 'stable', perDay };
-  return { kind: 'filling', perDay, days: Math.max(0, (total - used) / perDay) };
+  return { kind: 'filling', perDay, days: Math.max(0, (avail ?? total - used) / perDay) };
 }
 
 export function useDiskHistory(id: string | undefined) {

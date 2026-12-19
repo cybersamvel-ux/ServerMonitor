@@ -27,7 +27,9 @@ export async function startJob(server: Server, script: string) {
       `echo ${base64Encode(body)} | base64 -d > ${DIR}/${id}.sh`,
       // Old job files: keep a week.
       `find ${DIR} -name 'job-*' -mtime +7 -delete 2>/dev/null`,
-      `setsid nohup sh -c 'sh ${DIR}/${id}.sh; echo "${RC}$?"' > ${DIR}/${id}.log 2>&1 < /dev/null &`,
+      // FreeBSD has no setsid: nohup alone is enough there.
+      'SS=; command -v setsid >/dev/null 2>&1 && SS=setsid',
+      `$SS nohup sh -c 'sh ${DIR}/${id}.sh; echo "${RC}$?"' > ${DIR}/${id}.log 2>&1 < /dev/null &`,
       'echo __STARTED__',
     ].join('\n'),
     { root: true },

@@ -1,13 +1,20 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { Alert } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
-import { ErrorText } from '@/components/ui';
+import { ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
-import { HEALTH_COMMAND, installSmartmontools, parseHealth, type Drive } from '@/lib/disk-health';
+import {
+  HEALTH_COMMAND,
+  installSmartmontools,
+  isVirtualDisk,
+  parseHealth,
+  type Drive,
+} from '@/lib/disk-health';
+import { supports, unsupportedText } from '@/lib/capabilities';
+import { useServerPlatform } from '@/lib/platform';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -26,8 +33,8 @@ function hoursText(h: number) {
 function driveSubtitle(d: Drive) {
   if (d.passed === null && d.temp == null && d.hours == null)
     return tr(
-      'SMART недоступен — обычно так у виртуальных дисков VPS',
-      'SMART unavailable — typical for virtual VPS disks',
+      'SMART недоступен, для виртуального диска это нормально',
+      'SMART is unavailable, which is normal for a virtual disk',
     );
   const parts: string[] = [];
   if (d.problems.length) parts.push(d.problems.join('; '));
@@ -47,7 +54,9 @@ function driveSubtitle(d: Drive) {
 export default function DiskHealthScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
-  const q = useShellQuery(id, HEALTH_COMMAND, parse, { root: true });
+  const platform = useServerPlatform(id);
+  const unsupported = !!platform && !supports(platform, 'disk-health');
+  const q = useShellQuery(id, unsupported ? null : HEALTH_COMMAND, parse, { root: true });
   const [installing, setInstalling] = useBusyState(false, 'installing');
   const h = q.data;
 
@@ -59,7 +68,7 @@ export default function DiskHealthScreen() {
       await installSmartmontools(s, h.pm);
       q.refresh();
     } catch (e) {
-      Alert.alert(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));
+      notify(tr('Не установлен', 'Not installed'), e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
     }
@@ -69,6 +78,20 @@ export default function DiskHealthScreen() {
     (h?.drives.filter((d) => d.problems.length).length ?? 0) +
     (h?.raids.filter((r) => r.degraded).length ?? 0) +
     (h?.pools.filter((p) => p.health !== 'ONLINE').length ?? 0);
+
+  // smartctl doesn't see every disk (virtio ones, for example): show those too.
+  const unread =
+    h?.disks.filter(
+      (d) => !h.drives.some((v) => v.dev.replace(/^\/dev\//, '').startsWith(d.name)),
+    ) ?? [];
+  const allVirtual = !!h?.disks.length && h.disks.every(isVirtualDisk);
+
+  if (unsupported)
+    return (
+      <Screen>
+        <ListSection footer={unsupportedText(platform)} />
+      </Screen>
+    );
 
   return (
     <Screen refreshing={q.loading && !!h} onRefresh={q.refresh}>
@@ -81,50 +104,54 @@ export default function DiskHealthScreen() {
               problems ? tr(`Проблем: ${problems}`, `Problems: ${problems}`) : tr('Диски', 'Disks')
             }
             footer={
-              h.smartctl
+              allVirtual
                 ? tr(
-                    'Агент проверяет SMART, RAID и ZFS раз в 30 минут и пришлёт уведомление, если диск начнёт сбоить (алерт «Проблема с дисками»).',
-                    'The agent checks SMART, RAID and ZFS every 30 minutes and notifies you if a disk starts failing (the “Disk problem” alert).',
+                    'Диски виртуальные, за их исправностью следит хостинг. Вам важнее свободное место и бэкапы.',
+                    'The disks are virtual, the hosting provider looks after them. Free space and backups matter more for you.',
                   )
-                : undefined
+                : tr(
+                    'Агент проверяет диски раз в 30 минут. Чтобы он сообщил о сбое, включите алерт «Проблема с дисками».',
+                    'The agent checks the disks every 30 minutes. To hear about a failure, turn on the “Disk problem” alert.',
+                  )
             }>
-            {h.drives.length
-              ? h.drives.map((d) => (
-                  <ListRow
-                    key={d.dev}
-                    icon={
-                      d.ssd
-                        ? { ios: 'memorychip', android: 'memory', web: 'memory' }
-                        : { ios: 'internaldrive', android: 'storage', web: 'storage' }
-                    }
-                    iconColor={
-                      d.problems.length
-                        ? '#FF3B30'
-                        : d.passed === null && d.temp == null
-                          ? '#8E8E93'
-                          : '#34C759'
-                    }
-                    title={`${d.dev.replace('/dev/', '')}${d.model ? ` · ${d.model}` : ''}`}
-                    titleColor={d.problems.length ? theme.danger : undefined}
-                    subtitle={driveSubtitle(d)}
-                  />
-                ))
-              : h.disks.map((d) => (
-                  <ListRow
-                    key={d.name}
-                    icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
-                    iconColor="#8E8E93"
-                    title={`${d.name} · ${d.size}`}
-                    subtitle={`${d.model || (d.rota ? 'HDD' : tr('SSD / виртуальный', 'SSD / virtual'))}${h.smartctl ? tr(' · SMART недоступен', ' · SMART unavailable') : ''}`}
-                  />
-                ))}
+            {[
+              ...h.drives.map((d) => (
+                <ListRow
+                  key={d.dev}
+                  icon={
+                    d.ssd
+                      ? { ios: 'memorychip', android: 'memory', web: 'memory' }
+                      : { ios: 'internaldrive', android: 'storage', web: 'storage' }
+                  }
+                  iconColor={
+                    d.problems.length
+                      ? '#FF3B30'
+                      : d.passed === null && d.temp == null
+                        ? '#8E8E93'
+                        : '#34C759'
+                  }
+                  title={`${d.dev.replace('/dev/', '')}${d.model ? ` · ${d.model}` : ''}`}
+                  titleColor={d.problems.length ? theme.danger : undefined}
+                  subtitle={driveSubtitle(d)}
+                />
+              )),
+              ...unread.map((d) => (
+                <ListRow
+                  key={d.name}
+                  icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
+                  iconColor="#8E8E93"
+                  title={`${d.name} · ${d.size}`}
+                  subtitle={`${isVirtualDisk(d) ? tr('Виртуальный диск', 'Virtual disk') : d.model || (d.rota ? 'HDD' : 'SSD')}${h.smartctl && !isVirtualDisk(d) ? tr(' · SMART недоступен', ' · SMART unavailable') : ''}`}
+                />
+              )),
+            ]}
           </ListSection>
 
-          {!h.smartctl && (
+          {!h.smartctl && !allVirtual && (
             <ListSection
               footer={tr(
-                'smartctl (пакет smartmontools) читает самодиагностику дисков: износ SSD, сбойные сектора, температуру. На VPS диски обычно виртуальные — SMART там недоступен, и ставить пакет незачем.',
-                'smartctl (the smartmontools package) reads drive self-diagnostics: SSD wear, bad sectors, temperature. VPS disks are usually virtual — SMART isn’t available there, so there’s no need to install it.',
+                'smartctl (пакет smartmontools) читает самодиагностику дисков: износ SSD, сбойные сектора, температуру. Без него приложение не узнает, что диск скоро откажет.',
+                'smartctl (the smartmontools package) reads drive self-diagnostics: SSD wear, bad sectors, temperature. Without it the app can’t tell that a drive is about to fail.',
               )}>
               {h.pm ? (
                 <Button
@@ -147,7 +174,7 @@ export default function DiskHealthScreen() {
                   iconColor={r.degraded ? '#FF3B30' : r.sync ? '#FF9500' : '#34C759'}
                   title={r.level ? `${r.name} · ${r.level}` : r.name}
                   titleColor={r.degraded ? theme.danger : undefined}
-                  subtitle={`${r.degraded ? tr('деградировал — один из дисков выпал', 'degraded — a drive has dropped out') : r.state === 'active' ? tr('в порядке', 'OK') : r.state}${r.sync ? ` · ${r.sync}` : ''} · ${r.members}`}
+                  subtitle={`${r.degraded ? tr('работает не полностью: один из дисков выпал', 'degraded: a drive has dropped out') : r.state === 'active' ? tr('в порядке', 'OK') : r.state}${r.sync ? ` · ${r.sync}` : ''} · ${r.members}`}
                 />
               ))}
             </ListSection>

@@ -1,16 +1,22 @@
 import * as Haptics from 'expo-haptics';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
+
+import { Button } from '@/components/button';
+import { ListRow, ListSection } from '@/components/grouped-list';
+import { JobLog } from '@/components/job-log';
+import { LineChart } from '@/components/line-chart';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { Skeleton, SkeletonLines, skeletonRows } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import {
   CLEANUP_SCAN,
+  deletedSince,
   FS_COMMAND,
   parseCleanup,
   parseFilesystems,
@@ -23,10 +29,12 @@ import { supports, unsupportedText } from '@/lib/capabilities';
 import { useServerPlatform } from '@/lib/platform';
 import { pl, tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
+import type { JobProgress } from '@/lib/jobs';
 import { refreshServer } from '@/lib/monitor';
+import { usePrivacy } from '@/lib/privacy';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const parseFs = (r: { stdout: string }) => parseFilesystems(r.stdout);
 const parseClean = (r: { stdout: string }) => parseCleanup(r.stdout);
@@ -42,6 +50,7 @@ function daysWord(d: number) {
 export default function DiskScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
+  const privacy = usePrivacy();
   const platform = useServerPlatform(id);
   // Windows has no shell disk tools here (the dashboard hides the screen there).
   const unsupported = !!platform && !supports(platform, 'disk');
@@ -64,95 +73,93 @@ export default function DiskScreen() {
   // …and risky items the user ticked.
   const [on, setOn] = useState<Set<string>>(new Set());
   const [cleaning, setCleaning] = useBusyState(false, 'cleaning');
+  const [job, setJob] = useTaskState<JobProgress | null>('job', null);
+  /** The item whose packages or volumes are listed. */
+  const [unfolded, setUnfolded] = useState<string | null>(null);
+
+  // Something was deleted from the folder sizes: the numbers here are old.
+  const { refresh: refreshFs, updatedAt: fsAt } = fs;
+  const { refresh: refreshClean } = clean;
+  useFocusEffect(
+    useCallback(() => {
+      if (fsAt && deletedSince(id, fsAt)) {
+        refreshFs();
+        refreshClean();
+      }
+    }, [id, fsAt, refreshFs, refreshClean]),
+  );
 
   const now = fs.updatedAt ?? 0;
   const root = fs.data?.find((f) => f.mount === '/') ?? fs.data?.[0];
-  const fc = history && now ? forecast(history, now) : null;
+  const fc = history && now ? forecast(history, now, root?.avail) : null;
   const items = (clean.data?.items ?? []).filter((i) => i.size >= MIN_SIZE);
-  const picked = (i: CleanupItem) => (i.risky ? on.has(i.id) : !off.has(i.id));
+  const picked = (i: CleanupItem) => (i.warn ? on.has(i.id) : !off.has(i.id));
   const chosen = items.filter(picked);
   const total = chosen.reduce((s, i) => s + i.size, 0);
 
   const pctColor = (p: number) => (p >= 90 ? theme.danger : p >= 80 ? theme.warning : theme.accent);
 
-  const toggle = (i: CleanupItem) => {
-    if (i.risky) {
-      if (on.has(i.id)) return setOn((s) => new Set([...s].filter((x) => x !== i.id)));
-      Alert.alert(
-        tr('Удалить тома Docker?', 'Delete Docker volumes?'),
-        `${tr(
-          'Тома не подключены ни к одному контейнеру, но в них могут лежать данные — например, база от удалённого контейнера. Восстановить их будет нельзя.',
-          'These volumes aren’t attached to any container, but they may hold data — for example, the database of a removed container. They can’t be restored.',
-        )}\n\n${(i.names ?? []).slice(0, 15).join('\n')}${(i.names?.length ?? 0) > 15 ? `\n${tr('и ещё', 'and')} ${(i.names?.length ?? 0) - 15}${tr('', ' more')}` : ''}`,
-        [
-          { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-          {
-            text: tr('Отметить', 'Select'),
-            style: 'destructive',
-            onPress: () => setOn((s) => new Set([...s, i.id])),
-          },
-        ],
-      );
+  const chart = history && history.length >= 12 ? thin(history, 90) : null;
+  const held = clean.data?.held ?? [];
+  const heldTotal = held.reduce((s, h) => s + h.size, 0);
+
+  const toggle = async (i: CleanupItem) => {
+    const set = i.warn ? setOn : setOff;
+    if (
+      i.warn &&
+      !on.has(i.id) &&
+      !(await confirmAction(`${i.title}?`, i.warn, tr('Отметить', 'Select')))
+    )
       return;
-    }
-    setOff((s) => {
+    set((s) => {
       const n = new Set(s);
-      if (n.has(i.id)) n.delete(i.id);
-      else n.add(i.id);
+      if (!n.delete(i.id)) n.add(i.id);
       return n;
     });
   };
 
-  const showPackages = (i: CleanupItem) =>
-    Alert.alert(i.title, (i.names ?? []).join('\n') || tr('Список пуст', 'The list is empty'));
-
-  const doClean = () => {
+  const doClean = async () => {
     const s = getServer(id);
-    if (!s || !chosen.length || !clean.data) return;
-    Alert.alert(
-      tr('Очистить?', 'Clean up?'),
-      `${chosen.map((i) => `• ${i.title} — ${formatBytes(i.size)}`).join('\n')}\n\n${tr(`Освободится примерно ${formatBytes(total)}.`, `About ${formatBytes(total)} will be freed.`)}`,
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Очистить', 'Clean up'),
-          style: chosen.some((i) => i.risky) ? 'destructive' : 'default',
-          onPress: async () => {
-            setCleaning(true);
-            try {
-              const r = await runCleanup(s, chosen, clean.data!.pm);
-              if (Platform.OS !== 'web')
-                Haptics.notificationAsync(
-                  r.failed.length
-                    ? Haptics.NotificationFeedbackType.Warning
-                    : Haptics.NotificationFeedbackType.Success,
-                ).catch(() => {});
-              Alert.alert(
-                r.failed.length
-                  ? tr('Очищено не всё', 'Not everything was cleaned')
-                  : tr('Готово', 'Done'),
-                [
-                  tr(`Освобождено ${formatBytes(r.freed)}.`, `${formatBytes(r.freed)} freed.`),
-                  ...r.failed.map((f) => `\n${f.title}: ${f.error}`),
-                ].join('\n'),
-              );
-            } catch (e) {
-              Alert.alert(
-                tr('Не получилось', 'Something went wrong'),
-                e instanceof Error ? e.message : String(e),
-              );
-            } finally {
-              setCleaning(false);
-              setOff(new Set());
-              setOn(new Set());
-              fs.refresh();
-              clean.refresh();
-              refreshServer(id);
-            }
-          },
-        },
-      ],
-    );
+    if (!s || !chosen.length || !clean.data || cleaning) return;
+    if (
+      !(await confirmAction(
+        tr('Очистить?', 'Clean up?'),
+        `${chosen.map((i) => `• ${i.title}: ${formatBytes(i.size)}`).join('\n')}\n\n${tr(`Освободится примерно ${formatBytes(total)}. Вернуть удалённое нельзя.`, `About ${formatBytes(total)} will be freed. This can’t be undone.`)}`,
+        tr('Очистить', 'Clean up'),
+      ))
+    )
+      return;
+    setCleaning(true);
+    setJob(null);
+    try {
+      const r = await runCleanup(s, chosen, clean.data.pm, setJob);
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(
+          r.failed.length
+            ? Haptics.NotificationFeedbackType.Warning
+            : Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+      notify(
+        r.failed.length ? tr('Очищено не всё', 'Not everything was cleaned') : tr('Готово', 'Done'),
+        [
+          tr(`Освобождено ${formatBytes(r.freed)}.`, `${formatBytes(r.freed)} freed.`),
+          ...r.failed.map((f) => `\n${f.title}: ${privacy.text(f.error)}`),
+        ].join('\n'),
+      );
+      setOff(new Set());
+      setOn(new Set());
+    } catch (e) {
+      notify(
+        tr('Не получилось', 'Didn’t work'),
+        privacy.text(e instanceof Error ? e.message : String(e)),
+      );
+    } finally {
+      setCleaning(false);
+      setJob(null);
+      fs.refresh();
+      clean.refresh();
+      refreshServer(id);
+    }
   };
 
   const explore = (path: string) =>
@@ -195,6 +202,28 @@ export default function DiskScreen() {
                 `${formatBytes(root.used)} of ${formatBytes(root.total)} used · ${root.mount}`,
               )}
             </ThemedText>
+            {chart && (
+              <View style={styles.chart}>
+                <LineChart
+                  values={chart.map((s) => (s[1] / s[2]) * 100)}
+                  slots={chart.length}
+                  height={56}
+                  color={pctColor(rootPct)}
+                  fullScale
+                />
+                <View style={styles.between}>
+                  <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                    {tr(
+                      `${agoText(now - chart[0][0])} назад: ${Math.round((chart[0][1] / chart[0][2]) * 100)}%`,
+                      `${agoText(now - chart[0][0])} ago: ${Math.round((chart[0][1] / chart[0][2]) * 100)}%`,
+                    )}
+                  </ThemedText>
+                  <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                    {tr('сейчас', 'now')}
+                  </ThemedText>
+                </View>
+              </View>
+            )}
             {/* The agent's history decides the forecast: hold its line until it answered. */}
             {agentHist.loading && !agentHist.data && !agentHist.error ? (
               <View style={[styles.subRow, { borderTopColor: theme.border }]}>
@@ -231,10 +260,7 @@ export default function DiskScreen() {
                             'A forecast will appear once the app has watched the disk for at least a day',
                           )
                       : fc.kind === 'stable'
-                        ? tr(
-                            'Место почти не убывает — заполнение не грозит',
-                            'Free space is barely shrinking — the disk won’t fill up',
-                          )
+                        ? tr('Место почти не убывает', 'Free space is barely shrinking')
                         : tr(
                             `Закончится примерно через ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} в день`,
                             `Full in about ${daysWord(fc.days)} · +${formatBytes(fc.perDay)} per day`,
@@ -248,202 +274,161 @@ export default function DiskScreen() {
           <SkeletonLines lines={3} />
         ) : null}
       </View>
-      <ErrorText error={fs.error} />
+      <ErrorText error={fs.error && privacy.text(fs.error.message)} />
 
-      <Pressable
-        onPress={() => explore(root?.mount ?? '/')}
-        style={({ pressed }) => [
-          styles.card,
-          styles.row,
-          { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
-        ]}>
-        <View style={[styles.icon, { backgroundColor: '#FF9500' }]}>
-          <SymbolView
-            name={{ ios: 'folder.fill', android: 'folder', web: 'folder' }}
-            size={17}
-            tintColor="#fff"
-          />
-        </View>
-        <View style={styles.flex}>
-          <ThemedText style={styles.rowTitle}>{tr('Что занимает место', 'Disk usage')}</ThemedText>
-          <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            {tr(
-              'Самые большие папки и файлы с переходом внутрь',
-              'The largest folders and files, with drill-down',
-            )}
-          </ThemedText>
-        </View>
-        <SymbolView
-          name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-          size={14}
-          tintColor={theme.textSecondary}
+      <ListSection>
+        <ListRow
+          icon={{ ios: 'folder.fill', android: 'folder', web: 'folder' }}
+          iconColor="#FF9500"
+          title={tr('Что занимает место', 'Disk usage')}
+          subtitle={tr('Самые большие папки и файлы', 'The largest folders and files')}
+          chevron
+          onPress={() => explore(root?.mount ?? '/')}
         />
-      </Pressable>
-
-      {(
-        [
-          {
-            route: 'disk-health',
-            color: '#34C759',
-            icon: { ios: 'internaldrive', android: 'storage', web: 'storage' },
-            title: tr('Состояние дисков', 'Disk health'),
-            sub: tr(
-              'SMART, RAID и ZFS: износ, сбойные сектора, выпавшие диски',
-              'SMART, RAID and ZFS: wear, bad sectors, failed drives',
-            ),
-          },
-          {
-            route: 'backups',
-            color: '#5856D6',
-            icon: { ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' },
-            title: tr('Бэкапы', 'Backups'),
-            sub: tr(
-              'Когда был последний и уведомление, если давно не было',
-              'When the last one ran, and an alert if it’s been too long',
-            ),
-          },
-        ] as const
-      ).map((n) => (
-        <Pressable
-          key={n.route}
-          onPress={() => router.push(`/server/${id}/${n.route}`)}
-          style={({ pressed }) => [
-            styles.card,
-            styles.row,
-            { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
-          ]}>
-          <View style={[styles.icon, { backgroundColor: n.color }]}>
-            <SymbolView name={n.icon} size={17} tintColor="#fff" />
-          </View>
-          <View style={styles.flex}>
-            <ThemedText style={styles.rowTitle}>{n.title}</ThemedText>
-            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{n.sub}</ThemedText>
-          </View>
-          <SymbolView
-            name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-            size={14}
-            tintColor={theme.textSecondary}
-          />
-        </Pressable>
-      ))}
+        <ListRow
+          icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
+          iconColor="#34C759"
+          title={tr('Состояние дисков', 'Disk health')}
+          subtitle={tr('Износ, сбойные сектора, RAID и ZFS', 'Wear, bad sectors, RAID and ZFS')}
+          chevron
+          onPress={() => router.push(`/server/${id}/disk-health`)}
+        />
+        <ListRow
+          icon={{ ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' }}
+          iconColor="#5856D6"
+          title={tr('Бэкапы', 'Backups')}
+          subtitle={tr(
+            'Когда был последний и что в нём',
+            'When the last one was and what is in it',
+          )}
+          chevron
+          onPress={() => router.push(`/server/${id}/backups`)}
+        />
+      </ListSection>
 
       {/* Cleanup */}
-      <ThemedText style={[styles.header, { color: theme.textSecondary }]}>
-        {tr('ОЧИСТКА', 'CLEANUP')}
-      </ThemedText>
-      <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
-        {!clean.data && clean.loading ? (
-          <>
-            <View style={styles.loadingRow}>
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {tr('Считаю, что можно удалить…', 'Checking what can be removed…')}
-              </ThemedText>
-            </View>
-            {skeletonRows(3, { icon: false })}
-          </>
-        ) : items.length === 0 ? (
-          <View style={styles.loadingRow}>
-            <SymbolView
-              name={{ ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }}
-              size={20}
-              tintColor={theme.success}
-            />
-            <ThemedText style={styles.small}>
-              {clean.data
-                ? tr(
-                    'Чистить нечего — мусора меньше мегабайта',
-                    'Nothing to clean — less than a megabyte of junk',
-                  )
-                : ' '}
-            </ThemedText>
-          </View>
-        ) : (
-          items.map((i, n) => {
-            const sel = picked(i);
-            return (
-              <Pressable
-                key={i.id}
-                disabled={cleaning}
-                onPress={() => toggle(i)}
-                style={({ pressed }) => [
-                  styles.row,
-                  styles.itemRow,
-                  n > 0 && {
-                    borderTopWidth: StyleSheet.hairlineWidth,
-                    borderTopColor: theme.border,
-                  },
-                  pressed && { backgroundColor: theme.backgroundSelected },
-                ]}>
-                <SymbolView
-                  name={{
-                    ios: sel ? 'checkmark.circle.fill' : 'circle',
-                    android: sel ? 'check_circle' : 'radio_button_unchecked',
-                    web: sel ? 'check_circle' : 'radio_button_unchecked',
-                  }}
-                  size={22}
-                  tintColor={sel ? (i.risky ? theme.danger : theme.accent) : theme.textSecondary}
-                />
-                <View style={styles.flex}>
-                  <ThemedText style={styles.rowTitle}>{i.title}</ThemedText>
-                  <ThemedText
-                    style={[
-                      styles.small,
-                      { color: i.risky ? theme.warning : theme.textSecondary },
-                    ]}>
-                    {i.hint}
-                  </ThemedText>
-                  {!!i.names?.length && i.id === 'autoremove' && (
-                    <Pressable onPress={() => showPackages(i)} hitSlop={6}>
-                      <ThemedText style={[styles.small, { color: theme.accent }]}>
-                        {`${i.names.length} ${pl(i.names.length, 'пакет', 'пакета', 'пакетов', 'package', 'packages')} — ${tr('показать', 'show')}`}
+      <ListSection
+        plain
+        header={tr('Очистка', 'Cleanup')}
+        footer={
+          clean.data && items.length === 0
+            ? tr('Чистить нечего: мусора меньше мегабайта.', 'Nothing to clean: under a megabyte.')
+            : undefined
+        }>
+        {!clean.data && clean.loading
+          ? skeletonRows(4, { icon: false })
+          : items.map((i) => {
+              const sel = picked(i);
+              const color = i.warn ? theme.danger : theme.accent;
+              return (
+                <Pressable
+                  key={i.id}
+                  disabled={cleaning}
+                  onPress={() => void toggle(i)}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: sel, disabled: cleaning }}
+                  style={({ pressed }) => [
+                    styles.item,
+                    pressed && { backgroundColor: theme.backgroundSelected },
+                  ]}>
+                  <SymbolView
+                    name={{
+                      ios: sel ? 'checkmark.circle.fill' : 'circle',
+                      android: sel ? 'check_circle' : 'radio_button_unchecked',
+                      web: sel ? 'check_circle' : 'radio_button_unchecked',
+                    }}
+                    size={22}
+                    tintColor={sel ? color : theme.textSecondary}
+                  />
+                  <View style={styles.flex}>
+                    <ThemedText style={styles.rowTitle}>{i.title}</ThemedText>
+                    <ThemedText
+                      style={[
+                        styles.small,
+                        { color: i.id === 'docker-volumes' ? theme.warning : theme.textSecondary },
+                      ]}>
+                      {i.hint}
+                    </ThemedText>
+                    {!!i.names?.length && (
+                      <Pressable
+                        onPress={() => setUnfolded((v) => (v === i.id ? null : i.id))}
+                        hitSlop={8}>
+                        <ThemedText style={[styles.small, { color: theme.accent }]}>
+                          {unfolded === i.id
+                            ? tr('Скрыть список', 'Hide the list')
+                            : tr(
+                                `Показать список: ${i.names.length}`,
+                                `Show the list: ${i.names.length}`,
+                              )}
+                        </ThemedText>
+                      </Pressable>
+                    )}
+                    {unfolded === i.id && (
+                      <ThemedText type="code" selectable style={styles.names}>
+                        {i.names?.join('\n')}
                       </ThemedText>
-                    </Pressable>
-                  )}
-                </View>
-                <ThemedText style={[styles.size, { color: theme.textSecondary }]}>
-                  {formatBytes(i.size)}
-                </ThemedText>
-              </Pressable>
-            );
-          })
-        )}
-      </View>
-      <ErrorText error={clean.error} />
+                    )}
+                  </View>
+                  <ThemedText style={[styles.size, { color: theme.textSecondary }]}>
+                    {formatBytes(i.size)}
+                  </ThemedText>
+                </Pressable>
+              );
+            })}
+      </ListSection>
+      <ErrorText error={clean.error && privacy.text(clean.error.message)} />
 
-      {items.length > 0 && (
-        <Pressable
-          disabled={cleaning || !chosen.length}
-          onPress={doClean}
-          style={({ pressed }) => [
-            styles.button,
-            {
-              backgroundColor: theme.accent,
-              opacity: cleaning || !chosen.length ? 0.4 : pressed ? 0.8 : 1,
-            },
-          ]}>
-          {cleaning ? (
-            <View style={styles.row}>
-              <ActivityIndicator color="#fff" />
-              <ThemedText style={styles.buttonText}>{tr('Чищу…', 'Cleaning…')}</ThemedText>
-            </View>
-          ) : (
-            <ThemedText style={styles.buttonText}>
-              {chosen.length
-                ? tr(`Освободить ≈ ${formatBytes(total)}`, `Free up ≈ ${formatBytes(total)}`)
-                : tr('Ничего не выбрано', 'Nothing selected')}
-            </ThemedText>
+      {cleaning ? (
+        <JobLog title={tr('Чищу диск', 'Cleaning the disk')} job={job} running />
+      ) : items.length > 0 ? (
+        <Button
+          title={
+            chosen.length
+              ? tr(`Освободить ≈ ${formatBytes(total)}`, `Free up ≈ ${formatBytes(total)}`)
+              : tr('Ничего не выбрано', 'Nothing selected')
+          }
+          disabled={!chosen.length}
+          onPress={() => void doClean()}
+        />
+      ) : null}
+
+      {heldTotal > 100 * 1024 * 1024 && (
+        <ListSection
+          header={tr(
+            `Удалены, но место не вернули: ${formatBytes(heldTotal)}`,
+            `Deleted but still taking space: ${formatBytes(heldTotal)}`,
           )}
-        </Pressable>
+          footer={tr(
+            'Файлы удалены, но программа держит их открытыми. Место вернётся, когда вы её перезапустите.',
+            'The files are deleted, but a program keeps them open. The space comes back when you restart it.',
+          )}>
+          {held.slice(0, 8).map((h) => (
+            <ListRow
+              key={`${h.pid}${h.path}`}
+              icon={{ ios: 'doc.badge.clock', android: 'pending', web: 'pending' }}
+              iconColor="#FF9500"
+              title={`${h.program} · ${formatBytes(h.size)}`}
+              subtitle={privacy.text(h.path)}
+              chevron={!!h.service}
+              onPress={
+                h.service
+                  ? () =>
+                      router.push({
+                        pathname: '/server/[id]/services',
+                        params: { id, find: h.service?.replace(/\.service$/, '') },
+                      } as unknown as Href)
+                  : undefined
+              }
+            />
+          ))}
+        </ListSection>
       )}
 
       {/* Filesystems */}
       {(fs.data?.length ?? 0) > 1 && (
         <>
-          <ThemedText style={[styles.header, { color: theme.textSecondary }]}>
-            {tr('РАЗДЕЛЫ', 'PARTITIONS')}
-          </ThemedText>
-          <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
-            {fs.data!.map((f, n) => {
+          <ListSection plain header={tr('Разделы', 'Partitions')}>
+            {fs.data!.map((f) => {
               const p = (f.used / f.total) * 100;
               return (
                 <Pressable
@@ -451,10 +436,6 @@ export default function DiskScreen() {
                   onPress={() => explore(f.mount)}
                   style={({ pressed }) => [
                     styles.fsRow,
-                    n > 0 && {
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: theme.border,
-                    },
                     pressed && { backgroundColor: theme.backgroundSelected },
                   ]}>
                   <View style={styles.between}>
@@ -474,27 +455,38 @@ export default function DiskScreen() {
                   {f.inodesPct != null && f.inodesPct >= 80 && (
                     <ThemedText style={[styles.small, { color: theme.danger }]}>
                       {tr(
-                        `Заканчиваются inode: ${f.inodesPct}% — слишком много мелких файлов, новые не создать даже при свободном месте`,
-                        `Running out of inodes: ${f.inodesPct}% — too many small files; new ones can’t be created even with free space`,
+                        `Заканчиваются inode: ${f.inodesPct}%: слишком много мелких файлов, новые не создать даже при свободном месте`,
+                        `Running out of inodes: ${f.inodesPct}%: too many small files, new ones can’t be created even with free space`,
                       )}
                     </ThemedText>
                   )}
                 </Pressable>
               );
             })}
-          </View>
+          </ListSection>
         </>
       )}
       {fs.data?.length === 1 && root?.inodesPct != null && root.inodesPct >= 80 && (
         <ThemedText style={[styles.small, styles.note, { color: theme.danger }]}>
           {tr(
-            `Заканчиваются inode: ${root.inodesPct}% — слишком много мелких файлов, новые не создать даже при свободном месте.`,
-            `Running out of inodes: ${root.inodesPct}% — too many small files; new ones can’t be created even with free space.`,
+            `Заканчиваются inode: ${root.inodesPct}%: слишком много мелких файлов, новые не создать даже при свободном месте.`,
+            `Running out of inodes: ${root.inodesPct}%: too many small files, new ones can’t be created even with free space.`,
           )}
         </ThemedText>
       )}
     </Screen>
   );
+}
+
+/** At most `max` samples, evenly spread; the newest one always stays. */
+function thin(list: DiskSample[], max: number) {
+  const step = Math.max(1, Math.ceil(list.length / max));
+  return list.filter((_, i) => (list.length - 1 - i) % step === 0);
+}
+
+function agoText(ms: number) {
+  const h = Math.max(1, Math.round(ms / 3_600_000));
+  return h < 48 ? `${h} ${pl(h, 'час', 'часа', 'часов', 'hour', 'hours')}` : daysWord(h / 24);
 }
 
 function Bar({ pct, color, track }: { pct: number; color: string; track: string }) {
@@ -531,16 +523,17 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  icon: { width: 30, height: 30, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  chart: { gap: 4 },
+  item: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+  },
   rowTitle: { fontSize: 16, lineHeight: 21, fontWeight: '500' },
-  header: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16, marginBottom: -6 },
-  list: { borderRadius: 16, overflow: 'hidden' },
-  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 16 },
-  itemRow: { paddingHorizontal: 16, paddingVertical: 11, alignItems: 'flex-start' },
+  names: { fontSize: 12, lineHeight: 17, paddingTop: 4 },
   size: { fontSize: 15, lineHeight: 21, fontVariant: ['tabular-nums'] },
-  button: { height: 50, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: '#fff', fontSize: 17, lineHeight: 22, fontWeight: '600' },
   fsRow: { paddingHorizontal: 16, paddingVertical: 11, gap: 6 },
   note: { paddingHorizontal: 16 },
 });

@@ -145,7 +145,8 @@ function parseDrive(dev: string, json: string): Drive | null {
         'failed the SMART self-test — may fail soon',
       ),
     );
-  if ((d.temp ?? 0) >= 60)
+  // NVMe drives run hotter by design.
+  if ((d.temp ?? 0) >= (nv ? 75 : 60))
     d.problems.push(tr(`перегрев: ${d.temp} °C`, `overheating: ${d.temp} °C`));
   return d;
 }
@@ -221,10 +222,14 @@ export function parseHealth(stdout: string): Health {
   return h;
 }
 
+/** A disk the hosting provider emulates: it has no SMART to read. */
+export const isVirtualDisk = (d: Health['disks'][number]) =>
+  /^(vd|xvd|nbd)/.test(d.name) || /qemu|virtio|virtual|vbox|vmware|msft|cloud|block/i.test(d.model);
+
 export function installSmartmontools(server: Server, pm: Health['pm']) {
   const cmd =
     pm === 'apt'
-      ? 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q smartmontools >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q smartmontools >/dev/null; }'
+      ? 'DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -q --no-install-recommends smartmontools >/dev/null 2>&1 || { apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -q --no-install-recommends smartmontools >/dev/null; }'
       : pm === 'apk'
         ? 'apk add --no-cache smartmontools >/dev/null'
         : pm === 'pacman'

@@ -1,30 +1,25 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback } from 'react';
 import { SymbolView } from 'expo-symbols';
-import {
-  ActionSheetIOS,
-  ActivityIndicator,
-  Alert,
-  Platform,
-  Pressable,
-  StyleSheet,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { PathBar } from '@/components/path-bar';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
-import { duCommand, parseDu, type DuEntry } from '@/lib/disk';
+import { showSheet } from '@/lib/action-sheet';
+import { deletedSince, duCommand, markDeleted, parseDu, type DuEntry } from '@/lib/disk';
 import { supports, unsupportedText } from '@/lib/capabilities';
 import { remove } from '@/lib/files';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
+import { usePrivacy } from '@/lib/privacy';
 import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState } from '@/lib/refresh-tracker';
 
@@ -44,6 +39,15 @@ export default function DiskUsageScreen() {
     },
   );
   const d = q.data;
+  const privacy = usePrivacy();
+
+  // Something was deleted deeper inside: this folder's size has changed too.
+  const { refresh, updatedAt } = q;
+  useFocusEffect(
+    useCallback(() => {
+      if (updatedAt && deletedSince(id, updatedAt)) refresh();
+    }, [id, updatedAt, refresh]),
+  );
   const title =
     path === '/'
       ? tr('Весь диск', 'Whole disk')
@@ -59,57 +63,52 @@ export default function DiskUsageScreen() {
     ) ||
     /^\/(lib\/apk|var\/db\/(pkg|postgres|mysql|freebsd-update))(\/|$)/.test(p);
 
-  const del = (e: DuEntry) => {
+  const del = async (e: DuEntry) => {
     const s = getServer(id);
-    if (!s) return;
+    if (!s || deleting) return;
     const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
-    Alert.alert(
-      tr(`Удалить ${e.name}?`, `Delete ${e.name}?`),
-      `${e.path}\n${formatBytes(e.size)}${e.dir ? tr(' — папка со всем содержимым', ' — folder with all its contents') : ''}${tr('. Без корзины, отменить нельзя.', '. There’s no trash; this can’t be undone.')}${
-        risky(e.path)
-          ? tr(
-              '\n\n⚠️ Это системная папка или данные программы (база, Docker). Удаление может сломать сервер или потерять данные. Для Docker и пакетов лучше «Очистка» на экране «Диск».',
-              '\n\n⚠️ This is a system folder or app data (a database, Docker). Deleting it can break the server or lose data. For Docker and packages, use Cleanup on the Disk screen instead.',
-            )
-          : ''
-      }`,
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Удалить', 'Delete'),
-          style: 'destructive',
-          onPress: async () => {
-            setDeleting(e.path);
-            try {
-              await remove(s, true, dir, {
-                name: e.name,
-                type: e.dir ? 'dir' : 'file',
-                size: e.size,
-                mtime: 0,
-                mode: '',
-                owner: '',
-              });
-              if (Platform.OS !== 'web')
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-            } catch (err) {
-              Alert.alert(
-                tr('Не удалено', 'Not deleted'),
-                err instanceof Error ? err.message : String(err),
-              );
-            } finally {
-              setDeleting(null);
-              q.refresh();
-            }
-          },
-        },
-      ],
-    );
+    if (
+      !(await confirmAction(
+        tr(`Удалить ${e.name}?`, `Delete ${e.name}?`),
+        `${e.path}\n${formatBytes(e.size)}${e.dir ? tr(', папка со всем содержимым', ', the folder with all its contents') : ''}${tr('. Корзины нет, вернуть будет нельзя.', '. There’s no trash, this can’t be undone.')}${
+          risky(e.path)
+            ? tr(
+                '\n\nЭто системная папка или данные программы (база, Docker). Удаление может сломать сервер. Логи, пакеты и Docker безопаснее чистить на экране «Диск».',
+                '\n\nThis is a system folder or a program’s data (a database, Docker). Deleting it can break the server. Logs, packages and Docker are safer to clean on the Disk screen.',
+              )
+            : ''
+        }`,
+        tr('Удалить', 'Delete'),
+      ))
+    )
+      return;
+    setDeleting(e.path);
+    try {
+      await remove(s, true, dir, {
+        name: e.name,
+        type: e.dir ? 'dir' : 'file',
+        size: e.size,
+        mtime: 0,
+        mode: '',
+        owner: '',
+      });
+      markDeleted(id);
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      notify(
+        tr('Не удалено', 'Not deleted'),
+        privacy.text(err instanceof Error ? err.message : String(err)),
+      );
+    } finally {
+      setDeleting(null);
+      q.refresh();
+    }
   };
 
   const menu = (e: DuEntry) => {
     const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
-    const options = [
-      { text: tr('Удалить', 'Delete'), run: () => del(e) },
+    showSheet(e.name, `${e.path}\n${formatBytes(e.size)}`, [
       {
         text: tr('Показать в «Файлах»', 'Show in Files'),
         run: () =>
@@ -119,27 +118,8 @@ export default function DiskUsageScreen() {
           }),
       },
       { text: tr('Скопировать путь', 'Copy path'), run: () => copy(e.path) },
-    ];
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title: e.name,
-          message: `${e.path} · ${formatBytes(e.size)}`,
-          options: [...options.map((o) => o.text), tr('Отмена', 'Cancel')],
-          destructiveButtonIndex: 0,
-          cancelButtonIndex: options.length,
-        },
-        (i) => options[i]?.run(),
-      );
-    else
-      Alert.alert(e.name, `${e.path} · ${formatBytes(e.size)}`, [
-        ...options.map((o, i) => ({
-          text: o.text,
-          style: i === 0 ? ('destructive' as const) : undefined,
-          onPress: o.run,
-        })),
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-      ]);
+      { text: tr('Удалить', 'Delete'), destructive: true, run: () => void del(e) },
+    ]);
   };
 
   const copy = (p: string) => {
@@ -180,7 +160,7 @@ export default function DiskUsageScreen() {
         </View>
       )}
       {!d && q.loading && <ScreenSkeleton sections={[8]} />}
-      <ErrorText error={q.error} />
+      <ErrorText error={q.error && privacy.text(q.error.message)} />
 
       {d && (
         <>
@@ -195,8 +175,8 @@ export default function DiskUsageScreen() {
           {d.partial && (
             <ThemedText style={[styles.small, { color: theme.warning }]}>
               {tr(
-                'Подсчёт прерван по времени — размеры неполные',
-                'The count timed out — sizes are incomplete',
+                'Не успел посчитать всё, размеры неполные',
+                'Ran out of time, the sizes are incomplete',
               )}
             </ThemedText>
           )}
@@ -218,7 +198,7 @@ export default function DiskUsageScreen() {
                               pathname: '/server/[id]/disk-usage',
                               params: { id, path: e.path },
                             })
-                        : undefined
+                        : () => menu(e)
                     }
                     onLongPress={() => menu(e)}
                     disabled={deleting === e.path}
@@ -228,7 +208,7 @@ export default function DiskUsageScreen() {
                         borderTopWidth: StyleSheet.hairlineWidth,
                         borderTopColor: theme.border,
                       },
-                      pressed && e.dir && { backgroundColor: theme.backgroundSelected },
+                      pressed && { backgroundColor: theme.backgroundSelected },
                     ]}>
                     <SymbolView
                       name={
@@ -242,7 +222,7 @@ export default function DiskUsageScreen() {
                     <View style={styles.flex}>
                       <View style={styles.between}>
                         <ThemedText style={styles.name} numberOfLines={1}>
-                          {e.name}
+                          {privacy.text(e.name)}
                         </ThemedText>
                         <ThemedText style={[styles.size, { color: theme.textSecondary }]}>
                           {formatBytes(e.size)}
@@ -282,8 +262,8 @@ export default function DiskUsageScreen() {
           )}
           <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
             {tr(
-              'Показаны 60 самых больших. Другие разделы диска (например, отдельный /home) считаются отдельно. Долгое нажатие — удалить, открыть в «Файлах» или скопировать путь.',
-              'Showing the 60 largest. Other partitions (such as a separate /home) are counted separately. Long-press to delete, show in Files or copy the path.',
+              `${d.entries.length >= 60 ? 'Показаны 60 самых больших. ' : ''}Нажмите на файл или задержите палец на папке, чтобы удалить, открыть в «Файлах» или скопировать путь. Отдельные разделы диска сюда не входят.`,
+              `${d.entries.length >= 60 ? 'The 60 largest are shown. ' : ''}Tap a file or hold a folder to delete it, show it in Files or copy the path. Separate partitions are not included.`,
             )}
           </ThemedText>
         </>
