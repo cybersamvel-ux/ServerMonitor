@@ -54,7 +54,8 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 
 ### `smagent push channel ...` (root, с 0.4.1)
 Дополнительные каналы алертов: A-chat, Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
-- `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error } } ] }`.
+- `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error, skipped, skippedAt, skippedTitle } } ] }`.
+  `skipped*` (с 0.4.3) — сколько алертов не отправлено из-за `level: critical` и какой был последним.
   Сами токены, пароли и адреса вебхуков не возвращаются.
 - `set <base64(JSON)|->` — создать или изменить. Пустой секрет у существующего `id` остаётся прежним, пока не изменён адрес сервера.
   `kind`: `achat` (token, chat, thread? — бот A-chat, https://a-chat.app/bots/api/), `telegram` (token, chat, thread?, url? — свой Bot API), `ntfy` (url?, topic, token?),
@@ -64,7 +65,7 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 - `chats <base64({kind, token, url?, id?})|->` → `{ bot, webhook, chats: [ { id, name, type, thread?, topic? } ] }` — имя бота и чаты, где его
   недавно видели (у A-chat — с темами групп). `webhook: true` — обновления бота уходят на вебхук, чаты так не найти.
 
-Вебхук получает POST с JSON `{ text, title, body, host, state: firing|resolved|info|test, ruleId, metric, target, critical, ts }`;
+Вебхук получает POST с JSON `{ text, title, body, host, state: firing|resolved|info|test, ruleId, metric, target, critical, ts, server, lasted }` (`server` и `lasted`, секунды, — с 0.4.3);
 с `secret` — заголовок `X-ServerMonitor-Signature: sha256=<HMAC-SHA256 тела>`. Slack и Discord узнаются по адресу и получают свой формат.
 Бот (`achat`, `telegram`), дополнительные поля `set`:
 
@@ -73,8 +74,10 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 - `peers`: `[{ k, n }]` — серверы, у которых этот же бот, и `self` — ключ этого. Каждый агент читает одни и те же сообщения, отвечает тот, чей ключ в кнопке; прочитанное подтверждается не раньше чем через 90 с.
 - `rev`: другое значение перезапускает чтение бота. `digest`: `{ every: day|week, at: минуты, weekday: 0–6, tz }`, есть у всех каналов.
 
-`bot <id>` → `{ bot, name, webhook, error, run: { started, at, error }, chats }`; `unhook <id>` снимает вебхук.
-Команды чата: /status /servers /all /alerts /history /docker /services /sites /traffic /report /mute /unmute /restart /logs /reboot /id. Чужим бот сообщает только номер их чата.
+`bot <id>` → `{ bot, name, webhook, error, inline, run: { started, at, error }, chats }`; `unhook <id>` снимает вебхук.
+Команды чата: /menu /status /servers /all /alerts /history /docker /services /sites /traffic /report /mute /unmute /restart /logs /reboot /id. Чужим бот сообщает только номер их чата.
+С 0.4.3: в личном чате `/start` включает клавиатуру под полем ввода; inline-режим (владелец включает его у @achatbot или @BotFather командой /setinline) предлагает состояние, проблемы, контейнеры и т. д. тем, у кого есть доступ: владельцу личного чата, людям из `members`, администраторам подключённой группы. Из таких сообщений можно только смотреть.
+Числовой алерт (процессор, память, трафик…) считается решённым, когда значение в норме 60 с подряд.
 Состояние: `bot-chats.json`, `bot-runs.json`, `bot-reboot.json`.
 
 Неотправленное лежит в `channels-outbox.json` и повторяется через 30 с, 1, 2, затем каждые 5 минут, до часа.

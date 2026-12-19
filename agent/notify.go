@@ -166,6 +166,12 @@ func (d *daemon) track(events []Event, now int64) {
 		case "firing":
 			d.firing[k] = &firingAlert{Event: e, LastSent: now}
 		case "resolved":
+			if a := d.firing[k]; a != nil {
+				if d.lasted == nil {
+					d.lasted = map[string]int64{}
+				}
+				d.lasted[k] = (e.TS - a.Event.TS) / 1000
+			}
 			delete(d.firing, k)
 		}
 	}
@@ -237,7 +243,7 @@ func (d *daemon) remind(rules []Rule, now time.Time) {
 		}
 		queueChannels(channels, channelMsg{
 			Host: d.host, State: "firing", RuleID: e.RuleID, Metric: r.Metric,
-			Target: eventTarget(e, r), Critical: criticalMetrics[r.Metric], TS: e.TS,
+			Target: eventTarget(e, r), Critical: criticalMetrics[r.Metric], TS: e.TS, Server: alertSubject(e, name),
 		}, channelText(text, alertSubject(e, name)), now)
 		msgs = append(msgs, d.eventPushes(f, now, e, text, criticalMetrics[r.Metric])...)
 	}
@@ -328,7 +334,7 @@ func (d *daemon) digestTick(now time.Time) {
 			continue
 		}
 		c.Level = "all" // the digest was asked for, whatever alerts the channel takes
-		queueChannels([]channel{c}, channelMsg{Host: d.host, State: "info", RuleID: "digest", TS: now.UnixMilli()}, channelText(func(lg lang) (string, string) {
+		queueChannels([]channel{c}, channelMsg{Host: d.host, State: "info", RuleID: "digest", TS: now.UnixMilli(), Server: f.serverName(d.host)}, channelText(func(lg lang) (string, string) {
 			return digestText(*c.Digest, now, d.lastCPU, len(d.firing), lg)
 		}, f.serverName(d.host)), now)
 	}
@@ -409,7 +415,10 @@ func digestText(c digestCfg, now time.Time, cpu float64, firingNow int, lg lang)
 				parts = append(parts, "…")
 				break
 			}
-			parts = append(parts, fmt.Sprintf("%s ×%d", n, counts[n]))
+			if counts[n] > 1 {
+				n = fmt.Sprintf("%s ×%d", n, counts[n])
+			}
+			parts = append(parts, n)
 		}
 		lines = append(lines, fmt.Sprintf(t("Алертов: %d (%s)", "Alerts: %d (%s)"), total, strings.Join(parts, ", ")))
 	}

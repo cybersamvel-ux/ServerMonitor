@@ -30,6 +30,10 @@ type channelState struct {
 	OkAt   int64  `json:"okAt,omitempty"`
 	FailAt int64  `json:"failAt,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Alerts kept back because the channel takes only the critical ones.
+	Skipped      int    `json:"skipped,omitempty"`
+	SkippedAt    int64  `json:"skippedAt,omitempty"`
+	SkippedTitle string `json:"skippedTitle,omitempty"`
 }
 
 const channelMaxAge = 60 * 60
@@ -77,6 +81,10 @@ func queueChannels(list []channel, m channelMsg, text pushText, now time.Time) {
 	var add []channelItem
 	for _, c := range list {
 		if c.Level == "critical" && !m.Critical {
+			if m.State == "firing" {
+				title, _ := text(parseLang(c.Lang))
+				noteSkipped(c.ID, title, now)
+			}
 			continue
 		}
 		x := m
@@ -86,6 +94,9 @@ func queueChannels(list []channel, m channelMsg, text pushText, now time.Time) {
 			if p.K == c.Self && m.Host != "" {
 				if rest, ok := strings.CutPrefix(x.Title, m.Host+": "); ok {
 					x.Title = p.N + ": " + rest
+				}
+				if x.Server == m.Host || strings.HasPrefix(x.Title, p.N+": ") {
+					x.Server = p.N
 				}
 			}
 		}
@@ -239,12 +250,39 @@ func noteChannel(id string, err error, now time.Time) {
 	m := loadChannelStates()
 	s := m[id]
 	if err == nil {
-		s = channelState{OkAt: now.Unix()}
+		s.OkAt, s.FailAt, s.Error = now.Unix(), 0, ""
 	} else {
 		s.FailAt, s.Error = now.Unix(), cutRunes(err.Error(), 300)
 	}
 	m[id] = s
+	saveChannelStates(m)
+}
+
+func saveChannelStates(m map[string]channelState) {
 	if e := ensureStateDir(); e == nil {
 		_ = writeJSONAtomic(channelStatePath(), m, 0o600)
+	}
+}
+
+// noteSkipped lets the app say why an alert didn't arrive.
+func noteSkipped(id, title string, now time.Time) {
+	channelStateMu.Lock()
+	defer channelStateMu.Unlock()
+	m := loadChannelStates()
+	s := m[id]
+	s.Skipped++
+	s.SkippedAt, s.SkippedTitle = now.Unix(), cutRunes(title, 120)
+	m[id] = s
+	saveChannelStates(m)
+}
+
+func clearSkipped(id string) {
+	channelStateMu.Lock()
+	defer channelStateMu.Unlock()
+	m := loadChannelStates()
+	if s := m[id]; s.Skipped > 0 {
+		s.Skipped, s.SkippedAt, s.SkippedTitle = 0, 0, ""
+		m[id] = s
+		saveChannelStates(m)
 	}
 }

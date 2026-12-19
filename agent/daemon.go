@@ -20,6 +20,8 @@ type daemon struct {
 	lastCPU float64
 	// Alerts firing now, for reminders (see notify.go).
 	firing map[string]*firingAlert
+	// How long the alerts that just ended had lasted, seconds.
+	lasted map[string]int64
 	// restart: a self-update installed a new binary.
 	restart bool
 }
@@ -181,6 +183,7 @@ func (d *daemon) tick() {
 	for _, key := range d.tracker.Prune(rules) {
 		offEvents = append(offEvents, ruleOffEvent(key, d.firing[key], now))
 	}
+	d.lasted = nil
 	d.track(offEvents, now)
 	snap := collectSnapshot(rules, usage)
 
@@ -247,9 +250,13 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 		}
 		text := func(lg lang) (string, string) { return eventTitle(e, lg), alertBody(e, name, lg) }
 		critical := criticalMetrics[e.Metric]
+		lasted := int64(0)
+		if e.State == "resolved" {
+			lasted = d.lasted[ruleKey(e.RuleID, e.Subject)]
+		}
 		queueChannels(channels, channelMsg{
 			Host: d.host, State: e.State, RuleID: e.RuleID, Metric: e.Metric,
-			Target: e.Target, Critical: critical, TS: e.TS,
+			Target: e.Target, Critical: critical, TS: e.TS, Server: alertSubject(e, name), Lasted: lasted,
 		}, channelText(text, alertSubject(e, name)), now)
 		msgs = append(msgs, d.eventPushes(f, now, e, text, e.State == "firing" && critical)...)
 	}

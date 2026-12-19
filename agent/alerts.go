@@ -678,6 +678,7 @@ func b2f(b bool) float64 {
 // ruleState tracks forSeconds pending timers and firing status for a rule.
 type ruleState struct {
 	PendingSince int64 // ms, 0 = not pending
+	ClearSince   int64 // firing, but the value is normal since then
 	Firing       bool
 }
 
@@ -722,12 +723,26 @@ func (t *Tracker) SubjectKeys(ruleID string) []string {
 
 // StepKey is Step for any tracked key.
 func (t *Tracker) StepKey(key string, forSeconds int, cond bool, now int64) string {
+	return t.step(key, forSeconds, 0, cond, now)
+}
+
+// clearSeconds: a value that hovers around its threshold would fire and resolve every
+// few seconds, so such an alert is over only after staying normal this long.
+func clearSeconds(metric string) int {
+	if isNumericMetric(metric) || metric == "container_cpu" || metric == "container_memory" {
+		return 60
+	}
+	return 0
+}
+
+func (t *Tracker) step(key string, forSeconds, clearSec int, cond bool, now int64) string {
 	st := t.states[key]
 	if st == nil {
 		st = &ruleState{}
 		t.states[key] = st
 	}
 	if cond {
+		st.ClearSince = 0
 		if st.Firing {
 			return ""
 		}
@@ -743,7 +758,13 @@ func (t *Tracker) StepKey(key string, forSeconds int, cond bool, now int64) stri
 	}
 	st.PendingSince = 0
 	if st.Firing {
-		st.Firing = false
+		if st.ClearSince == 0 {
+			st.ClearSince = now
+		}
+		if now-st.ClearSince < int64(clearSec)*1000 {
+			return ""
+		}
+		st.Firing, st.ClearSince = false, 0
 		return "resolved"
 	}
 	return ""
@@ -839,7 +860,11 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 		if !res.Known {
 			continue
 		}
-		if tr := t.StepKey(key, r.ForSeconds, res.Cond, now); tr != "" {
+		hold := clearSeconds(r.Metric)
+		if res.Gone {
+			hold = 0 // the container is gone or stopped: nothing to wait for
+		}
+		if tr := t.step(key, r.ForSeconds, hold, res.Cond, now); tr != "" {
 			out = append(out, makeSubjectEvent(r, res.Subject, tr, res.evalResult, now))
 		}
 	}
