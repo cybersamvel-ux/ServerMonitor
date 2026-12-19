@@ -33,7 +33,7 @@ export const ALL_TOOLS: Tool[] = [
     section: 'tools',
     title: tr('Терминал', 'Terminal'),
     hint: tr('Интерактивная консоль SSH', 'Interactive SSH console'),
-    color: '#1C1C1E',
+    color: '#48484A',
     icon: { ios: 'apple.terminal.fill', android: 'terminal', web: 'terminal' },
   },
   {
