@@ -1,23 +1,24 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
 import { Alert } from 'react-native';
 
 import { JobLog } from '@/components/job-log';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
-import { ErrorText } from '@/components/ui';
+import { askText } from '@/components/text-prompt';
+import { ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet } from '@/lib/action-sheet';
 import {
   composeAction,
   composeCommand,
+  composeData,
   composeProjectDir,
   parseCompose,
   type ComposeAction,
   type ComposeProject,
 } from '@/lib/docker-tools';
 import { tr } from '@/lib/i18n';
-import { useTaskState } from '@/lib/refresh-tracker';
+import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 import type { JobProgress } from '@/lib/jobs';
 import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
@@ -46,7 +47,11 @@ export default function ComposeScreen() {
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, composeCommand(platform), parse, { root: true, pollMs: 15_000 });
   const [job, setJob] = useTaskState<JobProgress | null>('job', null);
-  const [running, setRunning] = useState<{ p: string; a: ComposeAction } | null>(null);
+  // Kept when the screen is left and opened again: the job goes on on the server.
+  const [running, setRunning] = useBusyState<{ p: string; a: ComposeAction } | null>(
+    null,
+    'running',
+  );
   const projects = q.data ?? [];
 
   const run = async (p: ComposeProject, a: ComposeAction, service?: string) => {
@@ -62,8 +67,8 @@ export default function ComposeScreen() {
         e instanceof Error ? e.message : String(e),
       );
     } finally {
-      setRunning(null);
       q.refresh();
+      setRunning(null);
     }
   };
 
@@ -78,6 +83,50 @@ export default function ComposeScreen() {
       { text: tr('Отмена', 'Cancel'), style: 'cancel' },
       { text: label, style: destructive ? 'destructive' : 'default', onPress: go },
     ]);
+
+  /** Deletes data: says exactly what, and asks to type the project's name. */
+  const purge = async (p: ComposeProject) => {
+    const s = getServer(id);
+    if (!s) return;
+    let volumes: string[];
+    try {
+      volumes = await composeData(s, p);
+    } catch (e) {
+      return notify(tr('Не получилось', 'Something went wrong'), String((e as Error).message ?? e));
+    }
+    const dir = composeProjectDir(p);
+    const own = p.files[0]?.replace(/[\\/][^\\/]+$/, '');
+    const typed = await askText({
+      title: tr(`Удалить ${p.name} с данными?`, `Remove ${p.name} with its data?`),
+      message: [
+        tr(
+          'Удалятся контейнеры, сеть и образы проекта.',
+          'The project’s containers, network and images go.',
+        ),
+        volumes.length
+          ? tr(`Тома с данными: ${volumes.join(', ')}.`, `Data volumes: ${volumes.join(', ')}.`)
+          : '',
+        dir
+          ? tr(`Папка ${dir} со всем содержимым.`, `The folder ${dir} with everything in it.`)
+          : own
+            ? tr(`Папка ${own} останется.`, `The folder ${own} stays.`)
+            : '',
+        tr(
+          `Вернуть будет нельзя. Чтобы подтвердить, введите имя проекта: ${p.name}`,
+          `This can’t be undone. To confirm, type the project’s name: ${p.name}`,
+        ),
+      ]
+        .filter(Boolean)
+        .join(' '),
+    });
+    if (typed == null) return;
+    if (typed === p.name) void run(p, 'purge');
+    else
+      notify(
+        tr('Ничего не удалено', 'Nothing was deleted'),
+        tr('Имя не совпало.', 'The name didn’t match.'),
+      );
+  };
 
   const menu = (p: ComposeProject) => {
     const up = p.running > 0;
@@ -167,20 +216,10 @@ export default function ComposeScreen() {
           ),
       },
       {
-        text: tr('Удалить проект полностью', 'Remove the project entirely'),
+        text: tr('Удалить проект вместе с данными…', 'Remove the project with its data…'),
         destructive: true,
         run: () => {
-          const dir = composeProjectDir(p);
-          confirm(
-            tr(`Удалить ${p.name} полностью?`, `Remove ${p.name} entirely?`),
-            tr(
-              `Контейнеры, сеть, тома с данными и образы проекта удалятся безвозвратно.${dir ? ` Папка ${dir} тоже.` : ''}`,
-              `The project's containers, network, data volumes and images are deleted for good.${dir ? ` So is the folder ${dir}.` : ''}`,
-            ),
-            tr('Удалить всё', 'Remove everything'),
-            () => run(p, 'purge'),
-            true,
-          );
+          void purge(p);
         },
       },
     ]);
@@ -192,7 +231,24 @@ export default function ComposeScreen() {
         text: tr('Обновить этот сервис', 'Update this service'),
         run: () => run(p, 'update', svc.name),
       },
-      { text: tr('Перезапустить', 'Restart'), run: () => run(p, 'restart', svc.name) },
+      ...(svc.state === 'running'
+        ? [
+            { text: tr('Перезапустить', 'Restart'), run: () => run(p, 'restart', svc.name) },
+            {
+              text: tr('Остановить', 'Stop'),
+              run: () =>
+                confirm(
+                  tr(`Остановить ${svc.name}?`, `Stop ${svc.name}?`),
+                  tr(
+                    'Остальные сервисы проекта продолжат работать.',
+                    'The project’s other services keep running.',
+                  ),
+                  tr('Остановить', 'Stop'),
+                  () => run(p, 'stop', svc.name),
+                ),
+            },
+          ]
+        : [{ text: tr('Запустить', 'Start'), run: () => run(p, 'up', svc.name) }]),
       {
         text: tr('Подробнее', 'Details'),
         run: () =>

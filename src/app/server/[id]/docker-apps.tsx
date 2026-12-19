@@ -7,7 +7,8 @@ import { EdgeScroll } from '@/components/edge-scroll';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
-import { Chip, Input, notify } from '@/components/ui';
+import { askText } from '@/components/text-prompt';
+import { Chip, confirmAction, Input, notify } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { CATEGORIES, findTemplates, type Category } from '@/lib/docker-catalog';
@@ -59,19 +60,41 @@ export default function DockerAppsScreen() {
       ),
       [
         {
-          text: tr(
-            'Удалить Docker и все данные: контейнеры, образы, тома',
-            'Remove Docker and all data: containers, images, volumes',
-          ),
+          text: tr('Удалить Docker, данные оставить', 'Remove Docker, keep the data'),
           destructive: true,
-          run: () => void run(true),
+          run: async () => {
+            if (
+              await confirmAction(
+                tr('Удалить Docker?', 'Remove Docker?'),
+                tr(
+                  'Контейнеры перестанут работать. Тома, образы и контейнеры останутся в /var/lib/docker: если поставить Docker снова, они вернутся.',
+                  'Containers stop working. Volumes, images and containers stay in /var/lib/docker: install Docker again and they are back.',
+                ),
+                tr('Удалить', 'Remove'),
+              )
+            )
+              void run(false);
+          },
         },
         {
-          text: tr(
-            'Удалить только Docker (данные в /var/lib/docker останутся)',
-            'Remove only Docker (data in /var/lib/docker stays)',
-          ),
-          run: () => void run(false),
+          text: tr('Удалить Docker и все данные…', 'Remove Docker and all data…'),
+          destructive: true,
+          run: async () => {
+            const typed = await askText({
+              title: tr('Удалить все данные Docker?', 'Delete all Docker data?'),
+              message: tr(
+                `Пропадут все контейнеры, образы и тома, в том числе базы данных. Вернуть будет нельзя. Чтобы подтвердить, введите имя сервера: ${s.name}`,
+                `Every container, image and volume goes, databases included. This can’t be undone. To confirm, type the server’s name: ${s.name}`,
+              ),
+            });
+            if (typed == null) return;
+            if (typed === s.name.trim()) void run(true);
+            else
+              notify(
+                tr('Ничего не удалено', 'Nothing was deleted'),
+                tr('Имя не совпало.', 'The name didn’t match.'),
+              );
+          },
         },
       ],
     );

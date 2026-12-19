@@ -89,8 +89,8 @@ export default function DockerVolumesScreen() {
       !(await confirmAction(
         tr('Восстановить том?', 'Restore the volume?'),
         tr(
-          `Всё содержимое тома ${v.name} заменится архивом от ${when(b.at / 1000)}. Это не отменить.${live.length ? ` Контейнеры ${live.join(', ')} будут остановлены и запущены снова.` : ''}`,
-          `Everything in volume ${v.name} is replaced by the archive from ${when(b.at / 1000)}. This can’t be undone.${live.length ? ` Containers ${live.join(', ')} will be stopped and started again.` : ''}`,
+          `Всё содержимое тома ${v.name} заменится архивом от ${when(b.at / 1000)}. То, что в нём сейчас, сначала сохранится отдельным архивом.${live.length ? ` Контейнеры ${live.join(', ')} будут остановлены и запущены снова.` : ''}`,
+          `Everything in volume ${v.name} is replaced by the archive from ${when(b.at / 1000)}. What is in it now is saved as a separate archive first.${live.length ? ` Containers ${live.join(', ')} will be stopped and started again.` : ''}`,
         ),
         tr('Восстановить', 'Restore'),
       ))

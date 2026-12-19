@@ -488,13 +488,24 @@ const RE_BACKUP = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*-\d{8}-\d{6}\.tar\.gz$/;
 /** Helper image for tar: small and everywhere. */
 const TAR_IMAGE = 'alpine:3';
 
+/** Fetched before anything is stopped, so the services are down only for the copying. */
+const TAR_READY = `docker image inspect ${TAR_IMAGE} >/dev/null 2>&1 || docker pull -q ${TAR_IMAGE} 2>&1 || exit 1`;
+
+/** An archive under its real name is always a whole one: it is written aside and checked first. */
+const archive = (volume: string, then: string) =>
+  `docker run --rm -v ${shq(volume)}:/v:ro -v ${VOLUME_BACKUPS}:/b ${TAR_IMAGE} tar czf "/b/$F.part" -C /v . && gzip -t "${VOLUME_BACKUPS}/$F.part" && mv "${VOLUME_BACKUPS}/$F.part" "${VOLUME_BACKUPS}/$F" ${then} || { rm -f "${VOLUME_BACKUPS}/$F.part"; echo "${tr('Архив не получился', 'The archive failed')}"; false; }`;
+
+/** Stops before the disk fills up: a full one brings the databases down. */
+const roomFor = (volume: string) =>
+  `N=$(du -sk "$(docker volume inspect -f '{{.Mountpoint}}' ${shq(volume)})" 2>/dev/null | cut -f1); A=$(df -Pk ${VOLUME_BACKUPS} | awk 'NR==2 {print $4}'); [ "\${N:-0}" -lt "\${A:-0}" ] || { echo "${tr('Не хватит места на диске для архива', 'Not enough disk space for the archive')}: $((\${N:-0} / 1024)) MB / $((\${A:-0} / 1024)) MB"; exit 1; }`;
+
 /** Stops the given containers, runs `body`, starts them again (even if body failed). */
 function aroundStop(stop: string[], body: string[]) {
   if (!stop.length) return body;
   const names = stop.map(shq).join(' ');
   return [
     `echo "==> ${tr('Остановка контейнеров', 'Stopping containers')}: ${stop.join(', ').replace(/["$`\\]/g, '')}"`,
-    `docker stop ${names} >/dev/null`,
+    `docker stop ${names} >/dev/null || { docker start ${names} >/dev/null 2>&1; exit 1; }`,
     ...body.slice(0, -1),
     `${body[body.length - 1]}; RC=$?`,
     `echo "==> ${tr('Запуск контейнеров', 'Starting containers')}"`,
@@ -511,16 +522,20 @@ export function backupVolume(
 ) {
   if (!RE_VOL.test(volume) || !stop.every((c) => RE_VOL.test(c)))
     throw new Error(tr('Некорректный том', 'Invalid volume'));
-  const body = [
+  const before = [
     `mkdir -p ${VOLUME_BACKUPS} && chmod 700 ${VOLUME_BACKUPS}`,
+    TAR_READY,
+    roomFor(volume),
     `F="${volume}-$(date +%Y%m%d-%H%M%S).tar.gz"`,
+  ];
+  const body = [
     `echo "==> ${tr('Архивирую', 'Archiving')} ${volume}"`,
-    `docker run --rm -v ${shq(volume)}:/v:ro -v ${VOLUME_BACKUPS}:/b ${TAR_IMAGE} tar czf "/b/$F" -C /v . && echo "__FILE__$F"`,
+    archive(volume, '&& echo "__FILE__$F"'),
   ];
   return runJob(
     server,
     tr(`Бэкап тома ${volume}`, `Back up volume ${volume}`),
-    aroundStop(stop, body).join('\n'),
+    [...before, ...aroundStop(stop, body)].join('\n'),
     onProgress,
     {
       maxMinutes: 60,
@@ -538,15 +553,23 @@ export function restoreVolume(
 ) {
   if (!RE_VOL.test(volume) || !RE_BACKUP.test(file) || !stop.every((c) => RE_VOL.test(c)))
     throw new Error(tr('Некорректный том или архив', 'Invalid volume or archive'));
-  const body = [
+  const before = [
     `[ -f ${VOLUME_BACKUPS}/${file} ] || { echo "${tr('Архив не найден', 'Archive not found')}"; exit 1; }`,
-    `echo "==> ${tr('Восстанавливаю', 'Restoring')} ${volume}"`,
-    `docker run --rm -v ${shq(volume)}:/v -v ${VOLUME_BACKUPS}:/b:ro ${TAR_IMAGE} sh -c 'find /v -mindepth 1 -delete && tar xzf /b/${file} -C /v'`,
+    TAR_READY,
+    `echo "==> ${tr('Проверяю архив', 'Checking the archive')}"`,
+    // The volume is emptied first: a broken archive must be found before that.
+    `tar tzf ${VOLUME_BACKUPS}/${file} >/dev/null 2>&1 || { echo "${tr('Архив повреждён, том не тронут', 'The archive is damaged, the volume is untouched')}"; exit 1; }`,
+    roomFor(volume),
+    `F="${volume}-$(date +%Y%m%d-%H%M%S).tar.gz"`,
+  ];
+  const body = [
+    `echo "==> ${tr('Сохраняю то, что в томе сейчас', 'Saving what is in the volume now')}"`,
+    `{ ${archive(volume, '')}; } && echo "==> ${tr('Восстанавливаю', 'Restoring')} ${volume}" && docker run --rm -v ${shq(volume)}:/v -v ${VOLUME_BACKUPS}:/b:ro ${TAR_IMAGE} sh -c 'find /v -mindepth 1 -delete && tar xzf /b/${file} -C /v'`,
   ];
   return runJob(
     server,
     tr(`Восстановление тома ${volume}`, `Restore volume ${volume}`),
-    aroundStop(stop, body).join('\n'),
+    [...before, ...aroundStop(stop, body)].join('\n'),
     onProgress,
     {
       maxMinutes: 60,

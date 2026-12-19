@@ -3,6 +3,8 @@ import path from 'path';
 
 import {
   composeProjectDir,
+  composeScript,
+  riskyDatabase,
   parseCompose,
   parseInspect,
   parseNetworks,
@@ -163,9 +165,7 @@ __COMPOSE_OK__`;
         running: 1,
         total: 1,
         files: ['/home/u/blog/docker-compose.yml'],
-        services: [
-          { name: 'wp', container: 'blog_wp_1', state: 'running', image: 'wordpress:6' },
-        ],
+        services: [{ name: 'wp', container: 'blog_wp_1', state: 'running', image: 'wordpress:6' }],
       },
     ]);
   });
@@ -182,9 +182,7 @@ __COMPOSE_OK__`;
   });
 
   test('CRLF', () => {
-    expect(parseCompose(COMPOSE_REAL.replace(/\n/g, '\r\n'))).toEqual(
-      parseCompose(COMPOSE_REAL),
-    );
+    expect(parseCompose(COMPOSE_REAL.replace(/\n/g, '\r\n'))).toEqual(parseCompose(COMPOSE_REAL));
   });
 });
 
@@ -197,9 +195,9 @@ describe('composeProjectDir', () => {
     files,
     services: [],
   });
-  test('deep enough folders only', () => {
+  test('only the folders the app made itself', () => {
     expect(composeProjectDir(p(['/opt/stacks/shop/compose.yml']))).toBe('/opt/stacks/shop');
-    expect(composeProjectDir(p(['/home/u/blog/docker-compose.yml']))).toBe('/home/u/blog');
+    expect(composeProjectDir(p(['/home/u/blog/docker-compose.yml']))).toBeNull();
     expect(composeProjectDir(p(['/opt/compose.yml']))).toBeNull();
     expect(composeProjectDir(p(['/home/u/docker-compose.yml']))).toBeNull();
     expect(composeProjectDir(p(['/var/www/compose.yml']))).toBeNull();
@@ -287,7 +285,10 @@ __UPD_OK__`) as Exclude<ReturnType<typeof parseUpdates>, 'no-curl'>;
   // Was a bug (fixed; fixture re-checked live on Docker 29): a container created from image@sha256:… is listed by `docker ps` as its short image id, so it comes out as "auth" instead of "pinned".
   test('real: container pinned by digest is reported as pinned', () => {
     const r = parseUpdates(UPDATES) as Exclude<ReturnType<typeof parseUpdates>, 'no-curl'>;
-    expect(r.find((i) => i.containers.some((c) => c.name === 'smt-b-pinned') && i.image !== 'alpine:3')?.status).toBe('pinned');
+    expect(
+      r.find((i) => i.containers.some((c) => c.name === 'smt-b-pinned') && i.image !== 'alpine:3')
+        ?.status,
+    ).toBe('pinned');
   });
 
   // Was a bug (fixed; fixture re-checked live on Docker 29): a locally built image now has RepoDigests, so it is looked up on Docker Hub and shows "auth" instead of "local".
@@ -483,5 +484,72 @@ describe('parseNetworks', () => {
       'Сервер не вернул сети Docker',
     );
     expect(parseNetworks(NETWORKS.replace(/\n/g, '\r\n'))).toEqual(parseNetworks(NETWORKS));
+  });
+});
+
+describe('composeScript', () => {
+  const p: ComposeProject = {
+    name: 'shop',
+    status: '',
+    running: 1,
+    total: 1,
+    files: ['/srv/shop/compose.yml'],
+    dir: '/srv/shop',
+    envFiles: ['/srv/shop/prod.env'],
+    services: [],
+  };
+  test('runs the way the project was started; nobody else’s containers are removed', () => {
+    const s = composeScript(p, ['up -d']);
+    expect(s).toContain(
+      "docker compose -p 'shop' --project-directory '/srv/shop' --env-file '/srv/shop/prod.env' -f '/srv/shop/compose.yml' up -d",
+    );
+    expect(s).not.toContain('remove-orphans');
+  });
+  test('two folders under one name are never mixed', () => {
+    const r = parseCompose(
+      `[]\n__LS__\napp\ta\ta1\trunning\tx\t/x/c.yml\t/x\t\napp\tb\tb1\trunning\tx\t/y/c.yml\t/y\t\n__COMPOSE_OK__`,
+    )[0];
+    expect(r.mixed).toEqual(['/x', '/y']);
+    expect(() => composeScript(r, ['up -d'])).toThrow(/разных папок/);
+  });
+  test('stop works without the files', () => {
+    expect(composeScript(p, ['stop'], false)).toBe("cd /\ndocker compose -p 'shop' stop 2>&1");
+  });
+  test('folder and env file come from the labels', () => {
+    const r = parseCompose(
+      `[]\n__LS__\nshop\tapp\tshop-app-1\trunning\tx:1\t/srv/shop/compose.yml\t/srv/shop\t/srv/shop/prod.env\n__COMPOSE_OK__`,
+    );
+    expect(r[0]).toMatchObject({ dir: '/srv/shop', envFiles: ['/srv/shop/prod.env'] });
+  });
+});
+
+describe('updates of containers', () => {
+  test('pulled, but the container still runs the old image', () => {
+    const r = parseUpdates(
+      `== nginx:1.27\nlocal=nginx@sha256:aaa\nremote=sha256:aaa\nusers=web|||old|running off||||exited \n__UPD_OK__`,
+    ) as Exclude<ReturnType<typeof parseUpdates>, 'no-curl'>;
+    expect(r[0].status).toBe('stale');
+    expect(r[0].containers).toEqual([
+      { name: 'web', project: undefined, service: undefined, old: true },
+      { name: 'off', project: undefined, service: undefined, stopped: true },
+    ]);
+  });
+  test('databases without a version in the tag', () => {
+    expect(
+      ['postgres', 'postgres:latest', 'bitnami/mysql:latest', 'mariadb:lts', 'postgres:alpine'].map(
+        riskyDatabase,
+      ),
+    ).toEqual([true, true, true, true, true]);
+    expect(
+      ['postgres:16', 'mysql:8.4', 'nginx:latest', 'redis:latest', 'postgres-exporter-x:1'].map(
+        riskyDatabase,
+      ),
+    ).toEqual([false, false, false, false, false]);
+  });
+  test('a port on 127.0.0.1 doesn’t hide the same port open to everyone', () => {
+    const r = parseNetworks(
+      '__NETS__\nweb\t127.0.0.1:80->80/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp\n__NET_OK__',
+    );
+    expect(r.published.map((x) => x.public)).toEqual([true, false]);
   });
 });

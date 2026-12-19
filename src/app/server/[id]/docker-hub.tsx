@@ -116,7 +116,10 @@ export default function DockerHubScreen() {
         setTagsLoading(true);
         try {
           const list = await hubTags(repo.name, tagFilter);
-          if (alive) setTags(list);
+          if (alive) {
+            setTags(list);
+            setError(null);
+          }
         } catch (e) {
           if (alive) setError(e);
         } finally {
@@ -157,6 +160,7 @@ export default function DockerHubScreen() {
               setRepo(null);
               setTags(null);
               setTagFilter('');
+              setError(null);
             }}
           />
           <Chip

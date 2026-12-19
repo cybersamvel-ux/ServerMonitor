@@ -149,7 +149,9 @@ describe('parseDockerRun', () => {
   });
 
   test('CRLF line continuations (pasted from Windows)', () => {
-    const { spec } = parseDockerRun('docker run -d \\\r\n  --name web \\\r\n  -p 80:80 \\\r\n  nginx\r\n');
+    const { spec } = parseDockerRun(
+      'docker run -d \\\r\n  --name web \\\r\n  -p 80:80 \\\r\n  nginx\r\n',
+    );
     expect(spec).toMatchObject({ name: 'web', image: 'nginx' });
     expect(spec.ports).toHaveLength(1);
   });
@@ -208,7 +210,9 @@ describe('portConflicts', () => {
       { proto: 'tcp6', address: '::', port: 8081, process: 'nginx' },
     ];
     const c = portConflicts(spec, listening);
-    expect(c.map((x) => [x.port.host, x.port.container, x.by.map((b) => b.process), x.suggest])).toEqual([
+    expect(
+      c.map((x) => [x.port.host, x.port.container, x.by.map((b) => b.process), x.suggest]),
+    ).toEqual([
       ['8080', '80', ['nginx'], 8082],
       ['5432', '5433', ['этот же контейнер'], 5433],
     ]);
@@ -247,12 +251,12 @@ __LOGINS_OK__
     expect(parseLogins('\n__LOGINS_OK__\n')).toEqual([]);
     expect(parseLogins('{"auths": {}, "credsStore": "pass"}\n__LOGINS_OK__')).toEqual([]);
     expect(parseLogins('{"credHelpers": {"gcr.io": "gcloud"}}\n__LOGINS_OK__')).toEqual([]);
-    expect(parseLogins('cat: /root/.docker/config.json: Permission denied\n\n__LOGINS_OK__')).toEqual(
-      [],
-    );
     expect(
-      parseLogins('{"auths": {"http://registry.local/v1/": {}}}\n\n__LOGINS_OK__'),
-    ).toEqual(['registry.local']);
+      parseLogins('cat: /root/.docker/config.json: Permission denied\n\n__LOGINS_OK__'),
+    ).toEqual([]);
+    expect(parseLogins('{"auths": {"http://registry.local/v1/": {}}}\n\n__LOGINS_OK__')).toEqual([
+      'registry.local',
+    ]);
   });
 
   test('no marker: throws', () => {
@@ -389,6 +393,8 @@ describe('specFromContainer (runShell mocked with real docker inspect output)', 
       ],
       network: 'smt-b-net',
       command: 'sleep 86400',
+      // Others reach it by this name.
+      extra: '--network-alias api',
     });
   });
 
@@ -407,14 +413,16 @@ describe('specFromContainer (runShell mocked with real docker inspect output)', 
     mockRunShell.mockResolvedValue({ stdout: `${db}__IMG__\n`, stderr: '', code: 0 } as never);
     const r = await specFromContainer(server, 'smt-b-stack-db-1');
     expect(r.compose).toBe('smt-b-stack');
-    expect(r.spec.volumes).toEqual([]);
+    expect(r.spec.volumes).toEqual([
+      { source: expect.stringMatching(/^[0-9a-f]{64}$/), target: '/data', ro: false },
+    ]);
     expect(r.notes).toEqual([
-      'Анонимный том /data будет пустым в новом контейнере — дайте ему имя, чтобы сохранить данные',
+      'Том /data без имени: новый контейнер получит его же, данные сохранятся',
     ]);
     expect(r.spec.network).toBe('smt-b-stack_default');
     expect(r.spec.command).toBe('redis-server');
     // without the image's config everything that is set looks custom
-    expect(r.spec.extra).toBe('--entrypoint docker-entrypoint.sh -w /data');
+    expect(r.spec.extra).toBe('--entrypoint docker-entrypoint.sh -w /data --network-alias db');
   });
 
   test('real error for a missing container', async () => {

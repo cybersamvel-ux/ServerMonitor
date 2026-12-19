@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
+import { runShell } from './agent';
 import { tr } from './i18n';
 import { getServer } from './servers';
-import { exec } from './ssh/connection-manager';
 
 /** Usage of one running container, as `docker stats` reports it. */
 export type ContainerStats = {
@@ -84,7 +84,9 @@ async function fetchStats(
     }
     return out;
   }
-  const res = await exec(server, "docker stats --no-stream --no-trunc --format '{{json .}}'");
+  const res = await runShell(server, "docker stats --no-stream --no-trunc --format '{{json .}}'", {
+    root: true,
+  });
   if (res.exitCode !== 0)
     throw new Error(res.stderr.trim() || tr('docker stats не выполнился', 'docker stats failed'));
   for (const line of res.stdout.split('\n')) {

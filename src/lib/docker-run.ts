@@ -1055,6 +1055,14 @@ export async function runContainer(
 
 // ---------- re-create with changed settings ----------
 
+type Health = {
+  Test?: string[] | null;
+  Interval?: number;
+  Timeout?: number;
+  Retries?: number;
+  StartPeriod?: number;
+};
+
 type FullInspect = {
   Id: string;
   Name: string;
@@ -1067,6 +1075,12 @@ type FullInspect = {
     WorkingDir?: string;
     User?: string;
     Labels?: Record<string, string> | null;
+    Hostname?: string;
+    Healthcheck?: Health | null;
+    StopSignal?: string;
+    StopTimeout?: number | null;
+    Tty?: boolean;
+    OpenStdin?: boolean;
   };
   HostConfig: {
     RestartPolicy?: { Name: string; MaximumRetryCount?: number };
@@ -1078,9 +1092,32 @@ type FullInspect = {
     Privileged?: boolean;
     Sysctls?: Record<string, string> | null;
     ExtraHosts?: string[] | null;
+    CapDrop?: string[] | null;
+    Devices?: { PathOnHost: string; PathInContainer: string; CgroupPermissions: string }[] | null;
+    DeviceRequests?: { Driver?: string; Count?: number; DeviceIDs?: string[] | null }[] | null;
+    SecurityOpt?: string[] | null;
+    Tmpfs?: Record<string, string> | null;
+    ShmSize?: number;
+    LogConfig?: { Type?: string; Config?: Record<string, string> | null };
+    Ulimits?: { Name: string; Soft: number; Hard: number }[] | null;
+    Init?: boolean | null;
+    ReadonlyRootfs?: boolean;
+    Dns?: string[] | null;
+    DnsSearch?: string[] | null;
+    GroupAdd?: string[] | null;
+    PidMode?: string;
+    IpcMode?: string;
+    PidsLimit?: number | null;
+    MemorySwap?: number;
+    MemoryReservation?: number;
+    CpuShares?: number;
+    CpusetCpus?: string;
+    VolumesFrom?: string[] | null;
+    Links?: string[] | null;
+    AutoRemove?: boolean;
   };
   Mounts?: { Type: string; Source: string; Destination: string; RW: boolean; Name?: string }[];
-  NetworkSettings?: { Networks?: Record<string, unknown> | null };
+  NetworkSettings?: { Networks?: Record<string, { Aliases?: string[] | null } | null> | null };
 };
 type ImageInspect = {
   Config?: {
@@ -1089,6 +1126,9 @@ type ImageInspect = {
     Entrypoint?: string[] | null;
     WorkingDir?: string;
     User?: string;
+    Labels?: Record<string, string> | null;
+    Healthcheck?: Health | null;
+    StopSignal?: string;
   };
 };
 
@@ -1098,12 +1138,99 @@ export type FromContainer = {
   current: string;
   compose?: string;
   notes: string[];
+  /** Settings that can't be carried over: re-creating without a look at them isn't safe. */
+  lost: string[];
   /** Networks besides the main one: `docker run` takes one, the rest are connected after. */
   moreNetworks: string[];
 };
 
 const same = (a?: string[] | null, b?: string[] | null) =>
   JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+
+/** The less common settings as `docker run` flags; returns what has no flag here. */
+function restOfSettings(
+  c: FullInspect,
+  ic: NonNullable<ImageInspect['Config']>,
+  main: string,
+  extra: string[],
+): string[] {
+  const h = c.HostConfig;
+  const lost: string[] = [];
+  const each = (flag: string, list?: string[] | null) =>
+    (list ?? []).forEach((v) => extra.push(flag, v));
+  const shared = /^(host|none|container:)/.test(main);
+  const id = c.Id.slice(0, 12);
+  if (!shared) {
+    if (c.Config.Hostname && c.Config.Hostname !== id) extra.push('--hostname', c.Config.Hostname);
+    const own = c.Name.replace(/^\//, '');
+    if (main !== 'bridge')
+      each(
+        '--network-alias',
+        (c.NetworkSettings?.Networks?.[main]?.Aliases ?? []).filter((a) => a !== id && a !== own),
+      );
+  }
+  for (const [k, v] of Object.entries(c.Config.Labels ?? {}))
+    if (ic.Labels?.[k] !== v && !/^(com\.docker\.|desktop\.docker\.)/.test(k))
+      extra.push('--label', `${k}=${v}`);
+  each('--cap-drop', h.CapDrop);
+  each('--security-opt', h.SecurityOpt);
+  for (const d of h.Devices ?? [])
+    extra.push(
+      '--device',
+      `${d.PathOnHost}:${d.PathInContainer}${d.CgroupPermissions && d.CgroupPermissions !== 'rwm' ? `:${d.CgroupPermissions}` : ''}`,
+    );
+  for (const r of h.DeviceRequests ?? [])
+    if (r.Count === -1 && !r.DeviceIDs?.length && (!r.Driver || r.Driver === 'nvidia'))
+      extra.push('--gpus', 'all');
+    else lost.push('--gpus');
+  for (const [k, v] of Object.entries(h.Tmpfs ?? {})) extra.push('--tmpfs', v ? `${k}:${v}` : k);
+  if (h.ShmSize && h.ShmSize !== 67108864) extra.push('--shm-size', String(h.ShmSize));
+  const log = h.LogConfig;
+  // json-file and local without options are what the daemon gives by itself.
+  if (
+    log?.Type &&
+    (!/^(json-file|local)$/.test(log.Type) || Object.keys(log.Config ?? {}).length)
+  ) {
+    extra.push('--log-driver', log.Type);
+    for (const [k, v] of Object.entries(log.Config ?? {})) extra.push('--log-opt', `${k}=${v}`);
+  }
+  for (const u of h.Ulimits ?? []) extra.push('--ulimit', `${u.Name}=${u.Soft}:${u.Hard}`);
+  if (h.Init) extra.push('--init');
+  if (h.ReadonlyRootfs) extra.push('--read-only');
+  each('--dns', h.Dns);
+  each('--dns-search', h.DnsSearch);
+  each('--group-add', h.GroupAdd);
+  if (h.PidMode) extra.push('--pid', h.PidMode);
+  if (h.IpcMode && !/^(private|shareable)$/.test(h.IpcMode)) extra.push('--ipc', h.IpcMode);
+  if (h.PidsLimit && h.PidsLimit > 0) extra.push('--pids-limit', String(h.PidsLimit));
+  if (h.Memory && h.MemorySwap && h.MemorySwap !== h.Memory * 2)
+    extra.push('--memory-swap', String(h.MemorySwap));
+  if (h.MemoryReservation) extra.push('--memory-reservation', String(h.MemoryReservation));
+  if (h.CpuShares) extra.push('--cpu-shares', String(h.CpuShares));
+  if (h.CpusetCpus) extra.push('--cpuset-cpus', h.CpusetCpus);
+  each('--volumes-from', h.VolumesFrom);
+  if (h.Links?.length) lost.push('--link');
+  if (c.Config.Tty) extra.push('-t');
+  if (c.Config.OpenStdin) extra.push('-i');
+  if (c.Config.StopSignal && c.Config.StopSignal !== ic.StopSignal)
+    extra.push('--stop-signal', c.Config.StopSignal);
+  if (c.Config.StopTimeout != null) extra.push('--stop-timeout', String(c.Config.StopTimeout));
+  const hc = c.Config.Healthcheck;
+  if (hc?.Test?.length && JSON.stringify(hc) !== JSON.stringify(ic.Healthcheck ?? null)) {
+    if (hc.Test[0] === 'NONE') extra.push('--no-healthcheck');
+    else {
+      extra.push(
+        '--health-cmd',
+        hc.Test[0] === 'CMD-SHELL' ? (hc.Test[1] ?? '') : hc.Test.slice(1).map(shWord).join(' '),
+      );
+      if (hc.Interval) extra.push('--health-interval', `${hc.Interval}ns`);
+      if (hc.Timeout) extra.push('--health-timeout', `${hc.Timeout}ns`);
+      if (hc.StartPeriod) extra.push('--health-start-period', `${hc.StartPeriod}ns`);
+      if (hc.Retries) extra.push('--health-retries', String(hc.Retries));
+    }
+  }
+  return lost;
+}
 
 /** Reads a container back into a spec (only what differs from its image). */
 export async function specFromContainer(server: Server, cid: string): Promise<FromContainer> {
@@ -1128,6 +1255,13 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
   } catch {
     img = undefined;
   }
+  if (c.HostConfig.AutoRemove)
+    throw new Error(
+      tr(
+        'Контейнер запущен с --rm: при остановке он исчезнет вместе с данными, поэтому пересоздать его нельзя.',
+        'The container runs with --rm: once stopped it is gone with its data, so it can’t be re-created.',
+      ),
+    );
   const notes: string[] = [];
   const ic = img?.Config ?? {};
   const imgEnv = new Set(ic.Env ?? []);
@@ -1160,13 +1294,14 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
   }
   for (const m of c.Mounts ?? []) {
     if (m.Type === 'volume' && m.Name && /^[0-9a-f]{64}$/.test(m.Name)) {
+      // By its long name it goes to the new container like any other volume: a database
+      // started without -v keeps its data there.
       notes.push(
         tr(
-          `Анонимный том ${m.Destination} будет пустым в новом контейнере — дайте ему имя, чтобы сохранить данные`,
-          `Anonymous volume ${m.Destination} will be empty in the new container — name it to keep the data`,
+          `Том ${m.Destination} без имени: новый контейнер получит его же, данные сохранятся`,
+          `Volume ${m.Destination} has no name: the new container gets the same one, the data stays`,
         ),
       );
-      continue;
     }
     if (m.Type === 'volume' || m.Type === 'bind')
       spec.volumes.push({
@@ -1190,10 +1325,13 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
     );
   if (c.HostConfig.NanoCpus) spec.cpus = String(c.HostConfig.NanoCpus / 1e9);
   if (c.HostConfig.Memory) spec.memory = `${Math.round(c.HostConfig.Memory / 1048576)}m`;
-  if (!same(c.Config.Cmd, ic.Cmd)) spec.command = (c.Config.Cmd ?? []).map(shWord).join(' ');
+  const ownEntry = !same(c.Config.Entrypoint, ic.Entrypoint);
+  const entry = c.Config.Entrypoint ?? [];
+  // --entrypoint takes one word: the rest goes in front of the command.
+  if (ownEntry) spec.command = [...entry.slice(1), ...(c.Config.Cmd ?? [])].map(shWord).join(' ');
+  else if (!same(c.Config.Cmd, ic.Cmd)) spec.command = (c.Config.Cmd ?? []).map(shWord).join(' ');
   const extra: string[] = [];
-  if (!same(c.Config.Entrypoint, ic.Entrypoint))
-    extra.push('--entrypoint', (c.Config.Entrypoint ?? [])[0] ?? '');
+  if (ownEntry) extra.push('--entrypoint', entry[0] ?? '');
   if (c.Config.WorkingDir && c.Config.WorkingDir !== (ic.WorkingDir ?? ''))
     extra.push('-w', c.Config.WorkingDir);
   if (c.Config.User && c.Config.User !== (ic.User ?? '')) extra.push('-u', c.Config.User);
@@ -1202,9 +1340,17 @@ export async function specFromContainer(server: Server, cid: string): Promise<Fr
   for (const [k, v] of Object.entries(c.HostConfig.Sysctls ?? {}))
     extra.push('--sysctl', `${k}=${v}`);
   for (const h of c.HostConfig.ExtraHosts ?? []) extra.push('--add-host', h);
-  spec.extra = extra.map(shWord).join(' ');
   const compose = c.Config.Labels?.['com.docker.compose.project'];
-  return { spec, current: spec.name, compose, notes, moreNetworks };
+  const lost = restOfSettings(c, ic, main, extra);
+  if (lost.length)
+    notes.push(
+      tr(
+        `Не перенесётся, добавьте сами: ${lost.join(', ')}`,
+        `Not carried over, add it yourself: ${lost.join(', ')}`,
+      ),
+    );
+  spec.extra = extra.map(shWord).join(' ');
+  return { spec, current: spec.name, compose, notes, lost, moreNetworks };
 }
 
 /**

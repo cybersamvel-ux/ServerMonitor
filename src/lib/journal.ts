@@ -178,8 +178,8 @@ export function journalCommand(opts: JournalOpts, p?: ServerPlatform) {
         // A big journal takes a while to read through: what was found by then is shown.
         'T=; command -v timeout >/dev/null 2>&1 && T="timeout 25"',
         // Versions built without PCRE2 can't search by themselves.
-        `if [ "$V" -ge 237 ] && journalctl --version | grep -q '+PCRE2'; then $T journalctl ${j} $O -g ${shq(literal(find))} --case-sensitive=false 2>/dev/null | ${slim}`,
-        `else $T journalctl ${j.replace(`'-n' '${opts.lines}'`, "'-n' '30000'")} $O 2>/dev/null | grep -iF -- ${shq(find)} | head -n ${opts.lines} | ${slim}; fi`,
+        `if [ "$V" -ge 237 ] && journalctl --version | grep -q '+PCRE2'; then { $T journalctl ${j} $O -g ${shq(literal(find))} --case-sensitive=false 2>/dev/null; [ $? = 124 ] && echo __CUT__; } | ${slim}`,
+        `else { $T journalctl ${j.replace(`'-n' '${opts.lines}'`, "'-n' '30000'")} $O 2>/dev/null; [ $? = 124 ] && echo __CUT__; } | grep -iF -e ${shq(find)} -e __CUT__ | head -n ${opts.lines} | ${slim}; fi`,
       ]
     : opts.previousBoot
       ? [`journalctl ${j} $O 2>/dev/null | ${slim}`]
@@ -295,6 +295,8 @@ export type JournalPage = {
   plain: boolean;
   /** Nothing older to load. */
   end: boolean;
+  /** The search ran out of time: the oldest part of the journal wasn't looked through. */
+  cut?: boolean;
 };
 
 export function parsePage(stdout: string, lines: number): JournalPage {
@@ -310,7 +312,12 @@ export function parsePage(stdout: string, lines: number): JournalPage {
         .slice(-2)
         .join('\n') || tr('Не получилось прочитать журнал', 'Couldn’t read the journal'),
     );
-  return { entries, plain, end: entries.length < (plain ? Math.min(lines / 2, 50) : lines) };
+  return {
+    entries,
+    plain,
+    end: entries.length < (plain ? Math.min(lines / 2, 50) : lines),
+    ...(/^__CUT__$/m.test(stdout) && { cut: true }),
+  };
 }
 
 /** Puts pages together; an entry on the edge of two comes once. */

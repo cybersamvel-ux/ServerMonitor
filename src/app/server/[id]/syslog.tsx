@@ -313,14 +313,24 @@ export default function SystemLogsScreen() {
               </Pressable>
             ) : q.end && shown.length > 0 ? (
               <ThemedText style={[styles.start, { color: theme.textSecondary }]}>
-                {tr('Более старых записей нет', 'No older entries')}
+                {q.cut
+                  ? tr(
+                      'Журнал большой: более старую часть просмотреть не успел.',
+                      'The journal is big: there was no time to look through the older part.',
+                    )
+                  : tr('Более старых записей нет', 'No older entries')}
               </ThemedText>
             ) : null
           }
           empty={
             needle
               ? found
-                ? tr('Во всём журнале такого нет.', 'Nothing like that in the whole journal.')
+                ? q.cut
+                  ? tr(
+                      'В свежей части журнала такого нет. Весь просмотреть не успел: он большой.',
+                      'Nothing like that in the recent part. The journal is too big to look through all of it.',
+                    )
+                  : tr('Во всём журнале такого нет.', 'Nothing like that in the whole journal.')
                 : tr(
                     'Среди загруженных записей такого нет.',
                     'Nothing like that in the loaded entries.',

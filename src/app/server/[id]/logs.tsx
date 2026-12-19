@@ -23,6 +23,7 @@ import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
+import { useContainerLogs } from '@/hooks/use-container-logs';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
@@ -32,19 +33,17 @@ import { parseLogs, type LogEntry } from '@/lib/log-parse';
 import { maskText, usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
 
-type Range = { key: string; label: string; tail: number; since?: string };
+type Range = { key: string; label: string; since?: string };
 
 const RANGES: Range[] = [
-  { key: '500', label: tr('500 строк', '500 lines'), tail: 500 },
-  { key: '2000', label: tr('2000 строк', '2000 lines'), tail: 2000 },
-  { key: '15m', label: tr('15 мин', '15 min'), tail: 10000, since: '15m' },
-  { key: '1h', label: tr('1 час', '1 hour'), tail: 10000, since: '1h' },
-  { key: '24h', label: tr('24 часа', '24 hours'), tail: 10000, since: '24h' },
+  { key: 'last', label: tr('Последние', 'Latest') },
+  { key: '15m', label: tr('15 мин', '15 min'), since: '15m' },
+  { key: '1h', label: tr('1 час', '1 hour'), since: '1h' },
+  { key: '24h', label: tr('24 часа', '24 hours'), since: '24h' },
 ];
 
 type LevelFilter = 'all' | 'error' | 'warn';
 
-const LIVE_MS = 3000;
 const SIZES = [11, 12.5, 14.5];
 
 export default function LogsScreen() {
@@ -62,7 +61,7 @@ export default function LogsScreen() {
   // Taken for granted until the answer comes, so the logs don't wait for it.
   const modern = !version.data || agentAtLeast(version.data.version, '0.2.2');
 
-  const [rangeKey, setRangeKey] = useState('500');
+  const [rangeKey, setRangeKey] = useState('last');
   const [live, setLive] = useState(false);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState<LevelFilter>('all');
@@ -70,7 +69,7 @@ export default function LogsScreen() {
   const ps = useAgentQuery<{ name: string; state: string; status: string; crashed?: boolean }[]>(
     id,
     ['docker', 'ps'],
-    { pollMs: 15_000 },
+    { root: true, pollMs: 15_000 },
   );
   const info = ps.data?.find((c) => c.name === (name ?? container) || c.name === container);
   const cstate = info ? describeContainer(info.state, info.status, info.crashed) : null;
@@ -86,32 +85,9 @@ export default function LogsScreen() {
 
   const ranges = modern ? RANGES : RANGES.filter((r) => !r.since);
   const range = ranges.find((r) => r.key === rangeKey) ?? ranges[0];
-  const args = ['docker', 'logs', container, '--tail', String(range.tail)];
-  if (modern) {
-    args.push('--timestamps');
-    if (range.since) args.push('--since', range.since);
-  }
-  const q = useAgentQuery<{ logs: string }>(id, args, {
-    pollMs: live ? LIVE_MS : 0,
-  });
-
-  const raw = q.data?.logs;
-  const entries = useMemo(() => (raw != null ? parseLogs(raw) : []), [raw]);
-
-  // How many lines the last refresh brought (compared with the previous one).
-  const [seen, setSeen] = useState<{ at: number | null; last?: string; fresh: number }>({
-    at: null,
-    fresh: 0,
-  });
-  if (q.updatedAt !== seen.at) {
-    const lastRaw = entries[entries.length - 1]?.raw;
-    let fresh = 0;
-    if (seen.at != null && seen.last != null) {
-      const i = entries.map((e) => e.raw).lastIndexOf(seen.last);
-      fresh = i < 0 ? 0 : entries.length - 1 - i;
-    }
-    setSeen({ at: q.updatedAt, last: lastRaw, fresh });
-  }
+  const q = useContainerLogs(id, container, modern, range.since, live);
+  const raw = q.text;
+  const entries = useMemo(() => parseLogs(raw), [raw]);
   const clock = (t: number | null) =>
     t ? new Date(t).toLocaleTimeString(locale, { hour12: false }) : '';
   const errors = entries.filter((e) => e.level === 'error').length;
@@ -313,10 +289,12 @@ export default function LogsScreen() {
       </View>
 
       <ErrorText error={q.error} />
-      {!q.data && !q.error ? (
-        <View style={styles.skeleton}>
-          <ScreenSkeleton sections={[10]} icon={false} />
-        </View>
+      {!q.ready ? (
+        !q.error && (
+          <View style={styles.skeleton}>
+            <ScreenSkeleton sections={[10]} icon={false} />
+          </View>
+        )
       ) : (
         <LogList
           // Another choice starts again at the newest line.
@@ -326,17 +304,36 @@ export default function LogsScreen() {
           fontSize={SIZES[size]}
           mask={mask}
           onCopy={copyOne}
+          // With a filter the list is short at once: it must not page on and on by itself.
+          onOlder={needle || level !== 'all' ? undefined : q.loadOlder}
+          loadingOlder={q.loadingOlder}
+          top={
+            (needle || level !== 'all') && !q.end && !q.loadingOlder ? (
+              <Pressable
+                onPress={q.loadOlder}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.deep,
+                  { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 },
+                ]}>
+                <ThemedText style={[styles.deepText, { color: theme.accent }]}>
+                  {tr('Искать в более старых', 'Look in older lines')}
+                </ThemedText>
+              </Pressable>
+            ) : q.end && shown.length > 0 ? (
+              <ThemedText style={[styles.start, { color: theme.textSecondary }]}>
+                {tr('Больше строк не загрузить', 'No more lines to load')}
+              </ThemedText>
+            ) : null
+          }
           jumpLabel={
-            live && seen.fresh > 0
-              ? `${seen.fresh} ${pl(seen.fresh, 'новая', 'новые', 'новых', 'new', 'new')}`
+            live && q.fresh > 0
+              ? `${q.fresh} ${pl(q.fresh, 'новая', 'новые', 'новых', 'new', 'new')}`
               : undefined
           }
           empty={
             entries.length
-              ? tr(
-                  'Ничего не найдено. Измените поиск или фильтр.',
-                  'Nothing found. Change the search or filter.',
-                )
+              ? tr('Среди загруженных строк такого нет.', 'Nothing like that in the loaded lines.')
               : range.since
                 ? tr(
                     `За ${range.label} контейнер ничего не писал.`,
@@ -347,7 +344,7 @@ export default function LogsScreen() {
         />
       )}
 
-      {q.data && (
+      {q.ready && (
         <View
           style={[
             styles.status,
@@ -400,9 +397,9 @@ export default function LogsScreen() {
                     `показано ${shown.length} из ${entries.length}`,
                     `showing ${shown.length} of ${entries.length}`,
                   )}
-              {live && seen.fresh > 0 ? (
+              {live && q.fresh > 0 ? (
                 <ThemedText style={[styles.statusText, styles.bold, { color: theme.success }]}>
-                  {`  +${seen.fresh}`}
+                  {`  +${q.fresh}`}
                 </ThemedText>
               ) : null}
             </ThemedText>
@@ -504,6 +501,16 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '600' },
   loader: { marginTop: 32 },
   skeleton: { padding: 16 },
+  deep: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: 16,
+    marginVertical: 10,
+    minHeight: 44,
+    borderRadius: 12,
+  },
+  deepText: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
+  start: { fontSize: 12, lineHeight: 16, textAlign: 'center', paddingVertical: 14 },
   status: {
     flexDirection: 'row',
     alignItems: 'center',

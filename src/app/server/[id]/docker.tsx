@@ -19,6 +19,7 @@ import { describeContainer, type ContainerKind } from '@/lib/docker-format';
 import { useDockerStats } from '@/lib/docker-stats';
 import { formatBytes } from '@/lib/metrics';
 import { useServerMonitor } from '@/lib/monitor';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { formatNumber } from '@/lib/format';
 import { pl, tr } from '@/lib/i18n';
 
@@ -44,7 +45,11 @@ const ORDER: ContainerKind[] = [
 
 export default function DockerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const q = useAgentQuery<Container[]>(id, ['docker', 'ps'], { pollMs: 10_000 });
+  const q = useAgentQuery<Container[]>(id, ['docker', 'ps'], {
+    root: true,
+    pollMs: 10_000,
+  });
+  const platform = useServerPlatform(id);
   const { run, busy } = useAgentAction(id);
   const alerts = useAgentQuery<{ rules: AlertRule[] }>(id, ['alerts', 'get'], { root: true });
   // Coming back from the alerts screen: show what was just saved.
@@ -75,7 +80,9 @@ export default function DockerScreen() {
       (a, b) =>
         ORDER.indexOf(a.d.kind) - ORDER.indexOf(b.d.kind) || a.c.name.localeCompare(b.c.name),
     );
-  const upCount = items.filter((x) => isUp(x.d.kind)).length;
+  // One that keeps falling and starting isn't stopped.
+  const on = (k: ContainerKind) => isUp(k) || k === 'restarting';
+  const upCount = items.filter((x) => on(x.d.kind)).length;
   const downCount = items.length - upCount;
   const problems = items.filter((x) => isProblem(x.d.kind)).length;
   const { stats, error: statsError } = useDockerStats(id, upCount > 0);
@@ -91,7 +98,7 @@ export default function DockerScreen() {
   const needle = search.trim().toLowerCase();
   const shown = items.filter(
     (x) =>
-      (filter === 'all' || (filter === 'running') === isUp(x.d.kind)) &&
+      (filter === 'all' || (filter === 'running') === on(x.d.kind)) &&
       (!needle ||
         x.c.name.toLowerCase().includes(needle) ||
         x.c.image.toLowerCase().includes(needle)),
@@ -183,6 +190,15 @@ export default function DockerScreen() {
                 tr('Обновления', 'Updates'),
                 { ios: 'arrow.down.circle.fill', android: 'download', web: 'download' },
               ],
+              ...(isWindows(platform)
+                ? []
+                : ([
+                    [
+                      'docker-volumes',
+                      tr('Тома', 'Volumes'),
+                      { ios: 'externaldrive.fill', android: 'storage', web: 'storage' },
+                    ],
+                  ] as const)),
               [
                 'docker-network',
                 tr('Сети', 'Networks'),
@@ -198,7 +214,11 @@ export default function DockerScreen() {
                 { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
               ]}>
               <SymbolView name={icon} size={18} tintColor={theme.accent} />
-              <ThemedText style={styles.navText} numberOfLines={1}>
+              <ThemedText
+                style={styles.navText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}>
                 {label}
               </ThemedText>
             </Pressable>
@@ -285,11 +305,11 @@ export default function DockerScreen() {
               onLogs={() =>
                 router.push({
                   pathname: '/server/[id]/logs',
-                  params: { id, container: c.id, name: c.name },
+                  params: { id, container: c.name, name: c.name },
                 })
               }
               onDetails={() =>
-                router.push({ pathname: '/server/[id]/container', params: { id, cid: c.id } })
+                router.push({ pathname: '/server/[id]/container', params: { id, cid: c.name } })
               }
             />
           );
@@ -301,11 +321,12 @@ export default function DockerScreen() {
 
 const styles = StyleSheet.create({
   list: { gap: 8 },
-  navRow: { flexDirection: 'row', gap: 8 },
+  navRow: { flexDirection: 'row', gap: 6 },
   navChip: {
     flex: 1,
     borderRadius: 12,
     paddingVertical: 10,
+    paddingHorizontal: 4,
     alignItems: 'center',
     gap: 4,
   },

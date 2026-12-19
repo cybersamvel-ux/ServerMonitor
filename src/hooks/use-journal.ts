@@ -30,6 +30,8 @@ type Extra = {
   older: JournalEntry[];
   newer: JournalEntry[];
   end: boolean;
+  /** A search that ran out of time. */
+  cut: boolean;
   /** Plain files: how long a tail was asked for, and what came. */
   tail: JournalEntry[] | null;
   lines: number;
@@ -59,6 +61,7 @@ export function useJournal(
     older: EMPTY,
     newer: EMPTY,
     end: page?.end ?? false,
+    cut: page?.cut ?? false,
     tail: null,
     lines: FIRST,
     checkedAt: null,
@@ -124,7 +127,11 @@ export function useJournal(
         if (r)
           patch(x, (k) => {
             const merged = mergeEntries(r.entries, k.older);
-            return { older: merged, end: r.end || merged.length === k.older.length };
+            return {
+              older: merged,
+              end: r.end || merged.length === k.older.length,
+              cut: !!r.cut,
+            };
           });
         else patch(x, () => ({ end: true }));
       }
@@ -182,6 +189,7 @@ export function useJournal(
     loading: q.loading || !page,
     loadingOlder: !!base && loadingOlder === base,
     end: extra.end,
+    cut: extra.cut,
     updatedAt: extra.checkedAt ?? q.updatedAt,
     refresh,
     loadOlder,

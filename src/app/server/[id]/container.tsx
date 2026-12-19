@@ -9,7 +9,8 @@ import { ContainerCard, isUp, type Container } from '@/components/container-card
 import { FoldIcon, InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText, Input } from '@/components/ui';
+import { askText } from '@/components/text-prompt';
+import { confirmAction, ErrorText, Input, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useAgentAction } from '@/hooks/use-agent-action';
 import { useTheme } from '@/hooks/use-theme';
@@ -78,7 +79,7 @@ export default function ContainerScreen() {
       } catch {
         sites = [];
       }
-    const go = (withVolumes: boolean, withImage: boolean) => {
+    const go = async (withVolumes: boolean, withImage: boolean) => {
       const parts = [
         tr(`Контейнер ${d.name}`, `Container ${d.name}`),
         sites.length
@@ -95,35 +96,54 @@ export default function ContainerScreen() {
           : '',
         withImage ? tr(`образ ${d.image}`, `image ${d.image}`) : '',
       ].filter(Boolean);
-      Alert.alert(tr('Удалить безвозвратно?', 'Delete for good?'), parts.join('; ') + '.', [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Удалить', 'Delete'),
-          style: 'destructive',
-          onPress: async () => {
-            setRemoving(true);
-            try {
-              const note = await removeApp(s, {
-                name: d.name,
-                image: d.image,
-                volumes,
-                sites,
-                withVolumes,
-                withImage,
-              });
-              if (note) Alert.alert(tr('Удалено', 'Removed'), note);
-              router.back();
-            } catch (e) {
-              Alert.alert(
-                tr('Не получилось', "Didn't work"),
-                e instanceof Error ? e.message : String(e),
-              );
-            } finally {
-              setRemoving(false);
-            }
-          },
-        },
-      ]);
+      const remove = async () => {
+        setRemoving(true);
+        try {
+          const note = await removeApp(s, {
+            name: d.name,
+            image: d.image,
+            volumes,
+            sites,
+            withVolumes,
+            withImage,
+          });
+          if (note) Alert.alert(tr('Удалено', 'Removed'), note);
+          router.back();
+        } catch (e) {
+          Alert.alert(
+            tr('Не получилось', "Didn't work"),
+            e instanceof Error ? e.message : String(e),
+          );
+        } finally {
+          setRemoving(false);
+        }
+      };
+      const what = parts.join('; ') + '.';
+      // The data goes too: one slip of the finger must not be enough.
+      if (withVolumes && volumes.length) {
+        const typed = await askText({
+          title: tr('Удалить вместе с данными?', 'Delete with the data?'),
+          message: tr(
+            `${what} Вернуть будет нельзя. Чтобы подтвердить, введите имя контейнера: ${d.name}`,
+            `${what} This can’t be undone. To confirm, type the container’s name: ${d.name}`,
+          ),
+        });
+        if (typed == null) return;
+        if (typed !== d.name)
+          return notify(
+            tr('Ничего не удалено', 'Nothing was deleted'),
+            tr('Имя не совпало.', 'The name didn’t match.'),
+          );
+      } else if (
+        !(await confirmAction(
+          tr('Удалить?', 'Delete?'),
+          what +
+            (volumes.length ? tr(' Данные в томах останутся.', ' Data in volumes stays.') : ''),
+          tr('Удалить', 'Delete'),
+        ))
+      )
+        return;
+      await remove();
     };
     showSheet(
       tr(`Удалить ${d.name}?`, `Remove ${d.name}?`),
@@ -144,35 +164,33 @@ export default function ContainerScreen() {
         .filter(Boolean)
         .join(' ') || undefined,
       [
+        {
+          text: tr('Удалить только контейнер', 'Remove only the container'),
+          destructive: true,
+          run: () => void go(false, false),
+        },
+        {
+          text: volumes.length
+            ? tr('Контейнер и образ, данные оставить', 'Container and image, keep the data')
+            : tr('Контейнер и образ', 'Container and image'),
+          destructive: true,
+          run: () => void go(false, true),
+        },
         ...(volumes.length
           ? [
               {
-                text: tr(
-                  'Удалить вместе с данными (тома) и образом',
-                  'Remove with its data (volumes) and image',
-                ),
+                text: tr('Всё вместе с данными (тома)…', 'Everything with the data (volumes)…'),
                 destructive: true,
-                run: () => go(true, true),
+                run: () => void go(true, true),
               },
             ]
           : []),
-        {
-          text: volumes.length
-            ? tr('Удалить, данные (тома) оставить', 'Remove, keep the data (volumes)')
-            : tr('Удалить контейнер и образ', 'Remove the container and image'),
-          destructive: !volumes.length,
-          run: () => go(false, true),
-        },
-        {
-          text: tr('Удалить только контейнер', 'Remove only the container'),
-          run: () => go(false, false),
-        },
       ],
     );
   };
 
   // Live state and load: the same as in the list of containers.
-  const ps = useAgentQuery<Container[]>(id, ['docker', 'ps'], { pollMs: 10_000 });
+  const ps = useAgentQuery<Container[]>(id, ['docker', 'ps'], { root: true, pollMs: 10_000 });
   const row = d && ps.data?.find((c) => c.id.slice(0, 12) === d.id || c.name === d.name);
   const state = row ? describeContainer(row.state, row.status, row.crashed) : null;
   const up = !!state && isUp(state.kind);
@@ -258,7 +276,7 @@ export default function ContainerScreen() {
               onLogs={() =>
                 router.push({
                   pathname: '/server/[id]/logs',
-                  params: { id, container: row.id, name: row.name },
+                  params: { id, container: row.name, name: row.name },
                 })
               }
               onTerminal={

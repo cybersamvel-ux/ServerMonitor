@@ -221,8 +221,8 @@ for u in docker.socket docker containerd; do systemctl disable --now $u >/dev/nu
 echo "==> ${tr('Удаление пакетов', 'Removing packages')}"
 if command -v dpkg >/dev/null 2>&1; then
   L=""; for x in ${pkgs}; do dpkg -s $x >/dev/null 2>&1 && L="$L $x"; done
-  [ -n "$L" ] && apt-get purge -y -q $L </dev/null 2>&1 | tail -n 3
-  apt-get autoremove -y -q </dev/null >/dev/null 2>&1
+  # Purging docker.io or containerd deletes /var/lib/docker too: only when asked for.
+  [ -n "$L" ] && apt-get ${withData ? 'purge' : 'remove'} -y -q $L </dev/null 2>&1 | tail -n 3
   rm -f /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc
 elif command -v rpm >/dev/null 2>&1; then
   L=""; for x in ${pkgs}; do rpm -q $x >/dev/null 2>&1 && L="$L $x"; done
@@ -318,17 +318,23 @@ export type ComposeProject = {
   running: number;
   total: number;
   files: string[];
+  /** Where relative paths start, when it isn't the first file's folder. */
+  dir?: string;
+  /** Given with --env-file: without them the variables would come out empty. */
+  envFiles?: string[];
+  /** Containers of two folders under one project name: their files must not be mixed. */
+  mixed?: string[];
   services: ComposeService[];
 };
 
 export const COMPOSE_COMMAND = String.raw`export LC_ALL=C
 docker compose ls -a --format json 2>/dev/null || echo '[]'
 echo __LS__
-docker ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.service"}}	{{.Names}}	{{.State}}	{{.Image}}	{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null
+docker ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}	{{.Label "com.docker.compose.service"}}	{{.Names}}	{{.State}}	{{.Image}}	{{.Label "com.docker.compose.project.config_files"}}	{{.Label "com.docker.compose.project.working_dir"}}	{{.Label "com.docker.compose.project.environment_file"}}' 2>/dev/null
 echo __COMPOSE_OK__`;
 
 const COMPOSE_PS_FORMAT =
-  '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Label "com.docker.compose.project.config_files"}}';
+  '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Label "com.docker.compose.project.config_files"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project.environment_file"}}';
 
 const WIN_COMPOSE_COMMAND = [
   PS_HEAD,
@@ -370,7 +376,7 @@ export function parseCompose(raw: string): ComposeProject[] {
     // old compose without --format json: projects come from container labels
   }
   for (const line of psPart.split('\n')) {
-    const [project, service, container, state, image, files] = line.split('\t');
+    const [project, service, container, state, image, files, dir, env] = line.split('\t');
     if (!project || !container) continue;
     let p = map.get(project);
     if (!p) {
@@ -378,6 +384,14 @@ export function parseCompose(raw: string): ComposeProject[] {
       map.set(project, p);
     }
     if (!p.files.length && files) p.files = files.split(',').filter(Boolean);
+    const d = dir?.trim();
+    if (d && p.dir && p.dir !== d) p.mixed = [...new Set([...(p.mixed ?? [p.dir]), d])];
+    else if (d) p.dir = d;
+    const envs = (env ?? '')
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (envs.length) p.envFiles = envs;
     p.services.push({ name: service, container, state, image });
     p.total++;
     if (state === 'running') p.running++;
@@ -399,36 +413,61 @@ const ACTION_TITLE: Record<ComposeAction, string> = {
   purge: tr('полное удаление', 'full removal'),
 };
 
-function composeBase(p: ComposeProject) {
+/** The shell line for one compose command, run the way the project was started. */
+export function composeScript(p: ComposeProject, args: string[], needsFiles = true) {
   if (!/^[\w.-]+$/.test(p.name))
     throw new Error(tr('Некорректное имя проекта', 'Invalid project name'));
+  const dc = `docker compose -p ${shq(p.name)}`;
+  // Stop and restart go by the containers' labels: the files may be gone by now.
+  if (!needsFiles) return ['cd /', ...args.map((a) => `${dc} ${a} 2>&1`)].join('\n');
+  if (p.mixed)
+    throw new Error(
+      tr(
+        `Под именем ${p.name} запущены проекты из разных папок: ${p.mixed.join(', ')}. Compose считает их одним и может заменить чужие контейнеры. Задайте им разные имена (name: в файле).`,
+        `Projects from different folders run under the name ${p.name}: ${p.mixed.join(', ')}. Compose takes them for one and may replace the wrong containers. Give them different names (name: in the file).`,
+      ),
+    );
   const files = p.files.filter((f) => f.startsWith('/'));
-  const dir = files[0]?.replace(/\/[^/]+$/, '') || '/';
-  return `cd ${shq(dir)} && docker compose -p ${shq(p.name)}${files.map((f) => ` -f ${shq(f)}`).join('')}`;
+  const own = files[0]?.replace(/\/[^/]+$/, '') || '/';
+  const dir = p.dir?.startsWith('/') ? p.dir : own;
+  const env = (p.envFiles ?? []).filter((f) => f.startsWith('/'));
+  return [
+    `for f in ${[...files, ...env].map(shq).join(' ')}; do [ -f "$f" ] || { echo "${tr('Нет файла', 'No such file')}: $f. ${tr('Проект запущен не отсюда или файл удалён.', 'The project was started elsewhere or the file was deleted.')}"; exit 1; }; done`,
+    `cd ${shq(dir)} 2>/dev/null || cd ${shq(own)}`,
+    ...args.map(
+      (a) =>
+        `${dc} --project-directory ${shq(dir)}${env.map((f) => ` --env-file ${shq(f)}`).join('')}${files.map((f) => ` -f ${shq(f)}`).join('')} ${a} 2>&1`,
+    ),
+  ].join('\n');
 }
 
 /**
- * After `down -v --rmi all`, the project folder goes too, but only one made
- * by us (/opt/stacks/<name>) or one deep enough not to be a system folder.
+ * The folder that goes with the project on a full removal: only one the app made itself,
+ * /opt/stacks/<name>. Anywhere else there may be a repository, other projects or data.
  */
 export function composeProjectDir(p: ComposeProject) {
   const f = p.files.find((x) => x.startsWith('/'));
   const dir = f?.replace(/\/[^/]+$/, '') ?? '';
-  const safe =
-    /^\/[A-Za-z0-9._\-/]+$/.test(dir) &&
-    !dir.includes('..') &&
-    dir.split('/').filter(Boolean).length >= 2 &&
-    !/^\/(home\/[^/]+|root|etc|usr(\/local)?|var(\/lib|\/www)?|opt|srv|boot|bin|sbin|lib|mnt|media)\/?$/.test(
-      dir,
-    );
-  return safe ? dir : null;
+  return /^\/opt\/stacks\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(dir) ? dir : null;
 }
 
-function composePurgeDir(p: ComposeProject) {
-  const dir = composeProjectDir(p);
-  return dir
-    ? ` && cd / && rm -rf --one-file-system ${shq(dir)} && echo "${tr('Папка удалена', 'Folder removed')}: ${dir}"`
-    : '';
+/** Volumes the project's containers use, and folders mounted from outside (those always stay). */
+export async function composeData(server: Server, p: ComposeProject) {
+  if (!/^[\w.-]+$/.test(p.name))
+    throw new Error(tr('Некорректное имя проекта', 'Invalid project name'));
+  const plat = (await ensurePlatform(server)) ?? undefined;
+  if (isWindows(plat)) return [];
+  const r = await runShell(
+    server,
+    `docker volume ls -q --filter label=com.docker.compose.project=${shq(p.name)}; echo __OK__`,
+    { root: true },
+  );
+  if (!r.stdout.includes('__OK__'))
+    throw new Error(r.stderr.trim() || tr('Сервер не ответил', 'The server did not respond'));
+  return r.stdout
+    .split('\n')
+    .map((x) => x.trim())
+    .filter((x) => x && x !== '__OK__');
 }
 
 /** The same in PowerShell (Windows paths, single-quoted). */
@@ -439,7 +478,10 @@ function composeBaseWin(p: ComposeProject) {
   const dir = files[0]?.replace(/[\\/][^\\/]+$/, '');
   return {
     cd: dir ? `Set-Location -LiteralPath ${psq(dir)}` : '',
-    base: `docker compose -p ${p.name}${files.map((f) => ` -f ${psq(f)}`).join('')}`,
+    base: `docker compose -p ${p.name}${(p.envFiles ?? [])
+      .filter(isWindowsPath)
+      .map((f) => ` --env-file ${psq(f)}`)
+      .join('')}${files.map((f) => ` -f ${psq(f)}`).join('')}`,
   };
 }
 
@@ -452,7 +494,7 @@ export async function composeAction(
 ) {
   if (service && !/^[\w.-]+$/.test(service))
     throw new Error(tr('Некорректный сервис', 'Invalid service'));
-  if (!p.files.length && action !== 'stop' && action !== 'restart')
+  if (!p.files.length && !['stop', 'restart', 'down'].includes(action))
     throw new Error(
       tr(
         'Не нашёл docker-compose.yml проекта — его создали не через docker compose?',
@@ -462,21 +504,30 @@ export async function composeAction(
   const title = `Compose ${p.name}${service ? `/${service}` : ''}: ${ACTION_TITLE[action]}`;
   const plat = (await ensurePlatform(server)) ?? undefined;
   if (isWindows(plat)) return composeActionWin(server, p, action, title, onProgress, service);
-  const base = composeBase(p);
   const svc = service ? ` ${shq(service)}` : '';
-  const cmd: Record<ComposeAction, string> = {
-    up: `${base} up -d --remove-orphans${svc}`,
-    down: `${base} down`,
-    stop: `${base} stop${svc}`,
-    restart: `${base} restart${svc}`,
-    pull: `${base} pull${svc}`,
-    update: `${base} pull${svc} && ${base} up -d --remove-orphans${svc} && docker image prune -f`,
-    purge: `${base} down -v --rmi all --remove-orphans${composePurgeDir(p)}`,
+  // Without --remove-orphans: another project with the same name (two folders called "app")
+  // would have its containers deleted.
+  const script: Record<ComposeAction, () => string> = {
+    up: () => composeScript(p, [`up -d${svc}`]),
+    down: () => composeScript(p, ['down'], false),
+    stop: () => composeScript(p, [`stop${svc}`], false),
+    restart: () => composeScript(p, [`restart${svc}`], false),
+    pull: () => composeScript(p, [`pull${svc}`]),
+    update: () => `${composeScript(p, [`pull${svc}`, `up -d${svc}`])}\ndocker image prune -f 2>&1`,
+    purge: () => {
+      const dir = composeProjectDir(p);
+      return (
+        composeScript(p, ['down -v --rmi all']) +
+        (dir
+          ? `\ncd / && rm -rf --one-file-system ${shq(dir)} && echo "${tr('Папка удалена', 'Folder removed')}: ${dir}"`
+          : '')
+      );
+    },
   };
   return runJob(
     server,
     title,
-    `set -e\nexport COMPOSE_PROGRESS=plain COMPOSE_ANSI=never\n${cmd[action]} 2>&1`,
+    `set -e\nexport COMPOSE_PROGRESS=plain COMPOSE_ANSI=never\n${script[action]()}`,
     onProgress,
     { maxMinutes: 30 },
   );
@@ -500,13 +551,13 @@ async function composeActionWin(
     `& ${cmd} 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE -ne 0) { "__RC__$LASTEXITCODE"; exit }`;
   const run = (args: string) => exe(`${base} ${args}`);
   const steps: Record<ComposeAction, string[]> = {
-    up: [run(`up -d --remove-orphans${svc}`)],
+    up: [run(`up -d${svc}`)],
     down: [run('down')],
     stop: [run(`stop${svc}`)],
     restart: [run(`restart${svc}`)],
     pull: [run(`pull${svc}`)],
-    update: [run(`pull${svc}`), run(`up -d --remove-orphans${svc}`), exe('docker image prune -f')],
-    purge: [run('down -v --rmi all --remove-orphans')],
+    update: [run(`pull${svc}`), run(`up -d${svc}`), exe('docker image prune -f')],
+    purge: [run('down -v --rmi all')],
   };
   const script = [
     PS_HEAD,
@@ -577,16 +628,37 @@ remote_digest() {
   fi
   if [ -n "$d" ]; then echo "$d"; elif echo "$h" | grep -qiE '^HTTP/[0-9.]+ (401|403)'; then echo auth; elif echo "$h" | grep -qiE '^HTTP/[0-9.]+ 404'; then echo missing; else echo error; fi
 }
-docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u | head -n 60 | while read -r img; do
-  case "$img" in sha256:*|"") continue;; esac
+T=$(mktemp -d) || exit 1
+# The image a container was made from, not what its tag points at now: after a pull they differ.
+docker ps -aq --no-trunc 2>/dev/null | xargs -r docker inspect -f '{{.Config.Image}}|{{.Image}}|{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}' 2>/dev/null > "$T/all"
+check() {
+  img=$1
+  cur=$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null)
   local=$(docker image inspect --format '{{join .RepoDigests " "}}' "$img" 2>/dev/null)
+  # The tag is gone here: go by what the container runs.
+  if [ -z "$cur" ]; then
+    own=$(awk -F'|' -v i="$img" '$1==i {print $2; exit}' "$T/all")
+    local=$(docker image inspect --format '{{join .RepoDigests " "}}' "$own" 2>/dev/null)
+  fi
   echo "== $img"
   echo "local=$local"
-  # A bare image id: the container was made from image@sha256:… (or its tag moved on).
-  if echo "$img" | grep -qE '^[0-9a-f]{12}([0-9a-f]{52})?$'; then echo "remote=pinned"
+  # A bare image id: there is no tag to follow.
+  if echo "$img" | grep -qE '^(sha256:)?[0-9a-f]{12}([0-9a-f]{52})?$'; then echo "remote=pinned"
   elif [ -z "$local" ]; then echo "remote=local"; else echo "remote=$(remote_digest "$img")"; fi
-  echo "users=$(docker ps -a --filter "ancestor=$img" --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}' 2>/dev/null | tr '\n' ' ')"
-done
+  echo "users=$(awk -F'|' -v i="$img" -v c="$cur" '$1==i { n=$3; sub(/^\//,"",n); gsub(/<no value>/,""); printf "%s|%s|%s|%s|%s ", n, $4, $5, (c != "" && $2 != c) ? "old" : "", $6 }' "$T/all")"
+}
+cut -d'|' -f1 "$T/all" | sort -u | head -n 100 > "$T/images"
+n=0
+while read -r img; do
+  [ -n "$img" ] || continue
+  n=$((n+1))
+  check "$img" > "$T/r$(printf %03d $n)" 2>/dev/null &
+  # Eight registries at a time.
+  [ $((n % 8)) -eq 0 ] && wait
+done < "$T/images"
+wait
+cat "$T"/r* 2>/dev/null
+rm -f "$T"/r* "$T/all" "$T/images"; rmdir "$T" 2>/dev/null
 echo __UPD_OK__`;
 
 /** The same check in PowerShell (HttpWebRequest HEAD, anonymous bearer token). */
@@ -636,12 +708,35 @@ export function updatesCommand(p?: ServerPlatform) {
   return isWindows(p) ? psCommand(WIN_UPDATES_COMMAND) : UPDATES_COMMAND;
 }
 
-export type ImageStatus = 'update' | 'current' | 'local' | 'auth' | 'pinned' | 'unknown';
+/** stale: the new version is here, but the container still runs the old one. */
+export type ImageStatus = 'stale' | 'update' | 'current' | 'local' | 'auth' | 'pinned' | 'unknown';
 export type ImageInfo = {
   image: string;
   status: ImageStatus;
-  containers: { name: string; project?: string; service?: string }[];
+  containers: {
+    name: string;
+    project?: string;
+    service?: string;
+    /** Made from an older image than its tag points at now. */
+    old?: boolean;
+    /** Not running: an update must not start it. */
+    stopped?: boolean;
+  }[];
 };
+
+/**
+ * A database whose tag doesn't hold the major version: an update may jump to the next one,
+ * which won't read the old data files (or will convert them for good).
+ */
+export function riskyDatabase(image: string) {
+  const name = image.split('@')[0].split('/').pop() ?? '';
+  const [repo, tag = 'latest'] = name.split(':');
+  return (
+    /^(postgres|postgis|pgvector|timescaledb|mysql|mariadb|percona|mongo|mongodb|elasticsearch|opensearch|clickhouse|clickhouse-server|influxdb|cassandra|neo4j|couchdb|rabbitmq)(-|$)/i.test(
+      repo,
+    ) && !/\d/.test(tag)
+  );
+}
 
 export function parseUpdates(raw: string): ImageInfo[] | 'no-curl' {
   const stdout = raw.replace(/\r/g, '');
@@ -673,10 +768,17 @@ export function parseUpdates(raw: string): ImageInfo[] | 'no-curl' {
         .split(/\s+/)
         .filter(Boolean)
         .map((u) => {
-          const [name, project, service] = u.split('|');
-          return { name, project: project || undefined, service: service || undefined };
+          const [name, project, service, old, state] = u.split('|');
+          return {
+            name,
+            project: project || undefined,
+            service: service || undefined,
+            ...(old === 'old' && { old: true }),
+            ...(state && state !== 'running' && { stopped: true }),
+          };
         })
         .filter((c) => c.name);
+      if (cur.status === 'current' && cur.containers.some((c) => c.old)) cur.status = 'stale';
     }
   }
   return out.map(({ image, status, containers }) => ({ image, status, containers }));
@@ -909,7 +1011,8 @@ export function parseNetworks(raw: string): {
       const m = part.trim().match(/^(.*):(\d+(?:-\d+)?)->(\d+(?:-\d+)?)\/(\w+)$/);
       if (!m) continue;
       const host = m[1].replace(/^\[|\]$/g, '');
-      const key = `${container}|${m[2]}|${m[4]}`;
+      const any = ['0.0.0.0', '::', ''].includes(host);
+      const key = `${container}|${any ? '*' : host}|${m[2]}|${m[3]}|${m[4]}`;
       // 0.0.0.0 and [::] are listed separately; show the port once.
       if (seen.has(key)) continue;
       seen.add(key);

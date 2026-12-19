@@ -14,21 +14,27 @@ import {
   parseCompose,
   parseUpdates,
   pullImage,
+  riskyDatabase,
   updatesCommand,
   type ImageInfo,
 } from '@/lib/docker-tools';
+import { runShell } from '@/lib/agent';
+import { recreateContainer, specFromContainer } from '@/lib/docker-run';
 import { tr } from '@/lib/i18n';
 import type { JobProgress } from '@/lib/jobs';
-import { useServerPlatform } from '@/lib/platform';
+import { isWindows, useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState, useTaskState } from '@/lib/refresh-tracker';
 
 const parseU = (r: { stdout: string }) => parseUpdates(r.stdout);
-const parseC = (r: { stdout: string }) => parseCompose(r.stdout);
 
 const STATUS: Record<ImageInfo['status'], { text: string; color: string }> = {
   update: { text: tr('есть новая версия', 'update available'), color: '#FF9500' },
+  stale: {
+    text: tr('скачан, но контейнер на старой версии', 'pulled, but the container runs the old one'),
+    color: '#FF9500',
+  },
   current: { text: tr('свежий', 'up to date'), color: '#34C759' },
   local: {
     text: tr('собран на сервере — не проверить', 'built on the server, can’t check'),
@@ -46,66 +52,146 @@ export default function DockerImagesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const platform = useServerPlatform(id);
   const q = useShellQuery(id, updatesCommand(platform), parseU, { root: true });
-  const compose = useShellQuery(id, composeCommand(platform), parseC, { root: true });
   const [job, setJob] = useTaskState<JobProgress | null>('job', null);
   const [running, setRunning] = useBusyState<string | null>(null, 'running');
   const data = q.data === 'no-curl' ? null : q.data;
-  const updates = (data ?? []).filter((i) => i.status === 'update');
-  const rest = (data ?? []).filter((i) => i.status !== 'update');
+  const fresh = (i: ImageInfo) => i.status === 'update' || i.status === 'stale';
+  const updates = (data ?? []).filter(fresh);
+  const rest = (data ?? []).filter((i) => !fresh(i));
+  // Databases without a version in the tag are left out of "update all".
+  const safe = updates.filter((i) => !riskyDatabase(i.image));
+  const risky = updates.filter((i) => riskyDatabase(i.image));
 
-  const update = async (img: ImageInfo) => {
+  /** Updates one image; returns what is left for the user to do. */
+  const update = async (img: ImageInfo): Promise<string[]> => {
     const s = getServer(id);
-    if (!s) return;
+    if (!s) return [];
+    const notes: string[] = [];
     setRunning(img.image);
     setJob(null);
-    try {
-      // Compose services are pulled and recreated by compose; the rest only pulled.
-      const byProject = new Map<string, string[]>();
-      for (const c of img.containers)
-        if (c.project && c.service)
-          byProject.set(c.project, [...(byProject.get(c.project) ?? []), c.service]);
-      const projects = compose.data ?? [];
+    // Compose services are pulled and recreated by compose.
+    const byProject = new Map<string, Map<string, boolean>>();
+    for (const c of img.containers)
+      if (c.project && c.service) {
+        const m = byProject.get(c.project) ?? new Map<string, boolean>();
+        m.set(c.service, (m.get(c.service) ?? false) || !c.stopped);
+        byProject.set(c.project, m);
+      }
+    if (byProject.size) {
+      const projects = parseCompose(
+        (await runShell(s, composeCommand(platform), { root: true })).stdout,
+      );
       for (const [name, services] of byProject) {
         const p = projects.find((x) => x.name === name);
-        if (!p) continue;
-        for (const svc of new Set(services)) await composeAction(s, p, 'update', setJob, svc);
-      }
-      const standalone = img.containers.filter((c) => !c.project);
-      if (standalone.length || !byProject.size) {
-        await pullImage(s, img.image, setJob);
-        if (standalone.length)
-          Alert.alert(
-            tr('Образ скачан', 'Image pulled'),
-            tr(
-              `${standalone.map((c) => c.name).join(', ')} — запущен без Compose, поэтому пересоздать его с прежними настройками приложение не может. Пересоздайте контейнер той же командой docker run, что и раньше.`,
-              `${standalone.map((c) => c.name).join(', ')} was started without Compose, so the app can’t recreate it with its original settings. Recreate the container with the same docker run command as before.`,
-            ),
+        if (!p)
+          throw new Error(
+            tr(`Не нашёл Compose-проект ${name}.`, `Could not find the Compose project ${name}.`),
           );
+        for (const [svc, up] of services) {
+          // A stopped service stays stopped: "up" would start it.
+          await composeAction(s, p, up ? 'update' : 'pull', setJob, svc);
+          if (!up)
+            notes.push(
+              tr(
+                `${name}/${svc} остановлен: образ скачан, новая версия заработает после запуска через Compose.`,
+                `${name}/${svc} is stopped: the image is pulled, the new version runs once it is started with Compose.`,
+              ),
+            );
+        }
       }
-      q.refresh();
-    } catch (e) {
-      Alert.alert(tr('Не обновлено', 'Update failed'), e instanceof Error ? e.message : String(e));
-    } finally {
-      setRunning(null);
     }
+    const standalone = img.containers.filter((c) => !c.project || !c.service);
+    if (!standalone.length && byProject.size) return notes;
+    await pullImage(s, img.image, setJob);
+    for (const c of standalone) {
+      if (c.stopped || isWindows(platform)) {
+        notes.push(
+          tr(
+            `${c.name}: образ скачан, контейнер не пересоздан${c.stopped ? ' (он остановлен)' : ''}.`,
+            `${c.name}: the image is pulled, the container isn’t re-created${c.stopped ? ' (it is stopped)' : ''}.`,
+          ),
+        );
+        continue;
+      }
+      const from = await specFromContainer(s, c.name);
+      if (from.lost.length) {
+        notes.push(
+          tr(
+            `${c.name}: образ скачан, но настройки ${from.lost.join(', ')} приложение перенести не может. Пересоздайте контейнер вручную.`,
+            `${c.name}: the image is pulled, but the app can’t carry over ${from.lost.join(', ')}. Re-create the container by hand.`,
+          ),
+        );
+        continue;
+      }
+      const r = await recreateContainer(s, from.current, from.spec, setJob, from.moreNetworks);
+      if (!r.ok)
+        throw new Error(
+          tr(
+            `${c.name}: новая версия не запустилась, вернул прежнюю.\n${r.log ?? ''}`,
+            `${c.name}: the new version didn’t start, the previous one is back.\n${r.log ?? ''}`,
+          ).trim(),
+        );
+    }
+    return notes;
   };
 
+  /** One after another; what failed doesn't stop the rest. */
+  const updateMany = async (list: ImageInfo[]) => {
+    const notes: string[] = [];
+    const failed: string[] = [];
+    for (const img of list)
+      try {
+        notes.push(...(await update(img)));
+      } catch (e) {
+        failed.push(`${img.image}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    q.refresh();
+    setRunning(null);
+    if (failed.length || notes.length)
+      Alert.alert(
+        failed.length
+          ? list.length > 1
+            ? tr(
+                `Не обновлено: ${failed.length} из ${list.length}`,
+                `Not updated: ${failed.length} of ${list.length}`,
+              )
+            : tr('Не обновлено', 'Update failed')
+          : tr('Готово, но не всё', 'Done, with leftovers'),
+        [...failed, ...notes].join('\n\n'),
+      );
+  };
+
+  const whatHappens = tr(
+    'Скачаю новые версии и пересоздам контейнеры с прежними настройками. Сервисы будут недоступны несколько секунд, данные в томах сохранятся. Остановленные контейнеры не запустятся.',
+    'Pulls the new versions and re-creates the containers with the same settings. Services will be unavailable for a few seconds; data in volumes is kept. Stopped containers stay stopped.',
+  );
+  const ask = (title: string, text: string, list: ImageInfo[]) =>
+    Alert.alert(title, text, [
+      { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+      { text: tr('Обновить', 'Update'), onPress: () => void updateMany(list) },
+    ]);
   const updateAll = () =>
-    Alert.alert(
-      tr(`Обновить ${updates.length}?`, `Update ${updates.length}?`),
-      tr(
-        'Скачаю новые версии и пересоздам контейнеры Compose. Сервисы будут недоступны несколько секунд, данные в томах сохранятся.',
-        'Pulls the new versions and recreates the Compose containers. Services will be unavailable for a few seconds; data in volumes is kept.',
-      ),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Обновить', 'Update'),
-          onPress: async () => {
-            for (const img of updates) await update(img);
-          },
-        },
-      ],
+    ask(
+      tr(`Обновить ${safe.length}?`, `Update ${safe.length}?`),
+      whatHappens +
+        (risky.length
+          ? tr(
+              ` Базы ${risky.map((i) => i.image).join(', ')} не трону: у них в теге нет версии, их обновляйте по одной и после бэкапа.`,
+              ` Databases ${risky.map((i) => i.image).join(', ')} are left out: their tag has no version, update them one by one after a backup.`,
+            )
+          : ''),
+      safe,
+    );
+  const updateOne = (img: ImageInfo) =>
+    ask(
+      tr(`Обновить ${img.image}?`, `Update ${img.image}?`),
+      riskyDatabase(img.image)
+        ? tr(
+            'Это база данных, а в теге нет версии: может приехать следующая большая версия, которая не прочитает старые данные или изменит их без возврата. Сначала сделайте бэкап, а лучше укажите версию в теге.',
+            'This is a database and its tag has no version: the next major one may come, which can’t read the old data or changes it for good. Make a backup first, or better put the version in the tag.',
+          )
+        : whatHappens,
+      [img],
     );
 
   const row = (img: ImageInfo) => (
@@ -116,24 +202,8 @@ export default function DockerImagesScreen() {
       title={img.image}
       subtitle={`${STATUS[img.status].text} · ${img.containers.map((c) => c.name).join(', ') || tr('не используется', 'not used')}`}
       right={running === img.image ? <ActivityIndicator /> : undefined}
-      onPress={
-        img.status === 'update' && !running
-          ? () =>
-              Alert.alert(
-                tr(`Обновить ${img.image}?`, `Update ${img.image}?`),
-                img.containers.some((c) => c.project)
-                  ? tr(
-                      'Скачаю новую версию и пересоздам контейнер через Compose.',
-                      'Pulls the new version and recreates the container via Compose.',
-                    )
-                  : tr('Скачаю новую версию образа.', 'Pulls the new image version.'),
-                [
-                  { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-                  { text: tr('Обновить', 'Update'), onPress: () => update(img) },
-                ],
-              )
-          : undefined
-      }
+      onPress={fresh(img) && !running ? () => updateOne(img) : undefined}
+      chevron={fresh(img) && !running}
     />
   );
 
@@ -186,10 +256,10 @@ export default function DockerImagesScreen() {
               />
             )}
           </ListSection>
-          {updates.length > 1 && !running && (
+          {safe.length > 1 && !running && (
             <View style={styles.pad}>
               <Button
-                title={tr(`Обновить всё (${updates.length})`, `Update all (${updates.length})`)}
+                title={tr(`Обновить всё (${safe.length})`, `Update all (${safe.length})`)}
                 onPress={updateAll}
               />
             </View>

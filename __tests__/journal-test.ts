@@ -16,30 +16,43 @@ import {
 // REAL: `journalctl --no-pager -o json -n 12 --output-fields=PRIORITY,SYSLOG_IDENTIFIER,_SYSTEMD_UNIT,_COMM,MESSAGE`
 // in debian:12 booted with systemd 252: 3 kernel lines, logger at err/warning/debug/authpriv/auth, an ANSI-red
 // message and a non-UTF-8 one (both come as byte arrays), "café", and a three-line message.
-const JOURNAL = fs.readFileSync(path.join(__dirname, 'fixtures', 'journal', 'debian12-systemd252.jsonl'), 'utf8');
+const JOURNAL = fs.readFileSync(
+  path.join(__dirname, 'fixtures', 'journal', 'debian12-systemd252.jsonl'),
+  'utf8',
+);
 
 describe('journalCommand', () => {
   test('systemd: journalctl JSON with a plain-file fallback', () => {
     const c = journalCommand({ lines: 50, source: 'auth', since: '-1h' });
-    expect(c).toContain("journalctl '--no-pager' '-a' '-r' '-o' 'json' '-n' '50' '--since' '-1h' 'SYSLOG_FACILITY=4' 'SYSLOG_FACILITY=10'");
+    expect(c).toContain(
+      "journalctl '--no-pager' '-a' '-r' '-o' 'json' '-n' '50' '--since' '-1h' 'SYSLOG_FACILITY=4' 'SYSLOG_FACILITY=10'",
+    );
     expect(c).toContain('--output-fields=PRIORITY,SYSLOG_IDENTIFIER,_SYSTEMD_UNIT,_COMM,MESSAGE');
     expect(c).toContain('echo __PLAIN__');
   });
 
   test('non-systemd platform: plain files only', () => {
-    const c = journalCommand({ lines: 20, source: 'all' }, { family: 'linux', init: 'openrc' } as never);
+    const c = journalCommand({ lines: 20, source: 'all' }, {
+      family: 'linux',
+      init: 'openrc',
+    } as never);
     expect(c.startsWith('echo __PLAIN__\n')).toBe(true);
     expect(c).not.toContain('journalctl');
     expect(c).toContain('/var/log/messages /var/log/syslog');
   });
 
   test('unit source refuses unsafe unit names', () => {
-    const c = journalCommand({ lines: 20, source: 'unit', unit: 'x; rm -rf /' }, { family: 'linux', init: 'sysv' } as never);
+    const c = journalCommand({ lines: 20, source: 'unit', unit: 'x; rm -rf /' }, {
+      family: 'linux',
+      init: 'sysv',
+    } as never);
     expect(c).not.toContain('rm -rf');
   });
 
   test('windows: event-log JSON after a __WIN__ marker', () => {
-    expect(journalCommand({ lines: 20, source: 'all' }, { family: 'windows' } as never)).toMatch(/^powershell /);
+    expect(journalCommand({ lines: 20, source: 'all' }, { family: 'windows' } as never)).toMatch(
+      /^powershell /,
+    );
   });
 });
 
@@ -78,7 +91,9 @@ describe('parseJournal — journald JSON', () => {
 
   test('CRLF lines parse the same', () => {
     const crlf = parseJournal(JOURNAL.replace(/\n/g, '\r\n'));
-    expect(crlf.map((x) => [x.message, x.level, x.source])).toEqual(e.map((x) => [x.message, x.level, x.source]));
+    expect(crlf.map((x) => [x.message, x.level, x.source])).toEqual(
+      e.map((x) => [x.message, x.level, x.source]),
+    );
   });
 
   test('source falls back to the unit (no .service), then _COMM; missing PRIORITY → no level', () => {
@@ -109,7 +124,9 @@ describe('parseJournal — plain log files', () => {
     const e = parseJournal(out);
     expect(e).toHaveLength(2);
     expect(e[0].ts).toBe(Date.parse('2026-12-18T09:18:02.387646+00:00'));
-    expect(e[0].message).toBe('6155ec841e69 sshd: Failed password for invalid user admin from 2001:db8::7 port 4022 ssh2');
+    expect(e[0].message).toBe(
+      '6155ec841e69 sshd: Failed password for invalid user admin from 2001:db8::7 port 4022 ssh2',
+    );
     expect(e[1].message).toMatch(/sudo: alice : TTY=pts\/0/);
   });
 
@@ -177,7 +194,10 @@ describe('parseJournal — Windows event log', () => {
     expect(e[0].raw).toBe(
       `${new Date(1797585446215).toISOString()} Service Control Manager: The Print Spooler service terminated unexpectedly.\nIt has done this 1 time(s).`,
     );
-    expect(e[1]).toMatchObject({ level: 'warn', message: 'The driver detected a controller error on \\Device\\Harddisk1\\DR1.' });
+    expect(e[1]).toMatchObject({
+      level: 'warn',
+      message: 'The driver detected a controller error on \\Device\\Harddisk1\\DR1.',
+    });
     // Level 0 (LogAlways, security audit) → info; blank lines dropped from more.
     expect(e[2]).toMatchObject({ level: 'info', more: ['Subject:', '\tSecurity ID:\t\tSYSTEM'] });
     expect(e[3]).toMatchObject({ level: 'info', message: '', source: undefined, more: undefined });
@@ -196,7 +216,9 @@ describe('LOG_STATUS_COMMAND / parseLogStatus', () => {
   });
 
   test('REAL: debian:12 + systemd, /var/log/journal present', () => {
-    expect(parseLogStatus('kind=persistent\nusage=8.0M\nsince=1797585431\n__LOGSTAT_OK__\n')).toEqual({
+    expect(
+      parseLogStatus('kind=persistent\nusage=8.0M\nsince=1797585431\n__LOGSTAT_OK__\n'),
+    ).toEqual({
       kind: 'persistent',
       usage: '8.0M',
       since: 1797585431000,
@@ -204,7 +226,9 @@ describe('LOG_STATUS_COMMAND / parseLogStatus', () => {
   });
 
   test('REAL: same box with Storage=volatile, CRLF', () => {
-    expect(parseLogStatus('kind=volatile\r\nusage=16.0M\r\nsince=1797585431\r\n__LOGSTAT_OK__\r\n')).toEqual({
+    expect(
+      parseLogStatus('kind=volatile\r\nusage=16.0M\r\nsince=1797585431\r\n__LOGSTAT_OK__\r\n'),
+    ).toEqual({
       kind: 'volatile',
       usage: '16.0M',
       since: 1797585431000,
@@ -216,12 +240,21 @@ describe('LOG_STATUS_COMMAND / parseLogStatus', () => {
   });
 
   test('REAL: alpine without syslogd (other), with openrc', () => {
-    expect(parseLogStatus('kind=none init=other\n__LOGSTAT_OK__\n')).toEqual({ kind: 'none', init: 'other' });
-    expect(parseLogStatus('kind=none init=openrc\n__LOGSTAT_OK__\n')).toEqual({ kind: 'none', init: 'openrc' });
+    expect(parseLogStatus('kind=none init=other\n__LOGSTAT_OK__\n')).toEqual({
+      kind: 'none',
+      init: 'other',
+    });
+    expect(parseLogStatus('kind=none init=openrc\n__LOGSTAT_OK__\n')).toEqual({
+      kind: 'none',
+      init: 'openrc',
+    });
   });
 
   test('HAND-WRITTEN: FreeBSD without syslogd; journal with empty usage/since', () => {
-    expect(parseLogStatus('kind=none init=bsdrc\n__LOGSTAT_OK__')).toEqual({ kind: 'none', init: 'bsdrc' });
+    expect(parseLogStatus('kind=none init=bsdrc\n__LOGSTAT_OK__')).toEqual({
+      kind: 'none',
+      init: 'bsdrc',
+    });
     expect(parseLogStatus('kind=persistent\nusage=\nsince=\n__LOGSTAT_OK__')).toEqual({
       kind: 'persistent',
       usage: '',
@@ -236,11 +269,18 @@ describe('LOG_STATUS_COMMAND / parseLogStatus', () => {
   });
 
   test('enableLogsCommand picks the right recipe and ends with __OK__', () => {
-    expect(enableLogsCommand({ kind: 'volatile', usage: '', since: 0 })).toContain('Storage=persistent');
-    expect(enableLogsCommand({ kind: 'none', init: 'bsdrc' })).toContain('sysrc syslogd_enable=YES');
+    expect(enableLogsCommand({ kind: 'volatile', usage: '', since: 0 })).toContain(
+      'Storage=persistent',
+    );
+    expect(enableLogsCommand({ kind: 'none', init: 'bsdrc' })).toContain(
+      'sysrc syslogd_enable=YES',
+    );
     expect(enableLogsCommand({ kind: 'none', init: 'openrc' })).toContain('rc-update add');
     expect(enableLogsCommand({ kind: 'none', init: 'other' })).toContain('rsyslog');
-    for (const s of [{ kind: 'volatile', usage: '', since: 0 }, { kind: 'none', init: 'openrc' }] as const)
+    for (const s of [
+      { kind: 'volatile', usage: '', since: 0 },
+      { kind: 'none', init: 'openrc' },
+    ] as const)
       expect(enableLogsCommand(s)).toContain('echo __OK__');
     expect(enableLogsCommand({ kind: 'persistent', usage: '', since: 0 })).toBe('');
     expect(enableLogsCommand({ kind: 'syslog' })).toBe('');
@@ -248,7 +288,8 @@ describe('LOG_STATUS_COMMAND / parseLogStatus', () => {
 });
 
 describe('pages', () => {
-  const line = (us: number, m: string) => JSON.stringify({ __REALTIME_TIMESTAMP: String(us), MESSAGE: m });
+  const line = (us: number, m: string) =>
+    JSON.stringify({ __REALTIME_TIMESTAMP: String(us), MESSAGE: m });
   const T = 1797585446000000;
 
   test('newest-first output is turned around; an entry on the edge of two pages comes once', () => {
@@ -266,14 +307,24 @@ describe('pages', () => {
   });
 
   test('a refusal is an error, not an empty log', () => {
-    expect(() => parsePage('Failed to open journal\n__ERR__\n', 10)).toThrow('Failed to open journal');
+    expect(() => parsePage('Failed to open journal\n__ERR__\n', 10)).toThrow(
+      'Failed to open journal',
+    );
     expect(parsePage('-- No entries --\n', 10).entries).toEqual([]);
   });
 
   test('cuts by microseconds; search text is quoted and not a pattern', () => {
     const c = journalCommand({ lines: 5, source: 'kernel', until: String(T + 7), level: 'warn' });
-    expect(c).toContain("'--until' '@1797585446.000007' '-p' 'warning..warning' '_TRANSPORT=kernel'");
+    expect(c).toContain(
+      "'--until' '@1797585446.000007' '-p' 'warning..warning' '_TRANSPORT=kernel'",
+    );
     const s = journalCommand({ lines: 5, source: 'all', search: "a.b'; reboot" });
     expect(s).toContain(String.raw`-g 'a\.b'\''; reboot'`);
   });
+});
+
+test('a search that ran out of time says so', () => {
+  expect(journalCommand({ lines: 5, source: 'all', search: 'x' })).toContain('echo __CUT__');
+  expect(parsePage('__CUT__\n', 200).cut).toBe(true);
+  expect(parsePage('', 200).cut).toBeUndefined();
 });
