@@ -108,7 +108,6 @@ export const ALL_TOOLS: Tool[] = [
   {
     path: 'swap',
     section: 'system',
-    agent: true,
     title: 'Swap',
     hint: tr('Файл подкачки, swappiness', 'Swap file, swappiness'),
     color: '#AF52DE',

@@ -35,7 +35,8 @@ tail -n +2 /proc/swaps 2>/dev/null | while read -r dev type rest; do
   # systemd: an enabled .swap unit for it (e.g. dev-sda2.swap, swapfile.swap)
   if [ $ok = 0 ] && command -v systemd-escape >/dev/null 2>&1; then
     u="$(systemd-escape -p --suffix=swap "$dev" 2>/dev/null)"
-    [ -n "$u" ] && [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] && ok=1
+    # "generated": systemd found the partition itself (GPT), it does so at every boot.
+    [ -n "$u" ] && case "$(systemctl is-enabled "$u" 2>/dev/null)" in enabled|generated) ok=1;; esac
   fi
   [ $ok = 1 ] || echo "nofstab=$dev"
 done
