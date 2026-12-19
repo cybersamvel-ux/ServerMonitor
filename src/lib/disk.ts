@@ -158,8 +158,7 @@ export type CleanupId =
   | 'autoremove'
   | 'docker-images'
   | 'docker-build'
-  | 'docker-logs'
-  | 'docker-volumes';
+  | 'docker-logs';
 
 export type CleanupItem = {
   id: CleanupId;
@@ -167,7 +166,7 @@ export type CleanupItem = {
   hint: string;
   /** Bytes it should free (estimate). */
   size: number;
-  /** Package names (autoremove) or volume names (docker-volumes). */
+  /** Package names (autoremove). */
   names?: string[];
   /** Deletes something someone might need: never preselected, and this is said before ticking. */
   warn?: string;
@@ -198,9 +197,41 @@ const DOCKER_LOGS = `R=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null); find 
 
 /** journald keeps this much after cleanup. */
 const JOURNAL_KEEP_MB = 200;
+/**
+ * Cleanup never touches data: no volumes, no containers, no database packages, no backups.
+ * Programs whose packages hold or serve data. Should the package manager call one of them
+ * unneeded (the old PostgreSQL after a system upgrade, say), its whole list is left alone.
+ */
+const DATA_PROGRAM =
+  'postgres|pgsql|mysql|mariadb|percona|mongo|redis|valkey|keydb|memcached|clickhouse|influxdb|elasticsearch|opensearch|cassandra|couchdb|rabbitmq|etcd|minio|docker|containerd|moby|podman|lxd|incus';
+const DATA_HELPER = '^(lib|php|python|perl|ruby|golang)|client|common|-doc';
+
+export const isDataPackage = (name: string) =>
+  new RegExp(DATA_PROGRAM, 'i').test(name) && !new RegExp(DATA_HELPER, 'i').test(name);
+
+/** Stops the step when the list on stdin has such a package: it may have changed since the scan. */
+const NO_DATA_PACKAGES = `| grep -viE '${DATA_HELPER}' | grep -iE '${DATA_PROGRAM}' | head -n 3 | { l=$(cat); [ -z "$l" ] || { echo ${shq(tr('Среди пакетов есть база данных или Docker, ничего не удалено', 'There is a database or Docker among the packages, nothing was removed'))}: $l; exit 1; }; }`;
+
+// Never logs, whatever their names end with: dumps, archives, database files and journals.
+const NOT_LOGS = [
+  '*.sql*',
+  '*dump*',
+  '*backup*',
+  '*.tar*',
+  '*.tgz*',
+  '*.db*',
+  '*.sqlite*',
+  '*.rdb*',
+  '*.aof*',
+  '*-bin.*',
+  '*-relay*',
+]
+  .map((n) => `! -iname '${n}'`)
+  .join(' ');
 // Rotated logs: *.1 … *.99 by name (BSD find has no ERE -regex by default).
 const OLD_LOGS =
-  "find /var/log -xdev -type f \\( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -name '*.[0-9]' -o -name '*.[0-9][0-9]' \\)";
+  "find /var/log -xdev -type f \\( -name '*.gz' -o -name '*.xz' -o -name '*.bz2' -o -name '*.zst' -o -name '*.old' -o -name '*.[0-9]' -o -name '*.[0-9][0-9]' \\) ! -ipath '*backup*' " +
+  NOT_LOGS;
 
 export const CLEANUP_SCAN = [
   'export LC_ALL=C',
@@ -239,7 +270,6 @@ export const CLEANUP_SCAN = [
   '  echo docker=1',
   "  docker system df --format '{{.Type}}|{{.Reclaimable}}' 2>/dev/null | sed 's/^/D /'",
   `  echo "dlogs $(${DOCKER_LOGS} -exec du -k {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')"`,
-  "  echo \"V $(docker volume ls -q -f dangling=true 2>/dev/null | head -50 | tr '\\n' ' ')\"",
   'fi',
   // Deleted but still open (GNU find): one line per file, not per descriptor.
   "find /proc/[0-9]*/fd -maxdepth 1 -lname '/*(deleted)' ! -lname '/memfd:*' ! -lname '/dev/*' ! -lname '/proc/*' ! -lname '/SYSV*' ! -lname '/tmp/#*' 2>/dev/null | head -400 | while read -r f; do",
@@ -264,7 +294,6 @@ export function parseCleanup(stdout: string): CleanupScan {
   const inodes = new Set<string>();
   let logsKb = 0;
   const kb = (v: string | undefined) => (Number(v) || 0) * 1024;
-  let volumes: string[] = [];
   const docker: Record<string, number> = {};
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
@@ -349,12 +378,10 @@ export function parseCleanup(stdout: string): CleanupScan {
         docker[type] = parseDockerSize(rec ?? '');
         break;
       }
-      case 'V':
-        volumes = rest.filter(Boolean);
-        break;
     }
   }
   scan.held.sort((a, b) => b.size - a.size);
+  scan.items = scan.items.filter((i) => !i.names?.some(isDataPackage));
   const auto = scan.items.find((i) => i.id === 'autoremove');
   if (auto) {
     const kernels = auto.names?.filter((n) => /^(linux-(image|modules|headers)|kernel)/.test(n));
@@ -391,6 +418,10 @@ export function parseCleanup(stdout: string): CleanupScan {
         'Images not used by any container, even a stopped one',
       ),
       size: docker.Images ?? 0,
+      warn: tr(
+        'Данные и контейнеры не пострадают. Но образы, собранные на этом сервере, заново не скачать, и откатиться на прошлую версию приложения будет не из чего.',
+        'Data and containers are safe. But images built on this server can’t be downloaded again, and there will be no previous version of an app to go back to.',
+      ),
     });
     scan.items.push({
       id: 'docker-build',
@@ -410,21 +441,6 @@ export function parseCleanup(stdout: string): CleanupScan {
         warn: tr(
           'Большие логи контейнеров станут пустыми, старые записи пропадут. Сами контейнеры не остановятся.',
           'The big container logs become empty and the old records are gone. The containers do not stop.',
-        ),
-      });
-    if (volumes.length)
-      scan.items.push({
-        id: 'docker-volumes',
-        title: tr('Docker: тома без контейнеров', 'Docker: volumes without containers'),
-        hint: tr(
-          'Могут хранить данные (базы, загрузки) — удаляйте, только если уверены',
-          'May hold data (databases, uploads) — delete only if you’re sure',
-        ),
-        size: docker['Local Volumes'] ?? 0,
-        names: volumes,
-        warn: tr(
-          'Тома не подключены ни к одному контейнеру, но в них могут лежать данные, например база удалённого контейнера. Вернуть их будет нельзя.',
-          'These volumes are not attached to any container, but may hold data, for example the database of a removed container. They can’t be brought back.',
         ),
       });
   }
@@ -463,8 +479,11 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
       return 'rm -rf /var/lib/systemd/coredump/* /var/crash/* 2>/dev/null; true';
     case 'autoremove':
       if (pm === 'apt')
-        return 'DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=120 autoremove --purge';
-      if (pm === 'pkg') return 'pkg autoremove -y';
+        // Without --purge: purging a database package can take its data along.
+        return `apt-get -s autoremove | awk '/^Remv /{print $2}' ${NO_DATA_PACKAGES} && DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=120 autoremove`;
+      if (pm === 'pkg')
+        return `pkg query -e '%a == 1 && %#r == 0' '%n' ${NO_DATA_PACKAGES} && pkg autoremove -y`;
+      if (names.some(isDataPackage)) return 'false';
       if (!names.length) return 'true';
       if (pm === 'pacman') return `pacman -Rns --noconfirm ${names.join(' ')}`;
       if (pm !== 'dnf') return 'true';
@@ -475,11 +494,6 @@ function cleanupCommand(item: CleanupItem, pm: CleanupScan['pm']): string {
       return 'docker builder prune -af';
     case 'docker-logs':
       return `${DOCKER_LOGS} -exec truncate -s 0 {} +`;
-    case 'docker-volumes':
-      // Only the volumes that were unused at scan time; one in use now just fails.
-      return names.length
-        ? `for v in ${names.join(' ')}; do docker volume rm "$v" || f=1; done; [ -z "$f" ]`
-        : 'true';
   }
 }
 
@@ -555,6 +569,38 @@ export async function runCleanup(
 }
 
 // ---------- folders ----------
+
+/**
+ * Folders with databases, Docker's volumes and containers: not deleted from the sizes
+ * screen, nor is anything above or inside them.
+ */
+const DATA_DIRS = [
+  '/var/lib/docker',
+  '/var/lib/containerd',
+  '/var/lib/containers',
+  '/var/snap/docker',
+  '/var/lib/mysql',
+  '/var/lib/mariadb',
+  '/var/lib/postgresql',
+  '/var/lib/postgres',
+  '/var/lib/pgsql',
+  '/var/lib/mongodb',
+  '/var/lib/mongo',
+  '/var/lib/redis',
+  '/var/lib/valkey',
+  '/var/lib/clickhouse',
+  '/var/lib/influxdb',
+  '/var/lib/elasticsearch',
+  '/var/lib/rabbitmq',
+  '/var/db/postgres',
+  '/var/db/mysql',
+  '/var/db/mongodb',
+  '/var/db/redis',
+];
+export function holdsData(path: string) {
+  const p = `${path.replace(/\/+$/, '')}/`;
+  return DATA_DIRS.some((d) => p.startsWith(`${d}/`) || `${d}/`.startsWith(p));
+}
 
 /** Folders changed by deleting from the sizes screen: the ones above it count again. */
 const changed = new Map<string, number>();

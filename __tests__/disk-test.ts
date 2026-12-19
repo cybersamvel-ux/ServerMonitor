@@ -1,4 +1,7 @@
 import {
+  cleanupScript,
+  holdsData,
+  isDataPackage,
   parseCleanup,
   parseCleanupResult,
   parseDockerSize,
@@ -294,22 +297,17 @@ describe('parseCleanup', () => {
     expect(parseCleanup('journal 4096\n__CLEAN_OK__').items[0].size).toBe(0);
   });
 
-  test('docker: images, build cache and dangling volumes', () => {
+  test('docker: images and build cache, never volumes', () => {
     const s = parseCleanup(CLEAN_DOCKER);
     expect(s.docker).toBe(true);
     const by = Object.fromEntries(s.items.map((i) => [i.id, i]));
     expect(by['docker-images'].size).toBe(1_397_000_000);
     expect(by['docker-build'].size).toBe(526_200_000);
-    expect(by['docker-volumes'].size).toBe(1_321_000_000);
-    expect(by['docker-volumes'].warn).toBeTruthy();
-    expect(by['docker-volumes'].names).toEqual([
-      '0ea403925c0e121347de9155edc0d5d4ad1d4f95ba2ec13c31e8aba585947775',
-      'smt-b-empty',
-    ]);
+    expect(by['docker-images'].warn).toBeTruthy();
   });
 
-  test('docker without dangling volumes: no volumes item', () => {
-    const s = parseCleanup(CLEAN_DOCKER.replace(/^V .*$/m, 'V '));
+  test('docker: volumes are not offered', () => {
+    const s = parseCleanup(CLEAN_DOCKER);
     expect(s.items.map((i) => i.id)).toEqual(['oldlogs', 'cores', 'docker-images', 'docker-build']);
   });
 
@@ -334,7 +332,7 @@ describe('parseCleanup', () => {
     expect(s.docker).toBe(true);
     const by = Object.fromEntries(s.items.map((i) => [i.id, i]));
     expect(by['docker-build'].size).toBe(526_200_000);
-    expect(by['docker-volumes'].names).toHaveLength(2);
+    expect(by['docker-images'].size).toBe(1_397_000_000);
   });
 });
 
@@ -400,5 +398,55 @@ describe('forecast', () => {
   test('the disk was made bigger: old samples go', () => {
     const s = [...make(() => 10 * G, 48, 20 * G), [49 * H, 10 * G, 100 * G] as DiskSample];
     expect(forecast(s, 50 * H)?.kind).toBe('collecting');
+  });
+});
+
+describe('cleanup never touches data', () => {
+  const all: CleanupItem['id'][] = [
+    'journal',
+    'pkgcache',
+    'oldlogs',
+    'cores',
+    'autoremove',
+    'docker-images',
+    'docker-build',
+    'docker-logs',
+  ];
+  const item = (id: CleanupItem['id'], names?: string[]) =>
+    ({ id, title: id, hint: '', size: 1, names }) as CleanupItem;
+
+  test('no command removes volumes, containers or purges packages', () => {
+    for (const pm of ['apt', 'dnf', 'yum', 'zypper', 'pacman', 'apk', 'pkg', null] as const) {
+      const s = cleanupScript(
+        all.map((id) => item(id, ['jq'])),
+        pm,
+      );
+      expect(s).not.toMatch(/volume|system prune|container prune|docker rm|--purge|\bpurge\b/);
+      expect(s).not.toMatch(/\/var\/lib\/(mysql|postgres|mongo|redis)/);
+    }
+  });
+  test('a database or Docker among the unneeded packages: the list is not offered', () => {
+    for (const p of [
+      'postgresql-14',
+      'mysql-server-8.0',
+      'mariadb-server',
+      'redis-server',
+      'docker.io',
+    ])
+      expect(parseCleanup(`pm apt\nautoremove 900000 libfoo ${p}\n__CLEAN_OK__`).items).toEqual([]);
+    for (const p of ['libmysqlclient21', 'postgresql-client-14', 'linux-image-6.8.0-1'])
+      expect(isDataPackage(p)).toBe(false);
+  });
+  test('data folders, what is inside and above them', () => {
+    for (const p of [
+      '/var/lib/docker',
+      '/var/lib/docker/volumes/x',
+      '/var/lib/mysql/app',
+      '/var/lib',
+      '/var/',
+    ])
+      expect(holdsData(p)).toBe(true);
+    for (const p of ['/var/log/big.log', '/home/bob/old', '/var/lib/mysql-old', '/var/lib/apt'])
+      expect(holdsData(p)).toBe(false);
   });
 });

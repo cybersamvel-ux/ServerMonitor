@@ -313,7 +313,10 @@ export default function DiskScreen() {
         footer={
           clean.data && items.length === 0
             ? tr('Чистить нечего: мусора меньше мегабайта.', 'Nothing to clean: under a megabyte.')
-            : undefined
+            : tr(
+                'Базы данных, тома Docker, контейнеры и бэкапы очистка не трогает.',
+                'Databases, Docker volumes, containers and backups are never touched.',
+              )
         }>
         {!clean.data && clean.loading
           ? skeletonRows(4, { icon: false })
@@ -342,11 +345,7 @@ export default function DiskScreen() {
                   />
                   <View style={styles.flex}>
                     <ThemedText style={styles.rowTitle}>{i.title}</ThemedText>
-                    <ThemedText
-                      style={[
-                        styles.small,
-                        { color: i.id === 'docker-volumes' ? theme.warning : theme.textSecondary },
-                      ]}>
+                    <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
                       {i.hint}
                     </ThemedText>
                     {!!i.names?.length && (

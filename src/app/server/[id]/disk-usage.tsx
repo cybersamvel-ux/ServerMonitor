@@ -12,7 +12,7 @@ import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
-import { deletedSince, duCommand, markDeleted, parseDu, type DuEntry } from '@/lib/disk';
+import { deletedSince, duCommand, holdsData, markDeleted, parseDu, type DuEntry } from '@/lib/disk';
 import { supports, unsupportedText } from '@/lib/capabilities';
 import { remove } from '@/lib/files';
 import { useServerPlatform } from '@/lib/platform';
@@ -66,6 +66,16 @@ export default function DiskUsageScreen() {
   const del = async (e: DuEntry) => {
     const s = getServer(id);
     if (!s || deleting) return;
+    if (holdsData(e.path)) {
+      notify(
+        tr('Здесь могут быть данные', 'There may be data here'),
+        tr(
+          `${e.path}: тут хранятся базы данных или тома и контейнеры Docker, поэтому отсюда это не удаляется. Том или контейнер можно удалить на экране Docker.`,
+          `${e.path}: databases or Docker volumes and containers live here, so this can’t be deleted from this screen. A volume or a container can be deleted on the Docker screen.`,
+        ),
+      );
+      return;
+    }
     const dir = e.path.replace(/\/[^/]+\/?$/, '') || '/';
     if (
       !(await confirmAction(
