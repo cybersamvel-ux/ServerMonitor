@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { SymbolView } from 'expo-symbols';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 
@@ -9,7 +9,7 @@ import { PathBar } from '@/components/path-bar';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
-import { ScreenSkeleton } from '@/components/skeleton';
+import { Skeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { showSheet } from '@/lib/action-sheet';
 import { deletedSince, duCommand, holdsData, markDeleted, parseDu, type DuEntry } from '@/lib/disk';
@@ -25,7 +25,16 @@ import { useBusyState } from '@/lib/refresh-tracker';
 
 /** One folder: its biggest folders and files; tap a folder to go inside. */
 export default function DiskUsageScreen() {
-  const { id, path: raw } = useLocalSearchParams<{ id: string; path?: string }>();
+  const {
+    id,
+    path: raw,
+    size,
+  } = useLocalSearchParams<{
+    id: string;
+    path?: string;
+    /** Its size, when the folder above has already counted it. */
+    size?: string;
+  }>();
   const path = raw && raw.startsWith('/') ? raw : '/';
   const theme = useTheme();
   const platform = useServerPlatform(id);
@@ -149,7 +158,8 @@ export default function DiskUsageScreen() {
     );
 
   return (
-    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+    // The path shows at once; the wait below has the shape of the real list.
+    <Screen skeleton={false} refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <Stack.Screen options={{ title }} />
       <PathBar
         dir={path}
@@ -157,19 +167,7 @@ export default function DiskUsageScreen() {
         onLongPress={() => copy(path)}
       />
 
-      {!d && q.loading && (
-        <View style={styles.loading}>
-          <ThemedText style={[styles.small, styles.center, { color: theme.textSecondary }]}>
-            {path === '/'
-              ? tr(
-                  'Считаю размер папок… На больших дисках это может занять до минуты',
-                  'Calculating folder sizes… On large disks this can take up to a minute',
-                )
-              : tr('Считаю размер папок…', 'Calculating folder sizes…')}
-          </ThemedText>
-        </View>
-      )}
-      {!d && q.loading && <ScreenSkeleton sections={[8]} />}
+      {!d && q.loading && <Counting known={Number(size) || 0} />}
       <ErrorText error={q.error && privacy.text(q.error.message)} />
 
       {d && (
@@ -206,7 +204,7 @@ export default function DiskUsageScreen() {
                         ? () =>
                             router.push({
                               pathname: '/server/[id]/disk-usage',
-                              params: { id, path: e.path },
+                              params: { id, path: e.path, size: String(e.size) },
                             })
                         : () => menu(e)
                     }
@@ -282,10 +280,77 @@ export default function DiskUsageScreen() {
   );
 }
 
+const NAME_W = ['46%', '62%', '34%', '54%', '40%', '58%', '30%', '50%'] as const;
+const BAR_W = ['86%', '52%', '38%', '26%', '18%', '12%', '8%', '5%'] as const;
+
+/** The folder while `du` counts it: same places and heights as the result, so nothing jumps. */
+function Counting({ known }: { known: number }) {
+  const theme = useTheme();
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setSec((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <>
+      <View style={styles.totalBox}>
+        {known ? (
+          <ThemedText style={styles.total}>{formatBytes(known)}</ThemedText>
+        ) : (
+          <View style={styles.totalWait}>
+            <Skeleton width={130} height={24} radius={8} />
+          </View>
+        )}
+        <View style={styles.status}>
+          <ActivityIndicator size="small" style={styles.spinner} />
+          <ThemedText style={[styles.small, styles.statusText, { color: theme.textSecondary }]}>
+            {sec < 5
+              ? tr('Считаю размер папок…', 'Counting folder sizes…')
+              : tr(
+                  `Считаю размер папок, ${sec} с. Большой диск занимает до двух минут`,
+                  `Counting folder sizes, ${sec} s. A large disk takes up to two minutes`,
+                )}
+          </ThemedText>
+        </View>
+      </View>
+      <View
+        accessibilityState={{ busy: true }}
+        style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
+        {NAME_W.map((w, n) => (
+          <View
+            key={n}
+            style={[
+              styles.row,
+              n > 0 && {
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: theme.border,
+              },
+            ]}>
+            <Skeleton width={20} height={20} radius={5} />
+            <View style={styles.flex}>
+              <View style={[styles.between, styles.nameWait]}>
+                <Skeleton width={w} height={13} />
+                <Skeleton width={52} height={12} />
+              </View>
+              <Skeleton width={BAR_W[n]} height={4} radius={2} />
+            </View>
+            <View style={styles.chevronGap} />
+          </View>
+        ))}
+      </View>
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1, gap: 6 },
   totalBox: { paddingHorizontal: 4, gap: 2 },
-  loading: { alignItems: 'center', gap: 10, paddingVertical: 24 },
+  totalWait: { height: 34, justifyContent: 'center' },
+  status: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // Smaller than the line of text, so the row keeps the text's height.
+  spinner: { width: 16, height: 16, transform: [{ scale: 0.75 }] },
+  statusText: { flex: 1 },
+  nameWait: { height: 21, alignItems: 'center' },
   center: { textAlign: 'center', paddingHorizontal: 16 },
   small: { fontSize: 13, lineHeight: 18 },
   total: { fontSize: 28, lineHeight: 34, fontWeight: '700' },
