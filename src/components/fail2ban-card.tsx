@@ -16,14 +16,11 @@ import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
 import {
-  BANTIMES,
   CLIENT_IP_COMMAND,
-  MAXRETRIES,
   bantimeLabel,
   installCommand,
   parseClientIp,
   parseStatus,
-  setOptionCommand,
   setWhitelistCommand,
   startCommand,
   statusCommand,
@@ -31,7 +28,7 @@ import {
   unbanCommand,
   validIp,
 } from '@/lib/fail2ban';
-import { pl, tr } from '@/lib/i18n';
+import { tr } from '@/lib/i18n';
 import { useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
 import type { Server } from '@/lib/servers';
@@ -261,23 +258,17 @@ export function Fail2banCard({ server }: { server: Server }) {
         )}
 
         {f?.installed && (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push(`/server/${server.id}/trusted`)}
-            style={({ pressed }) => [styles.ipRow, pressed && { opacity: 0.6 }]}>
-            <ThemedText style={[styles.label, styles.flex]}>
-              {tr('Исключения: кого не банить', 'Exceptions: never banned')}
-            </ThemedText>
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              {f.whitelist.length || tr('нет', 'none')}
-            </ThemedText>
-            <SymbolView
-              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-              size={12}
-              weight="semibold"
-              tintColor={theme.textSecondary}
+          <>
+            <CardLink
+              title={tr('Правила: сколько ошибок, срок бана', 'Rules: failures, length of a ban')}
+              onPress={() => router.push(`/server/${server.id}/fail2ban`)}
             />
-          </Pressable>
+            <CardLink
+              title={tr('Исключения: кого не банить', 'Exceptions: never banned')}
+              value={String(f.whitelist.length || tr('нет', 'none'))}
+              onPress={() => router.push(`/server/${server.id}/trusted`)}
+            />
+          </>
         )}
 
         {(open || !f?.installed) && (
@@ -393,44 +384,6 @@ export function Fail2banCard({ server }: { server: Server }) {
                 </ThemedText>
               </View>
             )}
-
-            {/* Settings */}
-            {f?.installed && (
-              <View style={styles.block}>
-                <ThemedText style={styles.label}>{tr('Блокировать после', 'Ban after')}</ThemedText>
-                <View style={styles.choices}>
-                  {MAXRETRIES.map((n) => (
-                    <Choice
-                      key={n}
-                      label={`${n} ${pl(Number(n), 'ошибки', 'ошибок', 'ошибок', 'failure', 'failures')}`}
-                      active={(f.maxretry ?? '5') === n}
-                      disabled={!!busy}
-                      onPress={() => act('maxretry', setOptionCommand('maxretry', n, platform))}
-                    />
-                  ))}
-                </View>
-                <ThemedText style={styles.label}>{tr('На сколько', 'For how long')}</ThemedText>
-                <View style={styles.choices}>
-                  {BANTIMES.map(([v, label]) => (
-                    <Choice
-                      key={v}
-                      label={label}
-                      active={(f.bantime ?? '10m') === v}
-                      disabled={!!busy}
-                      onPress={() => act('bantime', setOptionCommand('bantime', v, platform))}
-                    />
-                  ))}
-                </View>
-                {!f.managed && (
-                  <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                    {tr(
-                      'Настройки из вашего jail.local: приложение меняет только эти строки.',
-                      'Settings from your jail.local: the app changes only these lines.',
-                    )}
-                  </ThemedText>
-                )}
-              </View>
-            )}
           </>
         )}
 
@@ -467,6 +420,35 @@ export function Fail2banCard({ server }: { server: Server }) {
   );
 }
 
+function CardLink({
+  title,
+  value,
+  onPress,
+}: {
+  title: string;
+  value?: string;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.ipRow, pressed && { opacity: 0.6 }]}>
+      <ThemedText style={[styles.label, styles.flex]}>{title}</ThemedText>
+      {value && (
+        <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>{value}</ThemedText>
+      )}
+      <SymbolView
+        name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+        size={12}
+        weight="semibold"
+        tintColor={theme.textSecondary}
+      />
+    </Pressable>
+  );
+}
+
 function Stat({ value, label, color }: { value: number; label: string; color?: string }) {
   const theme = useTheme();
   return (
@@ -476,33 +458,6 @@ function Stat({ value, label, color }: { value: number; label: string; color?: s
         {label}
       </ThemedText>
     </View>
-  );
-}
-
-function Choice({
-  label,
-  active,
-  disabled,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
-  const theme = useTheme();
-  return (
-    <Pressable
-      disabled={disabled || active}
-      onPress={onPress}
-      style={[
-        styles.choice,
-        { backgroundColor: active ? theme.accent : theme.backgroundSelected },
-      ]}>
-      <ThemedText style={[styles.choiceText, { color: active ? '#fff' : theme.text }]}>
-        {label}
-      </ThemedText>
-    </Pressable>
   );
 }
 
@@ -537,9 +492,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  choices: { flexDirection: 'row', gap: 6 },
-  choice: { flex: 1, height: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  choiceText: { fontSize: 13, lineHeight: 17, fontWeight: '600' },
   primary: { height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   primaryText: { color: '#fff', fontSize: 16, lineHeight: 21, fontWeight: '600' },
 });

@@ -11,7 +11,7 @@ import type { ServerPlatform } from './platform';
 
 const JAIL = '/etc/fail2ban/jail.local';
 const MARK = '# Managed by ServerMonitor';
-const DEFAULT_IGNORE = ['127.0.0.1/8', '::1'];
+export const DEFAULT_IGNORE = ['127.0.0.1/8', '::1'];
 
 export type Jail = {
   name: string;
@@ -35,6 +35,20 @@ export type Fail2ban =
       jails: Jail[];
     };
 
+/** Settings of sshd's jail put together from all the files, whether it runs or not. */
+export const EFFECTIVE_COMMAND = `fail2ban-client -d 2>/dev/null | grep -E "^\\['set', 'sshd', '(addignoreip|maxretry|bantime)',"`;
+
+export function parseEffective(stdout: string) {
+  const get = (k: string) =>
+    stdout.match(new RegExp(`^\\['set', 'sshd', '${k}', (.*)\\]\\s*$`, 'm'))?.[1];
+  const ignore = get('addignoreip');
+  return {
+    ignore: ignore == null ? undefined : [...ignore.matchAll(/'([^']+)'/g)].map((m) => m[1]),
+    maxretry: get('maxretry')?.replace(/'/g, ''),
+    bantime: get('bantime')?.replace(/'/g, ''),
+  };
+}
+
 /** Status with the server's init (systemd, OpenRC…); the daemon answering ping counts as running. */
 export function statusCommand(p?: ServerPlatform) {
   return [
@@ -42,6 +56,7 @@ export function statusCommand(p?: ServerPlatform) {
     `if ${svcActive(p, 'fail2ban')} || fail2ban-client ping >/dev/null 2>&1; then echo "__ACTIVE__ active"; else echo "__ACTIVE__ inactive"; fi`,
     `if ${svcEnabled(p, 'fail2ban')}; then echo "__ENABLED__ enabled"; else echo "__ENABLED__ disabled"; fi`,
     `echo __CONF__; [ -f ${JAIL} ] && grep -E '^[[:space:]]*(ignoreip|bantime|maxretry)[[:space:]]*=|^${MARK}' ${JAIL}`,
+    EFFECTIVE_COMMAND,
     'echo __JAILS__',
     'for j in $(fail2ban-client status 2>/dev/null | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " "); do echo "__JAIL__ $j"; fail2ban-client status "$j" 2>/dev/null; done',
     'true',
@@ -70,9 +85,10 @@ export function parseStatus(r: ShellResult): Fail2ban {
   const enabled = /__ENABLED__ enabled/.test(out);
   const conf = out.split('__CONF__')[1]?.split('__JAILS__')[0] ?? '';
   const get = (k: string) => conf.match(new RegExp(`^\\s*${k}\\s*=\\s*(.*)$`, 'm'))?.[1].trim();
-  const whitelist = (get('ignoreip') ?? '')
-    .split(/[\s,]+/)
-    .filter((x) => x && !DEFAULT_IGNORE.includes(x));
+  const eff = parseEffective(conf);
+  const whitelist = (eff.ignore ?? (get('ignoreip') ?? '').split(/[\s,]+/)).filter(
+    (x) => x && !DEFAULT_IGNORE.includes(x),
+  );
   const jails: Jail[] = [];
   for (const block of out.split('__JAIL__ ').slice(1)) {
     const name = block.split('\n')[0].trim();
@@ -92,8 +108,8 @@ export function parseStatus(r: ShellResult): Fail2ban {
     enabled,
     whitelist,
     managed: conf.includes(MARK),
-    bantime: get('bantime'),
-    maxretry: get('maxretry'),
+    bantime: eff.bantime ?? get('bantime'),
+    maxretry: eff.maxretry ?? get('maxretry'),
     jails,
   };
 }
@@ -203,11 +219,6 @@ export function setWhitelistCommand(whitelist: string[], p?: ServerPlatform) {
   return ['set -e', ...ENSURE_DEFAULT, ...setKey('ignoreip', line), RELOAD(p)].join('\n');
 }
 
-/** Sets bantime / maxretry in [DEFAULT]. */
-export function setOptionCommand(key: 'bantime' | 'maxretry', value: string, p?: ServerPlatform) {
-  return ['set -e', ...ENSURE_DEFAULT, ...setKey(key, `${key} = ${value}`), RELOAD(p)].join('\n');
-}
-
 export const startCommand = (p?: ServerPlatform) =>
   `{ ${svc(p, 'enable', 'fail2ban')}; } >/dev/null 2>&1; ${svc(p, 'start', 'fail2ban')}`;
 export const stopCommand = (p?: ServerPlatform) =>
@@ -217,13 +228,12 @@ export function unbanCommand(ip: string) {
   return `fail2ban-client unban ${shq(ip)} 2>/dev/null || for j in $(fail2ban-client status | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " "); do fail2ban-client set "$j" unbanip ${shq(ip)} || true; done`;
 }
 
-export const BANTIMES: [string, string][] = [
+const BANTIMES: [string, string][] = [
   ['10m', tr('10 мин', '10 min')],
   ['1h', tr('1 час', '1 hour')],
   ['1d', tr('1 день', '1 day')],
   ['1w', tr('неделя', '1 week')],
 ];
-export const MAXRETRIES = ['3', '5', '10'];
 
 /** "3600" / "1h" / "-1" → Russian. */
 export function bantimeLabel(v?: string) {

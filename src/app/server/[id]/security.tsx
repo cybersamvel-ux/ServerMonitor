@@ -318,6 +318,15 @@ export default function SecurityScreen() {
           chevron
         />
         <ListRow
+          key="fail2ban"
+          icon={{ ios: 'lock.shield.fill', android: 'security', web: 'security' }}
+          iconColor="#AF52DE"
+          title={tr('Правила fail2ban', 'fail2ban rules')}
+          subtitle={tr('За что и на сколько банить', 'What gets banned and for how long')}
+          onPress={() => router.push(`/server/${id}/fail2ban`)}
+          chevron
+        />
+        <ListRow
           key="trusted"
           icon={{ ios: 'hand.raised.fill', android: 'back_hand', web: 'back_hand' }}
           iconColor="#30B0C7"

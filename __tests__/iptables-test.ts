@@ -9,7 +9,7 @@ import {
   parseOwnRule,
   type OwnRule,
 } from '../src/lib/iptables';
-import { effectiveFor, suggestTrusted } from '../src/lib/trusted';
+import { suggestTrusted, tookEffect } from '../src/lib/trusted';
 
 jest.mock('../src/lib/agent', () => ({
   runShell: jest.fn(),
@@ -140,9 +140,11 @@ describe('exceptions', () => {
     expect(s.map((x) => x.ip)).toEqual(['203.0.113.7', '192.0.2.1']);
     expect(s[1]).toMatchObject({ users: ['root', 'bob'], count: 4, last: 7 });
   });
-  test('effectiveFor', () => {
-    expect(effectiveFor('E 127.0.0.0/8\nE ::1\nE 192.0.2.1\n', '192.0.2.1')).toBe(true);
-    expect(effectiveFor('E 127.0.0.0/8\n', '192.0.2.1')).toBe(false);
-    expect(effectiveFor('', '192.0.2.1')).toBe(true);
+  test('tookEffect', () => {
+    const out = "['set', 'sshd', 'addignoreip', '127.0.0.1/8', '192.0.2.1']\n";
+    expect(tookEffect(out, '192.0.2.1', true)).toBe(true);
+    expect(tookEffect(out, '192.0.2.1', false)).toBe(false);
+    expect(tookEffect(out, '192.0.2.2', true)).toBe(false);
+    expect(tookEffect('', '192.0.2.1', true)).toBe(true);
   });
 });

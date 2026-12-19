@@ -1,7 +1,17 @@
 /** Addresses fail2ban never bans, however many wrong passwords come from them. */
 import { logged } from './action-log';
 import { runShell } from './agent';
-import { parseStatus, setWhitelistCommand, statusCommand, unbanCommand, validIp } from './fail2ban';
+import {
+  DEFAULT_IGNORE,
+  EFFECTIVE_COMMAND,
+  parseEffective,
+  parseStatus,
+  setWhitelistCommand,
+  statusCommand,
+  unbanCommand,
+  validIp,
+} from './fail2ban';
+import { changeRules } from './fail2ban-rules';
 import { tr } from './i18n';
 import { inAnySubnet, inSubnet } from './ip';
 import type { Login } from './logins';
@@ -31,20 +41,39 @@ export function suggestTrusted(list: string[], logins: Login[], me: string): Sug
     .sort((a, b) => Number(b.me) - Number(a.me) || b.last - a.last || b.count - a.count);
 }
 
-/** What sshd's jail really ignores: its own section may override the common list. */
-const EFFECTIVE = `fail2ban-client get sshd ignoreip 2>/dev/null | sed -n 's/^[|\`]- */E /p'`;
+/** Whether sshd's jail has taken the change (its own section may override the common list). */
+export function tookEffect(stdout: string, ip: string, ignored: boolean): boolean {
+  const list = parseEffective(stdout).ignore;
+  return !list || list.includes(ip) === ignored;
+}
 
-export function effectiveFor(stdout: string, ip: string): boolean {
-  const list = [...stdout.matchAll(/^E (\S+)/gm)].map((m) => m[1]);
-  if (!list.length) return true; // off, or too old to tell
-  return list.includes(ip) || inAnySubnet(ip.split('/')[0], list);
+/** Runs the change of jail.local; if sshd keeps a list of its own, writes ours over it. */
+async function apply(server: Server, commands: string[], list: string[], ip: string, on: boolean) {
+  const r = await runShell(server, [...commands, EFFECTIVE_COMMAND, 'true'].join('\n'), {
+    root: true,
+  });
+  if (r.exitCode !== 0) throw new Error(failed(r));
+  if (tookEffect(r.stdout, ip, on)) return;
+  await changeRules(
+    server,
+    (own) => {
+      const ignoreip = [...DEFAULT_IGNORE, ...list].join(' ');
+      return {
+        ...own,
+        DEFAULT: { ...own.DEFAULT, ignoreip },
+        sshd: { ...own.sshd, ignoreip },
+      };
+    },
+    'sshd',
+  );
 }
 
 async function change(server: Server, next: (list: string[]) => string[]) {
   const p = (await ensurePlatform(server)) ?? undefined;
   const f = parseStatus(await runShell(server, statusCommand(p), { root: true }));
   if (!f.installed) throw new Error(tr('fail2ban не установлен', 'fail2ban is not installed'));
-  return { f, command: setWhitelistCommand(next(f.whitelist), p) };
+  const list = next(f.whitelist);
+  return { f, list, command: setWhitelistCommand(list, p) };
 }
 
 const failed = (r: { stdout: string; stderr: string }) =>
@@ -58,34 +87,18 @@ export function trustIp(server: Server, ip: string) {
       throw new Error(
         tr('Так исключаются все адреса сразу.', 'This would exclude every address there is.'),
       );
-    const { f, command } = await change(server, (l) => (l.includes(ip) ? l : [...l, ip]));
+    const { f, list, command } = await change(server, (l) => (l.includes(ip) ? l : [...l, ip]));
     // Banned already: let it in now, not when the ban runs out.
     const banned = f.installed ? f.jails.flatMap((j) => j.banned) : [];
     const free = [...new Set(banned)].filter((b) => inSubnet(b, ip)).slice(0, 50);
-    const r = await runShell(
-      server,
-      [
-        command,
-        ...free.map((b) => `{ ${unbanCommand(b)}; } >/dev/null 2>&1 || true`),
-        EFFECTIVE,
-      ].join('\n'),
-      { root: true },
-    );
-    if (r.exitCode !== 0) throw new Error(failed(r));
-    if (!effectiveFor(r.stdout, ip))
-      throw new Error(
-        tr(
-          'Адрес записан, но у проверки SSH на этом сервере свой список исключений (ignoreip в разделе [sshd]). Добавьте адрес туда.',
-          'The address is saved, but the SSH jail here has its own list (ignoreip in [sshd]). Add the address there.',
-        ),
-      );
+    const unban = free.map((b) => `{ ${unbanCommand(b)}; } >/dev/null 2>&1 || true`);
+    await apply(server, [command, ...unban], list, ip, true);
   });
 }
 
 export function untrustIp(server: Server, ip: string) {
   return logged(server, tr(`Исключение убрано: ${ip}`, `Exception removed: ${ip}`), async () => {
-    const { command } = await change(server, (l) => l.filter((x) => x !== ip));
-    const r = await runShell(server, command, { root: true });
-    if (r.exitCode !== 0) throw new Error(failed(r));
+    const { command, list } = await change(server, (l) => l.filter((x) => x !== ip));
+    await apply(server, [command], list, ip, false);
   });
 }
