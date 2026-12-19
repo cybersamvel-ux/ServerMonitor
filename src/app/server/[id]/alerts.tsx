@@ -224,6 +224,15 @@ export default function AlertsScreen() {
   const rules = draft ?? q.data?.rules ?? [];
   const dirty = draft != null;
   const [open, setOpen] = useState<string | null>(container ? `c:${container}` : null);
+  // Sections of rules are folded: what is watched is written on each of them.
+  const [sections, setSections] = useState<string[]>([
+    ...(container ? ['docker'] : []),
+    ...(serviceParam ? ['services'] : []),
+  ]);
+  const section = (key: string) => ({
+    isOpen: sections.includes(key),
+    onOpen: () => setSections((x) => (x.includes(key) ? x.filter((k) => k !== key) : [...x, key])),
+  });
   const toggleOpen = (key: string) => setOpen((o) => (o === key ? null : key));
   const [picking, setPicking] = useState(!!serviceParam);
   const [search, setSearch] = useState(serviceParam ? shortService(serviceParam) : '');
@@ -364,6 +373,15 @@ export default function AlertsScreen() {
   if (kubeOn) KUBE_METRICS.forEach((m) => kubeRule(rules, m) && shown.add(kubeRule(rules, m)!));
   const other = rules.filter((r) => !shown.has(r));
 
+  const metricNames = (list: readonly ServerMetric[]) =>
+    list
+      .filter((m) => serverRule(rules, m)?.enabled)
+      .map((m) => SERVER_META[m].title)
+      .join(', ');
+  const ownContainers = containerNames.filter((n) =>
+    CONTAINER_METRICS.some((m) => ownRule(rules, m, n)?.enabled),
+  ).length;
+
   // ---------- status ----------
 
   const enabledCount = rules.filter((r) => r.enabled).length;
@@ -419,7 +437,7 @@ export default function AlertsScreen() {
                 {daemonDown
                   ? tr('Агент не следит', 'Agent is not watching')
                   : firing.length
-                    ? tr(`Срабатывает: ${firing.length}`, `Firing: ${firing.length}`)
+                    ? `${firing.length} ${pl(firing.length, 'проблема', 'проблемы', 'проблем', 'problem', 'problems')}`
                     : muted
                       ? tr('Уведомления выключены', 'Notifications off')
                       : tr('Всё спокойно', 'All quiet')}
@@ -429,7 +447,7 @@ export default function AlertsScreen() {
                   ? tr(`последнее событие ${ago(evs[0].ts)} · `, `last event ${ago(evs[0].ts)} · `)
                   : ''}
                 {q.data
-                  ? `${enabledCount} ${pl(enabledCount, 'правило включено', 'правила включено', 'правил включено', 'rule on', 'rules on')}${q.data.default && !dirty ? tr(' · по умолчанию', ' · default') : ''}`
+                  ? `${enabledCount} ${pl(enabledCount, 'правило включено', 'правила включено', 'правил включено', 'rule on', 'rules on')}${q.data.default && !dirty ? tr(' · стандартные', ' · default') : ''}`
                   : tr('загрузка правил…', 'loading rules…')}
               </ThemedText>
             </View>
@@ -447,12 +465,18 @@ export default function AlertsScreen() {
                 { backgroundColor: `${theme.danger}14`, opacity: pressed ? 0.6 : 1 },
               ]}>
               <View style={[styles.dot, { backgroundColor: theme.danger }]} />
-              <ThemedText style={[styles.flex, styles.sub]} numberOfLines={2}>
-                {eventMessage(e)}
-              </ThemedText>
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {ago(e.ts)}
-              </ThemedText>
+              <View style={styles.flex}>
+                <ThemedText style={styles.sub}>{eventMessage(e)}</ThemedText>
+                <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                  {ago(e.ts)}
+                </ThemedText>
+              </View>
+              <SymbolView
+                name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+                size={13}
+                weight="semibold"
+                tintColor={theme.textSecondary}
+              />
             </Pressable>
           ))}
           <View style={[styles.divider, { backgroundColor: theme.border }]} />
@@ -489,143 +513,72 @@ export default function AlertsScreen() {
             )}
           </Notice>
         )}
-        {q.data?.default && !dirty && (
-          <Notice title={tr('Работают правила по умолчанию', 'Default rules are active')}>
-            {tr(
-              'Агент следит за процессором, памятью, диском и падениями контейнеров. Измените что-нибудь ниже и сохраните, чтобы настроить под себя.',
-              'The agent watches CPU, memory, disk and container crashes. Change anything below and save to customize.',
-            )}
-          </Notice>
-        )}
+        {/* Phone */}
+        <Group header={tr('Куда приходят алерты', 'Where alerts go')}>
+          <View style={styles.row}>
+            <IconBox icon={{ ios: 'bolt.fill', android: 'bolt', web: 'bolt' }} color="#FF9500" />
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>
+                {tr('Push от сервера', 'Push from server')}
+              </ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {tr(
+                  'мгновенно, даже когда приложение закрыто',
+                  'instant, even when the app is closed',
+                )}
+              </ThemedText>
+            </View>
+            <SmallButton
+              label={tr('Подключить', 'Connect')}
+              disabled={!!busy || muted}
+              onPress={enablePush}
+            />
+          </View>
+          <Pressable
+            onPress={() => router.push({ pathname: '/server/[id]/channels', params: { id } })}
+            style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+            <IconBox icon={{ ios: 'message.fill', android: 'chat', web: 'chat' }} color="#1A62F2" />
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>
+                {tr('Боты и каналы: A-chat, Telegram…', 'Bots and channels: A-chat, Telegram…')}
+              </ThemedText>
+              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                {tr('общие и свои только для этого сервера', "shared ones and this server's own")}
+              </ThemedText>
+            </View>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
+        </Group>
+
         <ErrorText error={q.error} />
         {q.loading && !q.data && <ScreenSkeleton sections={[3, 4]} />}
 
         {q.data && (
           <>
-            {/* Server metrics */}
-            <Group
-              header={tr('Сервер', 'Server')}
-              footer={tr(
-                'Нажмите на включённое правило, чтобы выбрать порог и сколько он должен держаться.',
-                'Tap an enabled rule to set the threshold and how long it must last.',
-              )}>
-              {SERVER_METRICS.map((m) => {
-                const r = serverRule(rules, m);
-                const on = !!r?.enabled;
-                const key = `s:${m}`;
-                const unit = m === 'load1' ? '' : '%';
-                const meta = SERVER_META[m];
-                return (
-                  <ToggleRow
-                    key={m}
-                    icon={meta.icon}
-                    iconColor={meta.color}
-                    title={meta.title}
-                    subtitle={
-                      on && r
-                        ? tr(
-                            `выше ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`,
-                            `above ${r.threshold}${unit}${r.forSeconds ? ` for over ${durationText(r.forSeconds)}` : ''}`,
-                          )
-                        : tr('не следим', 'off')
-                    }
-                    on={on}
-                    onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
-                    expanded={open === key && on}
-                    onPress={on ? () => toggleOpen(key) : undefined}>
-                    {r && (
-                      <ThresholdEditor
-                        presets={m === 'load1' ? LOAD_PRESETS : PERCENT_PRESETS}
-                        unit={unit}
-                        threshold={r.threshold}
-                        forSeconds={r.forSeconds}
-                        onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
-                      />
-                    )}
-                  </ToggleRow>
-                );
-              })}
-            </Group>
-
-            {/* Network */}
-            {netOk ? (
-              <Group
-                header={tr('Сеть и трафик', 'Network & traffic')}
+            <View style={styles.sections}>
+              <ThemedText style={[styles.groupHeader, { color: theme.textSecondary }]}>
+                {tr('ЗА ЧЕМ СЛЕДИТЬ', 'WHAT TO WATCH')}
+              </ThemedText>
+              {/* Server metrics */}
+              <RuleSection
+                {...section('server')}
+                icon={{ ios: 'cpu', android: 'memory', web: 'memory' }}
+                color="#007AFF"
+                title={tr('Сервер', 'Server')}
+                summary={metricNames(SERVER_METRICS)}
                 footer={tr(
-                  'Скорость — среднее за 15 секунд на основном интерфейсе. «Канал забит» и «Заканчивается трафик» работают, когда на экране «Трафик» указаны скорость порта и лимит тарифа.',
-                  'Speed is a 15-second average on the main interface. "Link saturated" and "Traffic running out" work once the port speed and plan quota are set on the Traffic screen.',
+                  'Нажмите на включённое правило, чтобы изменить порог.',
+                  'Tap an enabled rule to change its threshold.',
                 )}>
-                {NET_METRICS.map((m) => {
-                  const r = serverRule(rules, m);
-                  const on = !!r?.enabled;
-                  const key = `n:${m}`;
-                  const unit = metricUnit(m);
-                  const meta = SERVER_META[m];
-                  const word =
-                    m === 'traffic_quota'
-                      ? tr('израсходовано больше', 'used over')
-                      : tr('выше', 'above');
-                  return (
-                    <ToggleRow
-                      key={m}
-                      icon={meta.icon}
-                      iconColor={meta.color}
-                      title={meta.title}
-                      subtitle={
-                        on && r
-                          ? `${word} ${r.threshold}${unit}${r.forSeconds ? tr(` дольше ${durationText(r.forSeconds)}`, ` for over ${durationText(r.forSeconds)}`) : ''}`
-                          : (NET_NOTE[m] ?? tr('не следим', 'off'))
-                      }
-                      on={on}
-                      onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
-                      expanded={open === key && on}
-                      onPress={on ? () => toggleOpen(key) : undefined}>
-                      {r && (
-                        <ThresholdEditor
-                          presets={
-                            m === 'net_in' || m === 'net_out' ? MBIT_PRESETS : PERCENT_PRESETS
-                          }
-                          unit={unit}
-                          threshold={r.threshold}
-                          forSeconds={r.forSeconds}
-                          hideDuration={m === 'traffic_quota'}
-                          onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
-                        />
-                      )}
-                    </ToggleRow>
-                  );
-                })}
-              </Group>
-            ) : (
-              version.data && (
-                <Notice title={tr('Алерты по трафику', 'Traffic alerts')}>
-                  {tr(
-                    'Чтобы следить за скоростью сети и лимитом трафика, обновите агент до 0.2.4 или новее.',
-                    'To watch network speed and traffic quota, update the agent to 0.2.4 or later.',
-                  )}
-                </Notice>
-              )
-            )}
-
-            {/* Certificates */}
-            {sslOk ? (
-              <Group
-                header={tr('Сайты', 'Sites')}
-                footer={
-                  sitesOk
-                    ? tr(
-                        'Сертификаты агент проверяет раз в час, самоподписанные не учитываются. Сайты — раз в минуту; список сайтов — на экране «Сайты».',
-                        'The agent checks certificates hourly; self-signed ones are ignored. Sites are checked every minute; the site list is on the Sites screen.',
-                      )
-                    : tr(
-                        'Агент раз в час проверяет сертификаты Let’s Encrypt, nginx, Apache и Caddy и следит за тем, что истекает раньше всех. Самоподписанные не учитываются.',
-                        'Every hour the agent checks Let’s Encrypt, nginx, Apache and Caddy certificates and tracks the one that expires first. Self-signed ones are ignored.',
-                      )
-                }>
-                {SSL_METRICS.map((m) => {
+                {SERVER_METRICS.map((m) => {
                   const r = serverRule(rules, m);
                   const on = !!r?.enabled;
                   const key = `s:${m}`;
+                  const unit = m === 'load1' ? '' : '%';
                   const meta = SERVER_META[m];
                   return (
                     <ToggleRow
@@ -636,8 +589,8 @@ export default function AlertsScreen() {
                       subtitle={
                         on && r
                           ? tr(
-                              `меньше чем за ${r.threshold} дн. до конца`,
-                              `under ${r.threshold} d before expiry`,
+                              `выше ${r.threshold}${unit}${r.forSeconds ? ` дольше ${durationText(r.forSeconds)}` : ''}`,
+                              `above ${r.threshold}${unit}${r.forSeconds ? ` for over ${durationText(r.forSeconds)}` : ''}`,
                             )
                           : tr('не следим', 'off')
                       }
@@ -647,564 +600,740 @@ export default function AlertsScreen() {
                       onPress={on ? () => toggleOpen(key) : undefined}>
                       {r && (
                         <ThresholdEditor
-                          presets={SSL_PRESETS}
-                          unit={tr(' дн.', ' d')}
-                          label={tr(
-                            'Уведомить, когда до конца осталось меньше, дн.',
-                            'Notify when fewer days are left, d',
-                          )}
+                          presets={m === 'load1' ? LOAD_PRESETS : PERCENT_PRESETS}
+                          unit={unit}
                           threshold={r.threshold}
                           forSeconds={r.forSeconds}
-                          hideDuration
                           onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
                         />
                       )}
                     </ToggleRow>
                   );
                 })}
-                {sitesOk && (
-                  <ToggleRow
-                    icon={{ ios: 'globe', android: 'public', web: 'public' }}
-                    iconColor="#34C759"
-                    title={tr('Сайт не отвечает', 'Site down')}
-                    subtitle={
-                      sr?.enabled
-                        ? tr(
-                            `любой сайт из списка${sr.forSeconds ? `, дольше ${Math.round(sr.forSeconds / 60)} мин` : ''}`,
-                            `any site in the list${sr.forSeconds ? `, for over ${Math.round(sr.forSeconds / 60)} min` : ''}`,
-                          )
-                        : tr('не следим', 'off')
-                    }
-                    on={!!sr?.enabled}
-                    onToggle={(v) => setDraft(setSiteRule(rules, { enabled: v }))}
-                    onPress={() => router.push({ pathname: '/server/[id]/sites', params: { id } })}
-                  />
-                )}
-              </Group>
-            ) : (
-              version.data && (
-                <Notice title={tr('Алерт по SSL-сертификатам', 'SSL certificate alert')}>
-                  {tr(
-                    'Чтобы получать уведомление до истечения сертификата, обновите агент до 0.2.5 или новее.',
-                    'To get notified before a certificate expires, update the agent to 0.2.5 or later.',
-                  )}
-                </Notice>
-              )
-            )}
+              </RuleSection>
 
-            {/* Disk */}
-            {loginsOk && (
-              <Group
-                header={tr('Диск и бэкапы', 'Disk & backups')}
-                footer={tr(
-                  'Прогноз — по истории, которую агент записывает раз в час. Диски — SMART, RAID (mdadm) и ZFS раз в 30 минут.',
-                  'The forecast uses history the agent records hourly. Disks: SMART, RAID (mdadm) and ZFS every 30 minutes.',
-                )}>
-                <ToggleRow
-                  icon={{
-                    ios: 'chart.line.uptrend.xyaxis',
-                    android: 'trending_up',
-                    web: 'trending_up',
-                  }}
-                  iconColor="#FF9500"
-                  title={tr('Диск скоро заполнится', 'Disk filling up soon')}
-                  subtitle={
-                    dr?.enabled
-                      ? tr(`быстрее чем за ${dr.threshold} дн.`, `in under ${dr.threshold} d`)
-                      : tr('не следим', 'off')
-                  }
-                  on={!!dr?.enabled}
-                  onToggle={(on) => setDraft(setSingleRule(rules, 'disk_days', { enabled: on }))}
-                  expanded={open === 'diskdays' && !!dr?.enabled}
-                  onPress={dr?.enabled ? () => toggleOpen('diskdays') : undefined}>
-                  {dr && (
-                    <View style={styles.loginEditor}>
-                      <SegmentedControl<number>
-                        value={dr.threshold}
-                        options={[3, 7, 14, 30].map((d) => ({
-                          value: d,
-                          label: tr(`${d} дн.`, `${d} d`),
-                        }))}
-                        onChange={(v) =>
-                          setDraft(setSingleRule(rules, 'disk_days', { threshold: v }))
-                        }
-                      />
-                    </View>
-                  )}
-                </ToggleRow>
-                <ToggleRow
-                  icon={{ ios: 'doc.on.doc', android: 'file_copy', web: 'file_copy' }}
-                  iconColor="#8E8E93"
-                  title={tr('Заканчиваются inode', 'Running out of inodes')}
-                  subtitle={
-                    ir?.enabled
-                      ? tr(`больше ${ir.threshold}%`, `over ${ir.threshold}%`)
-                      : tr('не следим', 'off')
-                  }
-                  on={!!ir?.enabled}
-                  onToggle={(on) => setDraft(setSingleRule(rules, 'inodes', { enabled: on }))}
-                  expanded={open === 'inodes' && !!ir?.enabled}
-                  onPress={ir?.enabled ? () => toggleOpen('inodes') : undefined}>
-                  {ir && (
-                    <View style={styles.loginEditor}>
-                      <SegmentedControl<number>
-                        value={ir.threshold}
-                        options={[80, 90, 95].map((d) => ({ value: d, label: `${d}%` }))}
-                        onChange={(v) => setDraft(setSingleRule(rules, 'inodes', { threshold: v }))}
-                      />
-                      <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                        {tr(
-                          'Когда inode кончаются, новые файлы не создаются даже при свободном месте.',
-                          'When inodes run out, new files cannot be created even with free space.',
-                        )}
-                      </ThemedText>
-                    </View>
-                  )}
-                </ToggleRow>
-                <ToggleRow
-                  icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
-                  iconColor="#FF3B30"
-                  title={tr('Проблема с дисками', 'Disk problem')}
-                  subtitle={hr?.enabled ? 'SMART, RAID, ZFS' : tr('не следим', 'off')}
-                  on={!!hr?.enabled}
-                  onToggle={(on) => setDraft(setSingleRule(rules, 'disk_health', { enabled: on }))}
-                />
-                <ToggleRow
-                  icon={{
-                    ios: 'externaldrive.badge.timemachine',
-                    android: 'backup',
-                    web: 'backup',
-                  }}
-                  iconColor="#5856D6"
-                  title={tr('Бэкапы', 'Backups')}
-                  subtitle={
-                    backups.length
-                      ? tr(
-                          `${backups.filter((b) => b.enabled).length} из ${backups.length} под присмотром`,
-                          `${backups.filter((b) => b.enabled).length} of ${backups.length} watched`,
-                        )
-                      : tr('настроить на экране «Бэкапы»', 'set up on the Backups screen')
-                  }
-                  onPress={() => router.push(`/server/${id}/backups`)}
-                />
-              </Group>
-            )}
-
-            {/* Logins */}
-            {loginsOk ? (
-              <Group
-                header={tr('Безопасность', 'Security')}
-                footer={
-                  tr(
-                    'Обновления: агент раз в 6 часов смотрит список ожидающих обновлений безопасности (сам ничего не ставит) и напомнит, если они висят дольше выбранного срока. Вход: агент следит за успешными входами по SSH и сообщит о входе с адреса, которого раньше не было. Первые 30 дней истории он запоминает молча.',
-                    "Updates: every 6 hours the agent checks pending security updates (it installs nothing itself) and reminds you if they stay pending longer than the chosen period. Login: the agent watches successful SSH logins and reports a login from an address it hasn't seen before. It learns silently for the first 30 days.",
-                  ) +
-                  (phoneExcluded
-                    ? tr(
-                        ' Входы самого приложения (ключом этого телефона) не считаются.',
-                        " The app's own logins (with this phone's key) don't count.",
-                      )
-                    : server?.authType === 'password'
-                      ? tr(
-                          ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.',
-                          ' The app signs in with a password, so its logins from new mobile network addresses will alert too; switch to key login to avoid this.',
-                        )
-                      : '')
-                }>
-                <ToggleRow
-                  icon={{
-                    ios: 'shield.lefthalf.filled',
-                    android: 'security_update_good',
-                    web: 'security_update_good',
-                  }}
-                  iconColor="#FF3B30"
-                  title={tr('Обновления безопасности висят', 'Security updates pending')}
-                  subtitle={
-                    ur?.enabled
-                      ? tr(`дольше ${ur.threshold} дн.`, `for over ${ur.threshold} d`)
-                      : tr('не следим', 'off')
-                  }
-                  on={!!ur?.enabled}
-                  onToggle={(on) => setDraft(setSecUpdatesRule(rules, { enabled: on }))}
-                  expanded={open === 'secupd' && !!ur?.enabled}
-                  onPress={ur?.enabled ? () => toggleOpen('secupd') : undefined}>
-                  {ur && (
-                    <View style={styles.loginEditor}>
-                      <SegmentedControl<number>
-                        value={ur.threshold}
-                        options={[3, 7, 14, 30].map((d) => ({
-                          value: d,
-                          label: tr(`${d} дн.`, `${d} d`),
-                        }))}
-                        onChange={(v) => setDraft(setSecUpdatesRule(rules, { threshold: v }))}
-                      />
-                    </View>
-                  )}
-                </ToggleRow>
-                <ToggleRow
-                  icon={{ ios: 'person.badge.key.fill', android: 'key', web: 'key' }}
-                  iconColor="#AF52DE"
-                  title={tr('Вход с нового адреса', 'Login from a new address')}
-                  subtitle={
-                    lr?.enabled
-                      ? lr.threshold >= 1
-                        ? tr('новая подсеть (/24)', 'new subnet (/24)')
-                        : tr('каждый новый IP', 'every new IP')
-                      : tr('не следим', 'off')
-                  }
-                  on={!!lr?.enabled}
-                  onToggle={toggleLogin}
-                  expanded={open === 'login' && !!lr?.enabled}
-                  onPress={lr?.enabled ? () => toggleOpen('login') : undefined}>
-                  {lr && (
-                    <View style={styles.loginEditor}>
-                      <SegmentedControl<number>
-                        value={lr.threshold >= 1 ? 1 : 0}
-                        options={[
-                          { value: 1, label: tr('Новая подсеть', 'New subnet') },
-                          { value: 0, label: tr('Каждый новый IP', 'Every new IP') },
-                        ]}
-                        onChange={(v) => setDraft(setLoginRule(rules, { threshold: v }))}
-                      />
-                      <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                        {tr(
-                          '«Подсеть» не тревожит, когда у домашнего или рабочего интернета меняется последняя цифра IP.',
-                          '"Subnet" stays quiet when the last number of your home or office IP changes.',
-                        )}
-                      </ThemedText>
-                    </View>
-                  )}
-                </ToggleRow>
-              </Group>
-            ) : (
-              version.data &&
-              sitesOk && (
-                <Notice title={tr('Вход с нового адреса', 'Login from a new address')}>
-                  {tr(
-                    `Чтобы получать уведомление о входе по SSH с незнакомого адреса, обновите агент до ${LOGINS_MIN_AGENT}.`,
-                    `To get notified about SSH logins from unknown addresses, update the agent to ${LOGINS_MIN_AGENT}.`,
-                  )}
-                </Notice>
-              )
-            )}
-
-            {/* Containers */}
-            {dockerOk && (docker.data?.length ?? 0) > 0 && (
-              <>
-                <Group
-                  header={tr('Все контейнеры Docker', 'All Docker containers')}
+              {/* Network */}
+              {netOk ? (
+                <RuleSection
+                  {...section('net')}
+                  icon={{ ios: 'network', android: 'lan', web: 'lan' }}
+                  color="#34C759"
+                  title={tr('Сеть и трафик', 'Network & traffic')}
+                  summary={metricNames(NET_METRICS)}
                   footer={tr(
-                    'Действует на каждый контейнер, в том числе новые. «Упал» — ошибка, нехватка памяти или перезапуски по кругу. Остановку вручную и разовые задачи, завершившиеся успешно, агент тревогой не считает. Чтобы задача точно не тревожила, добавьте ей метку monitor.oneshot=true в docker-compose.',
-                    'Applies to every container, including new ones. "Down" means an error, out of memory or a restart loop. Manual stops and one-off tasks that finished successfully are not alerts. To keep a task quiet for sure, add the label monitor.oneshot=true in docker-compose.',
+                    'Считается средняя скорость за 15 секунд. Скорость порта и лимит тарифа указываются на экране «Трафик».',
+                    'Speed is a 15-second average. Set the port speed and plan quota on the Traffic screen.',
                   )}>
-                  {(['container_down', 'container_unhealthy'] as const).map((m) => {
-                    const r = anyRule(rules, m);
-                    const ex = r?.exclude?.length ?? 0;
+                  {NET_METRICS.map((m) => {
+                    const r = serverRule(rules, m);
+                    const on = !!r?.enabled;
+                    const key = `n:${m}`;
+                    const unit = metricUnit(m);
+                    const meta = SERVER_META[m];
+                    const word =
+                      m === 'traffic_quota'
+                        ? tr('израсходовано больше', 'used over')
+                        : tr('выше', 'above');
                     return (
                       <ToggleRow
                         key={m}
-                        icon={ICON_BOX}
-                        iconColor={m === 'container_down' ? '#FF3B30' : '#FF9500'}
-                        title={
-                          m === 'container_down'
-                            ? tr('Контейнер упал', 'Container down')
-                            : tr('Контейнер нездоров', 'Container unhealthy')
-                        }
+                        icon={meta.icon}
+                        iconColor={meta.color}
+                        title={meta.title}
                         subtitle={
-                          r?.enabled
-                            ? ex
-                              ? tr(
-                                  `для всех, кроме ${ex} ${pl(ex, 'контейнера', 'контейнеров', 'контейнеров', '', '')}`,
-                                  `all except ${ex} ${pl(ex, '', '', '', 'container', 'containers')}`,
-                                )
-                              : tr('для всех контейнеров', 'all containers')
-                            : tr('не следим', 'off')
+                          on && r
+                            ? `${word} ${r.threshold}${unit}${r.forSeconds ? tr(` дольше ${durationText(r.forSeconds)}`, ` for over ${durationText(r.forSeconds)}`) : ''}`
+                            : (NET_NOTE[m] ?? tr('не следим', 'off'))
                         }
-                        on={!!r?.enabled}
-                        onToggle={(v) => setDraft(setAnyRule(rules, m, v))}
-                      />
-                    );
-                  })}
-                </Group>
-
-                <Group
-                  header={tr('Отдельные контейнеры', 'Individual containers')}
-                  footer={tr(
-                    'Нажмите на контейнер, чтобы выбрать, о чём уведомлять: падение, проверка здоровья, процессор, память.',
-                    'Tap a container to choose what to notify about: crash, health check, CPU, memory.',
-                  )}>
-                  {containerNames.map((n) => {
-                    const key = `c:${n}`;
-                    const states = CONTAINER_METRICS.map((m) => ({
-                      m,
-                      ...containerAlert(rules, m, n),
-                    }));
-                    const active = states.filter((s) => s.on);
-                    return (
-                      <ToggleRow
-                        key={n}
-                        title={n}
-                        mono
-                        subtitle={
-                          active.length
-                            ? active
-                                .map((s) =>
-                                  s.m === 'container_cpu' || s.m === 'container_memory'
-                                    ? `${SHORT_LABELS[s.m]} > ${s.rule?.threshold}%`
-                                    : SHORT_LABELS[s.m].toLowerCase(),
-                                )
-                                .join(' · ')
-                            : tr('без алертов', 'no alerts')
-                        }
-                        expanded={open === key}
-                        onPress={() => toggleOpen(key)}>
-                        {states.map((s) => (
-                          <ContainerToggle
-                            key={s.m}
-                            metric={s.m}
-                            on={s.on}
-                            viaAny={s.viaAny}
-                            rule={s.rule}
-                            onChange={(on, threshold) =>
-                              setDraft(setContainerAlert(rules, s.m, n, on, threshold))
+                        on={on}
+                        onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
+                        expanded={open === key && on}
+                        onPress={on ? () => toggleOpen(key) : undefined}>
+                        {r && (
+                          <ThresholdEditor
+                            presets={
+                              m === 'net_in' || m === 'net_out' ? MBIT_PRESETS : PERCENT_PRESETS
                             }
+                            unit={unit}
+                            threshold={r.threshold}
+                            forSeconds={r.forSeconds}
+                            hideDuration={m === 'traffic_quota'}
+                            onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
                           />
-                        ))}
+                        )}
                       </ToggleRow>
                     );
                   })}
-                </Group>
-              </>
-            )}
+                </RuleSection>
+              ) : (
+                version.data && (
+                  <Notice title={tr('Алерты по трафику', 'Traffic alerts')}>
+                    {tr(
+                      'Чтобы следить за скоростью сети и лимитом трафика, обновите агент до 0.2.4 или новее.',
+                      'To watch network speed and traffic quota, update the agent to 0.2.4 or later.',
+                    )}
+                  </Notice>
+                )
+              )}
 
-            {/* Kubernetes */}
-            {kubeOn && (
-              <Group
-                header="Kubernetes"
-                footer={tr(
-                  'Агент раз в минуту спрашивает kubectl на этом сервере. Под — CrashLoopBackOff, ImagePullBackOff, OOMKilled или долго Pending; нода — NotReady; рабочая нагрузка — готовых реплик меньше, чем нужно.',
-                  'Once a minute the agent asks kubectl on this server. Pod: CrashLoopBackOff, ImagePullBackOff, OOMKilled or stuck Pending; node: NotReady; workload: fewer ready replicas than wanted.',
-                )}>
-                {KUBE_METRICS.map((m) => {
-                  const r = kubeRule(rules, m);
-                  return (
+              {/* Certificates */}
+              {sslOk ? (
+                <RuleSection
+                  {...section('sites')}
+                  icon={{ ios: 'globe', android: 'public', web: 'public' }}
+                  color="#30B0C7"
+                  title={tr('Сайты и сертификаты', 'Sites & certificates')}
+                  summary={[
+                    metricNames(SSL_METRICS),
+                    sitesOk && sr?.enabled && tr('Сайт не отвечает', 'Site down'),
+                  ]}
+                  footer={
+                    sitesOk
+                      ? tr(
+                          'Сайты проверяются раз в минуту, сертификаты раз в час. Список сайтов на экране «Сайты».',
+                          'Sites are checked every minute, certificates hourly. The list is on the Sites screen.',
+                        )
+                      : tr(
+                          'Сертификаты проверяются раз в час, самоподписанные не учитываются.',
+                          'Certificates are checked hourly; self-signed ones are ignored.',
+                        )
+                  }>
+                  {SSL_METRICS.map((m) => {
+                    const r = serverRule(rules, m);
+                    const on = !!r?.enabled;
+                    const key = `s:${m}`;
+                    const meta = SERVER_META[m];
+                    return (
+                      <ToggleRow
+                        key={m}
+                        icon={meta.icon}
+                        iconColor={meta.color}
+                        title={meta.title}
+                        subtitle={
+                          on && r
+                            ? tr(
+                                `меньше чем за ${r.threshold} дн. до конца`,
+                                `under ${r.threshold} d before expiry`,
+                              )
+                            : tr('не следим', 'off')
+                        }
+                        on={on}
+                        onToggle={(v) => setDraft(setServerRule(rules, m, { enabled: v }))}
+                        expanded={open === key && on}
+                        onPress={on ? () => toggleOpen(key) : undefined}>
+                        {r && (
+                          <ThresholdEditor
+                            presets={SSL_PRESETS}
+                            unit={tr(' дн.', ' d')}
+                            label={tr(
+                              'Уведомить, когда до конца осталось меньше, дн.',
+                              'Notify when fewer days are left, d',
+                            )}
+                            threshold={r.threshold}
+                            forSeconds={r.forSeconds}
+                            hideDuration
+                            onChange={(patch) => setDraft(setServerRule(rules, m, patch))}
+                          />
+                        )}
+                      </ToggleRow>
+                    );
+                  })}
+                  {sitesOk && (
                     <ToggleRow
-                      key={m}
-                      icon={KUBE_ICONS[m]}
-                      iconColor="#326CE5"
-                      title={KUBE_TITLES[m]}
+                      icon={{ ios: 'globe', android: 'public', web: 'public' }}
+                      iconColor="#34C759"
+                      title={tr('Сайт не отвечает', 'Site down')}
                       subtitle={
-                        r?.enabled
+                        sr?.enabled
                           ? tr(
-                              `дольше ${Math.round(r.forSeconds / 60)} мин${r.exclude?.length ? `, исключений: ${r.exclude.length}` : ''}`,
-                              `for over ${Math.round(r.forSeconds / 60)} min${r.exclude?.length ? `, exclusions: ${r.exclude.length}` : ''}`,
+                              `любой сайт из списка${sr.forSeconds ? `, дольше ${Math.round(sr.forSeconds / 60)} мин` : ''}`,
+                              `any site in the list${sr.forSeconds ? `, for over ${Math.round(sr.forSeconds / 60)} min` : ''}`,
                             )
                           : tr('не следим', 'off')
                       }
-                      on={!!r?.enabled}
-                      onToggle={(v) => setDraft(setKubeRule(rules, m, { enabled: v }))}
+                      on={!!sr?.enabled}
+                      onToggle={(v) => setDraft(setSiteRule(rules, { enabled: v }))}
+                      onPress={() =>
+                        router.push({ pathname: '/server/[id]/sites', params: { id } })
+                      }
+                    />
+                  )}
+                </RuleSection>
+              ) : (
+                version.data && (
+                  <Notice title={tr('Алерт по SSL-сертификатам', 'SSL certificate alert')}>
+                    {tr(
+                      'Чтобы получать уведомление до истечения сертификата, обновите агент до 0.2.5 или новее.',
+                      'To get notified before a certificate expires, update the agent to 0.2.5 or later.',
+                    )}
+                  </Notice>
+                )
+              )}
+
+              {/* Disk */}
+              {loginsOk && (
+                <RuleSection
+                  {...section('disk')}
+                  icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
+                  color="#FF9500"
+                  title={tr('Диск и бэкапы', 'Disk & backups')}
+                  summary={[
+                    dr?.enabled && tr('Диск скоро заполнится', 'Disk filling up soon'),
+                    ir?.enabled && 'inode',
+                    hr?.enabled && 'SMART, RAID, ZFS',
+                    backups.some((b) => b.enabled) && tr('Бэкапы', 'Backups'),
+                  ]}
+                  footer={tr(
+                    'Прогноз строится по истории за последние дни, сами диски проверяются раз в 30 минут.',
+                    'The forecast uses recent history; the disks themselves are checked every 30 minutes.',
+                  )}>
+                  <ToggleRow
+                    icon={{
+                      ios: 'chart.line.uptrend.xyaxis',
+                      android: 'trending_up',
+                      web: 'trending_up',
+                    }}
+                    iconColor="#FF9500"
+                    title={tr('Диск скоро заполнится', 'Disk filling up soon')}
+                    subtitle={
+                      dr?.enabled
+                        ? tr(`быстрее чем за ${dr.threshold} дн.`, `in under ${dr.threshold} d`)
+                        : tr('не следим', 'off')
+                    }
+                    on={!!dr?.enabled}
+                    onToggle={(on) => setDraft(setSingleRule(rules, 'disk_days', { enabled: on }))}
+                    expanded={open === 'diskdays' && !!dr?.enabled}
+                    onPress={dr?.enabled ? () => toggleOpen('diskdays') : undefined}>
+                    {dr && (
+                      <View style={styles.loginEditor}>
+                        <SegmentedControl<number>
+                          value={dr.threshold}
+                          options={[3, 7, 14, 30].map((d) => ({
+                            value: d,
+                            label: tr(`${d} дн.`, `${d} d`),
+                          }))}
+                          onChange={(v) =>
+                            setDraft(setSingleRule(rules, 'disk_days', { threshold: v }))
+                          }
+                        />
+                      </View>
+                    )}
+                  </ToggleRow>
+                  <ToggleRow
+                    icon={{ ios: 'doc.on.doc', android: 'file_copy', web: 'file_copy' }}
+                    iconColor="#8E8E93"
+                    title={tr('Заканчиваются inode', 'Running out of inodes')}
+                    subtitle={
+                      ir?.enabled
+                        ? tr(`больше ${ir.threshold}%`, `over ${ir.threshold}%`)
+                        : tr('не следим', 'off')
+                    }
+                    on={!!ir?.enabled}
+                    onToggle={(on) => setDraft(setSingleRule(rules, 'inodes', { enabled: on }))}
+                    expanded={open === 'inodes' && !!ir?.enabled}
+                    onPress={ir?.enabled ? () => toggleOpen('inodes') : undefined}>
+                    {ir && (
+                      <View style={styles.loginEditor}>
+                        <SegmentedControl<number>
+                          value={ir.threshold}
+                          options={[80, 90, 95].map((d) => ({ value: d, label: `${d}%` }))}
+                          onChange={(v) =>
+                            setDraft(setSingleRule(rules, 'inodes', { threshold: v }))
+                          }
+                        />
+                        <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                          {tr(
+                            'Когда inode кончаются, новые файлы не создаются даже при свободном месте.',
+                            'When inodes run out, new files cannot be created even with free space.',
+                          )}
+                        </ThemedText>
+                      </View>
+                    )}
+                  </ToggleRow>
+                  <ToggleRow
+                    icon={{ ios: 'internaldrive', android: 'storage', web: 'storage' }}
+                    iconColor="#FF3B30"
+                    title={tr('Проблема с дисками', 'Disk problem')}
+                    subtitle={hr?.enabled ? 'SMART, RAID, ZFS' : tr('не следим', 'off')}
+                    on={!!hr?.enabled}
+                    onToggle={(on) =>
+                      setDraft(setSingleRule(rules, 'disk_health', { enabled: on }))
+                    }
+                  />
+                  <ToggleRow
+                    icon={{
+                      ios: 'externaldrive.badge.timemachine',
+                      android: 'backup',
+                      web: 'backup',
+                    }}
+                    iconColor="#5856D6"
+                    title={tr('Бэкапы', 'Backups')}
+                    subtitle={
+                      backups.length
+                        ? tr(
+                            `${backups.filter((b) => b.enabled).length} из ${backups.length} под присмотром`,
+                            `${backups.filter((b) => b.enabled).length} of ${backups.length} watched`,
+                          )
+                        : tr('настроить на экране «Бэкапы»', 'set up on the Backups screen')
+                    }
+                    onPress={() => router.push(`/server/${id}/backups`)}
+                  />
+                </RuleSection>
+              )}
+
+              {/* Logins */}
+              {loginsOk ? (
+                <RuleSection
+                  {...section('security')}
+                  icon={{ ios: 'shield.lefthalf.filled', android: 'security', web: 'security' }}
+                  color="#FF3B30"
+                  title={tr('Безопасность', 'Security')}
+                  summary={[
+                    ur?.enabled && tr('Обновления безопасности', 'Security updates'),
+                    lr?.enabled && tr('Вход с нового адреса', 'Login from a new address'),
+                  ]}
+                  footer={
+                    tr(
+                      'Агент сам ничего не обновляет, только напоминает. Первые 30 дней он молча запоминает, с каких адресов входят.',
+                      'The agent installs nothing, it only reminds. For the first 30 days it silently learns which addresses sign in.',
+                    ) +
+                    (phoneExcluded
+                      ? tr(
+                          ' Входы самого приложения (ключом этого телефона) не считаются.',
+                          " The app's own logins (with this phone's key) don't count.",
+                        )
+                      : server?.authType === 'password'
+                        ? tr(
+                            ' Приложение входит по паролю — его входы с новых адресов мобильной сети тоже будут приходить; перейдите на вход по ключу, чтобы этого не было.',
+                            ' The app signs in with a password, so its logins from new mobile network addresses will alert too; switch to key login to avoid this.',
+                          )
+                        : '')
+                  }>
+                  <ToggleRow
+                    icon={{
+                      ios: 'shield.lefthalf.filled',
+                      android: 'security_update_good',
+                      web: 'security_update_good',
+                    }}
+                    iconColor="#FF3B30"
+                    title={tr('Обновления безопасности висят', 'Security updates pending')}
+                    subtitle={
+                      ur?.enabled
+                        ? tr(`дольше ${ur.threshold} дн.`, `for over ${ur.threshold} d`)
+                        : tr('не следим', 'off')
+                    }
+                    on={!!ur?.enabled}
+                    onToggle={(on) => setDraft(setSecUpdatesRule(rules, { enabled: on }))}
+                    expanded={open === 'secupd' && !!ur?.enabled}
+                    onPress={ur?.enabled ? () => toggleOpen('secupd') : undefined}>
+                    {ur && (
+                      <View style={styles.loginEditor}>
+                        <SegmentedControl<number>
+                          value={ur.threshold}
+                          options={[3, 7, 14, 30].map((d) => ({
+                            value: d,
+                            label: tr(`${d} дн.`, `${d} d`),
+                          }))}
+                          onChange={(v) => setDraft(setSecUpdatesRule(rules, { threshold: v }))}
+                        />
+                      </View>
+                    )}
+                  </ToggleRow>
+                  <ToggleRow
+                    icon={{ ios: 'person.badge.key.fill', android: 'key', web: 'key' }}
+                    iconColor="#AF52DE"
+                    title={tr('Вход с нового адреса', 'Login from a new address')}
+                    subtitle={
+                      lr?.enabled
+                        ? lr.threshold >= 1
+                          ? tr('новая подсеть (/24)', 'new subnet (/24)')
+                          : tr('каждый новый IP', 'every new IP')
+                        : tr('не следим', 'off')
+                    }
+                    on={!!lr?.enabled}
+                    onToggle={toggleLogin}
+                    expanded={open === 'login' && !!lr?.enabled}
+                    onPress={lr?.enabled ? () => toggleOpen('login') : undefined}>
+                    {lr && (
+                      <View style={styles.loginEditor}>
+                        <SegmentedControl<number>
+                          value={lr.threshold >= 1 ? 1 : 0}
+                          options={[
+                            { value: 1, label: tr('Новая подсеть', 'New subnet') },
+                            { value: 0, label: tr('Каждый новый IP', 'Every new IP') },
+                          ]}
+                          onChange={(v) => setDraft(setLoginRule(rules, { threshold: v }))}
+                        />
+                        <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                          {tr(
+                            '«Подсеть» не тревожит, когда у домашнего или рабочего интернета меняется последняя цифра IP.',
+                            '"Subnet" stays quiet when the last number of your home or office IP changes.',
+                          )}
+                        </ThemedText>
+                      </View>
+                    )}
+                  </ToggleRow>
+                </RuleSection>
+              ) : (
+                version.data &&
+                sitesOk && (
+                  <Notice title={tr('Вход с нового адреса', 'Login from a new address')}>
+                    {tr(
+                      `Чтобы получать уведомление о входе по SSH с незнакомого адреса, обновите агент до ${LOGINS_MIN_AGENT}.`,
+                      `To get notified about SSH logins from unknown addresses, update the agent to ${LOGINS_MIN_AGENT}.`,
+                    )}
+                  </Notice>
+                )
+              )}
+
+              {/* Containers */}
+              {dockerOk && (docker.data?.length ?? 0) > 0 && (
+                <>
+                  <RuleSection
+                    {...section('docker')}
+                    icon={ICON_BOX}
+                    color="#2496ED"
+                    title={tr('Контейнеры Docker', 'Docker containers')}
+                    summary={[
+                      anyRule(rules, 'container_down')?.enabled &&
+                        tr('Контейнер упал', 'Container down'),
+                      anyRule(rules, 'container_unhealthy')?.enabled &&
+                        tr('Контейнер нездоров', 'Container unhealthy'),
+                      ownContainers > 0 &&
+                        tr(`свои правила: ${ownContainers}`, `own rules: ${ownContainers}`),
+                    ]}
+                    footer={tr(
+                      'Ручная остановка и успешно завершённые задачи тревогой не считаются. Чтобы задача точно молчала, добавьте ей метку monitor.oneshot=true.',
+                      'Manual stops and tasks that finished successfully are not alerts. To keep a task quiet for sure, add the label monitor.oneshot=true.',
+                    )}>
+                    {(['container_down', 'container_unhealthy'] as const).map((m) => {
+                      const r = anyRule(rules, m);
+                      const ex = r?.exclude?.length ?? 0;
+                      return (
+                        <ToggleRow
+                          key={m}
+                          icon={ICON_BOX}
+                          iconColor={m === 'container_down' ? '#FF3B30' : '#FF9500'}
+                          title={
+                            m === 'container_down'
+                              ? tr('Контейнер упал', 'Container down')
+                              : tr('Контейнер нездоров', 'Container unhealthy')
+                          }
+                          subtitle={
+                            r?.enabled
+                              ? ex
+                                ? tr(
+                                    `для всех, кроме ${ex} ${pl(ex, 'контейнера', 'контейнеров', 'контейнеров', '', '')}`,
+                                    `all except ${ex} ${pl(ex, '', '', '', 'container', 'containers')}`,
+                                  )
+                                : tr('для всех контейнеров', 'all containers')
+                              : tr('не следим', 'off')
+                          }
+                          on={!!r?.enabled}
+                          onToggle={(v) => setDraft(setAnyRule(rules, m, v))}
+                        />
+                      );
+                    })}
+                    <ThemedText
+                      key="own"
+                      style={[styles.small, styles.ownNote, { color: theme.textSecondary }]}>
+                      {tr(
+                        'Отдельно по контейнерам: падение, проверка здоровья, процессор, память',
+                        'By container: crash, health check, CPU, memory',
+                      )}
+                    </ThemedText>
+                    {containerNames.map((n) => {
+                      const key = `c:${n}`;
+                      const states = CONTAINER_METRICS.map((m) => ({
+                        m,
+                        ...containerAlert(rules, m, n),
+                      }));
+                      const active = states.filter((s) => s.on);
+                      return (
+                        <ToggleRow
+                          key={n}
+                          title={n}
+                          mono
+                          subtitle={
+                            active.length
+                              ? active
+                                  .map((s) =>
+                                    s.m === 'container_cpu' || s.m === 'container_memory'
+                                      ? `${SHORT_LABELS[s.m]} > ${s.rule?.threshold}%`
+                                      : SHORT_LABELS[s.m].toLowerCase(),
+                                  )
+                                  .join(' · ')
+                              : tr('без алертов', 'no alerts')
+                          }
+                          expanded={open === key}
+                          onPress={() => toggleOpen(key)}>
+                          {states.map((s) => (
+                            <ContainerToggle
+                              key={s.m}
+                              metric={s.m}
+                              on={s.on}
+                              viaAny={s.viaAny}
+                              rule={s.rule}
+                              onChange={(on, threshold) =>
+                                setDraft(setContainerAlert(rules, s.m, n, on, threshold))
+                              }
+                            />
+                          ))}
+                        </ToggleRow>
+                      );
+                    })}
+                  </RuleSection>
+                </>
+              )}
+
+              {/* Kubernetes */}
+              {kubeOn && (
+                <RuleSection
+                  {...section('kube')}
+                  icon={{ ios: 'square.stack.3d.up', android: 'layers', web: 'layers' }}
+                  color="#326CE5"
+                  title="Kubernetes"
+                  summary={KUBE_METRICS.map((m) => kubeRule(rules, m)?.enabled && KUBE_TITLES[m])}
+                  footer={tr(
+                    'Проверяется раз в минуту через kubectl на этом сервере.',
+                    'Checked once a minute with kubectl on this server.',
+                  )}>
+                  {KUBE_METRICS.map((m) => {
+                    const r = kubeRule(rules, m);
+                    return (
+                      <ToggleRow
+                        key={m}
+                        icon={KUBE_ICONS[m]}
+                        iconColor="#326CE5"
+                        title={KUBE_TITLES[m]}
+                        subtitle={
+                          r?.enabled
+                            ? tr(
+                                `дольше ${Math.round(r.forSeconds / 60)} мин${r.exclude?.length ? `, исключений: ${r.exclude.length}` : ''}`,
+                                `for over ${Math.round(r.forSeconds / 60)} min${r.exclude?.length ? `, exclusions: ${r.exclude.length}` : ''}`,
+                              )
+                            : tr('не следим', 'off')
+                        }
+                        on={!!r?.enabled}
+                        onToggle={(v) => setDraft(setKubeRule(rules, m, { enabled: v }))}
+                      />
+                    );
+                  })}
+                </RuleSection>
+              )}
+
+              {/* Services */}
+              <RuleSection
+                {...section('services')}
+                icon={ICON_GEAR}
+                color="#8E8E93"
+                title={tr('Сервисы', 'Services')}
+                summary={watched.map(
+                  (r) => r.enabled && shortService(normalizeUnit(r.target ?? '')),
+                )}
+                footer={tr(
+                  'Программы, которые должны работать всегда: nginx, база данных, бот. Сообщим, когда сервис остановится и когда снова заработает.',
+                  'Programs that must always run: nginx, a database, a bot. You hear when one stops and when it is back.',
+                )}>
+                {watched.map((r) => {
+                  const unit = normalizeUnit(r.target ?? '');
+                  const svc = svcByName.get(unit);
+                  const kind = svc ? serviceKind(svc) : null;
+                  const stateColor =
+                    kind === 'running' || kind === 'done'
+                      ? theme.success
+                      : kind === 'failed' || kind === 'stopped'
+                        ? theme.danger
+                        : theme.textSecondary;
+                  return (
+                    <ToggleRow
+                      key={r.id}
+                      icon={ICON_GEAR}
+                      iconColor="#8E8E93"
+                      title={shortService(unit)}
+                      subtitle={
+                        svc
+                          ? svc.description
+                          : systemd.data
+                            ? tr(
+                                'такого сервиса сейчас нет на сервере',
+                                'no such service on the server now',
+                              )
+                            : undefined
+                      }
+                      badge={
+                        kind
+                          ? {
+                              text: tr(
+                                `сейчас ${SERVICE_STATE[kind]}`,
+                                `now ${SERVICE_STATE[kind]}`,
+                              ),
+                              color: stateColor,
+                            }
+                          : undefined
+                      }
+                      on={r.enabled}
+                      onToggle={(v) =>
+                        setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
+                      }
+                      onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
                     />
                   );
                 })}
-              </Group>
-            )}
-
-            {/* Services */}
-            <Group
-              header={tr('Сервисы', 'Services')}
-              footer={tr(
-                'Сервисы — программы, которые постоянно работают на сервере: веб-сервер (nginx), база данных, бот, сам Docker. Выберите важные: агент раз в минуту проверяет их, и если сервис остановился или упал, придёт уведомление. Когда он снова заработает — ещё одно.',
-                'Services are programs that run on the server all the time: a web server (nginx), a database, a bot, Docker itself. Pick the important ones: the agent checks them every minute and notifies you if a service stops or crashes, and again when it recovers.',
-              )}>
-              {watched.map((r) => {
-                const unit = normalizeUnit(r.target ?? '');
-                const svc = svcByName.get(unit);
-                const kind = svc ? serviceKind(svc) : null;
-                const stateColor =
-                  kind === 'running' || kind === 'done'
-                    ? theme.success
-                    : kind === 'failed' || kind === 'stopped'
-                      ? theme.danger
-                      : theme.textSecondary;
-                return (
-                  <ToggleRow
-                    key={r.id}
-                    icon={ICON_GEAR}
-                    iconColor="#8E8E93"
-                    title={shortService(unit)}
-                    subtitle={
-                      svc
-                        ? svc.description
-                        : systemd.data
-                          ? tr(
-                              'такого сервиса сейчас нет на сервере',
-                              'no such service on the server now',
-                            )
-                          : undefined
-                    }
-                    badge={
-                      kind
-                        ? {
-                            text: tr(`сейчас ${SERVICE_STATE[kind]}`, `now ${SERVICE_STATE[kind]}`),
-                            color: stateColor,
-                          }
-                        : undefined
-                    }
-                    on={r.enabled}
-                    onToggle={(v) =>
-                      setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
-                    }
-                    onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
-                  />
-                );
-              })}
-              {!picking ? (
-                <Pressable
-                  onPress={() => setPicking(true)}
-                  style={({ pressed }) => [
-                    styles.row,
-                    pressed && { backgroundColor: theme.backgroundSelected },
-                  ]}>
-                  <SymbolView
-                    name={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
-                    size={24}
-                    tintColor={theme.accent}
-                  />
-                  <ThemedText style={[styles.title, { color: theme.accent }]}>
-                    {watched.length
-                      ? tr('Следить за ещё одним сервисом', 'Watch another service')
-                      : tr('Выбрать сервис', 'Choose a service')}
-                  </ThemedText>
-                </Pressable>
-              ) : (
-                <View style={styles.picker}>
-                  <View style={styles.pickerHead}>
-                    <View style={[styles.search, { backgroundColor: theme.backgroundSelected }]}>
-                      <SymbolView
-                        name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
-                        size={14}
-                        tintColor={theme.textSecondary}
-                      />
-                      <TextInput
-                        value={search}
-                        onChangeText={setSearch}
-                        placeholder={tr('Найти: nginx, postgres…', 'Search: nginx, postgres…')}
-                        placeholderTextColor={theme.textSecondary}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        style={[styles.searchInput, { color: theme.text }]}
-                      />
-                    </View>
-                    <Pressable
-                      onPress={() => {
-                        setPicking(false);
-                        setSearch('');
-                      }}
-                      hitSlop={8}>
-                      <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
-                        {tr('Готово', 'Done')}
-                      </ThemedText>
-                    </Pressable>
-                  </View>
-                  <ThemedText
-                    style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
-                    {tr('Нажмите на сервис, чтобы следить за ним', 'Tap a service to watch it')}
-                  </ThemedText>
-                  {systemd.loading && !systemd.data && <SkeletonSection rows={4} header={false} />}
-                  <ErrorText error={systemd.error} />
-                  {candidates.map((s) => {
-                    const k = serviceKind(s);
-                    return (
-                      <Pressable
-                        key={s.name}
-                        onPress={() => watchService(s.name)}
-                        style={({ pressed }) => [
-                          styles.pickRow,
-                          pressed && { backgroundColor: theme.backgroundSelected },
-                        ]}>
-                        <View
-                          style={[
-                            styles.dot,
-                            {
-                              backgroundColor:
-                                k === 'running'
-                                  ? theme.success
-                                  : k === 'failed'
-                                    ? theme.danger
-                                    : theme.textSecondary,
-                            },
-                          ]}
-                        />
-                        <View style={styles.flex}>
-                          <ThemedText style={styles.title} numberOfLines={1}>
-                            {shortService(s.name)}
-                          </ThemedText>
-                          <ThemedText
-                            style={[styles.sub, { color: theme.textSecondary }]}
-                            numberOfLines={1}>
-                            {s.description}
-                          </ThemedText>
-                        </View>
-                        <SymbolView
-                          name={{ ios: 'plus', android: 'add', web: 'add' }}
-                          size={16}
-                          tintColor={theme.accent}
-                        />
-                      </Pressable>
-                    );
-                  })}
-                  {canAddTyped && (
-                    <Pressable
-                      onPress={() => watchService(typedUnit)}
-                      style={({ pressed }) => [styles.pickRow, pressed && { opacity: 0.6 }]}>
-                      <ThemedText style={[styles.sub, { color: theme.accent }]}>
-                        {tr(
-                          `Следить за «${shortService(typedUnit)}», даже если его пока нет`,
-                          `Watch "${shortService(typedUnit)}" even if it doesn't exist yet`,
-                        )}
-                      </ThemedText>
-                    </Pressable>
-                  )}
-                  {systemd.data && candidates.length === 0 && !canAddTyped && (
-                    <ThemedText
-                      style={[styles.sub, styles.pickNote, { color: theme.textSecondary }]}>
-                      {tr('Ничего не найдено', 'Nothing found')}
+                {!picking ? (
+                  <Pressable
+                    onPress={() => setPicking(true)}
+                    style={({ pressed }) => [
+                      styles.row,
+                      pressed && { backgroundColor: theme.backgroundSelected },
+                    ]}>
+                    <SymbolView
+                      name={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+                      size={24}
+                      tintColor={theme.accent}
+                    />
+                    <ThemedText style={[styles.title, { color: theme.accent }]}>
+                      {watched.length
+                        ? tr('Следить за ещё одним сервисом', 'Watch another service')
+                        : tr('Выбрать сервис', 'Choose a service')}
                     </ThemedText>
-                  )}
-                  {!needle && systemd.data && (
+                  </Pressable>
+                ) : (
+                  <View style={styles.picker}>
+                    <View style={styles.pickerHead}>
+                      <View style={[styles.search, { backgroundColor: theme.backgroundSelected }]}>
+                        <SymbolView
+                          name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+                          size={14}
+                          tintColor={theme.textSecondary}
+                        />
+                        <TextInput
+                          value={search}
+                          onChangeText={setSearch}
+                          placeholder={tr('Найти: nginx, postgres…', 'Search: nginx, postgres…')}
+                          placeholderTextColor={theme.textSecondary}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          style={[styles.searchInput, { color: theme.text }]}
+                        />
+                      </View>
+                      <Pressable
+                        onPress={() => {
+                          setPicking(false);
+                          setSearch('');
+                        }}
+                        hitSlop={8}>
+                        <ThemedText style={[styles.sub, styles.bold, { color: theme.accent }]}>
+                          {tr('Готово', 'Done')}
+                        </ThemedText>
+                      </Pressable>
+                    </View>
                     <ThemedText
                       style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
-                      {tr(
-                        'Системные сервисы скрыты — найдите их поиском.',
-                        'System services are hidden — use search to find them.',
-                      )}
+                      {tr('Нажмите на сервис, чтобы следить за ним', 'Tap a service to watch it')}
                     </ThemedText>
-                  )}
-                </View>
-              )}
-            </Group>
+                    {systemd.loading && !systemd.data && (
+                      <SkeletonSection rows={4} header={false} />
+                    )}
+                    <ErrorText error={systemd.error} />
+                    {candidates.map((s) => {
+                      const k = serviceKind(s);
+                      return (
+                        <Pressable
+                          key={s.name}
+                          onPress={() => watchService(s.name)}
+                          style={({ pressed }) => [
+                            styles.pickRow,
+                            pressed && { backgroundColor: theme.backgroundSelected },
+                          ]}>
+                          <View
+                            style={[
+                              styles.dot,
+                              {
+                                backgroundColor:
+                                  k === 'running'
+                                    ? theme.success
+                                    : k === 'failed'
+                                      ? theme.danger
+                                      : theme.textSecondary,
+                              },
+                            ]}
+                          />
+                          <View style={styles.flex}>
+                            <ThemedText style={styles.title} numberOfLines={1}>
+                              {shortService(s.name)}
+                            </ThemedText>
+                            <ThemedText
+                              style={[styles.sub, { color: theme.textSecondary }]}
+                              numberOfLines={1}>
+                              {s.description}
+                            </ThemedText>
+                          </View>
+                          <SymbolView
+                            name={{ ios: 'plus', android: 'add', web: 'add' }}
+                            size={16}
+                            tintColor={theme.accent}
+                          />
+                        </Pressable>
+                      );
+                    })}
+                    {canAddTyped && (
+                      <Pressable
+                        onPress={() => watchService(typedUnit)}
+                        style={({ pressed }) => [styles.pickRow, pressed && { opacity: 0.6 }]}>
+                        <ThemedText style={[styles.sub, { color: theme.accent }]}>
+                          {tr(
+                            `Следить за «${shortService(typedUnit)}», даже если его пока нет`,
+                            `Watch "${shortService(typedUnit)}" even if it doesn't exist yet`,
+                          )}
+                        </ThemedText>
+                      </Pressable>
+                    )}
+                    {systemd.data && candidates.length === 0 && !canAddTyped && (
+                      <ThemedText
+                        style={[styles.sub, styles.pickNote, { color: theme.textSecondary }]}>
+                        {tr('Ничего не найдено', 'Nothing found')}
+                      </ThemedText>
+                    )}
+                    {!needle && systemd.data && (
+                      <ThemedText
+                        style={[styles.small, styles.pickNote, { color: theme.textSecondary }]}>
+                        {tr(
+                          'Системные сервисы скрыты — найдите их поиском.',
+                          'System services are hidden — use search to find them.',
+                        )}
+                      </ThemedText>
+                    )}
+                  </View>
+                )}
+              </RuleSection>
 
-            {other.length > 0 && (
-              <Group
-                header={tr('Другие правила', 'Other rules')}
-                footer={tr(
-                  'Созданы вручную или для контейнеров, которых больше нет.',
-                  'Created manually or for containers that no longer exist.',
-                )}>
-                {other.map((r) => (
-                  <ToggleRow
-                    key={r.id}
-                    title={ruleLabel(r) || describeRule(r)}
-                    subtitle={describeRule(r)}
-                    on={r.enabled}
-                    onToggle={(v) =>
-                      setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
-                    }
-                    onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
-                  />
-                ))}
-              </Group>
-            )}
+              {other.length > 0 && (
+                <RuleSection
+                  {...section('other')}
+                  icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
+                  color="#5856D6"
+                  title={tr('Другие правила', 'Other rules')}
+                  summary={other.map((r) => r.enabled && (ruleLabel(r) || describeRule(r)))}
+                  footer={tr(
+                    'Созданы вручную или для контейнеров, которых больше нет.',
+                    'Created manually or for containers that no longer exist.',
+                  )}>
+                  {other.map((r) => (
+                    <ToggleRow
+                      key={r.id}
+                      title={ruleLabel(r) || describeRule(r)}
+                      subtitle={describeRule(r)}
+                      on={r.enabled}
+                      onToggle={(v) =>
+                        setDraft(rules.map((x) => (x.id === r.id ? { ...x, enabled: v } : x)))
+                      }
+                      onDelete={() => setDraft(rules.filter((x) => x.id !== r.id))}
+                    />
+                  ))}
+                </RuleSection>
+              )}
+            </View>
 
             {!q.data.default && (
               <Pressable
@@ -1244,52 +1373,6 @@ export default function AlertsScreen() {
         )}
 
         {server && server.host !== 'demo' && <HostWatch server={server} />}
-
-        {/* Phone */}
-        <Group
-          header={tr('Куда приходят алерты', 'Where alerts go')}
-          footer={tr(
-            'Фоновая проверка, тихие часы и сводка общие для телефона: они в «Алерты и боты» на главном экране.',
-            'Background checks, quiet hours and the digest are phone-wide: see Alerts and bots on the home screen.',
-          )}>
-          <View style={styles.row}>
-            <IconBox icon={{ ios: 'bolt.fill', android: 'bolt', web: 'bolt' }} color="#FF9500" />
-            <View style={styles.flex}>
-              <ThemedText style={styles.title}>
-                {tr('Push от сервера', 'Push from server')}
-              </ThemedText>
-              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {tr(
-                  'мгновенно, даже когда приложение закрыто',
-                  'instant, even when the app is closed',
-                )}
-              </ThemedText>
-            </View>
-            <SmallButton
-              label={tr('Подключить', 'Connect')}
-              disabled={!!busy || muted}
-              onPress={enablePush}
-            />
-          </View>
-          <Pressable
-            onPress={() => router.push({ pathname: '/server/[id]/channels', params: { id } })}
-            style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
-            <IconBox icon={{ ios: 'message.fill', android: 'chat', web: 'chat' }} color="#1A62F2" />
-            <View style={styles.flex}>
-              <ThemedText style={styles.title}>
-                {tr('Боты и каналы: A-chat, Telegram…', 'Bots and channels: A-chat, Telegram…')}
-              </ThemedText>
-              <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {tr('общие и свои только для этого сервера', "shared ones and this server's own")}
-              </ThemedText>
-            </View>
-            <SymbolView
-              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-              size={13}
-              tintColor={theme.textSecondary}
-            />
-          </Pressable>
-        </Group>
 
         {dirty && <View style={styles.saveSpacer} />}
       </Screen>
@@ -1385,6 +1468,79 @@ function Group({
   );
 }
 
+/** A folded set of rules: closed, it says what is watched. */
+function RuleSection({
+  icon,
+  color,
+  title,
+  summary,
+  footer,
+  isOpen,
+  onOpen,
+  children,
+}: {
+  icon: Icon;
+  color: string;
+  title: string;
+  /** Names of what is on. */
+  summary: string | (string | false | undefined)[];
+  footer?: string;
+  isOpen: boolean;
+  onOpen: () => void;
+  children: ReactNode;
+}) {
+  const theme = useTheme();
+  const on = (Array.isArray(summary) ? summary : [summary]).filter(Boolean).join(', ');
+  const items = (Array.isArray(children) ? children.flat() : [children]).filter(Boolean);
+  return (
+    <View style={[styles.groupBody, { backgroundColor: theme.backgroundElement }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: isOpen }}
+        onPress={onOpen}
+        style={({ pressed }) => [
+          styles.row,
+          pressed && { backgroundColor: theme.backgroundSelected },
+        ]}>
+        <IconBox icon={icon} color={on ? color : '#8E8E93'} />
+        <View style={styles.flex}>
+          <ThemedText style={[styles.title, styles.bold]}>{title}</ThemedText>
+          {!isOpen && (
+            <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={2}>
+              {on || tr('не следим', 'off')}
+            </ThemedText>
+          )}
+        </View>
+        <SymbolView
+          name={
+            isOpen
+              ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+              : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+          }
+          size={13}
+          weight="semibold"
+          tintColor={theme.textSecondary}
+        />
+      </Pressable>
+      {isOpen &&
+        items.map((child, i) => (
+          <View key={i}>
+            <View style={[styles.separator, { backgroundColor: theme.border }]} />
+            {child}
+          </View>
+        ))}
+      {isOpen && footer && (
+        <>
+          <View style={[styles.separator, { backgroundColor: theme.border }]} />
+          <ThemedText style={[styles.sectionFooter, { color: theme.textSecondary }]}>
+            {footer}
+          </ThemedText>
+        </>
+      )}
+    </View>
+  );
+}
+
 function Notice({ title, tone, children }: { title: string; tone?: string; children: ReactNode }) {
   const theme = useTheme();
   return (
@@ -1471,7 +1627,12 @@ function ToggleRow({
             {title}
           </ThemedText>
           {subtitle ? (
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={2}>
+            <ThemedText
+              style={[
+                styles.sub,
+                { color: onToggle && onPress && on ? theme.accent : theme.textSecondary },
+              ]}
+              numberOfLines={2}>
               {subtitle}
             </ThemedText>
           ) : null}
@@ -1674,6 +1835,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   group: { gap: 6 },
+  sections: { gap: 8 },
+  sectionFooter: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16, paddingVertical: 10 },
+  ownNote: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6 },
   groupHeader: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
   groupFooter: { fontSize: 13, lineHeight: 18, marginHorizontal: 16 },
   groupBody: { borderRadius: 12, overflow: 'hidden' },
