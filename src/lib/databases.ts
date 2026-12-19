@@ -67,7 +67,7 @@ const inDocker = (kind: DbKind, name: string, inner: string) =>
   `docker exec -i ${kind === 'redis' ? `-e SM_PW=${requirepass(name)} ` : ''}${name} sh -c ${shq(DOCKER_LOGIN[kind] + inner)}`;
 
 /** Runs `inner` where the database is, logged in as its administrator. */
-function inDb(db: Pick<Db, 'kind' | 'where' | 'name'>, inner: string) {
+export function inDb(db: Pick<Db, 'kind' | 'where' | 'name'>, inner: string) {
   if (db.where === 'docker') return inDocker(db.kind, shq(db.name), inner);
   return db.kind === 'postgres'
     ? `su postgres -s /bin/sh -c ${shq(`cd /; U=postgres; ${inner}`)}`
@@ -286,7 +286,7 @@ export const DUMPS_DIR = '/var/backups/databases';
 
 const RE_DBNAME = /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,62}$/;
 
-const DUMP_EXT: Record<DbKind, string> = {
+export const DUMP_EXT: Record<DbKind, string> = {
   postgres: 'dump',
   mysql: 'sql.gz',
   mongo: 'archive.gz',
@@ -294,7 +294,7 @@ const DUMP_EXT: Record<DbKind, string> = {
 };
 
 /** The shell command that writes the dump of `dbName` to stdout. */
-function dumpBody(db: Db, dbName: string): string {
+export function dumpBody(db: Db, dbName: string): string {
   switch (db.kind) {
     case 'postgres':
       return inDb(db, `pg_dump -w -U "$U" -Fc ${dbName}`);
@@ -313,14 +313,14 @@ function dumpBody(db: Db, dbName: string): string {
 }
 
 /** Is the file in "$1" a whole dump. */
-const DUMP_OK: Record<DbKind, string> = {
+export const DUMP_OK: Record<DbKind, string> = {
   postgres: '[ "$(head -c 5 "$1")" = PGDMP ]',
   mysql: 'gzip -t "$1" 2>/dev/null && gunzip -c "$1" | tail -c 300 | grep -q "Dump completed"',
   mongo: 'gzip -t "$1" 2>/dev/null || [ -s "$1" ]',
   redis: 'case "$(head -c 6 "$1")" in REDIS*|VALKEY*) true;; *) false;; esac',
 };
 
-const dumpTag = (db: Pick<Db, 'where' | 'name'>) =>
+export const dumpTag = (db: Pick<Db, 'where' | 'name'>) =>
   `${db.where}-${db.name.replace(/[^\w.-]/g, '_')}-`;
 
 /** Dumps one database; ends with "__FILE__path", or fails leaving nothing behind. */
@@ -382,10 +382,15 @@ export function dumpSource(
 ): { kind: DbKind | null; db?: Db; name?: string } {
   const kind =
     (Object.keys(DUMP_EXT) as DbKind[]).find((k) => file.endsWith(`.${DUMP_EXT[k]}`)) ?? null;
-  const base = file.match(/^(.+)-\d{8}-\d{6}\.[a-z.]+$/)?.[1];
+  // "auto/<server>/<file>": a scheduled one, its folder says where it is from.
+  const [, folder, short] = file.match(/^auto\/([^/]+)\/(.+)$/) ?? [];
+  const base = (short ?? file).match(/^(.+)-\d{8}-\d{6}\.[a-z.]+$/)?.[1];
   if (!kind || !base) return { kind };
   const db = dbs
-    .filter((d) => d.kind === kind && base.startsWith(dumpTag(d)))
+    .filter(
+      (d) =>
+        d.kind === kind && base.startsWith(dumpTag(d)) && (!folder || `${folder}-` === dumpTag(d)),
+    )
     .sort((a, b) => b.name.length - a.name.length)[0];
   return db ? { kind, db, name: base.slice(dumpTag(db).length) } : { kind };
 }
@@ -410,7 +415,7 @@ export function restoreScript(
   into: string,
   replace: boolean,
 ): string {
-  if (!/^[\w@.:-]+$/.test(file) || !/^[\w@.:-]+$/.test(db.name))
+  if (!validDump(file) || !/^[\w@.:-]+$/.test(db.name))
     throw new Error(tr('Некорректный файл', 'Invalid file'));
   if (replace ? !RE_DBNAME.test(into) : !validNewDb(into))
     throw new Error(
@@ -567,9 +572,13 @@ export function createDb(server: Server, db: Db, name: string, password: string)
 
 // ---------- dump files ----------
 
+/** A file right in the dumps folder, or a scheduled one in auto/<server>/. */
+const validDump = (file: string) =>
+  /^(auto\/[\w.-]+\/)?[\w@.:-]+$/.test(file) && !file.split('/').includes('..');
+
 export type DumpFile = { file: string; path: string; kb: number; at: number };
 
-export const DUMPS_COMMAND = `D=${DUMPS_DIR}; [ -d "$D" ] && for f in "$D"/*; do case "$f" in *.part|*.err|*.rc) continue;; esac; [ -f "$f" ] && printf '%s\\t%s\\t%s\\n' "$(basename "$f")" "$(du -k "$f" | cut -f1)" "$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f")"; done; echo __DUMPS_OK__`;
+export const DUMPS_COMMAND = `D=${DUMPS_DIR}; [ -d "$D" ] && for f in "$D"/* "$D"/auto/*/*; do case "$f" in *.part|*.err|*.rc) continue;; esac; [ -f "$f" ] && printf '%s\\t%s\\t%s\\n' "\${f#$D/}" "$(du -k "$f" | cut -f1)" "$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f")"; done; echo __DUMPS_OK__`;
 
 export function parseDumps(stdout: string): DumpFile[] {
   if (!stdout.includes('__DUMPS_OK__')) return [];
@@ -587,7 +596,7 @@ export function parseDumps(stdout: string): DumpFile[] {
 }
 
 export function deleteDump(server: Server, file: string) {
-  if (!/^[\w@.:-]+$/.test(file)) throw new Error(tr('Некорректный файл', 'Invalid file'));
+  if (!validDump(file)) throw new Error(tr('Некорректный файл', 'Invalid file'));
   return logged(server, tr(`Удалён дамп ${file}`, `Deleted dump ${file}`), async () => {
     const r = await runShell(server, `rm -f ${DUMPS_DIR}/${file}`, { root: true });
     if (r.exitCode !== 0)

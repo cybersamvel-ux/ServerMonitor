@@ -8,6 +8,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { askText } from '@/components/text-prompt';
 import { confirmAction, ErrorText } from '@/components/ui';
+import { DumpScheduleSheet, dumpJobState } from '@/components/dump-schedule-sheet';
 import { PanelNotice } from '@/components/panel-notice';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { showSheet } from '@/lib/action-sheet';
@@ -45,11 +46,21 @@ import {
   type DumpFile,
 } from '@/lib/databases';
 import { genPassword } from '@/lib/docker-run';
+import {
+  DUMP_JOBS_COMMAND,
+  dumpJobId,
+  parseDumpJobs,
+  removeDumpJob,
+  runDumpJob,
+  setDumpJob,
+  type DumpJob,
+} from '@/lib/dump-schedule';
 import { download } from '@/lib/files';
 import { when } from '@/lib/history';
 import { locale, tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
-import { getServer } from '@/lib/servers';
+import { cronText } from '@/lib/schedule';
+import { getServer, type Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState } from '@/lib/refresh-tracker';
 
@@ -63,6 +74,7 @@ const ICONS = {
 } as const;
 
 const parseD = (r: { stdout: string }) => parseDumps(r.stdout);
+const parseJ = (r: { stdout: string }) => parseDumpJobs(r.stdout);
 const parseC = (r: { stdout: string }) => parseDbConfigs(r.stdout);
 const parseP = (r: { stdout: string }) => parseDbPanels(r.stdout);
 const parsePre = (r: { stdout: string }) => parseDbPrecheck(r.stdout);
@@ -138,12 +150,17 @@ export default function DatabasesScreen() {
   const dbs = q.data ?? [];
   /** The database server whose whole list is open. */
   const [all, setAll] = useState('');
+  const jobs = useShellQuery(id, DUMP_JOBS_COMMAND, parseJ, { root: true });
+  const [allDumps, setAllDumps] = useState(false);
+  /** The database server whose dump schedule is open. */
+  const [plan, setPlan] = useState<{ id: string; title: string } | null>(null);
   const conf = useShellQuery(id, DB_CONFIGS_COMMAND, parseC, { root: true });
   const panels = useShellQuery(id, DB_PANELS_COMMAND, parseP, { root: true });
   const pre = useShellQuery(id, DB_PRECHECK_COMMAND, parsePre, { root: true });
   const refreshAll = () => {
     q.refresh();
     dumps.refresh();
+    jobs.refresh();
     conf.refresh();
     panels.refresh();
     pre.refresh();
@@ -197,6 +214,13 @@ export default function DatabasesScreen() {
     if (ok) await act(`install-${kind}`, () => installDb(s, kind), tr('Установлено', 'Installed'));
   };
 
+  /** Its dump schedule goes with it: there is nothing to dump any more. The dumps stay. */
+  const uninstall = async (s: Server, d: Db, withData: boolean) => {
+    await uninstallDb(s, d, withData);
+    const job = jobs.data?.find((j) => j.id === dumpJobId(d));
+    if (job) await removeDumpJob(s, job);
+  };
+
   const remove = (d: Db) => {
     const s = getServer(id);
     if (!s || busy) return;
@@ -222,7 +246,7 @@ export default function DatabasesScreen() {
                 tr('Удалить', 'Remove'),
               )
             )
-              void act(key, () => uninstallDb(s, d, false), tr('Удалено', 'Removed'));
+              void act(key, () => uninstall(s, d, false), tr('Удалено', 'Removed'));
           },
         },
         {
@@ -241,7 +265,7 @@ export default function DatabasesScreen() {
                 tr('имя сервера', 'the server’s name'),
               )
             )
-              void act(key, () => uninstallDb(s, d, true), tr('Удалено', 'Removed'));
+              void act(key, () => uninstall(s, d, true), tr('Удалено', 'Removed'));
           },
         },
       ],
@@ -356,12 +380,49 @@ export default function DatabasesScreen() {
   };
   const panelList = panels.data ?? [];
 
+  const where = (d: Pick<Db, 'kind' | 'where' | 'name'>) =>
+    d.where === 'host' ? DB_NAMES[d.kind] : d.name;
+  /** Database servers that can be dumped, and schedules whose server is gone. */
+  const plans: { id: string; title: string; db?: Db; job?: DumpJob }[] = [
+    ...dbs
+      .filter((d) => (d.active && !d.error) || jobs.data?.some((j) => j.id === dumpJobId(d)))
+      .map((d) => ({
+        id: dumpJobId(d),
+        title: where(d),
+        db: d,
+        job: jobs.data?.find((j) => j.id === dumpJobId(d)),
+      })),
+    ...(jobs.data ?? [])
+      .filter((j) => !dbs.some((d) => dumpJobId(d) === j.id))
+      .map((j) => ({ id: j.id, title: where(j), job: j })),
+  ];
+  const open = plan && plans.find((p) => p.id === plan.id);
+  const now = Math.floor((jobs.updatedAt ?? 0) / 1000);
+
+  const runPlan = async (key: string, fn: () => Promise<string | null | undefined>) => {
+    if (busy) return;
+    setBusy(key);
+    try {
+      const note = await fn();
+      if (note) Alert.alert(tr('Готово', 'Done'), note);
+    } catch (e) {
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      jobs.refresh();
+      dumps.refresh();
+      setBusy(null);
+    }
+  };
+
   /** "shop · a-chat-postgres-1" instead of a file name that doesn't fit. */
   const dumpTitle = (f: DumpFile) => {
     const src = dumpSource(f.file, dbs);
     return src.db
       ? `${src.kind === 'redis' ? 'Redis' : src.name} · ${src.db.where === 'host' ? DB_NAMES[src.db.kind] : src.db.name}`
-      : f.file;
+      : baseName(f.file);
   };
 
   const dump = async (d: Db, names: string[]) => {
@@ -521,7 +582,7 @@ export default function DatabasesScreen() {
               ' To restore it, the database it was made from has to be running.',
             )
           : '';
-    showSheet(f.file, `${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}.${about}`, [
+    showSheet(baseName(f.file), `${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}.${about}`, [
       ...(src.kind === 'redis'
         ? []
         : targets.slice(0, 4).map((d) => ({
@@ -548,7 +609,7 @@ export default function DatabasesScreen() {
             const local = await download(s, true, f.path, f.kb * 1024);
             if (Platform.OS === 'web' || !(await Sharing.isAvailableAsync()))
               Alert.alert(tr('Скачано', 'Downloaded'), local.uri);
-            else await Sharing.shareAsync(local.uri, { dialogTitle: f.file });
+            else await Sharing.shareAsync(local.uri, { dialogTitle: baseName(f.file) });
           } catch (e) {
             Alert.alert(
               tr('Не скачалось', 'Download failed'),
@@ -563,7 +624,7 @@ export default function DatabasesScreen() {
         text: tr('Удалить', 'Delete'),
         destructive: true,
         run: () =>
-          Alert.alert(tr('Удалить дамп?', 'Delete the dump?'), f.file, [
+          Alert.alert(tr('Удалить дамп?', 'Delete the dump?'), baseName(f.file), [
             { text: tr('Отмена', 'Cancel'), style: 'cancel' },
             {
               text: tr('Удалить', 'Delete'),
@@ -806,6 +867,112 @@ export default function DatabasesScreen() {
           </ListSection>
         );
       })}
+      {q.data && jobs.data && plans.length > 0 && (
+        <ListSection
+          header={tr('Дампы по расписанию', 'Scheduled dumps')}
+          footer={tr(
+            'Все базы сами, старые копии удаляются. Если дамп не сделается, придёт уведомление.',
+            'All databases by themselves, old copies are deleted. If a dump fails, you get an alert.',
+          )}>
+          {plans.map((p) => {
+            const st = p.job && dumpJobState(p.job, now);
+            const bad = st?.bad || (p.job && !p.db);
+            return (
+              <ListRow
+                key={p.id}
+                icon={{ ios: 'clock.arrow.circlepath', android: 'schedule', web: 'schedule' }}
+                iconColor={bad ? '#FF3B30' : p.job ? '#34C759' : '#8E8E93'}
+                title={p.title}
+                subtitle={
+                  !p.job
+                    ? tr('не настроено', 'not set up')
+                    : !p.db
+                      ? tr('базы на сервере больше нет', 'the database is no longer on the server')
+                      : [p.job.schedule && cronText(p.job.schedule), st!.text]
+                          .filter(Boolean)
+                          .join(' · ')
+                }
+                right={busy === `plan:${p.id}` ? <ActivityIndicator /> : undefined}
+                chevron={busy !== `plan:${p.id}`}
+                onPress={() => setPlan({ id: p.id, title: p.title })}
+              />
+            );
+          })}
+        </ListSection>
+      )}
+      {open && (
+        <DumpScheduleSheet
+          key={open.id}
+          title={open.title}
+          job={open.job}
+          bytes={
+            open.db?.kind === 'redis'
+              ? (open.db.memory ?? 0)
+              : (open.db?.sizes.reduce((n, x) => n + x.bytes, 0) ?? 0)
+          }
+          now={now}
+          busy={!!busy}
+          missing={!open.db}
+          onClose={() => setPlan(null)}
+          onSave={(schedule, keep) => {
+            const s = getServer(id);
+            const d = open.db;
+            if (!s || !d) return;
+            const first = !open.job;
+            setPlan(null);
+            void runPlan(`plan:${open.id}`, async () => {
+              const note = await setDumpJob(s, d, schedule, keep);
+              // The first one at once: it shows whether everything works.
+              if (first) await runDumpJob(s, { id: open.id, name: d.name });
+              return (
+                note ??
+                (first
+                  ? tr(
+                      'Расписание включено, первые дампы уже сделаны.',
+                      'The schedule is on, the first dumps are made.',
+                    )
+                  : null)
+              );
+            });
+          }}
+          onRun={() => {
+            const s = getServer(id);
+            const j = open.job;
+            if (!s || !j) return;
+            setPlan(null);
+            void runPlan(`plan:${open.id}`, async () => {
+              await runDumpJob(s, j);
+              return tr('Дампы сделаны.', 'The dumps are made.');
+            });
+          }}
+          onOff={() => {
+            const s = getServer(id);
+            const j = open.job;
+            if (!s || !j) return;
+            Alert.alert(
+              tr('Выключить дампы по расписанию?', 'Switch scheduled dumps off?'),
+              tr(
+                'Новых не будет. Уже сделанные останутся на сервере.',
+                'No new ones are made. Those already made stay on the server.',
+              ),
+              [
+                { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+                {
+                  text: tr('Выключить', 'Switch off'),
+                  style: 'destructive',
+                  onPress: () => {
+                    setPlan(null);
+                    void runPlan(`plan:${j.id}`, async () => {
+                      await removeDumpJob(s, j);
+                      return null;
+                    });
+                  },
+                },
+              ],
+            );
+          }}
+        />
+      )}
       {!!dumps.data?.length && (
         <ListSection
           header={tr('Дампы', 'Dumps')}
@@ -813,18 +980,26 @@ export default function DatabasesScreen() {
             `Нажмите на дамп, чтобы скачать его или восстановить. Лежат в ${DUMPS_DIR}.`,
             `Tap a dump to download or restore it. Kept in ${DUMPS_DIR}.`,
           )}>
-          {dumps.data.map((f) => (
+          {dumps.data.slice(0, allDumps ? undefined : 10).map((f) => (
             <ListRow
               key={f.file}
               icon={{ ios: 'doc.zipper', android: 'folder_zip', web: 'folder_zip' }}
               iconColor="#FF9F0A"
               title={dumpTitle(f)}
-              subtitle={`${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}`}
+              subtitle={`${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}${f.file.startsWith('auto/') ? tr(' · по расписанию', ' · scheduled') : ''}`}
               right={busy === f.file ? <ActivityIndicator /> : undefined}
               onPress={() => dumpMenu(f)}
               chevron
             />
           ))}
+          {dumps.data.length > 10 && !allDumps && (
+            <ListRow
+              icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
+              iconColor="#8E8E93"
+              title={tr(`ещё ${dumps.data.length - 10}`, `${dumps.data.length - 10} more`)}
+              onPress={() => setAllDumps(true)}
+            />
+          )}
         </ListSection>
       )}
       {q.data && (

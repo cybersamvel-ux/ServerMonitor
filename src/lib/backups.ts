@@ -299,6 +299,35 @@ export function addBackup(server: Server, name: string, target: string, hours: n
   );
 }
 
+/** Watches a file the app itself makes, or changes how often it is expected. */
+export function watchFile(server: Server, name: string, target: string, hours: number) {
+  return updateRules(server, (rules) =>
+    rules.some((r) => r.metric === 'backup_age' && r.target === target)
+      ? rules.map((r) =>
+          r.metric === 'backup_age' && r.target === target ? { ...r, threshold: hours } : r,
+        )
+      : [
+          ...rules,
+          {
+            id: newRuleId(),
+            name: name.slice(0, 100),
+            enabled: true,
+            metric: 'backup_age',
+            op: '>',
+            threshold: hours,
+            forSeconds: 0,
+            target,
+          },
+        ],
+  );
+}
+
+export function unwatch(server: Server, target: string) {
+  return updateRules(server, (rules) =>
+    rules.filter((r) => r.metric !== 'backup_age' || r.target !== target),
+  );
+}
+
 // ---------- cron jobs ----------
 
 /** Marker files of cron jobs; everyone may enter, each file belongs to its job's user. */

@@ -78,7 +78,7 @@ function Periods({
   );
 }
 
-function Sheet({
+export function Sheet({
   title,
   subtitle,
   close,

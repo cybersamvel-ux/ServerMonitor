@@ -663,7 +663,7 @@ const STALE_JOB = tr(
 const USER_RE = /^[a-z_][a-z0-9_.-]*\$?$/i;
 
 /** Rewrites a user's crontab with `edit` applied to its lines; keeps a backup. */
-async function editCrontab(server: Server, user: string, edit: (lines: string[]) => string[]) {
+export async function editCrontab(server: Server, user: string, edit: (lines: string[]) => string[]) {
   if (!USER_RE.test(user)) throw new Error(tr('Некорректный пользователь', 'Invalid user'));
   const u = shq(user);
   // A crontab that could not be read must not look like an empty one: it would be overwritten.
