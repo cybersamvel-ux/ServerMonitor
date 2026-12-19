@@ -1,18 +1,24 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import type { SymbolViewProps } from 'expo-symbols';
+import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
-import { ListRow, ListSection } from '@/components/grouped-list';
+import { ContainerCard, isUp, type Container } from '@/components/container-card';
+import { FoldIcon, InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
+import { useAgentAction } from '@/hooks/use-agent-action';
 import { useTheme } from '@/hooks/use-theme';
+import { describeContainer } from '@/lib/docker-format';
+import { useDockerStats } from '@/lib/docker-stats';
+import { useServerMonitor } from '@/lib/monitor';
 import { execInContainer, inspectCommand, parseInspect } from '@/lib/docker-tools';
 import { showSheet } from '@/lib/action-sheet';
-import { runShell } from '@/lib/agent';
+import { runShell, useAgentQuery } from '@/lib/agent';
 import { CONTAINER_SITES_COMMAND, parseContainerSites, removeApp } from '@/lib/docker-extras';
 import { tr } from '@/lib/i18n';
 import { isWindows, useServerPlatform } from '@/lib/platform';
@@ -165,6 +171,47 @@ export default function ContainerScreen() {
     );
   };
 
+  // Live state and load: the same as in the list of containers.
+  const ps = useAgentQuery<Container[]>(id, ['docker', 'ps'], { pollMs: 10_000 });
+  const row = d && ps.data?.find((c) => c.id.slice(0, 12) === d.id || c.name === d.name);
+  const state = row ? describeContainer(row.state, row.status, row.crashed) : null;
+  const up = !!state && isUp(state.kind);
+  const ready = !!ps.data || !!ps.error;
+  const { stats, error: statsError } = useDockerStats(id, up);
+  const stat = row ? (stats.get(row.id) ?? stats.get(row.name)) : undefined;
+  const monitor = useServerMonitor(id, 10_000);
+  const { run: act, busy: acting } = useAgentAction(id);
+
+  const [open, setOpen] = useState<string[]>([]);
+  /** A row that unfolds more rows under it. */
+  const fold = (
+    key: string,
+    icon: SymbolViewProps['name'],
+    color: string,
+    title: string,
+    value: string | undefined,
+    rows: ReactNode[],
+  ) => {
+    const isOpen = open.includes(key);
+    return [
+      <ListRow
+        key={key}
+        icon={icon}
+        iconColor={color}
+        title={title}
+        value={value}
+        right={<FoldIcon open={isOpen} />}
+        onPress={() => setOpen((x) => (isOpen ? x.filter((k) => k !== key) : [...x, key]))}
+      />,
+      ...(isOpen ? rows : []),
+    ];
+  };
+  const note = (key: string, text: string) => (
+    <ThemedText key={key} type="small" themeColor="textSecondary" style={styles.note} selectable>
+      {text}
+    </ThemedText>
+  );
+
   const reveal = (key: string) =>
     setShown((s) => {
       const n = new Set(s);
@@ -174,34 +221,57 @@ export default function ContainerScreen() {
     });
 
   return (
-    <Screen refreshing={q.loading && !!d} onRefresh={q.refresh}>
+    <Screen
+      refreshing={q.loading && !!d}
+      onRefresh={() => {
+        q.refresh();
+        ps.refresh();
+      }}>
       <Stack.Screen options={{ title: d?.name ?? tr('Контейнер', 'Container') }} />
       <ErrorText error={q.error} />
-      {q.loading && !d && <ScreenSkeleton card={120} sections={[4, 3]} />}
-      {d && (
+      {((q.loading && !d) || (d && !ready)) && <ScreenSkeleton card={200} sections={[3, 5]} />}
+      {d && ready && (
         <>
-          <ListSection>
-            <ListRow
-              icon={{ ios: 'shippingbox.fill', android: 'inventory_2', web: 'inventory_2' }}
-              iconColor="#0A84FF"
-              title={d.image}
-              subtitle={`id ${d.id}${d.project ? ` · Compose: ${d.project}/${d.service}` : ''}${d.health ? ` · ${tr('здоровье', 'health')}: ${d.health}` : ''}`}
+          {row && state ? (
+            <ContainerCard
+              open
+              c={row}
+              kind={state.kind}
+              label={state.label}
+              detail={state.detail}
+              stats={up ? stat : undefined}
+              statsPending={up && !stat && !statsError}
+              cores={monitor.metrics?.cpu.cores ?? 1}
+              hostMem={monitor.metrics?.memory.total ?? 0}
+              working={!!acting}
+              disabled={!!acting}
+              alertsOn={null}
+              onAction={(action, confirm) =>
+                act(['docker', 'action', action, row.id], {
+                  confirm,
+                  onDone: () => {
+                    ps.refresh();
+                    q.refresh();
+                  },
+                })
+              }
+              onLogs={() =>
+                router.push({
+                  pathname: '/server/[id]/logs',
+                  params: { id, container: row.id, name: row.name },
+                })
+              }
+              onTerminal={
+                up
+                  ? () =>
+                      router.push({
+                        pathname: '/server/[id]/terminal',
+                        params: { id, kind: 'docker', cid: d.id, cname: d.name },
+                      })
+                  : undefined
+              }
             />
-            <ListRow
-              icon={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
-              iconColor="#8E8E93"
-              title={tr('Перезапуск при падении', 'Restart policy')}
-              subtitle={RESTART[d.restart] ?? d.restart}
-            />
-            {!!d.cmd && (
-              <ListRow
-                icon={{ ios: 'terminal', android: 'terminal', web: 'terminal' }}
-                iconColor="#8E8E93"
-                title={tr('Команда запуска', 'Start command')}
-                subtitle={d.cmd}
-              />
-            )}
-          </ListSection>
+          ) : null}
 
           <ListSection header={tr('Управление', 'Manage')}>
             {!isWindows(platform) && (
@@ -266,168 +336,216 @@ export default function ContainerScreen() {
                 chevron
               />
             )}
-          </ListSection>
-
-          <ListSection
-            header={tr('Выполнить внутри', 'Run inside')}
-            footer={tr(
-              'Терминал — интерактивная оболочка в контейнере (bash или sh): vim, top, всё как обычно. Ниже — одна команда через sh -c, до 60 секунд.',
-              'The terminal is an interactive shell in the container (bash or sh): vim, top, everything as usual. Below: one command via sh -c, up to 60 seconds.',
-            )}>
-            <View style={styles.pad}>
-              <Button
-                title={tr('Открыть терминал', 'Open terminal')}
-                variant="secondary"
-                onPress={() =>
-                  router.push({
-                    pathname: '/server/[id]/terminal',
-                    params: { id, kind: 'docker', cid: d.id, cname: d.name },
-                  })
-                }
-              />
-              <Input
-                value={cmd}
-                onChangeText={setCmd}
-                placeholder={tr('Например: ls /app', 'For example: ls /app')}
-                autoCapitalize="none"
-                autoCorrect={false}
-                onSubmitEditing={() => run()}
-                returnKeyType="go"
-              />
-              <View style={styles.quick}>
-                {QUICK.map((c) => (
-                  <Pressable
-                    key={c}
-                    onPress={() => {
-                      setCmd(c);
-                      run(c);
-                    }}
-                    disabled={busy}
-                    style={[styles.chip, { backgroundColor: theme.backgroundSelected }]}>
-                    <ThemedText type="code" style={styles.chipText}>
-                      {c}
-                    </ThemedText>
-                  </Pressable>
-                ))}
-              </View>
-              <Button
-                title={tr('Выполнить', 'Run')}
-                loading={busy}
-                disabled={busy || !cmd.trim()}
-                onPress={() => run()}
-              />
-              {out && (
-                <Pressable onLongPress={() => Clipboard.setStringAsync(out.text)}>
-                  <ThemedText
-                    style={[styles.small, { color: out.rc ? theme.danger : theme.textSecondary }]}>
-                    {`$ ${out.cmd}${out.rc ? ` — ${tr('код', 'code')} ${out.rc}` : ''}`}
-                  </ThemedText>
-                  <ThemedText type="code" style={styles.mono} selectable>
-                    {out.text || tr('(пусто)', '(empty)')}
-                  </ThemedText>
-                </Pressable>
+            <ListRow
+              icon={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
+              iconColor="#FF3B30"
+              title={tr('Алерты', 'Alerts')}
+              subtitle={tr(
+                'Падение, проверка, процессор, память',
+                'Crash, health check, CPU, memory',
               )}
-            </View>
+              onPress={() =>
+                router.push({ pathname: '/server/[id]/alerts', params: { id, container: d.name } })
+              }
+              chevron
+            />
           </ListSection>
 
-          <ListSection
-            header={`${tr('Переменные окружения', 'Environment variables')} · ${d.env.length}`}
-            footer={tr(
-              'Пароли, токены и ключи скрыты — нажмите, чтобы показать. Долгое нажатие — скопировать.',
-              'Passwords, tokens and keys are hidden. Tap to show, long-press to copy.',
-            )}>
-            {d.env.map((e) => (
-              <Pressable
-                key={e.key}
-                onPress={e.secret ? () => reveal(e.key) : undefined}
-                onLongPress={() => Clipboard.setStringAsync(`${e.key}=${e.value}`)}
-                style={[styles.envRow, { borderTopColor: theme.border }]}>
-                <ThemedText type="code" style={styles.envKey}>
-                  {e.key}
-                </ThemedText>
-                <ThemedText
-                  type="code"
-                  style={[styles.envVal, { color: theme.textSecondary }]}
-                  numberOfLines={shown.has(e.key) ? undefined : 2}>
-                  {e.secret && !shown.has(e.key)
-                    ? tr('•••••••• (нажмите)', '•••••••• (tap)')
-                    : e.value || '—'}
-                </ThemedText>
-              </Pressable>
-            ))}
+          <ListSection header={tr('Подробнее', 'Details')}>
+            {up &&
+              fold(
+                'run',
+                { ios: 'terminal', android: 'terminal', web: 'terminal' },
+                '#48484A',
+                tr('Выполнить команду', 'Run a command'),
+                undefined,
+                [
+                  <View key="run-form" style={styles.pad}>
+                    <Input
+                      value={cmd}
+                      onChangeText={setCmd}
+                      placeholder={tr('Например: ls /app', 'For example: ls /app')}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      onSubmitEditing={() => run()}
+                      returnKeyType="go"
+                    />
+                    <View style={styles.quick}>
+                      {QUICK.map((c) => (
+                        <Pressable
+                          key={c}
+                          onPress={() => {
+                            setCmd(c);
+                            run(c);
+                          }}
+                          disabled={busy}
+                          style={[styles.chip, { backgroundColor: theme.backgroundSelected }]}>
+                          <ThemedText type="code" style={styles.chipText}>
+                            {c}
+                          </ThemedText>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <Button
+                      title={tr('Выполнить', 'Run')}
+                      loading={busy}
+                      disabled={busy || !cmd.trim()}
+                      onPress={() => run()}
+                    />
+                    {out && (
+                      <Pressable onLongPress={() => Clipboard.setStringAsync(out.text)}>
+                        <ThemedText
+                          style={[
+                            styles.small,
+                            { color: out.rc ? theme.danger : theme.textSecondary },
+                          ]}>
+                          {`$ ${out.cmd}${out.rc ? ` — ${tr('код', 'code')} ${out.rc}` : ''}`}
+                        </ThemedText>
+                        <ThemedText type="code" style={styles.mono} selectable>
+                          {out.text || tr('(пусто)', '(empty)')}
+                        </ThemedText>
+                      </Pressable>
+                    )}
+                  </View>,
+                ],
+              )}
+            {d.env.length > 0 &&
+              fold(
+                'env',
+                { ios: 'key.fill', android: 'key', web: 'key' },
+                '#FF9500',
+                tr('Переменные окружения', 'Environment variables'),
+                String(d.env.length),
+                [
+                  ...d.env.map((e) => (
+                    <Pressable
+                      key={`env/${e.key}`}
+                      onPress={e.secret ? () => reveal(e.key) : undefined}
+                      onLongPress={() => Clipboard.setStringAsync(`${e.key}=${e.value}`)}
+                      style={styles.envRow}>
+                      <ThemedText type="code" style={styles.envKey}>
+                        {e.key}
+                      </ThemedText>
+                      <ThemedText
+                        type="code"
+                        style={[styles.envVal, { color: theme.textSecondary }]}
+                        numberOfLines={shown.has(e.key) ? undefined : 2}>
+                        {e.secret && !shown.has(e.key)
+                          ? tr('•••••••• (нажмите)', '•••••••• (tap)')
+                          : e.value || '—'}
+                      </ThemedText>
+                    </Pressable>
+                  )),
+                  note(
+                    'env-note',
+                    tr(
+                      'Пароли и ключи скрыты: нажмите, чтобы показать. Долгое нажатие копирует.',
+                      'Passwords and keys are hidden: tap to show. Long-press copies.',
+                    ),
+                  ),
+                ],
+              )}
+            {d.mounts.length > 0 &&
+              fold(
+                'mounts',
+                { ios: 'externaldrive.fill', android: 'storage', web: 'storage' },
+                '#5856D6',
+                tr('Тома и папки', 'Volumes and folders'),
+                String(d.mounts.length),
+                d.mounts.map((m) => (
+                  <ListRow
+                    key={`mount/${m.target}`}
+                    icon={
+                      m.type === 'volume'
+                        ? { ios: 'externaldrive.fill', android: 'storage', web: 'storage' }
+                        : { ios: 'folder.fill', android: 'folder', web: 'folder' }
+                    }
+                    iconColor={m.type === 'volume' ? '#5856D6' : '#FF9500'}
+                    title={m.target}
+                    subtitle={`${m.type === 'volume' ? `${tr('том', 'volume')} ${m.name ?? ''}` : m.type === 'bind' ? tr('папка', 'folder') : m.type} · ${m.source}${m.rw ? '' : tr(' · только чтение', ' · read-only')}`}
+                    onPress={
+                      m.source.startsWith('/')
+                        ? () =>
+                            router.push({
+                              pathname: '/server/[id]/files',
+                              params: { id, path: m.source, root: '1' },
+                            })
+                        : undefined
+                    }
+                  />
+                )),
+              )}
+            {d.ports.length > 0 &&
+              fold(
+                'ports',
+                { ios: 'arrow.left.arrow.right', android: 'swap_horiz', web: 'swap_horiz' },
+                d.ports.some((p) => p.host && !p.host.startsWith('127.')) ? '#FF9500' : '#34C759',
+                tr('Порты', 'Ports'),
+                String(d.ports.length),
+                d.ports.map((p) => (
+                  <ListRow
+                    key={`port/${p.container}/${p.host}`}
+                    icon={{
+                      ios: 'arrow.left.arrow.right',
+                      android: 'swap_horiz',
+                      web: 'swap_horiz',
+                    }}
+                    iconColor={
+                      !p.host ? '#8E8E93' : p.host.startsWith('127.') ? '#34C759' : '#FF9500'
+                    }
+                    title={p.host ? `${p.host} → ${p.container}` : p.container}
+                    subtitle={
+                      !p.host
+                        ? tr('только внутри сети Docker', 'only inside the Docker network')
+                        : p.host.startsWith('127.')
+                          ? tr('только для самого сервера', 'only for the server itself')
+                          : tr('открыт наружу — в обход ufw', 'open to the internet, bypassing ufw')
+                    }
+                  />
+                )),
+              )}
+            {d.networks.length > 0 &&
+              fold(
+                'networks',
+                { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
+                '#30B0C7',
+                tr('Сети', 'Networks'),
+                String(d.networks.length),
+                d.networks.map((n) => (
+                  <ListRow
+                    key={`net/${n.name}`}
+                    icon={{
+                      ios: 'point.3.connected.trianglepath.dotted',
+                      android: 'hub',
+                      web: 'hub',
+                    }}
+                    iconColor="#30B0C7"
+                    title={n.name}
+                    subtitle={n.ip || tr('без адреса', 'no address')}
+                  />
+                )),
+              )}
+            {fold(
+              'about',
+              { ios: 'info.circle.fill', android: 'info', web: 'info' },
+              '#8E8E93',
+              tr('О контейнере', 'About the container'),
+              undefined,
+              [
+                <InfoRow key="image" label={tr('Образ', 'Image')} value={d.image} />,
+                <InfoRow key="id" label="ID" value={d.id} mono />,
+                d.project && (
+                  <InfoRow key="compose" label="Compose" value={`${d.project} / ${d.service}`} />
+                ),
+                <InfoRow
+                  key="restart"
+                  label={tr('Перезапуск', 'Restart')}
+                  value={RESTART[d.restart] ?? d.restart}
+                />,
+                !!d.cmd && note('cmd', tr(`Команда запуска: ${d.cmd}`, `Start command: ${d.cmd}`)),
+              ],
+            )}
           </ListSection>
-
-          {d.mounts.length > 0 && (
-            <ListSection
-              header={tr('Тома и папки', 'Volumes and folders')}
-              footer={tr(
-                'Нажмите, чтобы открыть папку на сервере в «Файлах».',
-                'Tap to open the folder on the server in Files.',
-              )}>
-              {d.mounts.map((m) => (
-                <ListRow
-                  key={m.target}
-                  icon={
-                    m.type === 'volume'
-                      ? { ios: 'externaldrive.fill', android: 'storage', web: 'storage' }
-                      : { ios: 'folder.fill', android: 'folder', web: 'folder' }
-                  }
-                  iconColor={m.type === 'volume' ? '#5856D6' : '#FF9500'}
-                  title={m.target}
-                  subtitle={`${m.type === 'volume' ? `${tr('том', 'volume')} ${m.name ?? ''}` : m.type === 'bind' ? tr('папка', 'folder') : m.type} · ${m.source}${m.rw ? '' : tr(' · только чтение', ' · read-only')}`}
-                  onPress={
-                    m.source.startsWith('/')
-                      ? () =>
-                          router.push({
-                            pathname: '/server/[id]/files',
-                            params: { id, path: m.source, root: '1' },
-                          })
-                      : undefined
-                  }
-                />
-              ))}
-            </ListSection>
-          )}
-
-          {d.ports.length > 0 && (
-            <ListSection header={tr('Порты', 'Ports')}>
-              {d.ports.map((p) => (
-                <ListRow
-                  key={p.container + p.host}
-                  icon={{ ios: 'arrow.left.arrow.right', android: 'swap_horiz', web: 'swap_horiz' }}
-                  iconColor={
-                    !p.host ? '#8E8E93' : p.host.startsWith('127.') ? '#34C759' : '#FF9500'
-                  }
-                  title={p.host ? `${p.host} → ${p.container}` : p.container}
-                  subtitle={
-                    !p.host
-                      ? tr('только внутри сети Docker', 'only inside the Docker network')
-                      : p.host.startsWith('127.')
-                        ? tr('только для самого сервера', 'only for the server itself')
-                        : tr('открыт наружу — в обход ufw', 'open to the internet, bypassing ufw')
-                  }
-                />
-              ))}
-            </ListSection>
-          )}
-
-          {d.networks.length > 0 && (
-            <ListSection header={tr('Сети', 'Networks')}>
-              {d.networks.map((n) => (
-                <ListRow
-                  key={n.name}
-                  icon={{
-                    ios: 'point.3.connected.trianglepath.dotted',
-                    android: 'hub',
-                    web: 'hub',
-                  }}
-                  iconColor="#30B0C7"
-                  title={n.name}
-                  subtitle={n.ip || tr('без адреса', 'no address')}
-                />
-              ))}
-            </ListSection>
-          )}
 
           {!isWindows(platform) && (
             <ListSection
@@ -452,8 +570,8 @@ export default function ContainerScreen() {
 }
 
 const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
   pad: { padding: 12, gap: 10 },
+  note: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16, paddingVertical: 10 },
   quick: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
   chipText: { fontSize: 12 },
@@ -463,7 +581,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     gap: 2,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
   envKey: { fontSize: 13, fontWeight: '600' },
   envVal: { fontSize: 12, lineHeight: 16 },
