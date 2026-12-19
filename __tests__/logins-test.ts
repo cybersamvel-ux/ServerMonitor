@@ -1,5 +1,12 @@
 import { tr } from '@/lib/i18n';
-import { aggregateLogLines, loginsCommand, LOGINS_COMMAND, parseLogins, parseMyAddress } from '@/lib/logins';
+import { parseMyAddress } from '@/lib/blocked';
+import {
+  aggregateLogLines,
+  loginsCommand,
+  LOGINS_COMMAND,
+  parseLogins,
+  sessionTime,
+} from '@/lib/logins';
 
 // REAL: LOGINS_COMMAND as root in debian:12 (no systemd; rsyslog → /var/log/auth.log with ISO
 // timestamps). alice logged in with two keys (127.0.0.1) and holds a pts session from ::1,
@@ -238,5 +245,15 @@ describe('loginsCommand', () => {
   test('unix by default, PowerShell on Windows', () => {
     expect(loginsCommand()).toBe(LOGINS_COMMAND);
     expect(loginsCommand({ family: 'windows' } as never)).not.toBe(LOGINS_COMMAND);
+  });
+});
+
+describe('sessionTime', () => {
+  const now = Date.UTC(2027, 0, 2, 12);
+  test("both formats, in the server's zone; no year means the latest such day", () => {
+    expect(sessionTime('2027-01-01 10:00', '+0300', now)).toBe(Date.UTC(2027, 0, 1, 7));
+    expect(sessionTime('Dec 18 09:06', '+0000', now)).toBe(Date.UTC(2026, 11, 18, 9, 6));
+    expect(sessionTime('Jan 2 11:00', '+0000', now)).toBe(Date.UTC(2027, 0, 2, 11));
+    expect(sessionTime('сегодня', '+0000', now)).toBeUndefined();
   });
 });

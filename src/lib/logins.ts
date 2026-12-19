@@ -1,18 +1,25 @@
 /**
  * Who logged in over SSH: current sessions, successful logins and failed
  * attempts for the last 7 days, aggregated on the server (a brute-forced
- * server has hundreds of thousands of log lines), and blocking an address.
- * Logs: journald, else auth.log (Debian, FreeBSD), secure (RHEL), messages
- * (Alpine). Windows: the OpenSSH/Operational event log, aggregated on the phone.
+ * server has hundreds of thousands of log lines).
+ * Logs: auth.log (Debian, FreeBSD), secure (RHEL), messages (Alpine) when they are being
+ * written, else journald: on a large journal it takes minutes where a file takes a moment. Windows: the OpenSSH/Operational event log, aggregated on the phone.
  */
-import { runShell, shq } from './agent';
-import { isWindows, platformOf, psCommand, type ServerPlatform } from './platform';
-import { validIp } from './fail2ban';
+import { runShell } from './agent';
+import { isWindows, psCommand, type ServerPlatform } from './platform';
 import type { Server } from './servers';
 import { logged } from './action-log';
-import { tr } from './i18n';
+import { pl, tr } from './i18n';
 
-export type Session = { user: string; tty: string; since: string; from: string };
+export type Session = {
+  user: string;
+  tty: string;
+  /** As the server writes it, in its own time zone. */
+  since: string;
+  from: string;
+  /** `since` in ms, when it could be read. */
+  at?: number;
+};
 
 export type Login = {
   user: string;
@@ -146,19 +153,25 @@ export const LOGINS_COMMAND = [
   'me=${SSH_CLIENT%% *}',
   'if [ -z "$me" ] && [ -r /proc/$$/stat ]; then p=$$; for i in 1 2 3 4 5 6 7 8; do p=$(sed \'s/.*) [A-Za-z] //\' /proc/$p/stat 2>/dev/null | cut -d" " -f1); [ -n "$p" ] && [ "$p" -gt 1 ] || break; c=$( (tr "\\0" "\\n" < /proc/$p/environ) 2>/dev/null | sed -n "s/^SSH_CLIENT=//p"); [ -n "$c" ] && { me=${c%% *}; break; }; done; fi',
   'echo "me=$me"',
-  "who 2>/dev/null | sed 's/^/W /'",
-  'L=/tmp/sm-auth.$$',
+  'echo "tz=$(date +%z)"',
+  // New systems no longer keep utmp and `who` is empty there: logind knows.
+  'w=$(who 2>/dev/null)',
+  `if [ -n "$w" ]; then echo "$w" | sed 's/^/W /'; elif command -v loginctl >/dev/null 2>&1; then for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{ print $1 }'); do loginctl show-session "$s" -p Name -p TTY -p RemoteHost -p Timestamp -p State 2>/dev/null | awk -F= '{ v[$1] = $2 } END { split(v["Timestamp"], t, " "); if (v["TTY"] != "" && v["State"] != "closing") print "W", v["Name"], v["TTY"], t[2], substr(t[3], 1, 5), "(" v["RemoteHost"] ")" }'; done; fi`,
+  'L=$(mktemp /tmp/sm-auth.XXXXXX) || exit 1',
   'PAT="Accepted |Failed |Invalid user |authenticating user .*preauth"',
-  // OpenSSH 9.8+ logs from sshd-session; several _COMM= matches are OR-ed.
-  `journalctl --since "${SINCE_DAYS} days ago" -o short-unix --no-pager _COMM=sshd _COMM=sshd-session _COMM=sshd-auth 2>/dev/null | grep -E "$PAT" > $L`,
-  'if [ -s $L ]; then echo src=journal; else',
   // Syslog files: their dates ("Dec 17 22:00:01" in local time, or ISO 8601) → unix time.
-  `  cat /var/log/auth.log.1 /var/log/auth.log.0 /var/log/auth.log /var/log/secure.1 /var/log/secure /var/log/messages.1 /var/log/messages.0 /var/log/messages 2>/dev/null | grep -E "sshd.*($PAT)" | awk -v now="$(date +%s)" -v tz="$(date +%z)" -v yr="$(date +%Y)" -v days=${SINCE_DAYS} '${SYSLOG_TIME.replace(/'/g, `'\\''`)}' > $L`,
-  '  [ -s $L ] && echo src=file || echo src=none',
-  'fi',
+  String.raw`for f in $(find /var/log -maxdepth 1 \( -name 'auth.log*' -o -name 'secure*' -o -name 'messages*' \) -mtime -8 2>/dev/null); do case $f in *.gz) gzip -dc "$f";; *.xz) xz -dc "$f";; *.bz2) bzip2 -dc "$f";; *) cat "$f";; esac; done 2>/dev/null | grep -aE "sshd.*($PAT)" | awk -v now="$(date +%s)" -v tz="$(date +%z)" -v yr="$(date +%Y)" -v days=${SINCE_DAYS} '${SYSLOG_TIME.replace(/'/g, `'\\''`)}' > $L`,
+  // 2: the file is being written and covers the whole week; 1: being written; 0: abandoned.
+  'now=$(date +%s); use=0',
+  String.raw`if [ -s $L ] && [ -n "$(find /var/log -maxdepth 1 \( -name auth.log -o -name secure -o -name messages \) -mtime -1 2>/dev/null)" ]; then use=$(awk -v from=$((now - ${SINCE_DAYS} * 86400 + 43200)) '$1 > 0 && $1 < from { f = 1; exit } END { print f + 1 }' $L); fi`,
+  // A short file: the journal may go further back, but isn't waited for too long.
+  'lim=; [ $use = 1 ] && command -v timeout >/dev/null 2>&1 && lim="timeout 20"',
+  // OpenSSH 9.8+ logs from sshd-session; several _COMM= matches are OR-ed.
+  `if [ $use != 2 ] && command -v journalctl >/dev/null 2>&1; then { $lim journalctl --since "${SINCE_DAYS} days ago" -o short-unix --no-pager _COMM=sshd _COMM=sshd-session _COMM=sshd-auth 2>/dev/null || echo CUT; } | grep -E "$PAT|^CUT$" > $L.j; fi`,
+  'if [ -s $L.j ] && { [ $use = 0 ] || ! grep -q "^CUT$" $L.j; }; then mv $L.j $L; echo src=journal; elif [ -s $L ]; then echo src=file; else echo src=none; fi',
   `awk -v now="$(date +%s)" '${AWK.replace(/'/g, `'\\''`)}' $L > $L.out 2>/dev/null`,
   'grep "^[AT] " $L.out; grep "^F " $L.out | sort -k3 -rn | head -40',
-  'rm -f $L $L.out',
+  'rm -f $L $L.j $L.out',
   'for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do [ -f "$f" ] && ssh-keygen -lf "$f" 2>/dev/null | awk \'{c = ""; for (i = 3; i < NF; i++) c = c (c == "" ? "" : " ") $i; print "K", $2, c}\'; done',
   "S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd); \"$S\" -T 2>/dev/null | grep -i '^passwordauthentication ' | sed 's/^/P /'",
   'fail2ban-client ping >/dev/null 2>&1 && echo f2b=1',
@@ -277,6 +290,26 @@ export function aggregateLogLines(lines: string[], now: number): string[] {
   return out;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "2026-12-17 10:00" or "Dec 18 09:06" (no year: the latest such day) in zone "+0300" → ms. */
+export function sessionTime(since: string, zone: string, now: number): number | undefined {
+  const z = `${zone.slice(0, 3)}:${zone.slice(3)}`;
+  const iso = since.match(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d)$/);
+  const c = since.match(/^([A-Z][a-z]{2}) (\d{1,2}) (\d\d:\d\d)$/);
+  const at = (day: string, time: string) => Date.parse(`${day}T${time}:00${z}`);
+  let ms = NaN;
+  if (iso) ms = at(iso[1], iso[2]);
+  else if (c && MONTHS.includes(c[1])) {
+    const md = `${String(MONTHS.indexOf(c[1]) + 1).padStart(2, '0')}-${c[2].padStart(2, '0')}`;
+    const year = new Date(now).getUTCFullYear();
+    ms = [year + 1, year, year - 1]
+      .map((y) => at(`${y}-${md}`, c[3]))
+      .find((t) => t <= now + 60_000) as number;
+  }
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 export function parseLogins(stdout: string): Logins {
   if (!stdout.includes('__LOGINS_OK__'))
     throw new Error(tr('Сервер не вернул журнал входов', 'The server returned no login log'));
@@ -294,6 +327,7 @@ export function parseLogins(stdout: string): Logins {
     since: SINCE_DAYS * 86400,
   };
   const keys = new Map<string, string>();
+  const zone = stdout.match(/^tz=([+-]\d{4})/m)?.[1];
   const ms = (s: string | undefined) => (Number(s) || 0) * 1000;
   let all = stdout.split('\n').map((l) => l.trim());
   const events = all.filter((l) => l.startsWith('L ')).map((l) => l.slice(2));
@@ -318,7 +352,8 @@ export function parseLogins(stdout: string): Logins {
       const since = (
         /^[A-Za-z]{3}$/.test(time[0] ?? '') ? time.slice(0, 3) : time.slice(0, 2)
       ).join(' ');
-      r.sessions.push({ user: p[1], tty: p[2], since, from });
+      const at = zone ? sessionTime(since, zone, Date.now()) : undefined;
+      r.sessions.push({ user: p[1], tty: p[2], since, from, ...(at ? { at } : {}) });
     } else if (p[0] === 'A' && p.length >= 8) {
       r.logins.push({
         user: p[1],
@@ -360,79 +395,6 @@ export const METHOD_LABEL: Record<string, string> = {
 
 // ---------- actions ----------
 
-export type BlockMethod = 'fail2ban' | 'ufw' | 'firewalld' | 'iptables' | 'windows';
-
-/**
- * Blocks an address: fail2ban's sshd jail (for its ban time) when it runs,
- * else a ufw / firewalld rule, else iptables (until reboot).
- */
-async function blockIpRaw(server: Server, ip: string, me: string): Promise<BlockMethod> {
-  const addr = ip.trim();
-  if (!validIp(addr) || addr.includes('/'))
-    throw new Error(tr('Некорректный адрес', 'Invalid address'));
-  if (addr === me)
-    throw new Error(
-      tr(
-        'Это адрес, с которого сейчас подключено приложение',
-        'This is the address the app is connected from right now',
-      ),
-    );
-  // Never lock the app out: check its own address even if the caller didn't know it.
-  if (!me && !isWindows(platformOf(server))) {
-    const mine = parseMyAddress((await runShell(server, MY_ADDRESS_COMMAND)).stdout);
-    if (mine && mine === addr)
-      throw new Error(
-        tr(
-          'Это адрес, с которого сейчас подключено приложение',
-          'This is the address the app is connected from right now',
-        ),
-      );
-  }
-  const v6 = addr.includes(':');
-  const q = shq(addr);
-  if (isWindows(platformOf(server))) {
-    const r = await runShell(
-      server,
-      psCommand(
-        `try { New-NetFirewallRule -DisplayName 'ServerMonitor: block ${addr}' -Direction Inbound -RemoteAddress '${addr}' -Action Block -ErrorAction Stop | Out-Null; '__BLOCKED__windows' } catch { $_.Exception.Message }`,
-      ),
-    );
-    if (!r.stdout.includes('__BLOCKED__windows'))
-      throw new Error(
-        `${r.stdout}\n${r.stderr}`.trim().split('\n').slice(-3).join('\n') ||
-          tr('Не удалось заблокировать', 'Couldn’t block'),
-      );
-    return 'windows';
-  }
-  const cmd = [
-    `if fail2ban-client status sshd >/dev/null 2>&1; then fail2ban-client set sshd banip ${q} >/dev/null && echo __BLOCKED__fail2ban; exit 0; fi`,
-    `if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then ufw insert 1 deny from ${q} to any comment ServerMonitor >/dev/null && echo __BLOCKED__ufw; exit 0; fi`,
-    `if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --permanent --add-rich-rule='rule family="${v6 ? 'ipv6' : 'ipv4'}" source address="${addr}" drop' >/dev/null && firewall-cmd --reload >/dev/null && echo __BLOCKED__firewalld; exit 0; fi`,
-    `if command -v ${v6 ? 'ip6tables' : 'iptables'} >/dev/null 2>&1; then ${v6 ? 'ip6tables' : 'iptables'} -I INPUT -s ${q} -j DROP && echo __BLOCKED__iptables; exit 0; fi`,
-    'echo __NOFW__',
-  ].join('\n');
-  const r = await runShell(server, cmd, { root: true });
-  const m = r.stdout.match(/__BLOCKED__(\w+)/);
-  if (!m && r.stdout.includes('__NOFW__'))
-    throw new Error(
-      tr(
-        'Нет fail2ban, ufw, firewalld или iptables — заблокируйте адрес в своём файрволе (например, pf) вручную.',
-        'There’s no fail2ban, ufw, firewalld or iptables — block the address in your firewall (pf, for example) by hand.',
-      ),
-    );
-  if (!m)
-    throw new Error(
-      `${r.stderr}\n${r.stdout}`.trim().split('\n').slice(-3).join('\n') ||
-        tr('Не удалось заблокировать', 'Couldn’t block'),
-    );
-  return m[1] as BlockMethod;
-}
-
-/** The address this SSH connection comes from, asked without sudo (sudo drops SSH_CLIENT). */
-export const MY_ADDRESS_COMMAND = 'echo "me=${SSH_CLIENT%% *}"';
-export const parseMyAddress = (stdout: string) =>
-  (stdout.match(/^me=(\S+)/m)?.[1] ?? '').replace(/^::ffff:/, '');
-
 /** Ends a login session by its terminal (pts/3). */
 async function endSessionRaw(server: Server, tty: string) {
   if (!/^(pts\/\d+|tty\w+)$/.test(tty))
@@ -450,8 +412,14 @@ export function endSession(server: Server, tty: string) {
   );
 }
 
-export function blockIp(server: Server, ip: string, me: string) {
-  return logged(server, tr(`Заблокирован ${ip}`, `Blocked ${ip}`), () =>
-    blockIpRaw(server, ip, me),
-  );
+/** «5 минут назад», «2 дня назад». */
+export function agoText(ms: number, now: number) {
+  const m = Math.max(0, Math.floor((now - ms) / 60_000));
+  if (m < 1) return tr('только что', 'just now');
+  const back = tr('назад', 'ago');
+  if (m < 60) return `${m} ${pl(m, 'минуту', 'минуты', 'минут', 'minute', 'minutes')} ${back}`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} ${pl(h, 'час', 'часа', 'часов', 'hour', 'hours')} ${back}`;
+  const d = Math.floor(h / 24);
+  return `${d} ${pl(d, 'день', 'дня', 'дней', 'day', 'days')} ${back}`;
 }

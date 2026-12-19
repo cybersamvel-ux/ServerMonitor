@@ -14,10 +14,11 @@ import {
 
 import { Button } from '@/components/button';
 import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
+import type { RowAction } from '@/components/row-actions';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { SiteForm } from '@/components/site-form';
-import { SiteRow, type SiteAction } from '@/components/site-row';
+import { SiteRow } from '@/components/site-row';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { ThemedText } from '@/components/themed-text';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
@@ -231,7 +232,7 @@ export default function SitesScreen() {
       );
     });
 
-  const actionsOf = (s: SiteView): SiteAction[] => [
+  const actionsOf = (s: SiteView): RowAction[] => [
     {
       icon: { ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' },
       label: tr('Проверить', 'Check'),

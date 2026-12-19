@@ -1,8 +1,8 @@
-import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { FoldIcon } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
+import { RowActions, type RowAction } from '@/components/row-actions';
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import { tr } from '@/lib/i18n';
@@ -17,13 +17,6 @@ import {
   type SiteResult,
   type SiteView,
 } from '@/lib/sites';
-
-export type SiteAction = {
-  icon: SymbolViewProps['name'];
-  label: string;
-  danger?: boolean;
-  onPress: () => void;
-};
 
 /** A watched site: its state in one look, a tap unfolds the numbers and the actions. */
 export function SiteRow({
@@ -44,7 +37,7 @@ export function SiteRow({
   first: boolean;
   open: boolean;
   onToggle: () => void;
-  actions: SiteAction[];
+  actions: RowAction[];
 }) {
   const theme = useTheme();
   // Speed and uptime come from the agent's own record.
@@ -163,30 +156,7 @@ export function SiteRow({
               <ThemedText style={[styles.factText, styles.value]}>{b}</ThemedText>
             </View>
           ))}
-          <View style={styles.actions}>
-            {actions.map((a) => (
-              <Pressable
-                key={a.label}
-                onPress={a.onPress}
-                disabled={busy}
-                accessibilityRole="button"
-                style={({ pressed }) => [
-                  styles.action,
-                  { backgroundColor: theme.backgroundSelected },
-                  (pressed || busy) && { opacity: 0.5 },
-                ]}>
-                <SymbolView
-                  name={a.icon}
-                  size={14}
-                  tintColor={a.danger ? theme.danger : theme.accent}
-                />
-                <ThemedText
-                  style={[styles.actionText, { color: a.danger ? theme.danger : theme.accent }]}>
-                  {a.label}
-                </ThemedText>
-              </Pressable>
-            ))}
-          </View>
+          <RowActions actions={actions} disabled={busy} />
         </View>
       )}
     </View>
@@ -238,14 +208,4 @@ const styles = StyleSheet.create({
   fact: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
   factText: { fontSize: 15, lineHeight: 20 },
   value: { flexShrink: 1, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
-  action: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 36,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-  },
-  actionText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
 });
