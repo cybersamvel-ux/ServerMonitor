@@ -5,7 +5,6 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   AppState,
@@ -14,6 +13,7 @@ import {
   StyleSheet,
   Modal,
   ScrollView,
+  StatusBar,
   Text,
   TextInput,
   View,
@@ -31,7 +31,10 @@ import { Button } from '@/components/button';
 import { tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import { getServer, useServer } from '@/lib/servers';
-import { updateSettings, useSettings } from '@/lib/settings';
+import { useSnippets, type Snippet } from '@/lib/snippets';
+import { getSettings, updateSettings, useSettings } from '@/lib/settings';
+import { shq } from '@/lib/agent';
+import { askEnd } from '@/lib/terminal/ask-end';
 import { terminalPage } from '@/lib/terminal/page';
 import {
   TERM_FONTS,
@@ -46,10 +49,17 @@ import {
   bytesToBase64,
   clearSessionHistory,
   closeSession,
+  cursorKey,
   getSession,
   joinChunks,
+  leftByUser,
   listenSession,
+  pasteText,
+  plainPunctuation,
+  redrawSession,
   resizeSession,
+  restartSession,
+  sessionReplay,
   startSession,
   nextTab,
   serverTabs,
@@ -57,6 +67,7 @@ import {
   targetTitle,
   useSessionsVersion,
   writeSession,
+  type Session,
   type TermTarget,
 } from '@/lib/terminal/sessions';
 import { showSheet } from '@/lib/action-sheet';
@@ -91,6 +102,11 @@ function targetOf(p: Params): TermTarget {
 
 const FONT_MIN = 9;
 const FONT_MAX = 22;
+
+function buildPage() {
+  const s = getSettings();
+  return terminalPage(s.terminalFont, s.terminalTheme, s.terminalFontFamily);
+}
 
 export default function TerminalScreen() {
   const params = useLocalSearchParams<Params>();
@@ -132,10 +148,13 @@ export default function TerminalScreen() {
   const [alt, setAlt] = useState(false);
   const [line, setLine] = useState('');
   const [combos, setCombos] = useState(false);
-  // The first font size the page was built with; later changes go through smFont.
-  const [html] = useState(() =>
-    terminalPage(settings.terminalFont, settings.terminalTheme, settings.terminalFontFamily),
-  );
+  // The page as built when it opened; later changes of its look go through sm* functions.
+  // The system may kill its process: a new one is built with the current look.
+  const [view, setView] = useState(() => ({ n: 0, html: buildPage() }));
+  const rebuild = () => setView((v) => ({ n: v.n + 1, html: buildPage() }));
+  // What the program in the terminal switched on: arrow keys and paste follow it.
+  const mode = useRef({ app: false, paste: false });
+  const snippets = useSnippets();
   const colors = termTheme(settings.terminalTheme);
   const [looks, setLooks] = useState(false);
 
@@ -177,13 +196,18 @@ export default function TerminalScreen() {
     resizeSession(key, size.current.cols, size.current.rows);
     const off = listenSession(key, push);
     const s = getSession(key);
+    const replay = (x: Session) =>
+      web.current?.injectJavaScript(`window.smReplay('${bytesToBase64(sessionReplay(x))}');true;`);
     if (s && s.state !== 'closed') {
-      if (s.chunks.length) push(joinChunks(s.chunks));
+      if (s.chunks.length) {
+        replay(s);
+        redrawSession(key);
+      }
     } else if (!s?.error) {
       // Nothing running (or it ended while the screen was closed): a fresh shell.
       clearSessionHistory(key);
       connect();
-    } else if (s.chunks.length) push(joinChunks(s.chunks));
+    } else if (s.chunks.length) replay(s);
     return off;
   }, [page, key, push, connect]);
 
@@ -196,8 +220,23 @@ export default function TerminalScreen() {
     return () => sub.remove();
   }, [key, connect]);
 
+  // The connection dropped under a tmux session: attach again by itself, once per drop.
+  const dropped =
+    session?.state === 'closed' &&
+    session.tmux &&
+    !session.error &&
+    session.exitCode == null &&
+    (session.ranMs ?? 0) > 5000;
+  useEffect(() => {
+    if (!dropped || !page) return;
+    const h = setTimeout(() => {
+      if (AppState.currentState === 'active') connect();
+    }, 1000);
+    return () => clearTimeout(h);
+  }, [dropped, page, connect]);
+
   const send = (data: string) => {
-    writeSession(key, applyModifiers(data, ctrl, alt));
+    writeSession(key, cursorKey(applyModifiers(data, ctrl, alt), mode.current.app));
     if (ctrl) setCtrl(false);
     if (alt) setAlt(false);
   };
@@ -214,7 +253,11 @@ export default function TerminalScreen() {
       resizeSession(key, size.current.cols, size.current.rows);
       if (m.t === 'ready') setPage((n) => n + 1);
     } else if (m.t === 'in' && m.d) send(m.d);
-    else if (m.t === 'sel') setSelected(m.d ?? '');
+    else if (m.t === 'raw' && m.d) writeSession(key, m.d);
+    else if (m.t === 'mode') {
+      const { app, paste } = m as { app?: boolean; paste?: boolean };
+      mode.current = { app: !!app, paste: !!paste };
+    } else if (m.t === 'sel') setSelected(m.d ?? '');
     else if (m.t === 'haptic') {
       if (Platform.OS !== 'web') void Haptics.selectionAsync().catch(() => {});
     } else if (m.t === 'up') setScrolledUp(!!(m as { up?: boolean }).up);
@@ -244,30 +287,85 @@ export default function TerminalScreen() {
     js(`window.smFontFamily(${JSON.stringify(f.css)})`);
   };
 
-  const paste = async () => {
-    const text = await Clipboard.getStringAsync();
-    if (text) writeSession(key, text.replace(/\r?\n/g, '\r'));
+  /** Puts text into the shell without running it, as far as the shell allows. */
+  const insert = (raw: string) => {
+    const text = pasteText(raw);
+    if (!text) return;
+    const go = () => js(`window.smPaste(${JSON.stringify(text)})`);
+    const lines = text.split('\n').length;
+    // Without paste mode (old bash, sh in containers) every Return runs its line at once.
+    if (lines < 2 || mode.current.paste) return go();
+    Alert.alert(
+      tr(`Вставить строк: ${lines}?`, `Paste ${lines} lines?`),
+      tr(
+        'Эта оболочка выполнит каждую строку сразу, как только получит её.',
+        'This shell runs each line as soon as it gets it.',
+      ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        { text: tr('Вставить', 'Paste'), onPress: go },
+      ],
+    );
+  };
+
+  const paste = async () => insert(await Clipboard.getStringAsync());
+
+  const fresh = async () => {
+    const s = getServer(id);
+    if (!s) return;
+    try {
+      const started = restartSession(s, target, size.current, active.tab);
+      js('window.smReset()');
+      await started;
+    } catch (e) {
+      Alert.alert(
+        tr('Не удалось начать заново', 'Couldn’t start over'),
+        e instanceof Error ? e.message : String(e),
+      );
+    }
   };
 
   const restart = () => {
-    js('window.smReset()');
-    clearSessionHistory(key);
-    connect();
+    if (getSession(key)?.state !== 'open') return void fresh();
+    Alert.alert(
+      tr('Начать заново?', 'Start over?'),
+      tr(
+        'Запущенные в этой вкладке программы остановятся, откроется новая оболочка.',
+        'Programs running in this tab stop and a new shell opens.',
+      ),
+      [
+        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+        {
+          text: tr('Начать заново', 'Start over'),
+          style: 'destructive',
+          onPress: () => void fresh(),
+        },
+      ],
+    );
   };
 
-  /** Ends a tab's session: the screen moves to a neighbouring tab, or closes with the last. */
-  const closeTab = (k: string) => {
-    const i = tabs.findIndex((t) => t.key === k);
-    const rest = tabs.filter((t) => t.key !== k);
-    void closeSession(k);
+  const fromLibrary = (s: Snippet) =>
+    insert(
+      s.root && server && server.username !== 'root' ? `sudo sh -c ${shq(s.command)}` : s.command,
+    );
+
+  /** After a tab is gone the screen moves to a neighbouring one, or closes with the last. */
+  const moveOn = (k: string) => {
     if (k !== key) return;
+    const i = tabs.findIndex((t) => t.key === k);
+    const rest = serverTabs(id).filter((t) => t.key !== k);
     const next = rest[Math.min(Math.max(i, 0), rest.length - 1)];
     if (next) setActive({ target: next.target, tab: next.tab });
     else if (router.canGoBack()) router.back();
   };
 
-  /** Ends the session and closes the screen (or moves to another tab). */
-  const leave = () => closeTab(key);
+  const askClose = (s: Session) => askEnd(s, s.title, () => moveOn(s.key));
+
+  /** Closes the tab whose session has ended. */
+  const leave = () => {
+    void closeSession(key);
+    moveOn(key);
+  };
 
   const openTab = (t: TermTarget) => {
     setSelected('');
@@ -298,33 +396,27 @@ export default function TerminalScreen() {
     ]);
   };
 
-  const end = () =>
-    Alert.alert(
-      tr('Завершить сеанс?', 'End the session?'),
-      session?.tmux
-        ? tr(
-            'Соединение закроется. Сеанс tmux на сервере останется — к нему можно вернуться.',
-            'The connection closes. The tmux session stays on the server, so you can come back to it.',
-          )
-        : tr(
-            'Оболочка на сервере закроется вместе с запущенными в ней программами.',
-            'The shell on the server closes along with programs running in it.',
-          ),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Завершить', 'End'),
-          style: 'destructive',
-          onPress: () => {
-            leave();
-          },
-        },
-      ],
-    );
+  const end = () => session && askClose(session);
 
   const menu = () => {
     const items: { title: string; run: () => void; destructive?: boolean }[] = [
       { title: tr('Вставить', 'Paste'), run: paste },
+      ...(snippets?.length
+        ? [
+            {
+              title: tr('Вставить из сохранённых команд', 'Insert a saved command'),
+              run: () =>
+                showSheet(
+                  tr('Сохранённые команды', 'Saved commands'),
+                  tr(
+                    'Команда встанет в строку, запустить её нужно самому.',
+                    'The command goes to the prompt, you run it yourself.',
+                  ),
+                  snippets.map((s) => ({ text: s.name, run: () => fromLibrary(s) })),
+                ),
+            },
+          ]
+        : []),
       { title: tr('Выделить всё', 'Select all'), run: () => js('window.smSelAll()') },
       {
         title: tr('Копировать (выделение или всё)', 'Copy (selection or all)'),
@@ -344,7 +436,7 @@ export default function TerminalScreen() {
             Alert.alert(
               tr('Сеанс в tmux', 'Session in tmux'),
               tr(
-                'Новые сеансы откроются в tmux, если он есть на сервере: оболочка переживёт обрыв связи и уход приложения в фон, приложение подключится к ней снова. Пролистывать вывод в tmux — жестом или Ctrl-B, затем [.',
+                'Новые сеансы откроются в tmux, если он есть на сервере: оболочка переживёт обрыв связи и уход приложения в фон, приложение подключится к ней снова. Пролистывать вывод в tmux — свайпом или Ctrl-B, затем [.',
                 'New sessions open in tmux when the server has it: the shell survives a dropped connection and the app going to the background, and the app attaches to it again. To scroll in tmux, swipe or press Ctrl-B then [.',
               ),
             );
@@ -358,31 +450,18 @@ export default function TerminalScreen() {
     items.push({ title: tr('Начать заново', 'Start over'), run: restart });
     if (session)
       items.push({ title: tr('Завершить сеанс', 'End session'), run: end, destructive: true });
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: [...items.map((i) => i.title), tr('Отмена', 'Cancel')],
-          cancelButtonIndex: items.length,
-          destructiveButtonIndex: items.findIndex((i) => i.destructive),
-        },
-        (i) => items[i]?.run(),
-      );
-    else
-      Alert.alert(targetTitle(target), undefined, [
-        ...items.map((i) => ({
-          text: i.title,
-          style: i.destructive ? ('destructive' as const) : ('default' as const),
-          onPress: i.run,
-        })),
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-      ]);
+    showSheet(
+      title,
+      undefined,
+      items.map((i) => ({ text: i.title, destructive: i.destructive, run: i.run })),
+    );
   };
 
   const state = session?.state ?? 'connecting';
 
   // The shell ended normally (exit, Ctrl+D): close the screen like a terminal window.
   // Only a shell this screen saw running: one that ended earlier gets a fresh start instead.
-  const exited = state === 'closed' && session?.exitCode === 0 && !session.error;
+  const exited = !!session && leftByUser(session);
   const sawOpen = useRef('');
   useEffect(() => {
     if (state === 'open') sawOpen.current = key;
@@ -401,7 +480,7 @@ export default function TerminalScreen() {
       send(text.slice(-1));
       return;
     }
-    setLine(text);
+    setLine(plainPunctuation(text));
   };
   const submitLine = () => {
     writeSession(key, `${line}\r`);
@@ -415,6 +494,8 @@ export default function TerminalScreen() {
   return (
     <View style={[styles.fill, { backgroundColor: colors.background }]}>
       <Stack.Screen options={{ headerShown: false }} />
+      {/* The terminal's header is dark in the light theme too. */}
+      <StatusBar barStyle="light-content" />
       <View
         style={[
           styles.header,
@@ -454,7 +535,11 @@ export default function TerminalScreen() {
             <Text style={styles.headSubText} numberOfLines={1}>
               {[
                 server ? `${server.username}@${privacy.host(server.host)}` : '',
-                session?.tmux ? 'tmux' : '',
+                session?.tmux
+                  ? 'tmux'
+                  : session?.noTmux
+                    ? tr('tmux не установлен', 'no tmux here')
+                    : '',
                 state === 'connecting'
                   ? tr('подключение', 'connecting')
                   : state === 'closed'
@@ -502,7 +587,7 @@ export default function TerminalScreen() {
                   setScrolledUp(false);
                   setActive({ target: t.target, tab: t.tab });
                 }}
-                onLongPress={() => t && closeTab(t.key)}
+                onLongPress={() => t && askClose(t)}
                 style={[styles.tab, on && styles.tabOn]}>
                 <View
                   style={[
@@ -523,7 +608,7 @@ export default function TerminalScreen() {
                 </Text>
                 {t && (
                   <Pressable
-                    onPress={() => closeTab(t.key)}
+                    onPress={() => askClose(t)}
                     hitSlop={8}
                     accessibilityLabel={tr('Закрыть вкладку', 'Close tab')}>
                     <SymbolView
@@ -584,8 +669,9 @@ export default function TerminalScreen() {
           follow the header, banner, key bar and keyboard instead of fixed offsets. */}
       <View style={[styles.fill, { paddingLeft: insets.left, paddingRight: insets.right }]}>
         <WebView
+          key={view.n}
           ref={web}
-          source={{ html }}
+          source={{ html: view.html }}
           originWhitelist={['*']}
           style={[styles.fill, { backgroundColor: colors.background }]}
           onMessage={onMessage}
@@ -597,7 +683,8 @@ export default function TerminalScreen() {
           contentInsetAdjustmentBehavior="never"
           setSupportMultipleWindows={false}
           javaScriptEnabled
-          onContentProcessDidTerminate={() => web.current?.reload()}
+          onContentProcessDidTerminate={rebuild}
+          onRenderProcessGone={rebuild}
         />
         {!!selected && (
           <View style={[styles.selBar, { top: 10 }]}>

@@ -14,7 +14,6 @@ import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   AppState,
@@ -339,36 +338,14 @@ export default function ServersScreen() {
   };
 
   const bulkUpdateMenu = () => {
-    const pick = (i: number) =>
-      i === 0
-        ? bulkUpdate()
-        : i === 1
-          ? bulkPackages('upgrade-security')
-          : i === 2
-            ? bulkPackages('upgrade-all')
-            : undefined;
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title: tr(`Обновить ${nServers}`, `Update ${nServers}`),
-          options: [
-            tr('Агент smagent', 'smagent agent'),
-            tr('Пакеты: только безопасность', 'Packages: security only'),
-            tr('Пакеты: все', 'Packages: all'),
-            tr('Отмена', 'Cancel'),
-          ],
-          cancelButtonIndex: 3,
-        },
-        pick,
-      );
-    } else {
-      Alert.alert(tr(`Обновить ${nServers}`, `Update ${nServers}`), undefined, [
-        { text: tr('Агент smagent', 'smagent agent'), onPress: () => pick(0) },
-        { text: tr('Пакеты: безопасность', 'Packages: security'), onPress: () => pick(1) },
-        { text: tr('Пакеты: все', 'Packages: all'), onPress: () => pick(2) },
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-      ]);
-    }
+    showSheet(tr(`Обновить ${nServers}`, `Update ${nServers}`), undefined, [
+      { text: tr('Агент smagent', 'smagent agent'), run: bulkUpdate },
+      {
+        text: tr('Пакеты: только безопасность', 'Packages: security only'),
+        run: () => void bulkPackages('upgrade-security'),
+      },
+      { text: tr('Пакеты: все', 'Packages: all'), run: () => void bulkPackages('upgrade-all') },
+    ]);
   };
 
   const bulkMute = () => openMute(chosen.filter((s) => s.host !== 'demo').map((s) => s.id));

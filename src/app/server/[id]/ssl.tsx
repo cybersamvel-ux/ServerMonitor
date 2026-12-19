@@ -2,15 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import {
-  ActionSheetIOS,
-  ActivityIndicator,
-  Alert,
-  Platform,
-  Pressable,
-  StyleSheet,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -18,6 +10,7 @@ import { ErrorText } from '@/components/ui';
 import { PanelNotice } from '@/components/panel-notice';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
+import { showSheet } from '@/lib/action-sheet';
 import { locale, pl, tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -250,22 +243,11 @@ export default function SslScreen() {
       ? tr(`отдаётся на порту ${c.servedPort ?? 443}`, `served on port ${c.servedPort ?? 443}`)
       : c.path;
     const message = `${c.issuerLabel} · ${tr('до', 'until')} ${dateText(c.notAfter)}\n${where}${note ? `\n\n${note}` : ''}`;
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title,
-          message,
-          options: [...items.map((x) => x.label), tr('Отмена', 'Cancel')],
-          cancelButtonIndex: items.length,
-        },
-        (idx) => items[idx]?.run(),
-      );
-    } else {
-      Alert.alert(title, message, [
-        ...items.map((x) => ({ text: x.label, onPress: x.run })),
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-      ]);
-    }
+    showSheet(
+      title,
+      message,
+      items.map((x) => ({ text: x.label, run: x.run })),
+    );
   };
 
   const nearestLevel = nearest ? certLevel(nearest, now) : null;

@@ -5,6 +5,7 @@ import { useColorScheme } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { ActionSheetHost } from '@/components/action-sheet-host';
 import { AppLock } from '@/components/app-lock';
 import { KeyboardBar } from '@/components/keyboard-bar';
 import { useAppShortcuts } from '@/hooks/use-app-shortcuts';
@@ -245,6 +246,7 @@ export default function RootLayout() {
         <TerminalDock />
         <KeyboardBar />
         <TextPromptHost />
+        <ActionSheetHost />
         <AppLock />
       </ThemeProvider>
     </KeyboardProvider>

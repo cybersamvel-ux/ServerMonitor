@@ -1,8 +1,9 @@
+import { showSheet } from '@/lib/action-sheet';
 import { withActivity } from '@/lib/live-activity';
 import { tr, locale } from '@/lib/i18n';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, Alert, Platform } from 'react-native';
+import { ActivityIndicator, Alert, Platform } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { useTheme } from '@/hooks/use-theme';
@@ -167,33 +168,14 @@ function askShutdown(server: Server, setBusy: (b: boolean) => void) {
     { label: tr('Через 5 минут', 'In 5 minutes'), delay: 5 },
     { label: tr('Через 15 минут', 'In 15 minutes'), delay: 15 },
   ];
-  if (Platform.OS === 'ios') {
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: tr('Выключить сервер', 'Shut down server'),
-        message: tr(
-          'Обратно его можно включить только в панели хостинга.',
-          'It can only be turned back on in the hosting panel.',
-        ),
-        options: [...options.map((o) => o.label), tr('Отмена', 'Cancel')],
-        cancelButtonIndex: options.length,
-        destructiveButtonIndex: 0,
-      },
-      (i) => options[i] && run(options[i].delay),
-    );
-  } else {
-    Alert.alert(
-      tr('Выключить сервер', 'Shut down server'),
-      tr(
-        'Обратно его можно включить только в панели хостинга.',
-        'It can only be turned back on in the hosting panel.',
-      ),
-      [
-        ...options.map((o) => ({ text: o.label, onPress: () => run(o.delay) })),
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-      ],
-    );
-  }
+  showSheet(
+    tr('Выключить сервер', 'Shut down server'),
+    tr(
+      'Обратно его можно включить только в панели хостинга.',
+      'It can only be turned back on in the hosting panel.',
+    ),
+    options.map((o, i) => ({ text: o.label, destructive: i === 0, run: () => run(o.delay) })),
+  );
 }
 
 /** Server dashboard: reboot and power off. */

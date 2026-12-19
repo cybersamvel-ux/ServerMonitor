@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 
-import { shq } from '../agent';
+import { runShell, shq } from '../agent';
 import { tr } from '../i18n';
 import { kubePrelude } from '../k8s';
 import { ensurePlatform, isWindows } from '../platform';
@@ -64,13 +64,19 @@ export type CommandOpts = {
   tab?: number;
 };
 
+/** The tmux session a host tab lives in. */
+export function tmuxName(root?: boolean, tab = 0) {
+  return `${TMUX_SESSION}${tab ? `-${tab + 1}` : ''}${root ? '-root' : ''}`;
+}
+
 /** What the PTY runs for a target; undefined = the login shell. */
 export function terminalCommand(t: TermTarget, o: CommandOpts): string | undefined {
   const sudo = !o.needSudo || o.windows ? '' : o.doas ? 'doas ' : `sudo -p ${shq(SUDO_MARK)} `;
   if (t.kind === 'host') {
     const tmux =
       o.tmux && !o.windows
-        ? `tmux new -A -s ${TMUX_SESSION}${o.tab ? `-${o.tab + 1}` : ''}${t.root ? '-root' : ''}`
+        ? // -u: UTF-8 even when the server's locale isn't; mouse: a swipe scrolls the output.
+          `tmux -u new -A -s ${tmuxName(t.root, o.tab)} ';' set -q mouse on`
         : '';
     if (!t.root || !sudo) return tmux || undefined;
     if (o.doas) return tmux ? `doas ${tmux}` : 'doas -s';
@@ -105,9 +111,16 @@ export type Session = {
   error?: string;
   exitCode?: number;
   tmux: boolean;
+  /** tmux was asked for, but the server has none. */
+  noTmux?: boolean;
+  /** When the shell opened, and for how long it ran once it ended. */
+  liveAt?: number;
+  ranMs?: number;
   /** Output kept for a screen that opens later (capped). */
   chunks: Uint8Array[];
   size: number;
+  /** Terminal modes set by output that was dropped from `chunks` (full screen, mouse…). */
+  modes: Map<number, boolean>;
   shell: Shell | null;
   passwordSent: boolean;
   cols: number;
@@ -177,27 +190,12 @@ function placeholder(r: Saved): Session {
     tmux: true,
     chunks: [],
     size: 0,
+    modes: new Map(),
     shell: null,
     passwordSent: false,
     cols: 80,
     rows: 24,
   };
-}
-
-/** Forget a session left from the last run; a non-root one's tmux session is ended too. */
-async function dropRestorable(key: string) {
-  const r = restorable.get(key);
-  if (!r) return;
-  restorable.delete(key);
-  changed();
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { getServer } = require('../servers') as typeof import('../servers');
-  const server = getServer(r.serverId);
-  if (server && r.target.kind === 'host' && !r.target.root)
-    await exec(
-      server,
-      `tmux kill-session -t ${TMUX_SESSION}${r.tab ? `-${r.tab + 1}` : ''} 2>/dev/null; true`,
-    ).catch(() => {});
 }
 
 export function getSession(key: string) {
@@ -227,7 +225,60 @@ const encoderMark = SUDO_MARK.trim();
 function keep(s: Session, chunk: Uint8Array) {
   s.chunks.push(chunk);
   s.size += chunk.length;
-  while (s.size > KEEP_BYTES && s.chunks.length > 1) s.size -= s.chunks.shift()!.length;
+  while (s.size > KEEP_BYTES && s.chunks.length > 1) {
+    const old = s.chunks.shift()!;
+    s.size -= old.length;
+    noteModes(s.modes, decoder.decode(old));
+  }
+}
+
+/** Remembers private modes (ESC [ ? … h/l) switched by a piece of output. */
+export function noteModes(modes: Map<number, boolean>, text: string) {
+  for (const m of text.matchAll(/\x1b\[\?([\d;]+)([hl])/g))
+    for (const n of m[1].split(';')) modes.set(Number(n), m[2] === 'h');
+}
+
+/** What a fresh page has to be fed to look like the session. */
+export function sessionReplay(s: Pick<Session, 'chunks' | 'modes'>): Uint8Array {
+  const prefix = [...s.modes].map(([n, on]) => `\x1b[?${n}${on ? 'h' : 'l'}`).join('');
+  return joinChunks(prefix ? [new TextEncoder().encode(prefix), ...s.chunks] : s.chunks);
+}
+
+/**
+ * A long-running full-screen program: the start of its screen is no longer kept, so it is
+ * asked to draw itself again (a size change does that).
+ */
+export function redrawSession(key: string) {
+  const s = sessions.get(key);
+  if (!s?.modes.get(1049) || !s.shell?.isOpen || s.rows < 3) return;
+  try {
+    s.shell.resize(s.cols, s.rows - 1);
+    setTimeout(() => {
+      if (s.shell?.isOpen) s.shell.resize(s.cols, s.rows);
+    }, 80);
+  } catch {
+    // closed meanwhile
+  }
+}
+
+/** The tail of sudo's first output is our prompt, perhaps after its first-use lecture. */
+export function asksPassword(out: string, host: boolean) {
+  const t = out.trimEnd();
+  // In a container only the very first output counts: a program there could print the prompt.
+  return host ? t.length < 4096 && t.endsWith(encoderMark) : t === encoderMark;
+}
+
+/**
+ * The user left the shell (exit, Ctrl+D). Its code is that of the last command, so in a
+ * plain shell that ran a while any usual code counts; a failed start keeps its message.
+ */
+export function leftByUser(
+  s: Pick<Session, 'state' | 'exitCode' | 'error' | 'target' | 'tmux' | 'ranMs'>,
+) {
+  if (s.state !== 'closed' || s.error || s.exitCode == null) return false;
+  if (s.exitCode === 0) return true;
+  if (s.target.kind !== 'host' || s.target.root || s.tmux || (s.ranMs ?? 0) < 2000) return false;
+  return s.exitCode === 130 || (s.exitCode > 0 && s.exitCode < 126);
 }
 
 /** Opens the session for a target, or returns the one already running. */
@@ -251,6 +302,7 @@ export async function startSession(
     tmux: false,
     chunks: [],
     size: 0,
+    modes: new Map(),
     shell: null,
     passwordSent: false,
     cols: size.cols,
@@ -260,6 +312,8 @@ export async function startSession(
   s.error = undefined;
   s.exitCode = undefined;
   s.passwordSent = false;
+  s.liveAt = undefined;
+  s.ranMs = undefined;
   s.cols = size.cols;
   s.rows = size.rows;
   sessions.set(key, s);
@@ -273,6 +327,7 @@ export async function startSession(
       tmux = r.stdout.includes('yes');
     }
     s.tmux = tmux;
+    s.noTmux = target.kind === 'host' && getSettings().terminalTmux && !windows && !tmux;
     const command = terminalCommand(target, {
       needSudo: server.username !== 'root',
       doas: p?.sudo === 'doas',
@@ -288,7 +343,12 @@ export async function startSession(
       const r = await exec(server, 'sudo -n true 2>/dev/null && echo nopass');
       if (r.stdout.includes('nopass')) secret = null;
     }
-    let seen = 0;
+    // The tab was closed or started over while we were getting ready.
+    const gone = () => sessions.get(key) !== s;
+    if (gone()) return s;
+    let first = '';
+    // The prompt may come before openShell returns the shell: answered right after.
+    let answer = false;
     const shell = await openShell(
       server,
       { term: 'xterm-256color', cols: s.cols, rows: s.rows, command, env: { LANG: 'C.UTF-8' } },
@@ -296,12 +356,15 @@ export async function startSession(
         onData: (buf) => {
           const chunk = new Uint8Array(buf.slice(0));
           // sudo asks for the password: answer once with the saved one.
-          if (!s.passwordSent && seen === 0 && secret?.password) {
-            s.passwordSent = true;
-            if (decoder.decode(chunk).trim() === encoderMark)
-              s.shell?.write(`${secret.password}\r`);
+          if (gone()) return;
+          if (!s.passwordSent && secret?.password) {
+            first += decoder.decode(chunk);
+            if (asksPassword(first, target.kind === 'host')) {
+              s.passwordSent = true;
+              if (s.shell) s.shell.write(`${secret.password}\r`);
+              else answer = true;
+            } else if (target.kind !== 'host' || first.length > 4096) secret = null;
           }
-          seen += chunk.length;
           keep(s, chunk);
           listeners.get(key)?.forEach((f) => f(chunk));
         },
@@ -309,12 +372,23 @@ export async function startSession(
           s.shell = null;
           s.state = 'closed';
           s.exitCode = code;
+          s.ranMs = s.liveAt ? Date.now() - s.liveAt : 0;
           changed();
         },
       },
     );
-    s.shell = shell;
-    if (s.state === 'connecting') s.state = 'open';
+    if (gone()) {
+      await shell.close().catch(() => {});
+      return s;
+    }
+    if (s.state === 'connecting') {
+      s.shell = shell;
+      s.state = 'open';
+      s.liveAt = Date.now();
+      // The keyboard may have changed the size while we were connecting.
+      if (s.cols !== size.cols || s.rows !== size.rows) shell.resize(s.cols, s.rows);
+      if (answer && secret?.password) shell.write(`${secret.password}\r`);
+    }
     changed();
   } catch (e) {
     s.state = 'closed';
@@ -352,14 +426,74 @@ export function listenSession(key: string, fn: (chunk: Uint8Array) => void) {
   };
 }
 
-/** Ends the shell and forgets the session. */
+/** Closes the shell and forgets the session. A tmux session stays on the server. */
 export async function closeSession(key: string) {
   const s = sessions.get(key);
-  if (!s) return dropRestorable(key);
+  if (!s && !restorable.has(key)) return;
   restorable.delete(key);
   sessions.delete(key);
   changed();
-  await s.shell?.close().catch(() => {});
+  await s?.shell?.close().catch(() => {});
+}
+
+/** Ends a tab's tmux session on the server along with its programs, then closes the tab. */
+export async function endTmux(s: Pick<Session, 'key' | 'serverId' | 'target' | 'tab'>) {
+  await withoutTab(s.key, () => killTmux(s));
+  restorable.delete(s.key);
+  changed();
+}
+
+/**
+ * Takes the tab off the list while its tmux session is being ended: the shell then exits with
+ * code 0, which would look as if the user had left it. Comes back if that fails.
+ */
+async function withoutTab(key: string, run: () => Promise<void>) {
+  const s = sessions.get(key);
+  sessions.delete(key);
+  try {
+    await run();
+  } catch (e) {
+    if (s && !sessions.has(key)) sessions.set(key, s);
+    changed();
+    throw e;
+  }
+  await s?.shell?.close().catch(() => {});
+}
+
+/** The script that ends exactly this tmux session (-t alone also matches by prefix). */
+export function killTmuxScript(root: boolean | undefined, tab: number) {
+  const name = tmuxName(root, tab);
+  return `if tmux ls -F '#{session_name}' 2>/dev/null | grep -qxF ${name}; then tmux kill-session -t ${name}; fi`;
+}
+
+async function killTmux(s: Pick<Session, 'serverId' | 'target' | 'tab'>) {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { getServer } = require('../servers') as typeof import('../servers');
+  const server = getServer(s.serverId);
+  if (!server || s.target.kind !== 'host') return;
+  const r = await runShell(server, killTmuxScript(s.target.root, s.tab), {
+    root: !!s.target.root && server.username !== 'root',
+  });
+  if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `tmux: ${r.exitCode}`);
+}
+
+/** Ends what runs in the tab (the tmux session too) and opens a new shell in its place. */
+export async function restartSession(
+  server: Server,
+  target: TermTarget,
+  size: { cols: number; rows: number },
+  tab = 0,
+) {
+  const key = sessionKey(server.id, target, tab);
+  const old = sessions.get(key);
+  if (old?.tmux) await withoutTab(key, () => killTmux(old));
+  sessions.delete(key);
+  restorable.delete(key);
+  const started = startSession(server, target, size, tab);
+  const s = sessions.get(key);
+  if (s && old) s.openedAt = old.openedAt;
+  await old?.shell?.close().catch(() => {});
+  return started;
 }
 
 /** Forgets what was on screen (the screen's «clear»). */
@@ -368,6 +502,7 @@ export function clearSessionHistory(key: string) {
   if (!s) return;
   s.chunks = [];
   s.size = 0;
+  s.modes.clear();
 }
 
 // ---------- bytes for the WebView ----------
@@ -405,8 +540,17 @@ export function joinChunks(chunks: Uint8Array[]) {
 
 // ---------- keys ----------
 
+const RU = 'йцукенгшщзхъфывапролджэячсмитьбюё';
+const EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
+
 /** A typed key with the sticky Ctrl / Alt from the key bar applied. */
 export function applyModifiers(data: string, ctrl: boolean, alt: boolean) {
+  if (!ctrl && !alt) return data;
+  const arrow = data.match(/^\x1b\[([ABCDHF])$/);
+  if (arrow) return `\x1b[1;${1 + (alt ? 2 : 0) + (ctrl ? 4 : 0)}${arrow[1]}`;
+  // Russian layout: Ctrl+С is the same key as Ctrl+C.
+  const ru = data.length === 1 ? RU.indexOf(data.toLowerCase()) : -1;
+  if (ru >= 0) data = EN[ru];
   let out = data;
   if (ctrl && data.length === 1) {
     const c = data.toUpperCase().charCodeAt(0);
@@ -417,6 +561,30 @@ export function applyModifiers(data: string, ctrl: boolean, alt: boolean) {
   }
   if (alt) out = `\x1b${out}`;
   return out;
+}
+
+/** Arrows, Home and End the way a program in application mode (htop, dialog…) expects them. */
+export function cursorKey(data: string, appMode: boolean) {
+  return appMode ? data.replace(/^\x1b\[([ABCDHF])$/, '\x1bO$1') : data;
+}
+
+/** Undoes the phone keyboard's «smart» quotes and dashes: a shell needs the plain ones. */
+export function plainPunctuation(text: string) {
+  return text
+    .replace(/[“”„]/g, '"')
+    .replace(/[‘’‚]/g, "'")
+    .replace(/—/g, '--')
+    .replace(/–/g, '-')
+    .replace(/…/g, '...')
+    .replace(/\u00a0/g, ' ');
+}
+
+/** Clipboard text as it may go into a shell: no control codes, no Return at the end. */
+export function pasteText(text: string) {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+    .replace(/\n+$/, '');
 }
 
 /** Escape sequences of the key bar's special keys. */

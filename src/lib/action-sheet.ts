@@ -3,23 +3,50 @@ import { ActionSheetIOS, Alert, Platform } from 'react-native';
 
 export type SheetOption = { text: string; destructive?: boolean; run: () => void };
 
-/** iOS action sheet, an alert with buttons elsewhere. */
+export type SheetRequest = { title: string; message?: string; options: SheetOption[] };
+
+let current: SheetRequest | null = null;
+const listeners = new Set<() => void>();
+
+/** The sheet waiting for ActionSheetHost (Android and the web). */
+export const sheetStore = {
+  subscribe: (l: () => void) => {
+    listeners.add(l);
+    return () => {
+      listeners.delete(l);
+    };
+  },
+  get: () => current,
+  close: () => {
+    current = null;
+    listeners.forEach((l) => l());
+  },
+};
+
+/**
+ * iOS action sheet. Elsewhere a system dialog while it fits: Android drops every button
+ * after the third, so longer lists go to our own sheet (ActionSheetHost).
+ */
 export function showSheet(title: string, message: string | undefined, options: SheetOption[]) {
   if (Platform.OS === 'ios') {
-    const d = options.findIndex((o) => o.destructive);
+    const red = options.flatMap((o, i) => (o.destructive ? [i] : []));
     ActionSheetIOS.showActionSheetWithOptions(
       {
-        title,
+        title: title || undefined,
         message,
         options: [...options.map((o) => o.text), tr('Отмена', 'Cancel')],
-        destructiveButtonIndex: d >= 0 ? d : undefined,
+        destructiveButtonIndex: red.length ? red : undefined,
         cancelButtonIndex: options.length,
       },
       (i) => options[i]?.run(),
     );
     return;
   }
-  // Android shows three buttons at most: with more, Cancel is the tap outside.
+  if (options.length > 2) {
+    current = { title, message, options };
+    listeners.forEach((l) => l());
+    return;
+  }
   Alert.alert(
     title,
     message,

@@ -1,12 +1,13 @@
 import { router, usePathname } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showSheet } from '@/lib/action-sheet';
 import { tr } from '@/lib/i18n';
 import { getServer } from '@/lib/servers';
+import { askEnd } from '@/lib/terminal/ask-end';
 import {
   closeSession,
   dockSessions,
@@ -30,7 +31,7 @@ export function TerminalDock() {
   const label = (s: Session) => {
     const server = getServer(s.serverId)?.name ?? '';
     return s.target.kind === 'host'
-      ? `${server}${s.target.root ? ' (root)' : ''}`
+      ? `${server}${s.target.root ? ' (root)' : ''}${s.tab ? ` · ${s.tab + 1}` : ''}`
       : `${server} · ${s.title}`;
   };
   const open = (s: Session) =>
@@ -51,14 +52,29 @@ export function TerminalDock() {
       ...list.map((s) => ({
         text: tr(`Завершить: ${label(s)}`, `End: ${label(s)}`),
         destructive: true,
-        run: () => void closeSession(s.key),
+        run: () => askEnd(s, label(s)),
       })),
       ...(list.length > 1
         ? [
             {
               text: tr('Завершить все', 'End all'),
               destructive: true,
-              run: () => list.forEach((s) => void closeSession(s.key)),
+              run: () =>
+                Alert.alert(
+                  tr('Завершить все терминалы?', 'End all terminals?'),
+                  tr(
+                    'Программы в них остановятся. Сеансы tmux останутся на серверах.',
+                    'Programs in them stop. tmux sessions stay on the servers.',
+                  ),
+                  [
+                    { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+                    {
+                      text: tr('Завершить все', 'End all'),
+                      style: 'destructive',
+                      onPress: () => list.forEach((s) => void closeSession(s.key)),
+                    },
+                  ],
+                ),
             },
           ]
         : []),

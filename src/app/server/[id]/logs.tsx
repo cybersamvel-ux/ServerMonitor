@@ -25,6 +25,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
+import { showSheet } from '@/lib/action-sheet';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { describeContainer } from '@/lib/docker-format';
 import { locale, pl, tr } from '@/lib/i18n';
@@ -148,16 +149,15 @@ export default function LogsScreen() {
         list: shown,
       });
     }
-    Alert.alert(
+    showSheet(
       tr('Выгрузить логи', 'Export logs'),
       tr(
         'Файл .log можно сохранить в «Файлы» или отправить.',
         'You can save the .log file to Files or share it.',
       ),
       [
-        ...options.map((o) => ({ text: o.text, onPress: () => shareFile(o.list) })),
-        { text: tr('Скопировать показанные', 'Copy shown'), onPress: () => copy(shown) },
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
+        ...options.map((o) => ({ text: o.text, run: () => void shareFile(o.list) })),
+        { text: tr('Скопировать показанные', 'Copy shown'), run: () => void copy(shown) },
       ],
     );
   };

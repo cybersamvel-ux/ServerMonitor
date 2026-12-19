@@ -13,11 +13,11 @@ describe('terminal commands', () => {
   it('host: login shell, tmux, root through sudo with our prompt', () => {
     expect(terminalCommand({ kind: 'host' }, base)).toBeUndefined();
     expect(terminalCommand({ kind: 'host' }, { ...base, tmux: true })).toBe(
-      'tmux new -A -s servermonitor',
+      "tmux -u new -A -s servermonitor ';' set -q mouse on",
     );
     expect(terminalCommand({ kind: 'host', root: true }, base)).toBe(`sudo -p '${SUDO_MARK}' -i`);
     expect(terminalCommand({ kind: 'host', root: true }, { ...base, tmux: true })).toBe(
-      `sudo -p '${SUDO_MARK}' -i tmux new -A -s servermonitor-root`,
+      `sudo -p '${SUDO_MARK}' -i tmux -u new -A -s servermonitor-root ';' set -q mouse on`,
     );
     expect(terminalCommand({ kind: 'host', root: true }, { ...base, doas: true })).toBe('doas -s');
     // Logged in as root: nothing to wrap.
@@ -82,9 +82,11 @@ describe('terminal tabs', () => {
   });
   it('gives each tab its own tmux session', () => {
     const o = { needSudo: false, doas: false, windows: false, tmux: true };
-    expect(terminalCommand({ kind: 'host' }, o)).toBe('tmux new -A -s servermonitor');
+    expect(terminalCommand({ kind: 'host' }, o)).toBe(
+      "tmux -u new -A -s servermonitor ';' set -q mouse on",
+    );
     expect(terminalCommand({ kind: 'host' }, { ...o, tab: 1 })).toBe(
-      'tmux new -A -s servermonitor-2',
+      "tmux -u new -A -s servermonitor-2 ';' set -q mouse on",
     );
   });
   it('reopens a tab from the dock with its number', () => {

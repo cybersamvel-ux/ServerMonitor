@@ -28,6 +28,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton, SkeletonSection, skeletonRows } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
+import { showSheet } from '@/lib/action-sheet';
 import { EXISTING_COMMAND, checkerFor } from '@/lib/config-edit';
 import {
   download,
@@ -336,27 +337,7 @@ export default function FilesScreen() {
     ]
       .filter(Boolean)
       .join(' · ');
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title,
-          message,
-          options: [...options.map((o) => o.text), tr('Отмена', 'Cancel')],
-          cancelButtonIndex: options.length,
-          destructiveButtonIndex: options.findIndex((o) => o.destructive),
-        },
-        (i) => options[i]?.run(),
-      );
-    } else {
-      Alert.alert(title, message, [
-        ...options.map((o) => ({
-          text: o.text,
-          style: o.destructive ? ('destructive' as const) : undefined,
-          onPress: o.run,
-        })),
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-      ]);
-    }
+    showSheet(title, message, options);
   };
 
   const tap = (e: Entry) => {
