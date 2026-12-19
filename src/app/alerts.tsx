@@ -27,10 +27,11 @@ import { pl, tr } from '@/lib/i18n';
 import { onNetworkChange } from '@/lib/network-watch';
 import { NOTIFY_MIN_AGENT, setRules } from '@/lib/notify-extras';
 import { isMuted, ordered, useServers } from '@/lib/servers';
+import type { SettingsPage } from '@/lib/settings-pages';
 
 const serversWord = (n: number) =>
   `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
-const toSettings = (section: string) => router.push(`/settings?section=${section}` as Href);
+const toSettings = (page: SettingsPage) => router.push(`/settings/${page}` as Href);
 const BELL = { ios: 'bell.fill', android: 'notifications', web: 'notifications' } as const;
 const BELL_OFF = {
   ios: 'bell.slash.fill',

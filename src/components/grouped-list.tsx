@@ -110,6 +110,7 @@ export function ListRow({
   title,
   titleColor,
   subtitle,
+  value,
   right,
   onPress,
   chevron,
@@ -120,6 +121,8 @@ export function ListRow({
   title: string;
   titleColor?: string;
   subtitle?: string;
+  /** Current value, in grey at the right. */
+  value?: string;
   right?: ReactNode;
   onPress?: () => void;
   /** Show a disclosure chevron (navigates somewhere). */
@@ -150,6 +153,11 @@ export function ListRow({
         )}
         {extra}
       </View>
+      {value != null && (
+        <ThemedText themeColor="textSecondary" style={styles.value} numberOfLines={1}>
+          {value}
+        </ThemedText>
+      )}
       {right}
       {chevron && (
         <SymbolView
@@ -207,6 +215,7 @@ const styles = StyleSheet.create({
   texts: { flex: 1, gap: 1 },
   title: { fontSize: 17, lineHeight: 22 },
   subtitle: { fontSize: 13, lineHeight: 18 },
+  value: { fontSize: 17, lineHeight: 22, flexShrink: 0, maxWidth: '50%' },
   infoRow: { minHeight: 44 },
   infoValue: { flex: 1, textAlign: 'right' },
 });

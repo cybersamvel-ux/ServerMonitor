@@ -99,7 +99,6 @@ export function TransferSection() {
 
   return (
     <ListSection
-      header={tr('Перенос на другой телефон', 'Move to another phone')}
       footer={tr(
         'Файл зашифрован вашим паролем (AES-256): серверы, пароли и ключи, заметки, группы и команды. Отправьте его себе и откройте на новом телефоне. При импорте уже добавленные серверы пропускаются.',
         'The file is encrypted with your password (AES-256): servers, passwords and keys, notes, groups and commands. Send it to yourself and open it on the new phone. Servers that are already added are skipped on import.',

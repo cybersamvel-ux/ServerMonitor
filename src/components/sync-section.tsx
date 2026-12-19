@@ -83,7 +83,6 @@ export function SyncSection() {
 
   return (
     <ListSection
-      header={tr('Синхронизация через iCloud', 'iCloud sync')}
       footer={tr(
         'Серверы, пароли и ключи, заметки, группы и команды — на всех ваших iPhone и iPad с этим Apple ID. Данные шифруются паролем синхронизации до отправки (AES-256): Apple видит только шифр. Пароль нужно ввести на каждом устройстве; восстановить его нельзя.',
         'Servers, passwords and keys, notes, groups and commands — on every iPhone and iPad with this Apple ID. Data is encrypted with your sync password before it leaves the device (AES-256); Apple only sees ciphertext. Enter the password on each device; it cannot be recovered.',

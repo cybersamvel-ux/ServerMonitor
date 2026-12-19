@@ -1,6 +1,7 @@
 import type { SymbolViewProps } from 'expo-symbols';
 
 import { tr } from './i18n';
+import { settingsTitle, type SettingsPage } from './settings-pages';
 import type { Server } from './servers';
 import type { Snippet } from './snippets';
 import { ALL_TOOLS } from './tools';
@@ -21,123 +22,78 @@ export type SearchItem = {
 
 const ic = (ios: string, md: string) => ({ ios, android: md, web: md }) as SymbolViewProps['name'];
 
-/** Settings sections: `section` is the anchor the settings screen scrolls to. */
+/** Settings pages, each opened directly. */
 export function settingItems(): SearchItem[] {
   const s = (
-    section: string,
-    title: string,
+    section: SettingsPage,
     words: string,
     icon: SymbolViewProps['name'],
     color: string,
   ) => ({
     id: `set:${section}`,
     kind: 'setting' as const,
-    title,
+    title: settingsTitle(section),
     subtitle: tr('Настройки', 'Settings'),
     icon,
     color,
-    href: `/settings?section=${section}`,
+    href: `/settings/${section}`,
     words,
   });
   return [
     s(
       'appearance',
-      tr('Оформление', 'Appearance'),
       'тема тёмная светлая dark light theme',
       ic('paintbrush.fill', 'palette'),
       '#AF52DE',
     ),
     s(
+      'language',
+      'русский английский english russian language',
+      ic('globe', 'language'),
+      '#007AFF',
+    ),
+    s(
       'refresh',
-      tr('Обновление данных', 'Data refresh'),
       'интервал частота опрос refresh interval polling',
       ic('arrow.clockwise', 'refresh'),
       '#0A84FF',
     ),
     s(
       'notifications',
-      tr('Уведомления', 'Notifications'),
       'push алерты оповещения фон background alerts',
       ic('bell.badge.fill', 'notifications'),
       '#FF3B30',
     ),
-    s(
-      'sync',
-      tr('Синхронизация', 'Sync'),
-      'icloud облако устройства sync cloud devices',
-      ic('icloud.fill', 'cloud'),
-      '#5AC8FA',
-    ),
+    s('sync', 'icloud облако устройства sync cloud devices', ic('icloud.fill', 'cloud'), '#5AC8FA'),
     s(
       'transfer',
-      tr('Перенос на другое устройство', 'Move to another device'),
       'экспорт импорт qr перенос export import transfer',
       ic('qrcode', 'qr_code'),
       '#34C759',
     ),
-    s(
-      'quiet',
-      tr('Тихие часы', 'Quiet hours'),
-      'ночь не беспокоить night do not disturb',
-      ic('moon.fill', 'bedtime'),
-      '#5856D6',
-    ),
+    s('quiet', 'ночь не беспокоить night do not disturb', ic('moon.fill', 'bedtime'), '#5856D6'),
     s(
       'reminders',
-      tr('Напоминания', 'Reminders'),
-      'оплата счёт billing reminder',
-      ic('calendar', 'event'),
+      'повтор эскалация пока не решено repeat escalation reminder',
+      ic('repeat', 'repeat'),
       '#FF9500',
     ),
     s(
       'digest',
-      tr('Сводка', 'Digest'),
       'отчёт ежедневный еженедельный report daily weekly',
       ic('doc.text.fill', 'article'),
       '#30B0C7',
     ),
     s(
       'security',
-      tr('Безопасность', 'Security'),
-      'код-пароль pin face id touch id блокировка lock passcode',
+      'безопасность security код-пароль pin face id touch id блокировка lock passcode конфиденциальность скрыть адреса ip скриншоты hide addresses privacy',
       ic('lock.fill', 'lock'),
       '#34C759',
     ),
-    s(
-      'agent',
-      tr('Агент smagent', 'smagent agent'),
-      'обновление агента auto update agent',
-      ic('cpu', 'memory'),
-      '#8E8E93',
-    ),
-    s(
-      'privacy',
-      tr('Конфиденциальность', 'Privacy'),
-      'скрыть адреса ip скриншоты hide addresses',
-      ic('eye.slash.fill', 'visibility_off'),
-      '#8E8E93',
-    ),
-    s(
-      'connections',
-      tr('Подключения', 'Connections'),
-      'ssh таймаут timeout keepalive',
-      ic('network', 'lan'),
-      '#0A84FF',
-    ),
-    s(
-      'phonekey',
-      tr('SSH-ключ этого телефона', "This phone's SSH key"),
-      'ключ ed25519 key',
-      ic('key.fill', 'key'),
-      '#FFCC00',
-    ),
-    s(
-      'about',
-      tr('О приложении', 'About'),
-      'версия version подписка',
-      ic('info.circle.fill', 'info'),
-      '#8E8E93',
-    ),
+    s('agent', 'обновление агента auto update agent', ic('cpu', 'memory'), '#8E8E93'),
+    s('connections', 'ssh таймаут timeout keepalive', ic('network', 'lan'), '#0A84FF'),
+    s('phonekey', 'ключ ed25519 key', ic('key.fill', 'key'), '#FFCC00'),
+    s('about', 'версия version подписка', ic('info.circle.fill', 'info'), '#8E8E93'),
   ];
 }
 
