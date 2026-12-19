@@ -257,7 +257,8 @@ export function LargeTitle({ title }: { title: string }) {
 
 const styles = StyleSheet.create({
   wrap: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10 },
-  glassBg: { borderRadius: 0 },
+  // Past the screen's edges: the glass has a bright rim that showed as a frame around the bar.
+  glassBg: { borderRadius: 0, top: -24, left: -24, right: -24 },
   hairline: {
     position: 'absolute',
     left: 0,

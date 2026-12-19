@@ -298,7 +298,7 @@ export function ServerCard({
                 </ThemedText>
               </View>
             </View>
-            <LineChart values={cpuHistory} slots={30} height={36} color={levelColor(cpu ?? 0)} />
+            <LineChart values={cpuHistory} slots={30} height={24} color={levelColor(cpu ?? 0)} />
           </>
         )}
       </View>
@@ -349,7 +349,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: Spacing.three,
     paddingLeft: Spacing.three + 4,
-    gap: Spacing.three,
+    gap: 12,
     overflow: 'hidden',
   },
   accent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 4 },

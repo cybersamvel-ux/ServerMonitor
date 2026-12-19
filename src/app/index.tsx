@@ -12,7 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { router, Stack } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -40,7 +40,7 @@ import { AgentUpdateBanner } from '@/components/agent-update-banner';
 import { showMaintenanceSheet } from '@/components/maintenance';
 import { EmptyServers } from '@/components/empty-servers';
 import { HomeHeader, LargeTitle, useHeaderHeight } from '@/components/home-header';
-import { FleetSummary } from '@/components/fleet-summary';
+import { FleetSummary, HomeActions, type HomeAction } from '@/components/fleet-summary';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ServerCard } from '@/components/server-card';
 import { ThemedText } from '@/components/themed-text';
@@ -75,7 +75,6 @@ import {
   type Server,
 } from '@/lib/servers';
 import { getSettings, settingsReady, useSettings } from '@/lib/settings';
-import { openConnectionCount, subscribeConnections } from '@/lib/ssh/connection-manager';
 import { rebootMany, rebootPreflightMany } from '@/lib/power';
 import { installAgent } from '@/lib/agent';
 import { describeBulk, eachLimited, upgradeMany } from '@/lib/updates';
@@ -117,11 +116,6 @@ export default function ServersScreen() {
   const theme = useTheme();
   const wide = useWideLayout();
   const selectedId = useSelectedServer();
-  const openConnections = useSyncExternalStore(
-    subscribeConnections,
-    openConnectionCount,
-    openConnectionCount,
-  );
   const ids = servers.map((s) => s.id);
   const states = useFleetStates(ids);
   const { refreshSeconds } = useSettings();
@@ -544,14 +538,14 @@ export default function ServersScreen() {
       ],
     );
 
-  const problemIds = new Set(
-    servers
-      .filter((_, i) => {
-        const h = serverHealth(states[i]);
-        return h === 'offline' || h === 'critical' || h === 'warn';
-      })
-      .map((s) => s.id),
-  );
+  const problemIds = new Set<string>();
+  // Red is for no connection and critical values only; a warning is orange.
+  const severeIds = new Set<string>();
+  servers.forEach((s, i) => {
+    const h = serverHealth(states[i]);
+    if (h === 'offline' || h === 'critical') severeIds.add(s.id);
+    if (h === 'offline' || h === 'critical' || h === 'warn') problemIds.add(s.id);
+  });
   const showTools = servers.length >= TOOLS_FROM;
   const q = query.trim().toLowerCase();
   const visible = ordered(servers).filter(
@@ -708,6 +702,50 @@ export default function ServersScreen() {
     setRefreshing(false);
   };
 
+  const real = servers.filter((s) => s.host !== 'demo').length;
+  const actions: HomeAction[] = [
+    ...(real > 0
+      ? [
+          {
+            key: 'alerts',
+            icon: { ios: 'bell.fill', android: 'notifications', web: 'notifications' } as const,
+            color: '#1A62F2',
+            label: tr('Алерты', 'Alerts'),
+            hint: tr('Алерты и боты', 'Alerts and bots'),
+            onPress: () => router.push('/alerts'),
+          },
+        ]
+      : []),
+    ...(real > 1
+      ? [
+          {
+            key: 'compare',
+            icon: { ios: 'chart.xyaxis.line', android: 'monitoring', web: 'monitoring' } as const,
+            color: '#30B0C7',
+            label: tr('Сравнение', 'Compare'),
+            hint: tr('Сравнить серверы', 'Compare servers'),
+            onPress: () => router.push('/compare'),
+          },
+          {
+            key: 'fleet',
+            icon: { ios: 'square.stack.3d.up.fill', android: 'layers', web: 'layers' } as const,
+            color: '#5856D6',
+            label: tr('Массово', 'Bulk'),
+            hint: tr('Массовые операции', 'Bulk operations'),
+            onPress: () => router.push('/fleet'),
+          },
+        ]
+      : []),
+    {
+      key: 'import',
+      icon: { ios: 'plus.rectangle.on.rectangle', android: 'library_add', web: 'library_add' },
+      color: '#34C759',
+      label: tr('Импорт', 'Import'),
+      hint: tr('Добавить много серверов', 'Add many servers'),
+      onPress: () => router.push('/import-servers'),
+    },
+  ];
+
   const header = (
     <View style={styles.headerBlock}>
       <LargeTitle title={tr('Серверы', 'Servers')} />
@@ -716,26 +754,10 @@ export default function ServersScreen() {
         <FleetSummary
           servers={servers}
           states={states}
-          connections={openConnections}
-          onAlerts={
-            servers.some((s) => s.host !== 'demo') && !selecting
-              ? () => router.push('/alerts')
-              : undefined
-          }
-          onCompare={
-            servers.filter((s) => s.host !== 'demo').length > 1 && !selecting
-              ? () => router.push('/compare')
-              : undefined
-          }
           onShowIssues={showTools ? () => setFilter('problems') : undefined}
-          onImport={!selecting ? () => router.push('/import-servers') : undefined}
-          onFleet={
-            servers.filter((s) => s.host !== 'demo').length > 1 && !selecting
-              ? () => router.push('/fleet')
-              : undefined
-          }
         />
       )}
+      {servers.length > 0 && !selecting && <HomeActions actions={actions} />}
 
       {outdated.length > 0 && !selecting && (
         <AgentUpdateBanner
@@ -759,7 +781,7 @@ export default function ServersScreen() {
               {
                 value: 'problems',
                 label: `${tr('Проблемы', 'Issues')} · ${problemIds.size}`,
-                color: problemIds.size > 0 ? theme.danger : undefined,
+                color: severeIds.size ? theme.danger : problemIds.size ? theme.warning : undefined,
               },
             ]}
           />
@@ -886,6 +908,7 @@ export default function ServersScreen() {
               <SectionHead
                 sec={item.sec}
                 problems={item.sec.servers.filter((x) => problemIds.has(x.id)).length}
+                severe={item.sec.servers.some((x) => severeIds.has(x.id))}
                 selecting={selecting}
                 allSelected={item.sec.servers.every((x) => selected?.has(x.id))}
                 onPress={() => {
@@ -1118,6 +1141,7 @@ function BarAction({
 function SectionHead({
   sec,
   problems,
+  severe,
   selecting,
   allSelected,
   onPress,
@@ -1125,6 +1149,8 @@ function SectionHead({
 }: {
   sec: HomeSection;
   problems: number;
+  /** Some of the problems are critical. */
+  severe: boolean;
   selecting: boolean;
   allSelected: boolean;
   onPress: () => void;
@@ -1158,7 +1184,7 @@ function SectionHead({
         {sec.servers.length}
       </ThemedText>
       {problems > 0 && (
-        <View style={[styles.secBadge, { backgroundColor: theme.danger }]}>
+        <View style={[styles.secBadge, { backgroundColor: severe ? theme.danger : theme.warning }]}>
           <ThemedText style={styles.secBadgeText}>{problems}</ThemedText>
         </View>
       )}

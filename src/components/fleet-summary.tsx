@@ -1,4 +1,4 @@
-import { SymbolView } from 'expo-symbols';
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
@@ -46,24 +46,10 @@ function issueText(s: MonitorState): string | null {
 export function FleetSummary({
   servers,
   states,
-  connections,
-  onAlerts,
-  onCompare,
-  onFleet,
-  onImport,
   onShowIssues,
 }: {
   servers: Server[];
   states: MonitorState[];
-  connections: number;
-  /** Shows the "alerts and bots" row. */
-  onAlerts?: () => void;
-  /** Shows the "compare over the week" row at the bottom of the card. */
-  onCompare?: () => void;
-  /** Shows the "bulk operations" row. */
-  onFleet?: () => void;
-  /** Shows the "add many servers" row. */
-  onImport?: () => void;
   /** "All issues" (more than 3): shows only the problem servers in the list below. */
   onShowIssues?: () => void;
 }) {
@@ -105,9 +91,9 @@ export function FleetSummary({
           color: severityColor('offline'),
         }
       : counts.critical > 0
-        ? { text: tr('Критическая нагрузка', 'Critical load'), color: severityColor('critical') }
+        ? { text: tr('Критическое состояние', 'Critical state'), color: severityColor('critical') }
         : counts.warn > 0
-          ? { text: tr('Повышенная нагрузка', 'High load'), color: severityColor('warn') }
+          ? { text: tr('Нужно внимание', 'Needs attention'), color: severityColor('warn') }
           : online === 0
             ? { text: tr('Подключение…', 'Connecting…'), color: severityColor('unknown') }
             : { text: tr('Всё в порядке', 'All good'), color: severityColor('ok') };
@@ -122,13 +108,13 @@ export function FleetSummary({
           </ThemedText>
           <Legend
             items={SEVERITY_ORDER.filter((sev) => counts[sev] > 0).map(
-              (sev) => [severityColor(sev), `${counts[sev]} ${SEVERITY_LABEL[sev]}`] as const,
+              (sev) =>
+                [
+                  severityColor(sev),
+                  `${counts[sev]} ${sev === 'warn' ? tr('с предупреждением', 'with a warning') : SEVERITY_LABEL[sev]}`,
+                ] as const,
             )}
           />
-          <ThemedText type="small" themeColor="textSecondary" style={styles.meta}>
-            {cores ? `${formatCores(cores)} · ` : ''}
-            {tr('SSH-соединений', 'SSH connections')}: {connections}
-          </ThemedText>
         </View>
       </View>
 
@@ -138,23 +124,19 @@ export function FleetSummary({
         <ResourceBar
           label="CPU"
           value={cpu}
-          detail={cpu == null ? '—' : `${Math.round(cpu)}%`}
+          detail={cores ? formatCores(cores) : ' '}
           color={levelColor(cpu ?? 0)}
         />
         <ResourceBar
           label="RAM"
           value={memTotal ? percent(memUsed, memTotal) : null}
-          detail={
-            memTotal ? `${formatBytes(memUsed)} ${tr('из', 'of')} ${formatBytes(memTotal)}` : '—'
-          }
+          detail={memTotal ? `${tr('из', 'of')} ${formatBytes(memTotal)}` : ' '}
           color={levelColor(memTotal ? percent(memUsed, memTotal) : 0)}
         />
         <ResourceBar
           label={tr('Диск', 'Disk')}
           value={diskTotal ? percent(diskUsed, diskTotal) : null}
-          detail={
-            diskTotal ? `${formatBytes(diskUsed)} ${tr('из', 'of')} ${formatBytes(diskTotal)}` : '—'
-          }
+          detail={diskTotal ? `${tr('из', 'of')} ${formatBytes(diskTotal)}` : ' '}
           color={levelColor(diskTotal ? percent(diskUsed, diskTotal) : 0)}
         />
       </View>
@@ -242,138 +224,47 @@ export function FleetSummary({
           </View>
         </>
       )}
+    </View>
+  );
+}
 
-      {onAlerts && (
-        <>
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-          <Pressable
-            onPress={onAlerts}
-            accessibilityRole="button"
-            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
-            <View style={[styles.compareIcon, { backgroundColor: '#1A62F2' }]}>
-              <SymbolView
-                name={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
-                size={15}
-                weight="semibold"
-                tintColor="#fff"
-              />
-            </View>
-            <View style={styles.compareText}>
-              <ThemedText style={styles.compareTitle}>
-                {tr('Алерты и боты', 'Alerts and bots')}
-              </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
-                {tr('A-chat, Telegram, правила и тишина', 'A-chat, Telegram, rules and mute')}
-              </ThemedText>
-            </View>
-            <SymbolView
-              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-              size={13}
-              tintColor={theme.textSecondary}
-            />
-          </Pressable>
-        </>
-      )}
-      {onCompare && (
-        <>
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-          <Pressable
-            onPress={onCompare}
-            accessibilityRole="button"
-            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
-            <View style={[styles.compareIcon, { backgroundColor: theme.accent }]}>
-              <SymbolView
-                name={{ ios: 'chart.xyaxis.line', android: 'monitoring', web: 'monitoring' }}
-                size={15}
-                weight="semibold"
-                tintColor="#fff"
-              />
-            </View>
-            <View style={styles.compareText}>
-              <ThemedText style={styles.compareTitle}>
-                {tr('Сравнить серверы', 'Compare servers')}
-              </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
-                {tr('Нагрузка за неделю на одном графике', 'Load over the week on one chart')}
-              </ThemedText>
-            </View>
-            <SymbolView
-              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-              size={13}
-              tintColor={theme.textSecondary}
-            />
-          </Pressable>
-        </>
-      )}
-      {onFleet && (
-        <>
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-          <Pressable
-            onPress={onFleet}
-            accessibilityRole="button"
-            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
-            <View style={[styles.compareIcon, { backgroundColor: '#5856D6' }]}>
-              <SymbolView
-                name={{ ios: 'square.stack.3d.up.fill', android: 'layers', web: 'layers' }}
-                size={15}
-                weight="semibold"
-                tintColor="#fff"
-              />
-            </View>
-            <View style={styles.compareText}>
-              <ThemedText style={styles.compareTitle}>
-                {tr('Массовые операции', 'Bulk operations')}
-              </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
-                {tr(
-                  'IP-адреса, домены и службы на всех серверах',
-                  'IPs, domains and services on every server',
-                )}
-              </ThemedText>
-            </View>
-            <SymbolView
-              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-              size={13}
-              tintColor={theme.textSecondary}
-            />
-          </Pressable>
-        </>
-      )}
-      {onImport && (
-        <>
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-          <Pressable
-            onPress={onImport}
-            accessibilityRole="button"
-            style={({ pressed }) => [styles.compare, pressed && { opacity: 0.6 }]}>
-            <View style={[styles.compareIcon, { backgroundColor: '#34C759' }]}>
-              <SymbolView
-                name={{
-                  ios: 'plus.rectangle.on.rectangle',
-                  android: 'library_add',
-                  web: 'library_add',
-                }}
-                size={15}
-                weight="semibold"
-                tintColor="#fff"
-              />
-            </View>
-            <View style={styles.compareText}>
-              <ThemedText style={styles.compareTitle}>
-                {tr('Добавить много серверов', 'Add many servers')}
-              </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
-                {tr('Списком: IP, логин и пароль', 'From a list: IP, login and password')}
-              </ThemedText>
-            </View>
-            <SymbolView
-              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-              size={13}
-              tintColor={theme.textSecondary}
-            />
-          </Pressable>
-        </>
-      )}
+export type HomeAction = {
+  key: string;
+  icon: SymbolViewProps['name'];
+  color: string;
+  label: string;
+  /** Full name for VoiceOver, where the tile's label is shortened. */
+  hint?: string;
+  onPress: () => void;
+};
+
+/** A row of small tiles under the overview: the screens about all servers at once. */
+export function HomeActions({ actions }: { actions: HomeAction[] }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.actions}>
+      {actions.map((a) => (
+        <Pressable
+          key={a.key}
+          onPress={a.onPress}
+          accessibilityRole="button"
+          accessibilityLabel={a.hint ?? a.label}
+          style={({ pressed }) => [
+            styles.action,
+            { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
+          ]}>
+          <View style={[styles.actionIcon, { backgroundColor: a.color }]}>
+            <SymbolView name={a.icon} size={17} weight="semibold" tintColor="#fff" />
+          </View>
+          <ThemedText
+            style={styles.actionText}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}>
+            {a.label}
+          </ThemedText>
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -466,11 +357,11 @@ function ResourceBar({
   return (
     <View style={styles.bar}>
       <View style={styles.barHead}>
-        <ThemedText type="smallBold" style={styles.barLabel}>
+        <ThemedText type="small" themeColor="textSecondary" style={styles.barLabel}>
           {label}
         </ThemedText>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.barDetail}>
-          {detail}
+        <ThemedText style={styles.barValue}>
+          {value == null ? '—' : `${Math.round(value)}%`}
         </ThemedText>
       </View>
       <View style={[styles.track, { backgroundColor: theme.backgroundSelected }]}>
@@ -486,6 +377,15 @@ function ResourceBar({
           />
         )}
       </View>
+      <ThemedText
+        type="small"
+        themeColor="textSecondary"
+        style={styles.barDetail}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}>
+        {detail}
+      </ThemedText>
     </View>
   );
 }
@@ -495,7 +395,6 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   topText: { flex: 1, gap: 6 },
   headline: { fontSize: 19, lineHeight: 24, fontWeight: '700' },
-  meta: { fontSize: 12, lineHeight: 16 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 10, rowGap: 2 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   legendDot: { width: 7, height: 7, borderRadius: 4 },
@@ -509,23 +408,24 @@ const styles = StyleSheet.create({
   },
   ringLabel: { fontSize: 11, lineHeight: 13 },
   divider: { height: StyleSheet.hairlineWidth },
-  bars: { gap: 10 },
-  bar: { gap: 5 },
+  bars: { flexDirection: 'row', gap: 16 },
+  bar: { flex: 1, gap: 5 },
   barHead: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'baseline',
   },
   barLabel: { fontSize: 13, lineHeight: 18 },
-  barDetail: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  barValue: { fontSize: 15, lineHeight: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  barDetail: { fontSize: 11, lineHeight: 14, fontVariant: ['tabular-nums'] },
   track: { height: 6, borderRadius: 3, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 3 },
-  issues: { gap: 2 },
+  issues: { marginVertical: -6 },
   issue: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
-    paddingVertical: 6,
+    minHeight: 40,
   },
   issueName: {
     fontSize: 15,
@@ -535,16 +435,21 @@ const styles = StyleSheet.create({
     maxWidth: '45%',
   },
   issueText: { flex: 1, fontSize: 13, lineHeight: 18 },
-  more: { fontSize: 12, lineHeight: 16, paddingTop: 2 },
-  compare: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: -2 },
-  compareIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+  actions: { flexDirection: 'row', gap: 8 },
+  action: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 4,
+  },
+  actionIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  compareText: { flex: 1, gap: 1 },
-  compareTitle: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
-  compareSub: { fontSize: 12, lineHeight: 16 },
+  actionText: { fontSize: 12, lineHeight: 16, fontWeight: '600', textAlign: 'center' },
 });
