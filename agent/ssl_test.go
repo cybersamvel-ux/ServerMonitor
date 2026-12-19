@@ -22,7 +22,7 @@ func writeCert(t *testing.T, path string, cn string, dns []string, notAfter time
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(1000 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: cn}, DNSNames: dns, NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: cn}, DNSNames: dns, NotBefore: notAfter.Add(-90 * 24 * time.Hour), NotAfter: notAfter}
 	parent, signer := ca, caKey
 	if selfSigned {
 		parent, signer = leaf, key
@@ -91,7 +91,7 @@ func TestProbeServedAndHostRules(t *testing.T) {
 	// Server key isn't kept by writeCert: make a fresh self-contained pair for the listener.
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "app.example.com"}, DNSNames: []string{"app.example.com"},
-		Issuer: pkix.Name{CommonName: "x"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(5 * 24 * time.Hour)}
+		Issuer: pkix.Name{CommonName: "x"}, NotBefore: time.Now().Add(-85 * 24 * time.Hour), NotAfter: time.Now().Add(5 * 24 * time.Hour)}
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	ca := &x509.Certificate{SerialNumber: big.NewInt(8), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(100 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
@@ -130,6 +130,16 @@ func TestProbeServedAndHostRules(t *testing.T) {
 		t.Fatalf("scan: %+v", got)
 	}
 
+	// An old file for the same name, not served any more, must not raise alerts; a
+	// file for another name still does.
+	sslRoots.caddy = []string{filepath.Join(dir, "store")}
+	writeCert(t, filepath.Join(dir, "store", "old.crt"), "app.example.com", []string{"app.example.com"}, time.Now().Add(-24*time.Hour), false)
+	writeCert(t, filepath.Join(dir, "store", "other.crt"), "other.example.com", []string{"other.example.com"}, time.Now().Add(24*time.Hour), false)
+	got = scanCerts()
+	if s := summarizeSSL(got, time.Now()); len(got) != 2 || s.Domain != "other.example.com" {
+		t.Fatalf("replaced certificate: %+v", got)
+	}
+
 	m := reHostRule.FindAllStringSubmatch("Host(`a.example.com`) || HostSNI(`b.example.com`,`c.example.com`)", -1)
 	var doms []string
 	for _, x := range m {
@@ -137,5 +147,41 @@ func TestProbeServedAndHostRules(t *testing.T) {
 	}
 	if u := uniqueDomains(append(doms, "localhost", "x.local", "A.example.com")); strings.Join(u, " ") != "a.example.com b.example.com c.example.com" {
 		t.Fatalf("domains: %v", u)
+	}
+}
+
+func TestShortLivedAndManyCerts(t *testing.T) {
+	dir := t.TempDir()
+	old := sslRoots
+	defer func() { sslRoots = old }()
+	none := filepath.Join(dir, "none")
+	sslRoots.letsencrypt, sslRoots.nginx, sslRoots.apache, sslRoots.httpd = none, none, none, none
+	sslRoots.docker, sslRoots.tlsPorts = false, nil
+	sslRoots.caddy = []string{dir}
+	mk := func(name string, before, after time.Duration) {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		now := time.Now()
+		ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "CA"}}
+		leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, NotBefore: now.Add(before), NotAfter: now.Add(after)}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(dir, name+".crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	}
+	mk("internal.example.com", -4*time.Hour, 8*time.Hour)
+	mk("sixdays.example.com", -2*24*time.Hour, 4*24*time.Hour)
+	if got := scanCerts(); len(got) != 0 {
+		t.Fatalf("healthy short-lived certificates must be quiet: %+v", got)
+	}
+	mk("stuck.example.com", -5*24*time.Hour, 24*time.Hour)
+	if got := scanCerts(); len(got) != 1 || got[0].Name != "stuck.example.com" {
+		t.Fatalf("a missed renewal must show: %+v", got)
+	}
+	for i := 0; i < 63; i++ {
+		_ = os.WriteFile(filepath.Join(dir, "x"+string(rune('a'+i%26))+string(rune('a'+i/26))+".crt"), []byte("x"), 0o644)
+	}
+	if got := certFilesIn(dir); len(got) != 66 {
+		t.Fatalf("all certificates of a volume: %d", len(got))
 	}
 }

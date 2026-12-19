@@ -23,6 +23,7 @@ type sslCert struct {
 	Path     string
 	Name     string // first DNS name, else CN
 	NotAfter time.Time
+	cert     *x509.Certificate
 }
 
 type sslSnap struct {
@@ -120,6 +121,11 @@ func scanCerts() []sslCert {
 		if c.Subject.String() == c.Issuer.String() || c.IsCA { // self-signed, CA bundles
 			return
 		}
+		// Certificates that live for days (Caddy's internal ones: 12 hours, Let's Encrypt
+		// shortlived: 6 days) are always below the threshold: only a missed renewal counts.
+		if life := c.NotAfter.Sub(c.NotBefore); life < 15*24*time.Hour && time.Until(c.NotAfter) > life/4 {
+			return
+		}
 		key := string(c.Raw)
 		if seen[key] {
 			return
@@ -130,7 +136,7 @@ func scanCerts() []sslCert {
 		if len(c.DNSNames) > 0 {
 			name = c.DNSNames[0]
 		}
-		out = append(out, sslCert{Path: path, Name: name, NotAfter: c.NotAfter})
+		out = append(out, sslCert{Path: path, Name: name, NotAfter: c.NotAfter, cert: c})
 	}
 	for p := range paths {
 		if c, ok := readCert(p); ok {
@@ -139,10 +145,51 @@ func scanCerts() []sslCert {
 	}
 	// What the server actually serves: certificates kept inside containers
 	// (Traefik, nginx-proxy, Nginx Proxy Manager…) show up here.
-	for _, c := range probeServed(sslRoots.tlsPorts, uniqueDomains(domains), 40) {
+	served := probeServed(sslRoots.tlsPorts, uniqueDomains(domains), maxProbes)
+	for _, c := range served {
 		add(c, "served")
 	}
-	return out
+	kept := out[:0]
+	for _, c := range out {
+		if !replacedBy(c.cert, served) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+const (
+	maxProbes    = 260
+	maxCertFiles = 300 // per container volume
+	probeBudget  = 40 * time.Second
+)
+
+// replacedBy: an old file nobody answers with any more, while the sites already
+// have newer certificates for all of its names.
+func replacedBy(c *x509.Certificate, served []*x509.Certificate) bool {
+	names := 0
+	for _, s := range served {
+		if s.Equal(c) {
+			return false
+		}
+	}
+	for _, d := range c.DNSNames {
+		if strings.HasPrefix(d, "*.") {
+			continue
+		}
+		names++
+		ok := false
+		for _, s := range served {
+			if s.NotAfter.After(c.NotAfter) && s.VerifyHostname(d) == nil {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return names > 0
 }
 
 var reDomain = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
@@ -160,8 +207,8 @@ func uniqueDomains(in []string) []string {
 		out = append(out, d)
 	}
 	sort.Strings(out)
-	if len(out) > 30 {
-		out = out[:30]
+	if len(out) > 250 {
+		out = out[:250]
 	}
 	return out
 }
@@ -172,6 +219,7 @@ func probeServed(ports, domains []string, max int) []*x509.Certificate {
 	var out []*x509.Certificate
 	seen := map[string]bool{}
 	n := 0
+	end := time.Now().Add(probeBudget)
 	for _, port := range ports {
 		addr := net.JoinHostPort("127.0.0.1", port)
 		// A closed port: skip it without spending handshakes.
@@ -181,7 +229,7 @@ func probeServed(ports, domains []string, max int) []*x509.Certificate {
 			c.Close()
 		}
 		for _, d := range append([]string{""}, domains...) {
-			if n >= max {
+			if n >= max || time.Now().After(end) {
 				return out
 			}
 			n++
@@ -273,7 +321,7 @@ func certFilesIn(root string) []string {
 			!strings.HasPrefix(n, "ca.") {
 			out = append(out, p)
 		}
-		if len(out) >= 30 {
+		if len(out) >= maxCertFiles {
 			return filepath.SkipAll
 		}
 		return nil
