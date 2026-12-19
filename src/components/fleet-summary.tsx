@@ -363,10 +363,7 @@ export function FleetSummary({
                 {tr('Добавить много серверов', 'Add many servers')}
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary" style={styles.compareSub}>
-                {tr(
-                  'IP-адреса, домены и службы на всех серверах',
-                  'IPs, domains and services on every server',
-                )}
+                {tr('Списком: IP, логин и пароль', 'From a list: IP, login and password')}
               </ThemedText>
             </View>
             <SymbolView
