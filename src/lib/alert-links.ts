@@ -59,8 +59,9 @@ export function alertHref(server: Server, about: AlertAbout, servers: Server[]):
   if (rule === 'payment') return to('notes');
 
   switch (metric) {
-    case 'cpu':
     case 'memory':
+      return to('processes', { sort: 'mem' });
+    case 'cpu':
     case 'load1':
       return to('processes');
     case 'swap':

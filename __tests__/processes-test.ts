@@ -16,6 +16,10 @@
  */
 import {
   ageText,
+  groupProcs,
+  parseDetail,
+  procTitle,
+  safeArgs,
   BSD_PROC_COMMAND,
   parseProcs,
   procCommand,
@@ -275,4 +279,74 @@ describe("ageText", () => {
   ])("%d s", (sec, re) => {
     expect(ageText(sec)).toMatch(re);
   });
+});
+
+describe("own session, totals, zombies", () => {
+  const r = parseProcs(`cores=2 mem=4000 hz=100
+self=502
+used=1000
+busy=37.5
+U\t700\t\t7b38fc70a7ff
+U\t701\t\t7b38fc70a7ff
+U\t800\tcron.service\t
+C 7b38fc70a7ff web
+P\t1\t0\troot\t0.0\t100\t9\tS\tsystemd\t/sbin/init
+P\t300\t1\troot\t0.0\t100\t9\tS\tsshd\tsshd: /usr/sbin/sshd -D [listener]
+P\t500\t300\troot\t0.0\t100\t9\tS\tsshd\tsshd: root@notty
+P\t501\t500\troot\t0.0\t100\t1\tS\tsudo\tsudo sh
+P\t502\t501\troot\t0.0\t100\t1\tS\tsh\tsh -s
+P\t503\t502\troot\t9.0\t100\t0\tR\tcat\tcat /proc/1/stat
+P\t600\t300\troot\t0.0\t100\t9\tS\tsshd\tsshd: root@pts/0
+P\t700\t1\troot\t20.0\t300\t9\tS\tMainThread\tnode /app/api/index.js
+P\t701\t700\troot\t5.0\t200\t9\tS\tnode\tnode worker.js
+P\t702\t700\troot\t0.0\t0\t9\tZ\tsh\t[sh] <defunct>
+P\t800\t1\troot\t1.0\t900\t9\tS\tcron\t/usr/sbin/cron -f
+__PS_OK__`);
+  test("the listing itself is left out, its session is marked", () => {
+    expect(r.procs.map((p) => p.pid)).toEqual([1, 300, 500, 600, 700, 701, 702, 800]);
+    expect(r.procs.filter((p) => p.mine).map((p) => p.pid)).toEqual([500]);
+  });
+  test("totals come from the system", () => {
+    expect(r.cpuTotal).toBe(37.5);
+    expect(r.memUsed).toBe(1000 * 1024);
+  });
+  test("a zombie is no kernel thread and can't be ended", () => {
+    expect(byPid(r, 702).kernel).toBe(false);
+    expect(protectedReason(byPid(r, 702))).not.toBeNull();
+  });
+  test("groups", () => {
+    const g = groupProcs(r.procs, "cpu");
+    expect(g[0]).toMatchObject({ title: "web", kind: "container", cpu: 25, rss: 500 });
+    expect(groupProcs(r.procs, "mem")[0]).toMatchObject({ title: "cron", kind: "unit" });
+    expect(byPid(r, 700).cid).toBe("7b38fc70a7ff");
+  });
+  test.each([
+    ["MainThread", "node /app/api/index.js", "node api/index.js"],
+    ["python3", "python3 -m http.server 80", "python3 http.server"],
+    ["java", "java -Xmx1g -cp /a:/b -jar /opt/app.jar", "java opt/app.jar"],
+    ["node", "node -e while(1){}", "node"],
+    ["systemd-journal", "/lib/systemd/systemd-journald", "systemd-journald"],
+    ["nginx", "nginx: worker process", "nginx"],
+    ["next-server (v", "next-server (v", "next-server"],
+  ])("procTitle %s", (name, args, title) => {
+    expect(procTitle({ ...byPid(r, 700), name, args })).toBe(title);
+  });
+});
+
+test("safeArgs hides passwords only", () => {
+  expect(safeArgs("mysql --user=bob --password=qwe --host db")).toBe(
+    "mysql --user=bob --password=••• --host db",
+  );
+  expect(safeArgs("app --token abc -v")).toBe("app --token ••• -v");
+  expect(safeArgs("run postgres://bob:qwe@db/x")).toBe("run postgres://bob:•••@db/x");
+  expect(safeArgs("/usr/sbin/sshd -D")).toBe("/usr/sbin/sshd -D");
+});
+
+test("parseDetail", () => {
+  expect(
+    parseDetail({
+      stdout:
+        "alive=1\nexe=/usr/bin/node\ncwd=/app\nargs=node a.js \nport=tcp 0.0.0.0:80\nport=tcp [::]:80\nport=tcp 127.0.0.1:9000\n__PD_OK__",
+    }),
+  ).toMatchObject({ alive: true, cwd: "/app", args: "node a.js", ports: ["80", expect.stringMatching(/^9000 /)] });
 });

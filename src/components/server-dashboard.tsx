@@ -307,7 +307,11 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
           <Gauge
             label="RAM"
             value={ram}
-            onPress={opener('processes')}
+            onPress={
+              supports(platform, 'processes')
+                ? () => router.push(`/server/${server.id}/processes?sort=mem` as Href)
+                : undefined
+            }
             detail={m ? `${formatBytes(m.memory.used)} / ${formatBytes(m.memory.total)}` : ' '}
           />
           <Gauge
