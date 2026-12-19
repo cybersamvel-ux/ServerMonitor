@@ -109,7 +109,6 @@ describe("parseAudit: debian:12 (real)", () => {
 
   test("audit-level fields", () => {
     expect(a.pm).toBe("apt");
-    expect(a.dropinSupported).toBe(true);
     expect(a.ownSshdConf).toBe(false);
     expect(a.kbdKeyword).toBe("KbdInteractiveAuthentication");
   });
@@ -372,7 +371,7 @@ describe("parseAudit: hand-written cases", () => {
   test("fail2ban active, firewalld active, ntp synced, own drop-in present", () => {
     const a = parseAudit(
       base(
-        "firewalld=active\nf2b=active\nntp_sync=yes\nntp=yes\nsm_conf=1\nsshd_dropin=1",
+        "firewalld=active\nf2b=active\nntp_sync=yes\nntp=yes\nsm_conf=1",
       ),
     );
     expect(byId(a.checks, "fail2ban").status).toBe("ok");
@@ -703,5 +702,14 @@ describe("sshdApplyCommand", () => {
       "permitrootlogin (prohibit-password|without-password)",
     );
     expect(cmd.trim().endsWith("echo __APPLIED__")).toBe(true);
+  });
+
+  test("configs without sshd_config.d get a marked block in the main file", () => {
+    const cmd = sshdApplyCommand([
+      { key: "PasswordAuthentication", value: "no", accept: "no" },
+    ]);
+    expect(cmd).not.toContain("__NO_DROPIN__");
+    expect(cmd).toContain("echo '# ServerMonitor: SSH security settings end'");
+    expect(cmd).toContain('cp -p "$m" "$m.servermonitor-prev"');
   });
 });

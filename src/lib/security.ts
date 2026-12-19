@@ -33,8 +33,7 @@ export const AUDIT_COMMAND = [
   '    printf \'%s\\n\' "$out" | awk \'tolower($1) ~ /^(permitrootlogin|passwordauthentication|pubkeyauthentication|kbdinteractiveauthentication|challengeresponseauthentication|usepam|permitemptypasswords|port)$/ {print "sshd_" tolower($1) "=" tolower($2)}\'',
   '  else echo "sshd_error=$(printf %s "$out" | head -1)"; fi',
   'else echo sshd_error=none; fi',
-  'grep -Eiq "^[[:space:]]*Include[[:space:]].*sshd_config\\.d" /etc/ssh/sshd_config 2>/dev/null && echo sshd_dropin=1',
-  '[ -f /etc/ssh/sshd_config.d/00-servermonitor.conf ] && echo sm_conf=1',
+  `{ [ -f /etc/ssh/sshd_config.d/00-servermonitor.conf ] || grep -qxF '# ServerMonitor: SSH security settings' /etc/ssh/sshd_config 2>/dev/null; } && echo sm_conf=1`,
   'if command -v ufw >/dev/null 2>&1; then echo "ufw=$(ufw status 2>/dev/null | head -1 | awk \'{print tolower($2)}\')"; fi',
   'if command -v systemctl >/dev/null 2>&1; then echo "firewalld=$(systemctl is-active firewalld 2>/dev/null)"; echo "f2b=$(systemctl is-active fail2ban 2>/dev/null)"; fi',
   'command -v fail2ban-client >/dev/null 2>&1 && echo f2b_installed=1',
@@ -152,7 +151,6 @@ export type Audit = {
   checks: Check[];
   /** Our own sshd drop-in exists: offer to remove it. */
   ownSshdConf: boolean;
-  dropinSupported: boolean;
   pm: 'apt' | 'dnf' | null;
   /** sshd keyword for keyboard-interactive auth on this OpenSSH. */
   kbdKeyword: 'KbdInteractiveAuthentication' | 'ChallengeResponseAuthentication';
@@ -562,7 +560,6 @@ export function parseAudit(stdout: string): Audit {
   return {
     checks,
     ownSshdConf: !!raw.sm_conf,
-    dropinSupported: !!raw.sshd_dropin,
     pm,
     kbdKeyword:
       kbdKey === 'kbdinteractiveauthentication'
@@ -909,7 +906,18 @@ const CONF = '/etc/ssh/sshd_config.d/00-servermonitor.conf';
 /** Reloads sshd under any init: systemd, OpenRC, SysV, runit, FreeBSD rc, or by pid. */
 export const RELOAD_SSHD =
   'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || rc-service sshd reload 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || sv hup sshd 2>/dev/null || { for pf in /run/sshd.pid /var/run/sshd.pid; do [ -f $pf ] && kill -HUP "$(cat $pf)" && break; done; } || true';
-const RESTORE = `restore() { if [ -f "$f.servermonitor-prev" ]; then mv -f "$f.servermonitor-prev" "$f"; else rm -f "$f"; fi; rm -f "$f.servermonitor-new"; }`;
+const MAIN = '/etc/ssh/sshd_config';
+const BLOCK = '# ServerMonitor: SSH security settings';
+const BLOCK_END = '# ServerMonitor: SSH security settings end';
+const RESTORE = [
+  'restore() {',
+  '  if [ -f "$m.servermonitor-prev" ]; then cat "$m.servermonitor-prev" > "$m"; rm -f "$m.servermonitor-prev"; fi',
+  '  if [ -f "$f.servermonitor-prev" ]; then mv -f "$f.servermonitor-prev" "$f"; elif [ -f "$f.servermonitor-new" ]; then rm -f "$f"; fi',
+  '  rm -f "$f.servermonitor-new"',
+  '}',
+].join('\n');
+/** sshd_config without our block. */
+const WITHOUT_BLOCK = `awk -v a='${BLOCK}' -v b='${BLOCK_END}' '$0 == a { skip = 1; next } skip && $0 == b { skip = 0; next } !skip'`;
 
 export type SshdSetting = { key: string; value: string; accept: string };
 
@@ -923,10 +931,11 @@ const SSHD_KEYS = new Set([
 ]);
 
 /**
- * Writes settings into our own drop-in (read first, so it wins over the
- * main file and cloud-init's), validates with `sshd -t`, confirms the
- * effective values with `sshd -T`, then reloads. Any failure restores the
- * previous file.
+ * Writes settings where they win: sshd takes the first value it meets. That is our own file
+ * in sshd_config.d when the main config includes the folder before setting any of these
+ * itself, else (old configs kept through upgrades, hosters' images) a marked block at the top
+ * of sshd_config. Validates with `sshd -t`, confirms the effective values with `sshd -T`,
+ * then reloads. Any failure restores the previous files.
  */
 export function sshdApplyCommand(settings: SshdSetting[]) {
   for (const s of settings) {
@@ -941,19 +950,30 @@ export function sshdApplyCommand(settings: SshdSetting[]) {
         `printf '%s\\n' "$eff" | grep -qxE ${shq(`${s.key.toLowerCase()} (${s.accept})`)} || { restore; echo "__OVERRIDDEN__ ${s.key}"; exit 0; }`,
     )
     .join('\n');
+  // Earlier settings of ours stay, except the ones being set.
+  const keep = `grep -viE '^[[:space:]]*(#|(${keys})[[:space:]]|$)' || true`;
   return [
     'set -e',
     'export LC_ALL=C',
-    `f=${CONF}`,
+    `f=${CONF}; m=${MAIN}`,
     'S=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)',
-    'grep -Eiq "^[[:space:]]*Include[[:space:]].*sshd_config\\.d" /etc/ssh/sshd_config || { echo __NO_DROPIN__; exit 0; }',
-    'mkdir -p /etc/ssh/sshd_config.d',
-    'rm -f "$f.servermonitor-prev" "$f.servermonitor-new"',
-    'if [ -f "$f" ]; then cp -p "$f" "$f.servermonitor-prev"; else touch "$f.servermonitor-new"; fi',
+    '[ -f "$m" ] || { echo __NO_CONFIG__; exit 0; }',
+    `first=$(awk '{ k = tolower($1) } k == "include" && /sshd_config\\.d/ { print "dropin"; exit } k ~ /^(match|${[...SSHD_KEYS].map((k) => k.toLowerCase()).join('|')})$/ { exit }' "$m")`,
+    'rm -f "$f.servermonitor-prev" "$f.servermonitor-new" "$m.servermonitor-prev"',
     RESTORE,
     't=$(mktemp)',
-    `{ echo "# ServerMonitor: SSH security settings"; if [ -f "$f" ]; then grep -viE '^[[:space:]]*(#|(${keys})[[:space:]])' "$f" || true; fi; printf '%s\\n' ${lines}; } > "$t"`,
-    'cat "$t" > "$f"; rm -f "$t"; chmod 644 "$f"',
+    'if [ "$first" = dropin ]; then',
+    '  mkdir -p /etc/ssh/sshd_config.d',
+    '  if [ -f "$f" ]; then cp -p "$f" "$f.servermonitor-prev"; else touch "$f.servermonitor-new"; fi',
+    `  { echo '${BLOCK}'; if [ -f "$f" ]; then cat "$f" | ${keep}; fi; printf '%s\\n' ${lines}; } > "$t"`,
+    '  cat "$t" > "$f"; chmod 644 "$f"',
+    'else',
+    '  cp -p "$m" "$m.servermonitor-prev"',
+    `  { echo '${BLOCK}'; awk -v a='${BLOCK}' -v b='${BLOCK_END}' '$0 == a { on = 1; next } $0 == b { on = 0 } on' "$m" | ${keep}; printf '%s\\n' ${lines}; echo '${BLOCK_END}'; ${WITHOUT_BLOCK} "$m"; } > "$t"`,
+    // cat keeps the owner, the mode and the SELinux label.
+    '  cat "$t" > "$m"',
+    'fi',
+    'rm -f "$t"',
     'if ! e=$("$S" -t 2>&1); then restore; echo "__INVALID__ $e"; exit 0; fi',
     'eff=$("$S" -T 2>/dev/null | tr "A-Z" "a-z")',
     checks,
@@ -962,11 +982,14 @@ export function sshdApplyCommand(settings: SshdSetting[]) {
   ].join('\n');
 }
 
-const SSHD_ROLLBACK = [`f=${CONF}`, RESTORE, 'restore', RELOAD_SSHD, 'echo __OK__'].join('\n');
-const SSHD_CLEANUP = `f=${CONF}; rm -f "$f.servermonitor-prev" "$f.servermonitor-new"; echo __OK__`;
+const SSHD_ROLLBACK = [`f=${CONF}; m=${MAIN}`, RESTORE, 'restore', RELOAD_SSHD, 'echo __OK__'].join(
+  '\n',
+);
+const SSHD_CLEANUP = `f=${CONF}; m=${MAIN}; rm -f "$f.servermonitor-prev" "$f.servermonitor-new" "$m.servermonitor-prev"; echo __OK__`;
 /** Removes the app's sshd settings entirely: back to the server's own config. */
 export const SSHD_RESET = [
-  `rm -f ${CONF} ${CONF}.servermonitor-prev ${CONF}.servermonitor-new`,
+  `rm -f ${CONF} ${CONF}.servermonitor-prev ${CONF}.servermonitor-new ${MAIN}.servermonitor-prev`,
+  `if grep -qxF '${BLOCK}' ${MAIN} 2>/dev/null; then t=$(mktemp) && ${WITHOUT_BLOCK} ${MAIN} > "$t" && [ -s "$t" ] && cat "$t" > ${MAIN}; rm -f "$t"; fi`,
   RELOAD_SSHD,
   'echo __OK__',
 ].join('\n');
@@ -989,12 +1012,9 @@ const tail = (r: { stdout: string; stderr: string }) =>
 export async function applySshd(server: Server, settings: SshdSetting[]) {
   const r = await runShell(server, sshdApplyCommand(settings), { root: true });
   const out = r.stdout;
-  if (out.includes('__NO_DROPIN__'))
+  if (out.includes('__NO_CONFIG__'))
     throw new Error(
-      tr(
-        'Эта версия sshd не читает /etc/ssh/sshd_config.d, поэтому приложение не меняет настройки — исправьте /etc/ssh/sshd_config вручную.',
-        'This sshd version doesn’t read /etc/ssh/sshd_config.d, so the app doesn’t change settings — edit /etc/ssh/sshd_config by hand.',
-      ),
+      tr('На сервере нет файла /etc/ssh/sshd_config.', 'There is no /etc/ssh/sshd_config.'),
     );
   const invalid = out.match(/__INVALID__ (.*)/);
   if (invalid)
@@ -1068,11 +1088,6 @@ async function runFix(server: Server, command: string) {
 /** Why a fix can't run for this server right now, or null. */
 export function fixBlocker(server: Server, check: Check, audit: Audit): string | null {
   if (check.fix === 'root-login' || check.fix === 'password-login') {
-    if (!audit.dropinSupported)
-      return tr(
-        'Эта версия sshd не читает /etc/ssh/sshd_config.d — настройку нужно менять вручную.',
-        'This sshd version doesn’t read /etc/ssh/sshd_config.d — change the setting by hand.',
-      );
     if (server.authType !== 'key') {
       if (check.fix === 'password-login')
         return tr(
