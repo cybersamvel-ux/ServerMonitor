@@ -8,7 +8,8 @@
  * switching it reloads the app.
  */
 import { reloadAppAsync } from 'expo';
-import Storage from 'expo-sqlite/kv-store';
+
+import { kvGet, kvSet } from './kv';
 
 export type Lang = 'ru' | 'en';
 export type LangSetting = 'auto' | Lang;
@@ -27,7 +28,7 @@ function deviceLang(): Lang {
 
 function readSetting(): LangSetting {
   try {
-    const v = Storage.getItemSync(KEY);
+    const v = kvGet(KEY);
     return v === 'ru' || v === 'en' ? v : 'auto';
   } catch {
     return 'auto';
@@ -48,7 +49,14 @@ export function tr(ru: string, en: string): string {
 export const locale = isEn ? 'en-US' : 'ru-RU';
 
 /** Word form for a count: Russian has three, English two. */
-export function pl(n: number, one: string, few: string, many: string, enOne: string, enMany: string) {
+export function pl(
+  n: number,
+  one: string,
+  few: string,
+  many: string,
+  enOne: string,
+  enMany: string,
+) {
   if (isEn) return Math.abs(n) === 1 ? enOne : enMany;
   const m10 = Math.abs(n) % 10;
   const m100 = Math.abs(n) % 100;
@@ -63,7 +71,7 @@ export function getLanguageSetting(): LangSetting {
 
 /** Saves the choice and restarts the JS bundle so every screen picks it up. */
 export async function setLanguage(next: LangSetting) {
-  Storage.setItemSync(KEY, next);
+  kvSet(KEY, next);
   try {
     await reloadAppAsync('language changed');
   } catch {

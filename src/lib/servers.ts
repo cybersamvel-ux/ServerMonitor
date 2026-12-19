@@ -94,10 +94,33 @@ function emit() {
   listeners.forEach((l) => l());
 }
 
+/** The saved list could not be read: writing now would replace it with an empty one. */
+let unread = false;
+
 function persist() {
+  if (unread) return;
   saveItem(STORAGE_KEY, JSON.stringify(servers)).catch((e) =>
     console.warn('Failed to save servers', e),
   );
+}
+
+/** Keeps trying to read the saved list, then puts back together what was added meanwhile. */
+async function readLater() {
+  while (unread) {
+    await new Promise((res) => setTimeout(res, 3000));
+    try {
+      const raw = await loadItem(STORAGE_KEY);
+      const saved = raw ? (JSON.parse(raw) as Server[]) : [];
+      const known = new Set(saved.map((s) => s.id));
+      const added = servers.filter((s) => !known.has(s.id));
+      servers = [...saved, ...added];
+      unread = false;
+      if (added.length) persist();
+      emit();
+    } catch (e) {
+      if (e instanceof SyntaxError) return;
+    }
+  }
 }
 
 let resolveReady: () => void = () => {};
@@ -110,6 +133,8 @@ export const serversReady = new Promise<void>((r) => (resolveReady = r));
     if (raw) servers = JSON.parse(raw) as Server[];
   } catch (e) {
     console.warn('Failed to load servers', e);
+    unread = true;
+    void readLater();
   }
   loaded = true;
   emit();
