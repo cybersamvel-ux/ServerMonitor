@@ -411,23 +411,6 @@ export default function ContainerScreen() {
             </ListSection>
           )}
 
-          {!isWindows(platform) && (
-            <ListSection
-              footer={tr(
-                'Контейнер, а по выбору — его тома, образ и сайт-прокси с сертификатом.',
-                'The container and, if you choose, its volumes, image and proxy site with its certificate.',
-              )}>
-              <ListRow
-                icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
-                iconColor="#FF3B30"
-                title={tr('Удалить приложение', 'Remove the app')}
-                titleColor="#FF3B30"
-                onPress={removing ? undefined : removeAll}
-                right={removing ? <ActivityIndicator /> : undefined}
-              />
-            </ListSection>
-          )}
-
           {d.networks.length > 0 && (
             <ListSection header={tr('Сети', 'Networks')}>
               {d.networks.map((n) => (
@@ -443,6 +426,23 @@ export default function ContainerScreen() {
                   subtitle={n.ip || tr('без адреса', 'no address')}
                 />
               ))}
+            </ListSection>
+          )}
+
+          {!isWindows(platform) && (
+            <ListSection
+              footer={tr(
+                'Контейнер, а по выбору — его тома, образ и сайт-прокси с сертификатом.',
+                'The container and, if you choose, its volumes, image and proxy site with its certificate.',
+              )}>
+              <ListRow
+                icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+                iconColor="#FF3B30"
+                title={tr('Удалить приложение', 'Remove the app')}
+                titleColor="#FF3B30"
+                onPress={removing ? undefined : removeAll}
+                right={removing ? <ActivityIndicator /> : undefined}
+              />
             </ListSection>
           )}
         </>

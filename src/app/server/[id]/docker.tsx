@@ -4,13 +4,13 @@ import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { DockerSetup } from '@/components/docker-setup';
-import { ListRow, ListSection } from '@/components/grouped-list';
+import { FoldIcon } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { ErrorText, Input } from '@/components/ui';
 import { ScreenSkeleton, Skeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
@@ -40,8 +40,12 @@ type Filter = 'all' | 'running' | 'stopped';
 
 /** Shown filter, search etc. only for longer lists. */
 const FILTER_FROM = 4;
+const SEARCH_FROM = 8;
+/** A couple of containers fit on the screen with everything open. */
+const OPEN_UP_TO = 2;
 
 const isUp = (k: ContainerKind) => k === 'running' || k === 'unhealthy' || k === 'paused';
+const isProblem = (k: ContainerKind) => k === 'failed' || k === 'unhealthy' || k === 'restarting';
 /** Problems first, then running, then the rest. */
 const ORDER: ContainerKind[] = [
   'failed',
@@ -68,6 +72,9 @@ export default function DockerScreen() {
     }, [refreshAlerts]),
   );
   const [filter, setFilter] = useState<Filter>('all');
+  const [search, setSearch] = useState('');
+  // Opened or closed by hand; the rest follow the default.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [needsSetup, setNeedsSetup] = useState(false);
   const theme = useTheme();
   const monitor = useServerMonitor(id, 10_000);
@@ -85,9 +92,7 @@ export default function DockerScreen() {
     );
   const upCount = items.filter((x) => isUp(x.d.kind)).length;
   const downCount = items.length - upCount;
-  const problems = items.filter(
-    (x) => x.d.kind === 'failed' || x.d.kind === 'unhealthy' || x.d.kind === 'restarting',
-  ).length;
+  const problems = items.filter((x) => isProblem(x.d.kind)).length;
   const { stats, error: statsError } = useDockerStats(id, upCount > 0);
   /** null = unknown (old agent or no access). */
   const alertsOn = (name: string) =>
@@ -98,19 +103,19 @@ export default function DockerScreen() {
   const running = items.map((x) => statOf(x.c)).filter((x) => x != null);
   const totalCpu = running.reduce((a, x) => a + x.cpu, 0) / cores;
   const totalMem = running.reduce((a, x) => a + x.memUsed, 0);
-  const shown = items.filter((x) =>
-    filter === 'all' ? true : filter === 'running' ? isUp(x.d.kind) : !isUp(x.d.kind),
+  const needle = search.trim().toLowerCase();
+  const shown = items.filter(
+    (x) =>
+      (filter === 'all' || (filter === 'running') === isUp(x.d.kind)) &&
+      (!needle ||
+        x.c.name.toLowerCase().includes(needle) ||
+        x.c.image.toLowerCase().includes(needle)),
   );
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
       <HeaderActions
         actions={[
-          {
-            icon: { ios: 'plus', android: 'add' },
-            label: tr('Запустить контейнер', 'Start a container'),
-            onPress: () => router.push({ pathname: '/server/[id]/docker-apps', params: { id } }),
-          },
           {
             icon: { ios: 'bell', android: 'notifications' },
             label: tr('Алерты по контейнерам', 'Container alerts'),
@@ -125,59 +130,6 @@ export default function DockerScreen() {
           String(q.error ?? ''),
         ) && <ErrorText error={q.error} />}
       {q.loading && !q.data && !needsSetup && <ScreenSkeleton card={100} sections={[5]} />}
-
-      {q.data && (
-        <View style={styles.navRow}>
-          {(
-            [
-              [
-                'compose',
-                'Compose',
-                { ios: 'square.stack.3d.up.fill', android: 'stacks', web: 'stacks' },
-              ],
-              [
-                'docker-images',
-                tr('Обновления', 'Updates'),
-                { ios: 'arrow.down.circle.fill', android: 'download', web: 'download' },
-              ],
-              [
-                'docker-network',
-                tr('Сети и порты', 'Networks & ports'),
-                { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
-              ],
-            ] as const
-          ).map(([route, label, icon]) => (
-            <Pressable
-              key={route}
-              onPress={() => router.push(`/server/${id}/${route}`)}
-              style={({ pressed }) => [
-                styles.navChip,
-                { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
-              ]}>
-              <SymbolView name={icon} size={18} tintColor={theme.accent} />
-              <ThemedText style={styles.navText} numberOfLines={1}>
-                {label}
-              </ThemedText>
-            </Pressable>
-          ))}
-        </View>
-      )}
-
-      {q.data && (
-        <ListSection>
-          <ListRow
-            icon={{ ios: 'plus.square.fill', android: 'add_box', web: 'add_box' }}
-            iconColor={theme.accent}
-            title={tr('Запуск в Docker', 'Run in Docker')}
-            subtitle={tr(
-              'Новый контейнер, шаблоны, docker run, Compose, сборка, тома, Docker Hub',
-              'New container, templates, docker run, Compose, build, volumes, Docker Hub',
-            )}
-            onPress={() => router.push({ pathname: '/server/[id]/docker-apps', params: { id } })}
-            chevron
-          />
-        </ListSection>
-      )}
 
       {q.data && items.length > 0 && (
         <View style={[styles.summary, { backgroundColor: theme.backgroundElement }]}>
@@ -201,7 +153,9 @@ export default function DockerScreen() {
               )}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary" style={styles.summaryText}>
-              {upCount} {pl(upCount, 'работает', 'работают', 'работают', 'running', 'running')}
+              {downCount === 0 && upCount > 1
+                ? tr('все работают', 'all running')
+                : `${upCount} ${pl(upCount, 'работает', 'работают', 'работают', 'running', 'running')}`}
               {downCount > 0
                 ? ` · ${downCount} ${pl(downCount, 'остановлен', 'остановлено', 'остановлено', 'stopped', 'stopped')}`
                 : ''}
@@ -225,7 +179,60 @@ export default function DockerScreen() {
         </View>
       )}
 
-      {items.length >= FILTER_FROM && (
+      {q.data && (
+        <View style={styles.navRow}>
+          {(
+            [
+              [
+                'docker-apps',
+                tr('Запустить', 'Run new'),
+                { ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' },
+              ],
+              [
+                'compose',
+                'Compose',
+                { ios: 'square.stack.3d.up.fill', android: 'stacks', web: 'stacks' },
+              ],
+              [
+                'docker-images',
+                tr('Обновления', 'Updates'),
+                { ios: 'arrow.down.circle.fill', android: 'download', web: 'download' },
+              ],
+              [
+                'docker-network',
+                tr('Сети', 'Networks'),
+                { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' },
+              ],
+            ] as const
+          ).map(([route, label, icon]) => (
+            <Pressable
+              key={route}
+              onPress={() => router.push(`/server/${id}/${route}`)}
+              style={({ pressed }) => [
+                styles.navChip,
+                { backgroundColor: pressed ? theme.backgroundSelected : theme.backgroundElement },
+              ]}>
+              <SymbolView name={icon} size={18} tintColor={theme.accent} />
+              <ThemedText style={styles.navText} numberOfLines={1}>
+                {label}
+              </ThemedText>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      {items.length >= SEARCH_FROM && (
+        <Input
+          value={search}
+          onChangeText={setSearch}
+          placeholder={tr('Найти контейнер', 'Find a container')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
+        />
+      )}
+      {items.length >= FILTER_FROM && ((upCount > 0 && downCount > 0) || filter !== 'all') && (
         <SegmentedControl
           value={filter}
           onChange={setFilter}
@@ -262,38 +269,47 @@ export default function DockerScreen() {
       )}
       {items.length > 0 && shown.length === 0 && (
         <ThemedText type="small" themeColor="textSecondary" style={[styles.center, styles.loader]}>
-          {filter === 'running'
-            ? tr('Нет работающих контейнеров', 'No running containers')
-            : tr('Нет остановленных контейнеров', 'No stopped containers')}
+          {needle
+            ? tr('Ничего не найдено', 'Nothing found')
+            : filter === 'running'
+              ? tr('Нет работающих контейнеров', 'No running containers')
+              : tr('Нет остановленных контейнеров', 'No stopped containers')}
         </ThemedText>
       )}
 
-      {shown.map(({ c, d }) => (
-        <ContainerCard
-          key={c.id}
-          c={c}
-          kind={d.kind}
-          label={d.label}
-          detail={d.detail}
-          stats={isUp(d.kind) ? statOf(c) : undefined}
-          statsPending={isUp(d.kind) && !statOf(c) && !statsError}
-          cores={cores}
-          hostMem={hostMem}
-          working={!!busy?.includes(c.id)}
-          disabled={!!busy}
-          onAction={(action, confirm) => act(c, action, confirm)}
-          alertsOn={alertsOn(c.name)}
-          onLogs={() =>
-            router.push({
-              pathname: '/server/[id]/logs',
-              params: { id, container: c.id, name: c.name },
-            })
-          }
-          onDetails={() =>
-            router.push({ pathname: '/server/[id]/container', params: { id, cid: c.id } })
-          }
-        />
-      ))}
+      <View style={styles.list}>
+        {shown.map(({ c, d }) => {
+          const open = toggled[c.id] ?? (isProblem(d.kind) || items.length <= OPEN_UP_TO);
+          return (
+            <ContainerCard
+              key={c.id}
+              open={open}
+              onToggle={() => setToggled((x) => ({ ...x, [c.id]: !open }))}
+              c={c}
+              kind={d.kind}
+              label={d.label}
+              detail={d.detail}
+              stats={isUp(d.kind) ? statOf(c) : undefined}
+              statsPending={isUp(d.kind) && !statOf(c) && !statsError}
+              cores={cores}
+              hostMem={hostMem}
+              working={!!busy?.includes(c.id)}
+              disabled={!!busy}
+              onAction={(action, confirm) => act(c, action, confirm)}
+              alertsOn={alertsOn(c.name)}
+              onLogs={() =>
+                router.push({
+                  pathname: '/server/[id]/logs',
+                  params: { id, container: c.id, name: c.name },
+                })
+              }
+              onDetails={() =>
+                router.push({ pathname: '/server/[id]/container', params: { id, cid: c.id } })
+              }
+            />
+          );
+        })}
+      </View>
     </Screen>
   );
 }
@@ -313,7 +329,11 @@ function ContainerCard({
   alertsOn,
   onLogs,
   onDetails,
+  open,
+  onToggle,
 }: {
+  open: boolean;
+  onToggle: () => void;
   onDetails: () => void;
   alertsOn: boolean | null;
   c: Container;
@@ -342,42 +362,71 @@ function ContainerCard({
           : theme.textSecondary;
   const ports = parsePorts(c.ports);
   const [image, tag] = splitImage(c.image);
+  const levelColor = useLevelColor();
+  // docker counts 100% per core; the share of the whole server is shown everywhere.
+  const cpu = stats ? stats.cpu / Math.max(1, cores) : 0;
 
   return (
     <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
       <View style={[styles.accent, { backgroundColor: color }]} />
-      <View style={styles.head}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={onToggle}
+        style={({ pressed }) => [styles.head, pressed && styles.dim]}>
         <View style={styles.flex}>
           <View style={styles.nameRow}>
             <ThemedText style={[styles.name, styles.shrink]} numberOfLines={1}>
               {c.name}
             </ThemedText>
-            {alertsOn != null && (
+            {alertsOn === false && (
               <SymbolView
-                name={
-                  alertsOn
-                    ? {
-                        ios: 'bell.fill',
-                        android: 'notifications_active',
-                        web: 'notifications_active',
-                      }
-                    : { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }
-                }
+                name={{ ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' }}
                 size={13}
-                tintColor={alertsOn ? theme.accent : theme.textSecondary}
-                accessibilityLabel={
-                  alertsOn
-                    ? tr('Алерты включены', 'Alerts on')
-                    : tr('Алерты выключены', 'Alerts off')
-                }
+                tintColor={theme.textSecondary}
+                accessibilityLabel={tr('Алерты выключены', 'Alerts off')}
               />
             )}
           </View>
+          {detail ? (
+            <ThemedText
+              type="small"
+              themeColor="textSecondary"
+              style={styles.detail}
+              numberOfLines={open ? undefined : 1}>
+              {detail}
+            </ThemedText>
+          ) : null}
+        </View>
+        {working ? (
+          <ActivityIndicator />
+        ) : kind !== 'running' || open ? (
+          <View style={[styles.pill, { backgroundColor: theme.backgroundSelected }]}>
+            <View style={[styles.dot, { backgroundColor: color }]} />
+            <ThemedText style={[styles.pillText, { color }]}>{label}</ThemedText>
+          </View>
+        ) : stats ? (
+          <View style={styles.load}>
+            <ThemedText style={[styles.loadText, { color: levelColor(cpu) }]}>
+              CPU {formatNumber(cpu, cpu < 10 ? 1 : 0)}%
+            </ThemedText>
+            <ThemedText style={[styles.usageNote, { color: theme.textSecondary }]}>
+              {formatBytes(stats.memUsed)}
+            </ThemedText>
+          </View>
+        ) : statsPending ? (
+          <Skeleton width={44} height={14} />
+        ) : null}
+        <FoldIcon open={open} />
+      </Pressable>
+
+      {open && (
+        <>
           <ThemedText
             type="small"
             themeColor="textSecondary"
             style={styles.image}
-            numberOfLines={1}>
+            numberOfLines={2}>
             {image}
             {tag ? (
               <ThemedText
@@ -385,154 +434,140 @@ function ContainerCard({
                 style={[styles.image, { color: theme.text }]}>{`:${tag}`}</ThemedText>
             ) : null}
           </ThemedText>
-        </View>
-        {working ? (
-          <ActivityIndicator />
-        ) : (
-          <View style={[styles.pill, { backgroundColor: theme.backgroundSelected }]}>
-            <View style={[styles.dot, { backgroundColor: color }]} />
-            <ThemedText style={[styles.pillText, { color }]}>{label}</ThemedText>
-          </View>
-        )}
-      </View>
 
-      {detail ? (
-        <ThemedText type="small" themeColor="textSecondary" style={styles.detail}>
-          {detail}
-        </ThemedText>
-      ) : null}
-
-      {ports.length > 0 && (
-        <View style={styles.ports}>
-          {ports.map((p, i) => (
-            <View key={i} style={[styles.port, { backgroundColor: theme.backgroundSelected }]}>
-              <SymbolView
-                name={
-                  p.public
-                    ? { ios: 'globe', android: 'public', web: 'public' }
-                    : p.hostPort
-                      ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
-                      : {
-                          ios: 'circle.dashed',
-                          android: 'radio_button_unchecked',
-                          web: 'radio_button_unchecked',
-                        }
-                }
-                size={11}
-                tintColor={p.public ? theme.warning : theme.textSecondary}
-              />
-              <ThemedText style={styles.portText}>
-                {p.hostPort
-                  ? `${p.host ? `${privacy.host(p.host)}:` : ''}${p.hostPort} → ${p.port}`
-                  : `${p.port} ${tr('внутри', 'internal')}`}
-                <ThemedText
-                  style={[
-                    styles.portText,
-                    { color: theme.textSecondary },
-                  ]}>{` ${p.proto}`}</ThemedText>
-              </ThemedText>
+          {ports.length > 0 && (
+            <View style={styles.ports}>
+              {ports.map((p, i) => (
+                <View key={i} style={[styles.port, { backgroundColor: theme.backgroundSelected }]}>
+                  <SymbolView
+                    name={
+                      p.public
+                        ? { ios: 'globe', android: 'public', web: 'public' }
+                        : p.hostPort
+                          ? { ios: 'lock.fill', android: 'lock', web: 'lock' }
+                          : {
+                              ios: 'circle.dashed',
+                              android: 'radio_button_unchecked',
+                              web: 'radio_button_unchecked',
+                            }
+                    }
+                    size={11}
+                    tintColor={p.public ? theme.warning : theme.textSecondary}
+                  />
+                  <ThemedText style={styles.portText}>
+                    {p.hostPort
+                      ? `${p.host ? `${privacy.host(p.host)}:` : ''}${p.hostPort} → ${p.port}`
+                      : `${p.port} ${tr('внутри', 'internal')}`}
+                    <ThemedText
+                      style={[
+                        styles.portText,
+                        { color: theme.textSecondary },
+                      ]}>{` ${p.proto}`}</ThemedText>
+                  </ThemedText>
+                </View>
+              ))}
             </View>
-          ))}
-        </View>
-      )}
-
-      {stats ? (
-        <Usage stats={stats} cores={cores} hostMem={hostMem} />
-      ) : statsPending ? (
-        <UsageSkeleton />
-      ) : null}
-
-      <View style={[styles.divider, { backgroundColor: theme.border }]} />
-      <View style={styles.actions}>
-        {kind === 'paused' ? (
-          <Action
-            icon={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
-            label={tr('Продолжить', 'Resume')}
-            tint={theme.accent}
-            disabled={disabled}
-            onPress={() => onAction('unpause')}
-          />
-        ) : isUp(kind) || kind === 'restarting' ? (
-          <>
-            <Action
-              icon={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
-              label={tr('Рестарт', 'Restart')}
-              disabled={disabled}
-              onPress={() =>
-                onAction('restart', [
-                  tr('Перезапустить контейнер?', 'Restart container?'),
-                  tr(
-                    `${c.name} будет недоступен несколько секунд.`,
-                    `${c.name} will be unavailable for a few seconds.`,
-                  ),
-                ])
-              }
-            />
-            <Action
-              icon={{ ios: 'stop.fill', android: 'stop', web: 'stop' }}
-              label={tr('Стоп', 'Stop')}
-              disabled={disabled}
-              onPress={() =>
-                onAction('stop', [
-                  tr('Остановить контейнер?', 'Stop container?'),
-                  tr(
-                    `${c.name} перестанет работать, пока его не запустят.`,
-                    `${c.name} will stay down until it is started again.`,
-                  ),
-                ])
-              }
-            />
-            {kind !== 'restarting' && (
-              <Action
-                icon={{ ios: 'pause.fill', android: 'pause', web: 'pause' }}
-                label={tr('Пауза', 'Pause')}
-                disabled={disabled}
-                onPress={() => onAction('pause')}
-              />
-            )}
-          </>
-        ) : (
-          <>
-            <Action
-              icon={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
-              label={tr('Запустить', 'Start')}
-              tint={theme.accent}
-              disabled={disabled}
-              onPress={() => onAction('start')}
-            />
-            <Action
-              icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
-              label={tr('Удалить', 'Delete')}
-              tint={theme.danger}
-              disabled={disabled}
-              onPress={() =>
-                onAction('rm', [
-                  tr('Удалить контейнер?', 'Delete container?'),
-                  tr(
-                    `${c.name} будет удалён безвозвратно. Образ и тома останутся.`,
-                    `${c.name} will be permanently deleted. Its image and volumes stay.`,
-                  ),
-                ])
-              }
-            />
-          </>
-        )}
-        <Action
-          icon={{ ios: 'text.alignleft', android: 'subject', web: 'subject' }}
-          label={tr('Логи', 'Logs')}
-          onPress={onLogs}
-        />
-        <Action
-          icon={{ ios: 'ellipsis.circle', android: 'more_horiz', web: 'more_horiz' }}
-          label=""
-          compact
-          accessibilityLabel={tr(
-            'Подробнее: переменные, тома, команда',
-            'Details: variables, volumes, command',
           )}
-          onPress={onDetails}
-        />
-      </View>
+
+          {stats ? (
+            <Usage stats={stats} cores={cores} hostMem={hostMem} />
+          ) : statsPending ? (
+            <UsageSkeleton />
+          ) : null}
+
+          <View style={[styles.divider, { backgroundColor: theme.border }]} />
+          <View style={styles.actions}>
+            {kind === 'paused' ? (
+              <Action
+                icon={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
+                label={tr('Продолжить', 'Resume')}
+                tint={theme.accent}
+                disabled={disabled}
+                onPress={() => onAction('unpause')}
+              />
+            ) : isUp(kind) || kind === 'restarting' ? (
+              <>
+                <Action
+                  icon={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
+                  label={tr('Рестарт', 'Restart')}
+                  disabled={disabled}
+                  onPress={() =>
+                    onAction('restart', [
+                      tr('Перезапустить контейнер?', 'Restart container?'),
+                      tr(
+                        `${c.name} будет недоступен несколько секунд.`,
+                        `${c.name} will be unavailable for a few seconds.`,
+                      ),
+                    ])
+                  }
+                />
+                <Action
+                  icon={{ ios: 'stop.fill', android: 'stop', web: 'stop' }}
+                  label={tr('Стоп', 'Stop')}
+                  disabled={disabled}
+                  onPress={() =>
+                    onAction('stop', [
+                      tr('Остановить контейнер?', 'Stop container?'),
+                      tr(
+                        `${c.name} перестанет работать, пока его не запустят.`,
+                        `${c.name} will stay down until it is started again.`,
+                      ),
+                    ])
+                  }
+                />
+                {kind !== 'restarting' && (
+                  <Action
+                    icon={{ ios: 'pause.fill', android: 'pause', web: 'pause' }}
+                    label={tr('Пауза', 'Pause')}
+                    disabled={disabled}
+                    onPress={() => onAction('pause')}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <Action
+                  icon={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
+                  label={tr('Запустить', 'Start')}
+                  tint={theme.accent}
+                  disabled={disabled}
+                  onPress={() => onAction('start')}
+                />
+                <Action
+                  icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+                  label={tr('Удалить', 'Delete')}
+                  tint={theme.danger}
+                  disabled={disabled}
+                  onPress={() =>
+                    onAction('rm', [
+                      tr('Удалить контейнер?', 'Delete container?'),
+                      tr(
+                        `${c.name} будет удалён безвозвратно. Образ и тома останутся.`,
+                        `${c.name} will be permanently deleted. Its image and volumes stay.`,
+                      ),
+                    ])
+                  }
+                />
+              </>
+            )}
+            <Action
+              icon={{ ios: 'text.alignleft', android: 'subject', web: 'subject' }}
+              label={tr('Логи', 'Logs')}
+              onPress={onLogs}
+            />
+            <Action
+              icon={{ ios: 'ellipsis.circle', android: 'more_horiz', web: 'more_horiz' }}
+              label=""
+              compact
+              accessibilityLabel={tr(
+                'Подробнее: переменные, тома, команда',
+                'Details: variables, volumes, command',
+              )}
+              onPress={onDetails}
+            />
+          </View>
+        </>
+      )}
     </View>
   );
 }
@@ -717,6 +752,9 @@ function splitImage(image: string): [string, string | null] {
 }
 
 const styles = StyleSheet.create({
+  list: { gap: 8 },
+  load: { alignItems: 'flex-end' },
+  loadText: { fontSize: 15, lineHeight: 20, fontWeight: '600', fontVariant: ['tabular-nums'] },
   navRow: { flexDirection: 'row', gap: 8 },
   navChip: {
     flex: 1,
@@ -745,9 +783,16 @@ const styles = StyleSheet.create({
   problemText: { color: '#fff', fontSize: 13, lineHeight: 18, fontWeight: '600' },
   empty: { alignItems: 'center', gap: 8, paddingVertical: 48, paddingHorizontal: 24 },
   emptyTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
-  card: { borderRadius: 16, padding: 14, paddingLeft: 18, gap: 8, overflow: 'hidden' },
+  card: {
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingRight: 14,
+    paddingLeft: 18,
+    gap: 8,
+    overflow: 'hidden',
+  },
   accent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 4 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 40 },
   name: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
   image: { fontSize: 13, lineHeight: 18, fontFamily: 'Menlo' },
   pill: {
