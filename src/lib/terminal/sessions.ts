@@ -568,17 +568,6 @@ export function cursorKey(data: string, appMode: boolean) {
   return appMode ? data.replace(/^\x1b\[([ABCDHF])$/, '\x1bO$1') : data;
 }
 
-/** Undoes the phone keyboard's «smart» quotes and dashes: a shell needs the plain ones. */
-export function plainPunctuation(text: string) {
-  return text
-    .replace(/[“”„]/g, '"')
-    .replace(/[‘’‚]/g, "'")
-    .replace(/—/g, '--')
-    .replace(/–/g, '-')
-    .replace(/…/g, '...')
-    .replace(/\u00a0/g, ' ');
-}
-
 /** Clipboard text as it may go into a shell: no control codes, no Return at the end. */
 export function pasteText(text: string) {
   return text

@@ -23,12 +23,14 @@ export type Checker = {
   reloadLabel?: string;
   reload?: string;
   sshd?: boolean;
+  /** Never saved past a failed check: a broken file would lock everyone out. */
+  strict?: boolean;
   /** Extra warning shown above the editor. */
   warning?: string;
 };
 
 const has = (bin: string, cmd: string) =>
-  `if command -v ${bin} >/dev/null 2>&1; then ${cmd}; else echo "(${bin} ${tr('не найден — проверка пропущена', 'not found — check skipped')})"; fi`;
+  `if command -v ${bin} >/dev/null 2>&1; then ${cmd}; else echo __SKIP__; fi`;
 
 /** Reload with whatever init the server has (systemd, OpenRC, FreeBSD rc.d, sysv). */
 const reloadSvc = (name: string) =>
@@ -38,9 +40,9 @@ const reloadSvc = (name: string) =>
 const APACHE_TEST =
   'if command -v apache2ctl >/dev/null 2>&1; then apache2ctl configtest; else apachectl configtest; fi';
 
-/** "Same file" stamp: GNU/BusyBox stat, then BSD stat. */
+/** "Same file" stamp (of the file behind a link): GNU/BusyBox stat, then BSD stat. */
 const STAT = (f: string) =>
-  `stat -c '%Y %s' -- ${f} 2>/dev/null || stat -f '%m %z' -- ${f} 2>/dev/null || echo none`;
+  `stat -L -c '%Y %s' -- ${f} 2>/dev/null || stat -L -f '%m %z' -- ${f} 2>/dev/null || echo none`;
 
 export function checkerFor(path: string): Checker | null {
   // Windows files: no checkers (they're all Unix tools).
@@ -60,6 +62,7 @@ export function checkerFor(path: string): Checker | null {
       reloadLabel: tr('Применить настройки SSH', 'Apply SSH settings'),
       reload: RELOAD_SSHD,
       sshd: true,
+      strict: true,
       warning: tr(
         'Ошибка в настройках SSH может закрыть доступ к серверу. После применения приложение войдёт заново и вернёт старый файл, если не получится.',
         'A mistake in SSH settings can lock you out of the server. After applying, the app signs in again and restores the old file if that fails.',
@@ -165,6 +168,7 @@ export function checkerFor(path: string): Checker | null {
     return {
       label: 'visudo -c',
       precheck: 'visudo -cf "$N"',
+      strict: true,
       check: 'visudo -c',
       warning: tr(
         'Ошибка в sudoers может отнять sudo у всех. Файл проверяется до замены.',
@@ -201,11 +205,45 @@ export function checkerFor(path: string): Checker | null {
       reloadLabel: tr('Пересоздать изменённые контейнеры', 'Recreate changed containers'),
       reload: 'cd "$(dirname "$F")" && docker compose -f "$F" up -d 2>&1 | tail -n 20',
     };
+  if (path === '/etc/docker/daemon.json')
+    return {
+      label: 'dockerd --validate',
+      check:
+        'if dockerd --help 2>&1 | grep -q -- --validate; then dockerd --validate --config-file "$F"; elif command -v python3 >/dev/null 2>&1; then python3 -m json.tool "$F" >/dev/null; else echo __SKIP__; fi',
+      warning: tr(
+        'Настройки применятся после перезапуска Docker. При нём остановятся все контейнеры, поэтому приложение само его не перезапускает.',
+        'Settings apply after Docker restarts. That stops every container, so the app doesn’t restart it by itself.',
+      ),
+    };
+  const fpm = path.match(/^\/etc\/php\/([\d.]+)\/fpm\//)?.[1];
+  if (fpm || /^\/etc\/(php-fpm\.d\/|php-fpm\.conf$)/.test(path))
+    return {
+      label: 'php-fpm -t',
+      check: has(`php-fpm${fpm ?? ''}`, `php-fpm${fpm ?? ''} -t`),
+      reloadLabel: tr('Перезагрузить PHP-FPM', 'Reload PHP-FPM'),
+      reload: reloadSvc(fpm ? `php${fpm}-fpm` : 'php-fpm'),
+    };
+  if (/^\/etc\/sysctl(\.conf|\.d\/.+\.conf)$/.test(path))
+    return {
+      label: 'sysctl',
+      reloadLabel: tr('Применить сейчас', 'Apply now'),
+      reload: 'sysctl -p "$F"',
+    };
+  if (/^\/etc\/netplan\/.+\.ya?ml$/.test(path))
+    return {
+      label: 'netplan generate',
+      check: has('netplan', 'netplan generate'),
+      strict: true,
+      warning: tr(
+        'Ошибка в настройках сети может отрезать сервер. Приложение их только сохранит и проверит, применить можно командой netplan try в терминале: она сама вернёт старые, если связь пропадёт.',
+        'A mistake in network settings can cut the server off. The app only saves and checks them; apply with netplan try in the terminal: it goes back by itself if the connection is lost.',
+      ),
+    };
   if (/\.json$/.test(name))
     return {
       label: tr('проверка JSON', 'JSON check'),
       check:
-        'if command -v python3 >/dev/null 2>&1; then python3 -m json.tool "$F" >/dev/null; elif command -v jq >/dev/null 2>&1; then jq empty "$F"; fi',
+        'if command -v python3 >/dev/null 2>&1; then python3 -m json.tool "$F" >/dev/null; elif command -v jq >/dev/null 2>&1; then jq empty "$F"; else echo __SKIP__; fi',
     };
   if (/^\/etc\/systemd\/system\/.+\.(service|timer|socket|mount|path)$/.test(path))
     return {
@@ -236,9 +274,124 @@ export const COMMON_CONFIGS = [
   '/etc/crontab',
   '/etc/environment',
   '/etc/rc.conf',
+  '/opt/caddy/Caddyfile',
+  '/opt/traefik/traefik.yml',
+  '/opt/traefik/dynamic',
+  '/etc/haproxy/haproxy.cfg',
+  '/etc/php/*/fpm/php.ini',
+  '/etc/php/*/fpm/pool.d',
+  '/etc/mysql/my.cnf',
+  '/etc/mysql/mariadb.conf.d',
+  '/etc/mysql/mysql.conf.d',
+  '/etc/my.cnf',
+  '/etc/postgresql/*/*/postgresql.conf',
+  '/etc/postgresql/*/*/pg_hba.conf',
+  '/etc/redis/redis.conf',
+  '/etc/mongod.conf',
+  '/etc/postfix/main.cf',
+  '/etc/docker/daemon.json',
+  '/etc/fail2ban/jail.d',
+  '/etc/sysctl.conf',
+  '/etc/sysctl.d',
+  '/etc/netplan',
+  '/etc/cron.d',
+  '/etc/logrotate.d',
+  '/etc/systemd/system',
 ];
 
-export const EXISTING_COMMAND = `for f in ${COMMON_CONFIGS.join(' ')}; do [ -e "$f" ] && echo "$f"; done; echo __OK__`;
+/** A line of the configs list: a file or a folder, and the container it is mounted into. */
+export type ConfigEntry = { path: string; dir: boolean; container?: string };
+
+export const EXISTING_COMMAND = `for f in ${COMMON_CONFIGS.join(' ')}; do if [ -d "$f" ]; then echo "D|$f"; elif [ -e "$f" ]; then echo "F|$f"; fi; done; echo __OK__`;
+
+/** Single files mounted into running containers: their configs, wherever they are kept. */
+const MOUNTS =
+  'command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | xargs docker inspect -f \'{{$c := .}}{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s|%s|%s|%s\\n" $c.Name $c.Config.Image .Source .Destination}}{{end}}{{end}}\' 2>/dev/null';
+
+export const CONTAINER_CONFIGS_COMMAND = `${MOUNTS} | while IFS='|' read -r n i s d; do [ -f "$s" ] || continue; case "$s" in /etc/localtime|/etc/timezone|/etc/hosts|/etc/hostname|/etc/resolv.conf|/etc/passwd|/etc/group|*.pem|*.key|*.crt|*.sock|*.log|/var/lib/*) continue;; esac; echo "C|$n|$s"; done; echo __OK__`;
+
+export function parseConfigs(stdout: string): ConfigEntry[] {
+  const out = new Map<string, ConfigEntry>();
+  for (const raw of stdout.split('\n')) {
+    const [kind, a, b] = raw.trim().split('|');
+    if ((kind === 'D' || kind === 'F') && a?.startsWith('/'))
+      out.set(a, { path: a, dir: kind === 'D' });
+    else if (kind === 'C' && b?.startsWith('/') && !out.has(b))
+      out.set(b, { path: b, dir: false, container: a.replace(/^\//, '') });
+  }
+  return [...out.values()];
+}
+
+/** Where a file is seen by a running container. `exact`: the file itself is mounted. */
+export type ContainerUse = { name: string; image: string; inside: string; exact: boolean };
+
+export function parseUses(path: string, stdout: string): ContainerUse[] {
+  const out: ContainerUse[] = [];
+  for (const raw of stdout.split('\n')) {
+    const [name, image, src, dest] = raw.trim().split('|');
+    if (!src || !dest || src === '/') continue;
+    if (src === path) out.push({ name: name.replace(/^\//, ''), image, inside: dest, exact: true });
+    else if (path.startsWith(`${src}/`))
+      out.push({
+        name: name.replace(/^\//, ''),
+        image,
+        inside: dest.replace(/\/$/, '') + path.slice(src.length),
+        exact: false,
+      });
+  }
+  return out;
+}
+
+export async function containerUses(server: Server, path: string) {
+  if (isWindowsPath(path) || server.host === 'demo') return [];
+  const r = await runShell(
+    server,
+    `f=${shq(path)}; [ ! -L "$f" ] || f=$(readlink -f -- "$f"); echo "REAL|$f"; ${MOUNTS}; true`,
+    { root: true },
+  );
+  const real = r.stdout.match(/^REAL\|(.+)$/m)?.[1].trim() || path;
+  return parseUses(real, r.stdout);
+}
+
+/** Checks and reloads a config that a container reads, with the container's own program. */
+export function containerChecker(uses: ContainerUse[]): Checker | null {
+  for (const u of uses) {
+    const n = shq(u.name);
+    // A file once replaced rather than rewritten is a different one for the container: it
+    // keeps the old text until a restart.
+    const same = `[ "$(docker cp ${n}:${shq(u.inside)} - 2>/dev/null | tar -xOf - 2>/dev/null | cksum)" = "$(cksum < "$F")" ]`;
+    const restart = `{ docker restart ${n} >/dev/null && sleep 3 && [ "$(docker inspect -f '{{.State.Running}}' ${n})" = true ] || { docker logs --tail 15 ${n} 2>&1; false; }; }`;
+    if (/(^|\/)caddy/i.test(u.image) || u.inside === '/etc/caddy/Caddyfile') {
+      if (!/Caddyfile$/.test(u.inside)) continue;
+      const c = `--config ${shq(u.inside)} --adapter caddyfile`;
+      return {
+        label: `caddy validate (${u.name})`,
+        check: `if ${same}; then docker exec ${n} caddy validate ${c}; else docker exec -i ${n} caddy validate --config /dev/stdin --adapter caddyfile < "$F"; fi`,
+        reloadLabel: tr(`Перезагрузить Caddy (${u.name})`, `Reload Caddy (${u.name})`),
+        reload: `if ${same}; then docker exec ${n} caddy reload ${c}; else ${restart}; fi`,
+      };
+    }
+    if (/^\/etc\/nginx\//.test(u.inside))
+      return {
+        label: `nginx -t (${u.name})`,
+        check: `if ${same}; then docker exec ${n} nginx -t; else echo __SKIP__; fi`,
+        reloadLabel: tr(`Перезагрузить nginx (${u.name})`, `Reload nginx (${u.name})`),
+        reload: `if ${same}; then docker exec ${n} nginx -s reload; else ${restart}; fi`,
+      };
+    // Scripts and a database's first-start files aren't settings of a running program.
+    if (u.exact && !/\.(sh|sql)$/.test(u.inside) && !u.inside.includes('/docker-entrypoint'))
+      return {
+        label: `Docker: ${u.name}`,
+        reloadLabel: tr(`Перезапустить ${u.name}`, `Restart ${u.name}`),
+        reload: restart,
+        warning: tr(
+          `Этот файл читает контейнер ${u.name}. Настройки применятся после его перезапуска, он займёт несколько секунд.`,
+          `Container ${u.name} reads this file. Settings apply after it restarts, which takes a few seconds.`,
+        ),
+      };
+  }
+  return null;
+}
 
 /** Windows: last write (unix seconds) and size, or none. */
 const WIN_STAMP = (f: string) =>
@@ -252,7 +405,97 @@ export async function fileStamp(server: Server, root: boolean, path: string) {
 
 const B64_ARG = 90_000;
 
-export type SaveResult = { backup: string | null; checkOutput: string };
+/**
+ * The saving itself. The file is rewritten in place, not replaced: it keeps its owner, rights
+ * and links, and a container it is mounted into sees the new text (after a replacement it
+ * would keep the old one until a restart).
+ */
+export function saveScript(
+  path: string,
+  stamp: string,
+  source: string,
+  side: string,
+  c: Checker | null,
+) {
+  return [
+    'export LC_ALL=C',
+    side || `${locate(path)}\numask 077; mkdir -p "$BD" && chmod 700 "$BD"`,
+    'B="$BD/$ST.$(date +%Y%m%d-%H%M%S)-$$"; N="$BD/.new-$$"',
+    `trap 'rm -f "$N" "$S"' EXIT`,
+    `cur=$(${STAT('"$F"')})`,
+    `[ "$cur" = ${shq(stamp)} ] || { echo __CHANGED__; exit 0; }`,
+    'if [ -e "$F" ]; then cp -p -- "$F" "$B" && cp -p -- "$F" "$N" || { echo __NOWRITE__; exit 0; }; else B=; fi',
+    `${source} || { rm -f "$B"; echo __NOWRITE__; exit 0; }`,
+    // Back to how it was: in place too.
+    'back() { if [ -n "$B" ]; then cat -- "$B" > "$F"; rm -f "$B"; else rm -f "$F"; fi; }',
+    c?.precheck
+      ? `if ! out=$(${c.precheck} 2>&1); then rm -f "$B"; echo __PRECHECK__; printf '%s\\n' "$out" | tail -n 25; exit 0; fi`
+      : '',
+    c?.precheck
+      ? // Read by every sudo: must never be seen half-written.
+        'cp -p -- "$N" "$F.sm-new" && mv -f -- "$F.sm-new" "$F" || { rm -f "$F.sm-new" "$B"; echo __NOWRITE__; exit 0; }'
+      : 'umask 022; if ! cat -- "$N" > "$F"; then back 2>/dev/null; echo __NOWRITE__; exit 0; fi',
+    c?.check
+      ? `if ! out=$( { ${c.check}; } 2>&1); then back; { ${c.check}; } >/dev/null 2>&1 || echo __WASBROKEN__; echo __CHECKFAIL__; printf '%s\\n' "$out" | tail -n 25; exit 0; fi`
+      : 'out=',
+    // Keep the last 10 backups of this file.
+    'if [ -n "$B" ]; then ls -1t "$BD/$ST".[0-9]*-[0-9]* 2>/dev/null | tail -n +11 | while IFS= read -r o; do rm -f -- "$o"; done; fi',
+    'echo "__SAVED__ $B"',
+    `printf '%s\\n' "$out" | tail -n 15`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export type SaveResult = { backup: string | null; checkOutput: string; skipped?: boolean };
+
+/** $F: the file itself, also when the path is a link; $BD, $ST: where its old versions are. */
+const locate = (path: string) =>
+  [
+    `F=${shq(path)}`,
+    'if [ -L "$F" ]; then R=$(readlink -f -- "$F" 2>/dev/null); [ -z "$R" ] || F=$R; fi',
+    // Outside config dirs: nginx's sites-enabled/* or similar would load a copy.
+    'if [ "$(id -u)" = 0 ]; then BD=/var/backups/servermonitor; else BD="$HOME/.servermonitor-backups"; fi',
+    'ST=$(printf %s "$F" | sed \'s|^/||; s|/|__|g\')',
+  ].join('\n');
+
+export type Backup = { file: string; at: string; size: number };
+
+/** Earlier versions of a file, newest first. */
+export async function listBackups(server: Server, root: boolean, path: string): Promise<Backup[]> {
+  if (isWindowsPath(path)) return [];
+  const r = await runShell(
+    server,
+    `${locate(path)}\nfor b in "$BD/$ST".[0-9]*-[0-9]*; do [ -f "$b" ] && echo "B|$(wc -c < "$b" | tr -d ' ')|$b"; done; true`,
+    { root },
+  );
+  return parseBackups(r.stdout);
+}
+
+export function parseBackups(stdout: string): Backup[] {
+  return [...stdout.matchAll(/^B\|(\d+)\|(.+\.(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-\d+)\r?$/gm)]
+    .map((m) => ({
+      file: m[2],
+      size: Number(m[1]),
+      at: `${m[5]}.${m[4]}.${m[3]} ${m[6]}:${m[7]}`,
+      key: m[2].slice(m[2].lastIndexOf('.') + 1),
+    }))
+    .sort((a, b) => b.key.localeCompare(a.key))
+    .map(({ file, size, at }) => ({ file, size, at }));
+}
+
+/** Puts an earlier version back as it was (after a reload that failed). */
+export function restoreBackup(server: Server, root: boolean, path: string, backup: string) {
+  return logged(server, tr(`Возвращён файл ${path}`, `Restored file ${path}`), async () => {
+    const r = await runShell(
+      server,
+      `${locate(path)}\ncat -- ${shq(backup)} > "$F" && echo __OK__`,
+      { root },
+    );
+    if (!r.stdout.includes('__OK__'))
+      throw new Error(r.stderr.trim() || tr('Не удалось вернуть файл', 'Couldn’t restore'));
+  });
+}
 
 async function saveRaw(
   server: Server,
@@ -264,48 +507,26 @@ async function saveRaw(
 ): Promise<SaveResult> {
   if (isWindowsPath(path)) return saveWindows(server, root, path, text, stamp);
   const b64 = base64Encode(text);
-  const F = shq(path);
+  const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   // Large files: the base64 goes in pieces into a side file first.
+  const side = `${locate(path)}\numask 077; mkdir -p "$BD" && chmod 700 "$BD"; S="$BD/.b64-${tag}"`;
   let source: string;
   if (b64.length <= B64_ARG) source = `printf %s ${shq(b64)} | base64 -d > "$N"`;
   else {
-    await runShell(server, `: > ${shq(`${path}.sm-b64`)}`, { root });
     for (let i = 0; i < b64.length; i += B64_ARG) {
       const r = await runShell(
         server,
-        `printf %s ${shq(b64.slice(i, i + B64_ARG))} >> ${shq(`${path}.sm-b64`)} && echo __OK__`,
+        `${side}\nprintf %s ${shq(b64.slice(i, i + B64_ARG))} >> "$S" && echo __OK__`,
         { root },
       );
-      if (!r.stdout.includes('__OK__'))
+      if (!r.stdout.includes('__OK__')) {
+        await runShell(server, `${side}\nrm -f "$S"`, { root }).catch(() => {});
         throw new Error(r.stderr.trim() || tr('Ошибка записи', 'Write error'));
+      }
     }
-    source = 'base64 -d "$F.sm-b64" > "$N"; rm -f "$F.sm-b64"';
+    source = 'base64 -d "$S" > "$N"';
   }
-  const script = [
-    'export LC_ALL=C',
-    // Backups go outside config dirs: nginx's sites-enabled/* or similar would load a copy.
-    `F=${F}; N="$F.sm-new"`,
-    'if [ "$(id -u)" = 0 ]; then BD=/var/backups/servermonitor; else BD="$HOME/.servermonitor-backups"; fi',
-    'mkdir -p "$BD" && chmod 700 "$BD"',
-    'B="$BD/$(printf %s "$F" | sed \'s|^/||; s|/|__|g\').$(date +%Y%m%d-%H%M%S)-$$"',
-    `cur=$(${STAT('"$F"')})`,
-    `[ "$cur" = ${shq(stamp)} ] || { rm -f "$F.sm-b64"; echo __CHANGED__; exit 0; }`,
-    'if [ -e "$F" ]; then cp -p -- "$F" "$B" && cp -p -- "$F" "$N" || { echo __NOWRITE__; exit 0; }; else B=; fi',
-    `${source} || { rm -f "$N"; echo __NOWRITE__; exit 0; }`,
-    c?.precheck
-      ? `if ! out=$(${c.precheck} 2>&1); then rm -f "$N" "$B"; echo __PRECHECK__; printf '%s\\n' "$out" | tail -n 25; exit 0; fi`
-      : '',
-    'mv -f -- "$N" "$F"',
-    c?.check
-      ? `if ! out=$( { ${c.check}; } 2>&1); then if [ -n "$B" ]; then cp -p -- "$B" "$F"; rm -f "$B"; else rm -f "$F"; fi; echo __CHECKFAIL__; printf '%s\\n' "$out" | tail -n 25; exit 0; fi`
-      : 'out=',
-    // Keep the last 10 backups of this file.
-    'if [ -n "$B" ]; then ls -1t "${B%.*}".[0-9]*-[0-9]* 2>/dev/null | tail -n +11 | while IFS= read -r o; do rm -f -- "$o"; done; fi',
-    'echo "__SAVED__ $B"',
-    `printf '%s\\n' "$out" | tail -n 15`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const script = saveScript(path, stamp, source, side, c);
   const r = await runShell(server, script, { root });
   const out = r.stdout;
   const after = (tag: string) => out.slice(out.indexOf(tag) + tag.length).trim();
@@ -332,7 +553,14 @@ async function saveRaw(
       tr(
         `${c?.label} нашёл ошибку — старый файл возвращён:\n\n${after('__CHECKFAIL__')}`,
         `${c?.label} found an error — the old file was restored:\n\n${after('__CHECKFAIL__')}`,
-      ),
+      ) +
+        (out.includes('__WASBROKEN__')
+          ? tr(
+              '\n\nСтарая версия тоже не проходит проверку: ошибка была и до вашей правки.',
+              '\n\nThe old version fails the check too: the error was there before your edit.',
+            )
+          : ''),
+      !c?.strict,
     );
   const m = out.match(/__SAVED__ ?(.*)\n?([\s\S]*)$/);
   if (!m)
@@ -340,7 +568,11 @@ async function saveRaw(
       (r.stderr || out).trim().split('\n').slice(-2).join('\n') ||
         tr('Не сохранилось', 'Not saved'),
     );
-  return { backup: m[1].trim() || null, checkOutput: m[2].trim() };
+  return {
+    backup: m[1].trim() || null,
+    checkOutput: m[2].replace('__SKIP__', '').trim(),
+    skipped: m[2].includes('__SKIP__'),
+  };
 }
 
 /**
@@ -417,7 +649,15 @@ async function saveWindows(
   return { backup: m[1].trim() || null, checkOutput: '' };
 }
 
-export class CheckError extends Error {}
+export class CheckError extends Error {
+  constructor(
+    message: string,
+    /** The user may save it anyway. */
+    readonly canForce = false,
+  ) {
+    super(message);
+  }
+}
 
 export function saveFile(
   server: Server,
@@ -426,7 +666,10 @@ export function saveFile(
   text: string,
   stamp: string,
   checker: Checker | null,
+  /** Saved although the check fails (it is run by the program on its next start). */
+  force = false,
 ) {
+  if (force && checker && !checker.strict) checker = { ...checker, check: undefined };
   return logged(server, tr(`Изменён файл ${path}`, `Edited file ${path}`), () =>
     saveRaw(server, root, path, text, stamp, checker),
   );
@@ -437,7 +680,7 @@ export function applyFile(server: Server, path: string, c: Checker, backup: stri
   return logged(server, `${c.reloadLabel ?? tr('Применено', 'Applied')}: ${path}`, async () => {
     const r = await runShell(
       server,
-      `F=${shq(path)}\n{ ${c.reload}; } > /tmp/sm-rl.$$ 2>&1; rc=$?; tail -n 20 /tmp/sm-rl.$$; rm -f /tmp/sm-rl.$$; echo "__RC__ $rc"`,
+      `${locate(path)}\n{ ${c.reload}; } > /tmp/sm-rl.$$ 2>&1; rc=$?; tail -n 20 /tmp/sm-rl.$$; rm -f /tmp/sm-rl.$$; echo "__RC__ $rc"`,
       {
         root: true,
       },
@@ -459,7 +702,7 @@ export function applyFile(server: Server, path: string, c: Checker, backup: stri
       if (backup)
         await runShell(
           server,
-          `cp -p -- ${shq(backup)} ${shq(path)}\n${RELOAD_SSHD}\necho __OK__`,
+          `${locate(path)}\ncat -- ${shq(backup)} > "$F"\n${RELOAD_SSHD}\necho __OK__`,
           {
             root: true,
           },

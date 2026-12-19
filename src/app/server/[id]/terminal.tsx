@@ -34,6 +34,7 @@ import { getServer, useServer } from '@/lib/servers';
 import { useSnippets, type Snippet } from '@/lib/snippets';
 import { getSettings, updateSettings, useSettings } from '@/lib/settings';
 import { shq } from '@/lib/agent';
+import { plainPunctuation } from '@/lib/plain-text';
 import { askEnd } from '@/lib/terminal/ask-end';
 import { terminalPage } from '@/lib/terminal/page';
 import {
@@ -55,7 +56,6 @@ import {
   leftByUser,
   listenSession,
   pasteText,
-  plainPunctuation,
   redrawSession,
   resizeSession,
   restartSession,

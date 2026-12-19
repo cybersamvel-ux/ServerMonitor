@@ -23,32 +23,56 @@ import { ThemedText } from '@/components/themed-text';
 import { SkeletonCard } from '@/components/skeleton';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { CheckError, applyFile, checkerFor, fileStamp, saveFile } from '@/lib/config-edit';
-import { readText } from '@/lib/files';
+import { HeaderActions } from '@/components/header-actions';
+import { showSheet } from '@/lib/action-sheet';
+import {
+  CheckError,
+  applyFile,
+  checkerFor,
+  containerChecker,
+  containerUses,
+  fileStamp,
+  listBackups,
+  restoreBackup,
+  saveFile,
+  type Checker,
+} from '@/lib/config-edit';
+import { encodeText, fileSize, readTail, readText, type TextFile } from '@/lib/files';
+import { plainTyped } from '@/lib/plain-text';
 import { pl, tr } from '@/lib/i18n';
 import { getServer, useServer } from '@/lib/servers';
 import { useBusyState } from '@/lib/refresh-tracker';
 
-type Loaded = { text: string; stamp: string };
+type Loaded = TextFile & { stamp: string };
+
+const NEW_FILE: TextFile = { text: '', crlf: false, bom: false, lossy: false };
+/** Prose: a typed long dash or quote is meant there. */
+const PROSE = /\.(md|txt|html?|tex|rst)$/i;
 
 export default function EditFileScreen() {
   const {
     id,
     path = '',
     root: rootParam,
+    tail,
   } = useLocalSearchParams<{
     id: string;
     path: string;
     root?: string;
+    /** Only the end of a large file, to read. */
+    tail?: string;
   }>();
   const server = useServer(id);
-  const root = rootParam === '1' || server?.username === 'root';
+  const [asRoot, setAsRoot] = useState(false);
+  const root = rootParam === '1' || asRoot || server?.username === 'root';
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   // The iOS header is transparent: start below it.
   const headerHeight = useHeaderHeight();
   const { width } = useWindowDimensions();
-  const checker = checkerFor(path);
+  // A file mounted into a container is checked and applied by the container's own program.
+  const [inContainer, setInContainer] = useState<Checker | null>(null);
+  const checker = checkerFor(path) ?? inContainer;
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
@@ -62,10 +86,19 @@ export default function EditFileScreen() {
     if (!s) return;
     try {
       const stamp = await fileStamp(s, root, path);
-      const t = stamp === 'none' ? '' : await readText(s, root, path);
+      const t =
+        stamp === 'none'
+          ? NEW_FILE
+          : tail === '1'
+            ? await readTail(s, root, path)
+            : await readText(s, root, path);
       setError(null);
-      setLoaded({ text: t, stamp });
-      setText(t);
+      setLoaded({ ...t, stamp });
+      setText(t.text);
+      if (tail !== '1' && !checkerFor(path))
+        containerUses(s, path)
+          .then((u) => setInContainer(containerChecker(u)))
+          .catch(() => {});
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -96,6 +129,77 @@ export default function EditFileScreen() {
     ),
   );
 
+  const readOnly = tail === '1' || !!loaded?.lossy;
+
+  /** An earlier version goes into the editor: it is checked and saved like any edit. */
+  const versions = async () => {
+    const s = getServer(id);
+    if (!s || !loaded || saving) return;
+    setSaving(true);
+    try {
+      const list = await listBackups(s, root, path);
+      setSaving(false);
+      if (!list.length)
+        return Alert.alert(
+          tr('Прежних версий нет', 'No earlier versions'),
+          tr(
+            'Копия появляется при каждом сохранении из приложения, хранятся последние 10.',
+            'A copy is made each time you save from the app; the last 10 are kept.',
+          ),
+        );
+      showSheet(
+        tr('Прежние версии', 'Earlier versions'),
+        tr(
+          'Время замены по часам сервера. Текст откроется здесь, на сервере ничего не изменится, пока вы не сохраните.',
+          'When each was replaced, server time. The text opens here; nothing changes on the server until you save.',
+        ),
+        list.map((b) => ({
+          text: `${b.at} · ${fileSize(b.size)}`,
+          run: () => {
+            setSaving(true);
+            readText(s, root, b.file)
+              .then((f) => setText(f.text))
+              .catch((e) =>
+                Alert.alert(
+                  tr('Не открылось', 'Couldn’t open'),
+                  e instanceof Error ? e.message : String(e),
+                ),
+              )
+              .finally(() => setSaving(false));
+          },
+        })),
+      );
+    } catch (e) {
+      setSaving(false);
+      Alert.alert(tr('Не получилось', 'Didn’t work'), e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** The program didn't take the new settings: put the old ones back and apply them. */
+  const goBack = async (backup: string) => {
+    const s = getServer(id);
+    if (!s || !checker) return;
+    setSaving(true);
+    try {
+      await restoreBackup(s, root, path, backup);
+      await applyFile(s, path, checker, null);
+      Alert.alert(
+        tr('Прежняя версия возвращена', 'Earlier version restored'),
+        tr('Ваша правка осталась в редакторе.', 'Your edit is still in the editor.'),
+      );
+    } catch (e) {
+      Alert.alert(tr('Не применилось', 'Not applied'), e instanceof Error ? e.message : String(e));
+    } finally {
+      // The file is the old one now: the edit counts as unsaved again.
+      const [stamp, f] = await Promise.all([
+        fileStamp(s, root, path),
+        readText(s, root, path),
+      ]).catch(() => [null, null] as const);
+      if (stamp && f) setLoaded({ ...f, stamp });
+      setSaving(false);
+    }
+  };
+
   const apply = async (backup: string | null) => {
     const s = getServer(id);
     if (!s || !checker?.reload) return;
@@ -106,28 +210,60 @@ export default function EditFileScreen() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       Alert.alert(tr('Применено', 'Applied'), out || checker.reloadLabel);
     } catch (e) {
-      Alert.alert(tr('Не применилось', 'Not applied'), e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      // For SSH the app has already put the old file back.
+      if (checker.sshd || !backup) {
+        Alert.alert(tr('Не применилось', 'Not applied'), message);
+        const [stamp, f] = await Promise.all([
+          fileStamp(s, root, path),
+          readText(s, root, path),
+        ]).catch(() => [null, null] as const);
+        if (stamp && f) setLoaded({ ...f, stamp });
+      } else
+        Alert.alert(tr('Не применилось', 'Not applied'), message, [
+          { text: tr('Исправлю сам', 'I’ll fix it'), style: 'cancel' },
+          {
+            text: tr('Вернуть прежнюю версию', 'Restore the old version'),
+            onPress: () => void goBack(backup),
+          },
+        ]);
     } finally {
       setSaving(false);
     }
   };
 
-  const save = async () => {
+  const save = async (force = false) => {
     const s = getServer(id);
     if (!s || !loaded) return;
     setSaving(true);
     try {
-      const r = await saveFile(s, root, path, text, loaded.stamp, checker);
+      const r = await saveFile(
+        s,
+        root,
+        path,
+        encodeText(text, loaded),
+        loaded.stamp,
+        checker,
+        force,
+      );
       const stamp = await fileStamp(s, root, path).catch(() => loaded.stamp);
-      setLoaded({ text, stamp });
+      setLoaded({ ...loaded, text, stamp });
       if (Platform.OS !== 'web')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       const where = r.backup
         ? tr(`\n\nКопия прежней версии: ${r.backup}`, `\n\nPrevious version saved as: ${r.backup}`)
         : '';
-      const check = checker?.check
-        ? tr(`\nПроверка ${checker.label} пройдена.`, `\n${checker.label} check passed.`)
-        : '';
+      const check =
+        !checker?.check && !checker?.precheck
+          ? ''
+          : force
+            ? tr('\nСохранено без проверки.', '\nSaved without the check.')
+            : r.skipped
+              ? tr(
+                  '\nПроверить файл нечем: нужной программы на сервере нет.',
+                  '\nNot checked: the server doesn’t have the program for it.',
+                )
+              : tr(`\nПроверка ${checker.label} пройдена.`, `\n${checker.label} check passed.`);
       setSaving(false);
       if (checker?.reload)
         Alert.alert(
@@ -158,6 +294,16 @@ export default function EditFileScreen() {
           ? tr('Ошибка в файле', 'Error in file')
           : tr('Не сохранено', 'Not saved'),
         e instanceof Error ? e.message : String(e),
+        e instanceof CheckError && e.canForce
+          ? [
+              { text: tr('Исправить', 'Fix it'), style: 'cancel' },
+              {
+                text: tr('Сохранить всё равно', 'Save anyway'),
+                style: 'destructive',
+                onPress: () => void save(true),
+              },
+            ]
+          : undefined,
       );
     }
   };
@@ -174,7 +320,9 @@ export default function EditFileScreen() {
   const editor = (
     <TextInput
       value={text}
-      onChangeText={setText}
+      // The phone turns typed quotes and double dashes into typographic ones: they break configs.
+      onChangeText={(v) => setText((was) => (PROSE.test(path) ? v : plainTyped(was, v)))}
+      editable={!readOnly}
       multiline
       scrollEnabled={wrap}
       autoCapitalize="none"
@@ -203,6 +351,18 @@ export default function EditFileScreen() {
         },
       ]}>
       <Stack.Screen options={{ title: name }} />
+      {!readOnly && (
+        <HeaderActions
+          actions={[
+            {
+              icon: { ios: 'clock.arrow.circlepath', android: 'history' },
+              label: tr('Прежние версии', 'Earlier versions'),
+              disabled: !loaded || saving,
+              onPress: () => void versions(),
+            },
+          ]}
+        />
+      )}
 
       {/* File: folder, facts, warnings */}
       <View style={styles.head}>
@@ -257,6 +417,26 @@ export default function EditFileScreen() {
         {checker?.warning && (
           <Banner text={checker.warning} color={theme.warning} bg={tint(theme.warning)} />
         )}
+        {tail === '1' && loaded && (
+          <Banner
+            text={tr(
+              'Показан конец файла, только для чтения.',
+              'This is the end of the file, read-only.',
+            )}
+            color={theme.accent}
+            bg={tint(theme.accent)}
+          />
+        )}
+        {loaded?.lossy && tail !== '1' && (
+          <Banner
+            text={tr(
+              'Файл не в кодировке UTF-8. Сохранение отсюда испортило бы буквы, поэтому он открыт только для чтения.',
+              'The file isn’t UTF-8. Saving it from here would ruin its letters, so it is read-only.',
+            )}
+            color={theme.warning}
+            bg={tint(theme.warning)}
+          />
+        )}
         {loaded?.stamp === 'none' && (
           <Banner
             text={tr(
@@ -273,6 +453,12 @@ export default function EditFileScreen() {
       {error ? (
         <View style={styles.center}>
           <ThemedText style={[styles.body, { color: theme.danger }]}>{error}</ThemedText>
+          {!root && (
+            <Button
+              title={tr('Открыть с правами root', 'Open as root')}
+              onPress={() => setAsRoot(true)}
+            />
+          )}
           <Button title={tr('Повторить', 'Retry')} variant="secondary" onPress={load} />
         </View>
       ) : !loaded ? (
@@ -292,7 +478,7 @@ export default function EditFileScreen() {
       )}
 
       {/* Save bar: above the keyboard */}
-      {loaded && (
+      {loaded && !readOnly && (
         <View
           style={[
             styles.bar,
@@ -334,7 +520,7 @@ export default function EditFileScreen() {
             </Pressable>
           )}
           <Pressable
-            onPress={save}
+            onPress={() => void save()}
             disabled={!dirty || saving}
             style={[
               styles.saveBtn,

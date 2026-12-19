@@ -114,6 +114,7 @@ export function ListRow({
   value,
   right,
   onPress,
+  onLongPress,
   chevron,
   extra,
 }: {
@@ -128,6 +129,7 @@ export function ListRow({
   value?: string;
   right?: ReactNode;
   onPress?: () => void;
+  onLongPress?: () => void;
   /** Show a disclosure chevron (navigates somewhere). */
   chevron?: boolean;
   /** More content under the subtitle (tags, a code line…). */
@@ -137,6 +139,7 @@ export function ListRow({
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       disabled={!onPress}
       style={({ pressed }) => [
         styles.row,

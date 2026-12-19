@@ -1,4 +1,5 @@
 /** The terminal page itself, with real xterm.js in a fake browser. */
+import { plainPunctuation } from '@/lib/plain-text';
 import { terminalPage } from '@/lib/terminal/page';
 import {
   applyModifiers,
@@ -8,7 +9,6 @@ import {
   leftByUser,
   noteModes,
   pasteText,
-  plainPunctuation,
   sessionReplay,
   SUDO_MARK,
 } from '@/lib/terminal/sessions';
