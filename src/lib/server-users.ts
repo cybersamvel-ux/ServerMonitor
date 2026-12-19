@@ -4,6 +4,7 @@
  * password), give/take sudo, block/unblock, delete. The account the app
  * logs in with and root are protected from changes that lock the app out.
  */
+import { withAccess } from './access-guard';
 import { logged } from './action-log';
 import { base64Encode, runShell, shq } from './agent';
 import {
@@ -12,6 +13,7 @@ import {
   revokeKeyCommand,
   type AuthorizedKey,
 } from './authorized-keys';
+import { loadSecret, saveSecret } from './secrets';
 import type { Server } from './servers';
 import { tr } from './i18n';
 
@@ -554,12 +556,30 @@ export function setBlocked(
 
 export function setPassword(server: Server, u: ServerUser, password: string) {
   if (!password) throw new Error(tr('Пустой пароль', 'Empty password'));
-  return logged(server, tr(`${u.name}: пароль изменён`, `${u.name}: password changed`), () =>
+  const change = () =>
     sh(
       server,
       `set -e\nsetpw ${shq(u.name)} "$(printf %s ${shq(base64Encode(password))} | b64d)"`,
       tr('Пароль не принят', 'Password not accepted'),
-    ),
+    );
+  return logged(
+    server,
+    tr(`${u.name}: пароль изменён`, `${u.name}: password changed`),
+    async () => {
+      if (u.name !== server.username) return change();
+      // The app logs in (or runs sudo) with this password: it has to know the new one.
+      const old = await loadSecret(server.id);
+      const known = !!old?.password;
+      return withAccess(
+        server,
+        async () => {
+          const r = await change();
+          if (known) await saveSecret(server.id, { ...old, password });
+          return r;
+        },
+        { onUndo: async () => known && saveSecret(server.id, old) },
+      );
+    },
   );
 }
 

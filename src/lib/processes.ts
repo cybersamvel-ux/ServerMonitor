@@ -6,6 +6,7 @@
  */
 import { runShell, shq } from './agent';
 import type { Server } from './servers';
+import { withAccess } from './access-guard';
 import { logged } from './action-log';
 import { tr } from './i18n';
 import {
@@ -399,12 +400,21 @@ export function protectedReason(p: Proc, plat?: ServerPlatform): string | null {
   return null;
 }
 
+/** The server's network, or a VPN the app may come through. */
+const NETWORK_PROC =
+  /^(NetworkManager|systemd-network|dhclient|dhcpcd|wpa_supplicant|connmand|tailscaled|openvpn|zerotier-one|netbird|charon)/;
+
 /** Ending these takes the server or the connection down for a while. */
 export function riskyReason(p: Proc): string | null {
   if (p.mine)
     return tr(
       'Через это подключение работает само приложение: связь оборвётся и восстановится заново.',
       'The app itself works over this connection: it will drop and be opened again.',
+    );
+  if (NETWORK_PROC.test(p.name) && !p.container)
+    return tr(
+      'Через него работает сеть сервера или VPN. Если приложение потеряет доступ, сервер постарается вернуть его сам.',
+      'The server’s network or VPN runs through it. If the app loses access, the server tries to restore it by itself.',
     );
   if (/^(svchost|spoolsv|WmiPrvSE|MsMpEng|explorer)$/i.test(p.name))
     return tr(
@@ -533,7 +543,10 @@ export function endProcess(server: Server, p: Proc, force: boolean) {
     force
       ? tr(`Процесс «${p.name}» остановлен принудительно`, `Process “${p.name}” force-stopped`)
       : tr(`Процесс «${p.name}» завершён`, `Process “${p.name}” ended`),
-    () => endProcessRaw(server, p, force),
+    () =>
+      NETWORK_PROC.test(p.name) && !p.container
+        ? withAccess(server, () => endProcessRaw(server, p, force))
+        : endProcessRaw(server, p, force),
     `PID ${p.pid}`,
   );
 }

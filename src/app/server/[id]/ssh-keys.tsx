@@ -19,6 +19,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
+import { withAccess } from '@/lib/access-guard';
 import { logAction } from '@/lib/action-log';
 import { runShell } from '@/lib/agent';
 import {
@@ -98,7 +99,9 @@ export default function SshKeysScreen() {
     if (!s) return false;
     setBusy(label);
     try {
-      const r = await runShell(s, command);
+      const go = () => runShell(s, command);
+      // Which key the app uses is not always known: a new login tells.
+      const r = await (label === 'add' ? go() : withAccess(s, go, { soft: true }));
       if (!r.stdout.includes('__KEY_OK__')) {
         const err = new Error((r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n'));
         logAction(

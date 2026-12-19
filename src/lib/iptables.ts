@@ -8,6 +8,7 @@
  * Every change undoes itself on the server in a minute unless the app has logged in anew:
  * a rule that cuts the phone off can't stay.
  */
+import { LockoutError } from './access-guard';
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import { atBootCommand } from './blocked';
@@ -91,20 +92,23 @@ export function checkLockout(rules: OwnRule[], conn: string, port: number) {
     const [a, b = a] = r.port.split(':').map(Number);
     return !r.port || (ssh >= a && ssh <= b);
   };
-  if (rules.some((r) => r.action === 'deny' && !r.from && covers(r)))
-    throw new Error(
+  if (rules.find((r) => !r.from && covers(r))?.action === 'deny')
+    throw new LockoutError(
       tr(
-        `Порт ${ssh} закрывать нельзя: через него приложение входит на сервер, а адрес телефона меняется.`,
-        `Port ${ssh} can't be closed: the app logs in through it and the phone's address changes.`,
+        `Порт ${ssh} закроется, а через него приложение входит на сервер. Адрес телефона меняется, поэтому исключения для него мало.`,
+        `Port ${ssh} would close, and the app logs in through it. The phone's address changes, so an exception for it is not enough.`,
       ),
+      // A rule for other ports too makes sense without SSH; one for SSH alone doesn't.
+      !rules.some((r) => r.action === 'deny' && !r.from && r.port === String(ssh)),
     );
   const first = rules.find((r) => covers(r) && (!r.from || inSubnet(me, r.from)));
   if (first?.action === 'deny')
-    throw new Error(
+    throw new LockoutError(
       tr(
         'Правило закрывает адрес, с которого сейчас подключено приложение.',
         'The rule covers the address the app is connected from.',
       ),
+      false,
     );
 }
 
@@ -267,7 +271,7 @@ export function saveRulesCommands(rules: OwnRule[]) {
 }
 
 /** Reads the rules anew, changes them and applies. */
-async function changeOwn(server: Server, change: (rules: OwnRule[]) => OwnRule[]) {
+async function changeOwn(server: Server, change: (rules: OwnRule[]) => OwnRule[], keepSsh = false) {
   const [file, conn] = await Promise.all([
     runShell(server, `cat ${DIR}/rules 2>/dev/null; echo __READ__`, { root: true }),
     // Without sudo: it drops the variable.
@@ -279,8 +283,16 @@ async function changeOwn(server: Server, change: (rules: OwnRule[]) => OwnRule[]
     .split('\n')
     .map(parseOwnRule)
     .filter((r) => r != null);
-  const next = change(now);
-  checkLockout(next, conn.stdout.match(/conn=(.*)/)?.[1] ?? '', server.port);
+  const me = conn.stdout.match(/conn=(.*)/)?.[1]?.trim() ?? '';
+  let next = change(now);
+  if (keepSsh)
+    next = addOwnRule(next, {
+      action: 'allow',
+      proto: 'tcp',
+      port: me.split(' ')[3] || String(server.port),
+      from: '',
+    });
+  checkLockout(next, me, server.port);
   const { work, undo } = saveRulesCommands(next);
   const out = await guarded(server, work, undo);
   return { boot: !/^boot=0$/m.test(out) };
@@ -296,8 +308,10 @@ export function ruleText(r: OwnRule, mask: (ip: string) => string = (x) => x) {
   return `${r.action === 'allow' ? tr('Разрешить', 'Allow') : tr('Запретить', 'Deny')} ${what}${who}`;
 }
 
-export const addRule = (server: Server, r: OwnRule) =>
-  logged(server, `iptables: ${ruleText(r)}`, () => changeOwn(server, (l) => addOwnRule(l, r)));
+export const addRule = (server: Server, r: OwnRule, keepSsh = false) =>
+  logged(server, `iptables: ${ruleText(r)}`, () =>
+    changeOwn(server, (l) => addOwnRule(l, r), keepSsh),
+  );
 
 export const removeRule = (server: Server, r: OwnRule) =>
   logged(

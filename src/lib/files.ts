@@ -8,6 +8,7 @@
  */
 import { File, Paths } from 'expo-file-system';
 
+import { isAccessPath, withAccess } from './access-guard';
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import { tr } from './i18n';
@@ -201,6 +202,15 @@ export function makeDir(server: Server, root: boolean, dir: string, name: string
   );
 }
 
+/** Keys, the home folder, PAM: the app makes sure it can still log in, or all is put back. */
+export const guardPaths = <T>(
+  server: Server,
+  root: boolean,
+  paths: string[],
+  work: () => Promise<T>,
+) =>
+  paths.some((p) => isAccessPath(p, server)) ? withAccess(server, work, { soft: !root }) : work();
+
 export function rename(server: Server, root: boolean, dir: string, from: string, to: string) {
   refuseProtected(join(dir, from), 'move');
   if (win(server))
@@ -213,11 +223,13 @@ Rename-Item -LiteralPath ${psq(winNative(join(dir, from)))} -NewName ${psq(to)}`
       ),
     );
   return logged(server, tr(`Файлы: ${from} → ${to}`, `Files: ${from} → ${to}`), () =>
-    sh(
-      server,
-      root,
-      `set -e\n[ ! -e ${shq(join(dir, to))} ] && [ ! -L ${shq(join(dir, to))} ] || { echo "${tr('Такое имя уже есть', 'That name is already taken')}" >&2; exit 1; }\nmv -- ${shq(join(dir, from))} ${shq(join(dir, to))}`,
-      tr('Не удалось переименовать', 'Couldn’t rename'),
+    guardPaths(server, root, [join(dir, from)], () =>
+      sh(
+        server,
+        root,
+        `set -e\n[ ! -e ${shq(join(dir, to))} ] && [ ! -L ${shq(join(dir, to))} ] || { echo "${tr('Такое имя уже есть', 'That name is already taken')}" >&2; exit 1; }\nmv -- ${shq(join(dir, from))} ${shq(join(dir, to))}`,
+        tr('Не удалось переименовать', 'Couldn’t rename'),
+      ),
     ),
   );
 }

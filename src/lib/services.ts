@@ -3,6 +3,7 @@
  * init onto systemd's active/sub words): state, labels, which ones are
  * routine system plumbing.
  */
+import { serviceRisk, withAccess } from './access-guard';
 import { logged } from './action-log';
 import { runShell } from './agent';
 import { tr } from './i18n';
@@ -266,7 +267,8 @@ export function failureText(d: Pick<ServiceDetail, 'result' | 'exit' | 'sub'>): 
 }
 
 /** SSH is how the app gets in: never stopped or switched off from here. */
-export const isSshService = (name: string) => /^(ssh|sshd|dropbear)(\.service)?$/.test(name);
+export const isSshService = (name: string) =>
+  /^(ssh|sshd|dropbear)(\.service|\.socket)?$/.test(name);
 
 export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload' | 'reset-failed';
 
@@ -323,6 +325,13 @@ export async function serviceAction(
   sockets: string[] = [],
 ) {
   const n = shortService(name);
+  if (action === 'stop' && isSshService(name))
+    throw new Error(
+      tr(
+        'Через SSH приложение подключается к серверу, останавливать его нельзя.',
+        'The app connects over SSH, it can’t be stopped.',
+      ),
+    );
   const title = {
     start: tr(`Запуск ${n}`, `Start ${n}`),
     stop: tr(`Остановка ${n}`, `Stop ${n}`),
@@ -332,7 +341,8 @@ export async function serviceAction(
   }[action];
   const command = serviceActionCommand(name, action, sockets);
   await logged(server, title, async () => {
-    const r = await runShell(server, command, { root: true });
+    const go = () => runShell(server, command, { root: true });
+    const r = await (serviceRisk(name, action) ? withAccess(server, go) : go());
     if (r.stdout.includes('__DONE__')) return;
     const why = `${r.stdout}\n${r.stderr}`
       .replace(/__[A-Z]+__/g, '')

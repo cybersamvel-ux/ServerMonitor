@@ -5,6 +5,7 @@
  * (reload) is a separate step; for sshd the app logs in anew and rolls
  * back if it can't.
  */
+import { isAccessPath, withAccess } from './access-guard';
 import { logged } from './action-log';
 import { base64Encode, runShell, shq } from './agent';
 import { tr } from './i18n';
@@ -670,14 +671,16 @@ export function saveFile(
   force = false,
 ) {
   if (force && checker && !checker.strict) checker = { ...checker, check: undefined };
+  const go = () => saveRaw(server, root, path, text, stamp, checker);
+  // Keys, PAM, users: these work at once. SSH's own settings wait for the reload below.
   return logged(server, tr(`Изменён файл ${path}`, `Edited file ${path}`), () =>
-    saveRaw(server, root, path, text, stamp, checker),
+    isAccessPath(path, server) && !checker?.sshd ? withAccess(server, go, { soft: !root }) : go(),
   );
 }
 
 /** Runs the reload; for sshd proves a new login works, else restores the backup. */
 export function applyFile(server: Server, path: string, c: Checker, backup: string | null) {
-  return logged(server, `${c.reloadLabel ?? tr('Применено', 'Applied')}: ${path}`, async () => {
+  const work = async () => {
     const r = await runShell(
       server,
       `${locate(path)}\n{ ${c.reload}; } > /tmp/sm-rl.$$ 2>&1; rc=$?; tail -n 20 /tmp/sm-rl.$$; rm -f /tmp/sm-rl.$$; echo "__RC__ $rc"`,
@@ -714,5 +717,10 @@ export function applyFile(server: Server, path: string, c: Checker, backup: stri
         ),
       );
     }
-  });
+  };
+  // The new file is already there: should the app die on the way, the server needs the old one.
+  const undo = backup ? `${locate(path)}\ncat -- ${shq(backup)} > "$F"` : undefined;
+  return logged(server, `${c.reloadLabel ?? tr('Применено', 'Applied')}: ${path}`, () =>
+    c.sshd ? withAccess(server, work, { undo }) : work(),
+  );
 }

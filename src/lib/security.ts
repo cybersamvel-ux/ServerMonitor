@@ -4,11 +4,10 @@
  * Every fix is small, checked and, for sshd, rolled back if the app can't
  * log in afterwards.
  */
+import { verifyLogin, withAccess } from './access-guard';
 import { osSupport, supportText } from './os-eol';
 import { runShell, shq } from './agent';
-import { loadSecret } from './secrets';
 import { getServer, type Server } from './servers';
-import { connectTo } from './ssh/connection-manager';
 import { logged } from './action-log';
 import { tr } from './i18n';
 import { UFW_PROFILES } from './firewall';
@@ -994,22 +993,16 @@ export const SSHD_RESET = [
   'echo __OK__',
 ].join('\n');
 
-/** A brand-new connection with the saved login: proves the app still gets in. */
-export async function verifyLogin(server: Server) {
-  const conn = await connectTo(server, await loadSecret(server.id));
-  try {
-    const r = await conn.exec('echo __LOGIN_OK__');
-    if (!r.stdout.includes('__LOGIN_OK__'))
-      throw new Error(tr('Сервер не ответил', 'The server didn’t respond'));
-  } finally {
-    await conn.disconnect().catch(() => {});
-  }
-}
+export { verifyLogin };
 
 const tail = (r: { stdout: string; stderr: string }) =>
   (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
 
-export async function applySshd(server: Server, settings: SshdSetting[]) {
+/** The app puts the settings back itself; if it dies on the way, the server does. */
+export const applySshd = (server: Server, settings: SshdSetting[]) =>
+  withAccess(server, () => applySshdRaw(server, settings));
+
+async function applySshdRaw(server: Server, settings: SshdSetting[]) {
   const r = await runShell(server, sshdApplyCommand(settings), { root: true });
   const out = r.stdout;
   if (out.includes('__NO_CONFIG__'))
@@ -1158,7 +1151,7 @@ async function applyFixRaw(server: Server, check: Check, audit: Audit) {
 }
 
 async function resetSshdSettingsRaw(server: Server) {
-  await runFix(server, SSHD_RESET);
+  await withAccess(server, () => runFix(server, SSHD_RESET));
 }
 
 // ---------- journalled entry points ----------

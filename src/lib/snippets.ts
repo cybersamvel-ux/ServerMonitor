@@ -5,6 +5,7 @@
 import { tr } from '@/lib/i18n';
 import { useSyncExternalStore } from 'react';
 
+import { isRiskyCommand, withAccess } from './access-guard';
 import { logAction } from './action-log';
 import { runShell, shq } from './agent';
 import { isWindows, platformOf, psCommand, type ServerPlatform } from './platform';
@@ -212,9 +213,12 @@ export async function runOn(
   const title = tr('Команда: ', 'Command: ') + (s.name || s.command.slice(0, 40));
   let res: Omit<RunResult, 'ms'>;
   try {
+    const go = () => runShell(server, snippetScript(s.command), { root: s.root });
     const r = isWindows(platformOf(server))
       ? await runShell(server, snippetScriptWindows(s.command))
-      : await runShell(server, snippetScript(s.command), { root: s.root });
+      : isRiskyCommand(s.command)
+        ? await withAccess(server, go, { seconds: RUN_TIMEOUT_SEC + 60, soft: !s.root })
+        : await go();
     res = parseRun(r.stdout, r.stderr);
   } catch (e) {
     res = { status: 'error', output: e instanceof Error ? e.message : String(e) };

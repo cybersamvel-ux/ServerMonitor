@@ -6,7 +6,7 @@ import { useSyncExternalStore } from 'react';
 
 import { logged } from './action-log';
 import { runShell, shq } from './agent';
-import { dataGuard, fileSize, isProtected, join, sh } from './files';
+import { dataGuard, fileSize, guardPaths, isProtected, join, sh } from './files';
 import { pl, tr } from './i18n';
 import { runJob } from './jobs';
 import type { Server } from './servers';
@@ -86,7 +86,9 @@ export function removeAll(server: Server, root: boolean, paths: string[]) {
   return logged(server, title, () =>
     guarded(paths, async (ok) => {
       const body = `${dataGuard('delete')}\nrm -rf -- "$P"`;
-      return parseEach(ok, (await runShell(server, eachScript(ok, body), { root })).stdout);
+      return guardPaths(server, root, ok, async () =>
+        parseEach(ok, (await runShell(server, eachScript(ok, body), { root })).stdout),
+      );
     }),
   );
 }
@@ -129,7 +131,11 @@ export function pasteInto(
       ? tr(`Файлы: копия ${names(paths)} в ${dir}`, `Files: copied ${names(paths)} to ${dir}`)
       : tr(`Файлы: ${names(paths)} → ${dir}`, `Files: ${names(paths)} → ${dir}`);
   const go = (ok: string[]) => run(server, root, title, ok, pasteBody(dir, mode));
-  return logged(server, title, () => (mode === 'copy' ? go(paths) : guarded(paths, go)));
+  return logged(server, title, () =>
+    mode === 'copy'
+      ? go(paths)
+      : guarded(paths, (ok) => guardPaths(server, root, ok, () => go(ok))),
+  );
 }
 
 /** Packs entries of one folder into a new archive there. */
@@ -201,11 +207,13 @@ export function setRights(
     server,
     tr(`Файлы: ${cmd} ${value} ${path}`, `Files: ${cmd} ${value} ${path}`),
     () =>
-      sh(
-        server,
-        root,
-        `P=${shq(path)}\nset -e\n${script}`,
-        tr('Не удалось изменить права', 'Couldn’t change the rights'),
+      guardPaths(server, root, [path], () =>
+        sh(
+          server,
+          root,
+          `P=${shq(path)}\nset -e\n${script}`,
+          tr('Не удалось изменить права', 'Couldn’t change the rights'),
+        ),
       ),
   );
 }

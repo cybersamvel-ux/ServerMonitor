@@ -3,6 +3,7 @@
  * puts a new one last: "deny from 1.2.3.4" after "allow 22" does nothing. So every change is
  * planned on a fresh list, its result is worked out, and only then is it carried out.
  */
+import { LockoutError, withAccess } from './access-guard';
 import { runShell, shq } from './agent';
 import {
   admits,
@@ -333,17 +334,30 @@ export function stepsScript(fw: Firewall, steps: Step[]): string {
 export type Me = { ip: string; port: number };
 
 /** Throws when the app could not log in again after the change. */
-export function checkAccess(before: Firewall, after: Firewall, me: Me) {
+export function checkAccess(before: Firewall, after: Firewall, me: Me, canKeep = false) {
   if (!after.active || admits(after, me.ip, me.port)) return;
   // It gets in some other way already (a rule ufw doesn't show): nothing to lose.
   if (before.active && !admits(before, me.ip, me.port)) return;
-  throw new Error(
+  throw new LockoutError(
     tr(
-      `После этого приложение не сможет подключиться: порт SSH ${me.port} закроется${me.ip ? ' для вашего текущего адреса' : ''}. Сначала добавьте правило, которое его разрешает.`,
-      `The app couldn’t connect after that: SSH port ${me.port} would close${me.ip ? ' for your current address' : ''}. Add a rule that allows it first.`,
+      `Порт SSH ${me.port} закроется${me.ip ? ' для вашего текущего адреса' : ''}, и приложение не сможет подключиться.${canKeep ? '' : ' Сначала добавьте другое правило, которое его разрешает.'}`,
+      `SSH port ${me.port} would close${me.ip ? ' for your current address' : ''} and the app couldn’t connect.${canKeep ? '' : ' Add another rule that allows it first.'}`,
     ),
+    canKeep,
   );
 }
+
+/** A change about other ports too makes sense without SSH; one about SSH alone doesn't. */
+export const canKeepSsh = (steps: Step[], ssh: number) =>
+  steps.some((s) => {
+    const to = 'add' in s ? (s.add.action === 'deny' ? target(s.add) : null) : s.del.to;
+    if (to === null) return false;
+    const ranges = targetPorts(to)?.ranges;
+    return !ranges || ranges.some(([a, b]) => a !== ssh || b !== ssh);
+  });
+
+export const keepingSsh = (fw: Firewall, steps: Step[], ssh: number) =>
+  onTop(fw, steps, { action: 'allow', port: String(ssh), proto: 'tcp' });
 
 async function readNow(server: Server): Promise<{ fw: Firewall; me: Me }> {
   const [r, conn] = await Promise.all([
@@ -368,27 +382,32 @@ async function sh(server: Server, script: string) {
 }
 
 /** Reads the rules anew, plans the change, makes sure the app keeps its access, applies. */
-export async function changeUfw(server: Server, plan: (fw: Firewall) => Step[]) {
+export async function changeUfw(
+  server: Server,
+  plan: (fw: Firewall) => Step[],
+  keepSsh = false,
+): Promise<true> {
   const { fw, me } = await readNow(server);
-  const steps = plan(fw);
-  if (!steps.length) return;
-  checkAccess(fw, simulate(fw, steps), me);
-  await sh(server, stepsScript(fw, steps));
+  const wanted = plan(fw);
+  if (!wanted.length) return true;
+  const steps = keepSsh ? keepingSsh(fw, wanted, me.port) : wanted;
+  checkAccess(fw, simulate(fw, steps), me, !keepSsh && canKeepSsh(wanted, me.port));
+  const go = () => sh(server, stepsScript(fw, steps));
+  await (fw.active ? withAccess(server, go) : go());
+  return true;
 }
 
 export async function enableUfw(server: Server, platform?: ServerPlatform) {
   const { fw, me } = await readNow(server);
   const steps = admits(on(fw), me.ip, me.port) ? [] : planOpen(fw, me.port, 'tcp');
   checkAccess(fw, on(simulate(fw, steps)), me);
-  await sh(
-    server,
-    [
-      stepsScript(fw, steps),
-      'run --force enable',
-      // Arch and Alpine don't start ufw at boot until its service is enabled.
-      `{ ${svc(platform, 'enable', 'ufw')}; } >/dev/null 2>&1 || true`,
-    ].join('\n'),
-  );
+  const script = [
+    stepsScript(fw, steps),
+    'run --force enable',
+    // Arch and Alpine don't start ufw at boot until its service is enabled.
+    `{ ${svc(platform, 'enable', 'ufw')}; } >/dev/null 2>&1 || true`,
+  ].join('\n');
+  await withAccess(server, () => sh(server, script));
 }
 
 export const disableUfw = (server: Server) =>
@@ -399,5 +418,6 @@ export async function denyByDefault(server: Server) {
   const { fw, me } = await readNow(server);
   const after = { ...fw, defaultIncoming: 'deny' };
   const steps = admits(on(after), me.ip, me.port) ? [] : planOpen(after, me.port, 'tcp');
-  await sh(server, [stepsScript(fw, steps), 'run default deny incoming'].join('\n'));
+  const script = [stepsScript(fw, steps), 'run default deny incoming'].join('\n');
+  await withAccess(server, () => sh(server, script));
 }

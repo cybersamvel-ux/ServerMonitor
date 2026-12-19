@@ -13,6 +13,7 @@ import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
+import { insuredNote, serviceRisk, withAccess } from '@/lib/access-guard';
 import { logged } from '@/lib/action-log';
 import { runShell, useAgentQuery } from '@/lib/agent';
 import { getServer } from '@/lib/servers';
@@ -142,35 +143,44 @@ export default function ServicesScreen() {
     const srv = getServer(id);
     if (!srv || acting) return;
     const name = short(s.name);
-    if (action === 'stop' || action === 'restart') {
+    const risk = serviceRisk(name, action);
+    if (action === 'stop' || action === 'restart' || risk) {
       const stop = action === 'stop';
       const sure = await confirmAction(
         stop
           ? tr(`Остановить ${name}?`, `Stop ${name}?`)
-          : tr(`Перезапустить ${name}?`, `Restart ${name}?`),
+          : action === 'start'
+            ? tr(`Запустить ${name}?`, `Start ${name}?`)
+            : tr(`Перезапустить ${name}?`, `Restart ${name}?`),
+        risk
+          ? [risk, insuredNote(srv)].filter(Boolean).join('\n\n')
+          : stop
+            ? [
+                CRITICAL[name] ?? describe(s),
+                autoOf(s.name) === 'on'
+                  ? tr(
+                      'После перезагрузки сервера он снова запустится сам. Чтобы этого не было, выключите автозапуск.',
+                      'It will start again after a server reboot. Turn off start at boot to prevent that.',
+                    )
+                  : '',
+              ]
+                .filter(Boolean)
+                .join('\n\n')
+            : name === 'docker' || name === 'containerd'
+              ? tr(
+                  'Контейнеры перезапустятся вместе с ним. Без политики перезапуска они останутся остановленными.',
+                  'Containers restart with it. Those without a restart policy stay stopped.',
+                )
+              : tr(
+                  `${describe(s)}. Сервис будет недоступен несколько секунд.`,
+                  `${describe(s)}. The service will be unavailable for a few seconds.`,
+                ),
         stop
-          ? [
-              CRITICAL[name] ?? describe(s),
-              autoOf(s.name) === 'on'
-                ? tr(
-                    'После перезагрузки сервера он снова запустится сам. Чтобы этого не было, выключите автозапуск.',
-                    'It will start again after a server reboot. Turn off start at boot to prevent that.',
-                  )
-                : '',
-            ]
-              .filter(Boolean)
-              .join('\n\n')
-          : name === 'docker' || name === 'containerd'
-            ? tr(
-                'Контейнеры перезапустятся вместе с ним. Без политики перезапуска они останутся остановленными.',
-                'Containers restart with it. Those without a restart policy stay stopped.',
-              )
-            : tr(
-                `${describe(s)}. Сервис будет недоступен несколько секунд.`,
-                `${describe(s)}. The service will be unavailable for a few seconds.`,
-              ),
-        stop ? tr('Остановить', 'Stop') : tr('Перезапустить', 'Restart'),
-        stop,
+          ? tr('Остановить', 'Stop')
+          : action === 'start'
+            ? tr('Запустить', 'Start')
+            : tr('Перезапустить', 'Restart'),
+        stop || !!risk,
       );
       if (!sure) return;
     }
@@ -179,7 +189,20 @@ export default function ServicesScreen() {
       !installed.data?.info.size &&
       (action === 'start' || action === 'stop' || action === 'restart')
     ) {
-      await run(['service', 'action', action, s.name], { onDone: q.refresh });
+      const go = () => run(['service', 'action', action, s.name], { onDone: q.refresh });
+      if (!risk) return void (await go());
+      setActing(s.name);
+      try {
+        await withAccess(srv, go);
+      } catch (e) {
+        notify(
+          tr('Не получилось', 'Failed'),
+          privacy.text(e instanceof Error ? e.message : String(e)),
+        );
+      } finally {
+        setActing(null);
+        q.refresh();
+      }
       return;
     }
     setActing(s.name);
@@ -209,14 +232,28 @@ export default function ServicesScreen() {
     const srv = getServer(id);
     if (!srv) return;
     const name = short(s.name);
+    const risk = serviceRisk(name, on ? 'boot-on' : 'boot-off');
+    if (
+      on &&
+      risk &&
+      !(await confirmAction(
+        tr(`Запускать ${name} вместе с сервером?`, `Start ${name} with the server?`),
+        `${risk}\n\n${tr('Это проявится только после перезагрузки. Сначала запустите службу и убедитесь, что доступ остался.', 'This shows only after a reboot. Start the service first and make sure you still have access.')}`,
+        tr('Включить', 'Turn on'),
+      ))
+    )
+      return;
     if (
       !on &&
       !(await confirmAction(
         tr(`Выключить автозапуск ${name}?`, `Stop ${name} starting at boot?`),
-        tr(
-          'Сейчас сервис продолжит работать, но после перезагрузки сервера сам не запустится.',
-          'The service keeps running now, but won’t start by itself after a server reboot.',
-        ),
+        (risk
+          ? `${risk}\n\n${tr('После перезагрузки приложение уже не сможет это исправить.', 'After a reboot the app won’t be able to fix it.')}\n\n`
+          : '') +
+          tr(
+            'Сейчас сервис продолжит работать, но после перезагрузки сервера сам не запустится.',
+            'The service keeps running now, but won’t start by itself after a server reboot.',
+          ),
         tr('Выключить', 'Turn off'),
       ))
     )

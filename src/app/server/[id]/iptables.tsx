@@ -6,6 +6,7 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-
 import { Button } from '@/components/button';
 import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
 import { IptablesForm } from '@/components/iptables-form';
+import { offerKeepSsh } from '@/components/keep-ssh';
 import { RowActions } from '@/components/row-actions';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -94,7 +95,9 @@ export default function IptablesScreen() {
   const add = async (r: OwnRule) => {
     const server = getServer(id);
     if (!server) return;
-    const { boot } = await addRule(server, r);
+    const done = await offerKeepSsh((keep) => addRule(server, r, keep));
+    if (!done) return;
+    const { boot } = done;
     haptic();
     setForm(false);
     q.refresh();

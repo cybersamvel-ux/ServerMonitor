@@ -18,6 +18,7 @@ import { Fail2banCard } from '@/components/fail2ban-card';
 import { FirewallInstall } from '@/components/firewall-install';
 import { FirewallRebootNotice, useFirewallReboot } from '@/components/firewall-reboot';
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { offerKeepSsh } from '@/components/keep-ssh';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
@@ -26,6 +27,7 @@ import { PanelNotice } from '@/components/panel-notice';
 import { ScreenSkeleton, SkeletonSection } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
+import { insuredNote } from '@/lib/access-guard';
 import { useAgentQuery } from '@/lib/agent';
 import {
   ACTION_LABEL,
@@ -187,7 +189,7 @@ export default function FirewallScreen() {
     }
     setBusy(label);
     try {
-      await work(server);
+      if ((await work(server)) === null) return false;
       if (Platform.OS !== 'web')
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       return true;
@@ -240,7 +242,7 @@ export default function FirewallScreen() {
         ? tr('Включить файрвол?', 'Turn on firewall?')
         : tr('Выключить файрвол?', 'Turn off firewall?'),
       turnOn
-        ? `${tr('Порт SSH останется открытым.', 'The SSH port stays open.')}\n\n${closingText()}`
+        ? `${tr('Порт SSH останется открытым.', 'The SSH port stays open.')}\n\n${closingText()}\n\n${insuredNote(server)}`
         : tr(
             'Все слушающие порты станут доступны из интернета.',
             'All listening ports will be reachable from the internet.',
@@ -259,14 +261,14 @@ export default function FirewallScreen() {
   const closeByDefault = async () => {
     const yes = await confirmAction(
       tr('Закрыть всё, кроме правил?', 'Close everything but the rules?'),
-      `${tr('Порт SSH останется открытым.', 'The SSH port stays open.')}\n\n${closingText()}`,
+      `${tr('Порт SSH останется открытым.', 'The SSH port stays open.')}\n\n${closingText()}\n\n${insuredNote(server)}`,
       tr('Закрыть', 'Close'),
     );
     if (yes) await act('default', denyByDefault, []);
   };
 
   const change = (label: string, plan: (fw: Firewall) => Step[], demoArgs: string[][]) =>
-    act(label, (s) => changeUfw(s, plan), demoArgs);
+    act(label, (s) => offerKeepSsh((keep) => changeUfw(s, plan, keep)), demoArgs);
 
   const openPort = async (p: Port) => {
     if (

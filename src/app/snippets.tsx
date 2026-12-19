@@ -25,6 +25,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
+import { isRiskyCommand } from '@/lib/access-guard';
 import { getServer, useServers, type Server } from '@/lib/servers';
 import {
   RUN_TIMEOUT_SEC,
@@ -94,17 +95,29 @@ export default function SnippetsScreen() {
       return;
     }
     const list = targets;
-    if (!s.confirm && list.length === 1) return start(s, list);
+    const risky = isRiskyCommand(s.command);
+    if (!s.confirm && !risky && list.length === 1) return start(s, list);
     Alert.alert(
       list.length === 1
         ? tr(`Выполнить на ${list[0].name}?`, `Run on ${list[0].name}?`)
         : tr(`Выполнить на ${list.length} серверах?`, `Run on ${list.length} servers?`),
-      `${s.command}${s.root ? '\n\n' + tr('С правами root (sudo).', 'As root (sudo).') : ''}`,
+      [
+        s.command,
+        s.root ? tr('С правами root (sudo).', 'As root (sudo).') : '',
+        risky
+          ? tr(
+              'Команда может закрыть вам доступ. Если после неё войти не получится, сервер на Linux сам вернёт настройки SSH, файрвола, сети и пользователей примерно через 3 минуты (нужны права root).',
+              'The command may cut off your access. If the app can’t log in afterwards, a Linux server puts the SSH, firewall, network and user settings back by itself in about 3 minutes (root rights are needed).',
+            )
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
         {
           text: tr('Выполнить', 'Run'),
-          style: s.confirm ? 'destructive' : 'default',
+          style: s.confirm || risky ? 'destructive' : 'default',
           onPress: () => start(s, list),
         },
       ],

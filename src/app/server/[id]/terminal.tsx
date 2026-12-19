@@ -28,6 +28,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { Button } from '@/components/button';
+import { InsuranceBar } from '@/components/insurance-bar';
+import { INSURANCE_MINUTES, insure, isRiskyCommand, useInsurance } from '@/lib/access-guard';
+import { isLinuxish, platformOf } from '@/lib/platform';
 import { tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
 import { getServer, useServer } from '@/lib/servers';
@@ -287,12 +290,46 @@ export default function TerminalScreen() {
     js(`window.smFontFamily(${JSON.stringify(f.css)})`);
   };
 
+  const insurance = useInsurance(id);
+  const canInsure = !!server && server.host !== 'demo' && isLinuxish(platformOf(server));
+  const startInsurance = async () => {
+    const s = getServer(id);
+    if (!s) return false;
+    try {
+      await insure(s);
+      return true;
+    } catch (e) {
+      Alert.alert(
+        tr('Страховка не включилась', 'Insurance didn’t turn on'),
+        e instanceof Error ? e.message : String(e),
+      );
+      return false;
+    }
+  };
+
   /** Puts text into the shell without running it, as far as the shell allows. */
   const insert = (raw: string) => {
     const text = pasteText(raw);
     if (!text) return;
     const go = () => js(`window.smPaste(${JSON.stringify(text)})`);
     const lines = text.split('\n').length;
+    if (target.kind === 'host' && !insurance && canInsure && isRiskyCommand(text)) {
+      showSheet(
+        tr('Команда может закрыть доступ', 'The command may cut off access'),
+        tr(
+          `Со страховкой сервер сам вернёт настройки SSH, файрвола, сети и пользователей через ${INSURANCE_MINUTES} минут, если вы не подтвердите, что всё работает.`,
+          `With insurance the server puts the SSH, firewall, network and user settings back in ${INSURANCE_MINUTES} minutes unless you confirm that everything works.`,
+        ),
+        [
+          {
+            text: tr('Включить страховку и вставить', 'Turn insurance on and paste'),
+            run: () => void startInsurance().then((ok) => ok && go()),
+          },
+          { text: tr('Вставить без страховки', 'Paste without it'), destructive: true, run: go },
+        ],
+      );
+      return;
+    }
     // Without paste mode (old bash, sh in containers) every Return runs its line at once.
     if (lines < 2 || mode.current.paste) return go();
     Alert.alert(
@@ -446,6 +483,22 @@ export default function TerminalScreen() {
       items.push({
         title: tr('Открыть как root', 'Open as root'),
         run: () => openTab({ kind: 'host', root: true }),
+      });
+    if (canInsure && !insurance)
+      items.push({
+        title: tr('Страховка доступа', 'Access insurance'),
+        run: () =>
+          Alert.alert(
+            tr('Включить страховку доступа?', 'Turn access insurance on?'),
+            tr(
+              `Полезно перед настройкой SSH, файрвола или сети. Сервер запомнит их настройки, пользователей и ключи. Если за ${INSURANCE_MINUTES} минут не нажать «Всё работает», он вернёт их сам, даже если связи уже нет. Остальные файлы не меняются.`,
+              `Handy before changing SSH, the firewall or the network. The server remembers their settings, users and keys. Unless you tap “It works” within ${INSURANCE_MINUTES} minutes, it puts them back by itself, even with the connection gone. Other files are left alone.`,
+            ),
+            [
+              { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+              { text: tr('Включить', 'Turn on'), onPress: () => void startInsurance() },
+            ],
+          ),
       });
     items.push({ title: tr('Начать заново', 'Start over'), run: restart });
     if (session)
@@ -665,6 +718,7 @@ export default function TerminalScreen() {
           )}
         </View>
       )}
+      <InsuranceBar serverId={id} />
       {/* Terminal area: overlays (copy bar, scroll-to-end) are placed within it, so they
           follow the header, banner, key bar and keyboard instead of fixed offsets. */}
       <View style={[styles.fill, { paddingLeft: insets.left, paddingRight: insets.right }]}>
