@@ -11,7 +11,14 @@ import {
 import { useFocusEffect } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { useSideInsets } from '@/hooks/use-side-insets';
-import { AppState, Platform, RefreshControl, StyleSheet, View } from 'react-native';
+import {
+  AppState,
+  Platform,
+  RefreshControl,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
@@ -143,6 +150,27 @@ export function usePullRefresh(refreshing: boolean | undefined, onRefresh?: () =
   };
 }
 
+/** The header is measured within this time after a screen opens. */
+const HEADER_SETTLE_MS = 1500;
+
+/**
+ * The header height to start the list at. iOS moves the list whenever `contentOffset`
+ * changes, and it measures the header again on a tap on its buttons, so following the
+ * height threw the list back to the top. It's followed only while the screen opens and
+ * after a rotation or a window resize.
+ */
+function useStartOffset(top: number) {
+  const { width } = useWindowDimensions();
+  const [settled, setSettled] = useState(false);
+  const [start, setStart] = useState({ top, width });
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), HEADER_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, []);
+  if (start.top !== top && (!settled || start.width !== width)) setStart({ top, width });
+  return start.top;
+}
+
 /**
  * Scroll view props that keep content below the translucent header.
  *
@@ -155,6 +183,7 @@ export function useHeaderInset(enabled = true) {
   const header = useContext(HeaderHeightContext) ?? 0;
   const insets = useSafeAreaInsets();
   const top = enabled ? header : 0;
+  const start = useStartOffset(top);
   const ios = Platform.OS === 'ios';
   return {
     padTop: ios ? 0 : top,
@@ -162,7 +191,7 @@ export function useHeaderInset(enabled = true) {
       ? {
           contentInsetAdjustmentBehavior: 'never' as const,
           contentInset: { top, bottom: insets.bottom },
-          contentOffset: { x: 0, y: -top },
+          contentOffset: { x: 0, y: -start },
           scrollIndicatorInsets: { top, bottom: insets.bottom },
         }
       : { contentInsetAdjustmentBehavior: 'never' as const },
