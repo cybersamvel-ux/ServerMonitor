@@ -6,10 +6,9 @@ import { tr } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { AGENT_REPO, agentAtLeast, agentStatus, installAgent, runAgent } from './agent';
+import { AGENT_REPO, agentAtLeast, agentStatus, installAgent } from './agent';
 import { refreshServer } from './monitor';
-import { getPushToken } from './notifications';
-import { allServers, updateServer, type Server } from './servers';
+import { allServers, type Server } from './servers';
 import { getSettings } from './settings';
 import { loadItem, saveItem } from './storage';
 
@@ -209,16 +208,5 @@ export async function maybeAutoUpdateAgents() {
     if (servers.length) await updateAgents(servers);
   } finally {
     autoRunning = false;
-  }
-}
-
-/** Mutes or unmutes a server's notifications, also on the agent's push list. */
-export async function setServerMuted(server: Server, muted: boolean) {
-  updateServer(server.id, { alertsMuted: muted });
-  const token = await getPushToken().catch(() => null);
-  if (token) {
-    await runAgent(server, ['push', muted ? 'remove' : 'add', token], { root: true }).catch(
-      () => {},
-    );
   }
 }

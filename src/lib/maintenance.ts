@@ -6,11 +6,10 @@
 import { useEffect, useState } from 'react';
 
 import { AgentError, runAgent } from './agent';
-import { setServerMuted } from './agent-update';
 import { getPushToken } from './notifications';
-import { allServers, updateServer, type Server } from './servers';
+import { allServers, getServer, updateServer, type Server } from './servers';
 import { QUIET_DEFAULT, getSettings, type QuietHours } from './settings';
-import { tr } from './i18n';
+import { locale, tr } from './i18n';
 import { timeZone } from './time-zone';
 
 export { isMuted } from './servers';
@@ -34,12 +33,21 @@ export function nextMorning(now = Date.now()) {
   return d.getTime();
 }
 
-/** «до 14:30», «до завтра 08:00». */
+/** The longest the agent takes. */
+export const MAX_MUTE_MS = 30 * 86_400_000;
+
+/** «до 14:30», «до завтра 08:00», «до 18 января». */
 export function untilText(ms: number, now = Date.now()) {
   const d = new Date(ms);
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const today = new Date(now).toDateString() === d.toDateString();
-  return today ? tr(`до ${hm}`, `until ${hm}`) : tr(`до завтра ${hm}`, `until tomorrow ${hm}`);
+  if (today) return tr(`до ${hm}`, `until ${hm}`);
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  if (next.toDateString() === d.toDateString())
+    return tr(`до завтра ${hm}`, `until tomorrow ${hm}`);
+  const day = d.toLocaleDateString(locale, { day: 'numeric', month: 'long' });
+  return tr(`до ${day}`, `until ${day}`);
 }
 
 const NEED_AGENT = tr(
@@ -60,22 +68,56 @@ function agentError(e: unknown) {
  * agent keeps the time, so alerts come back by themselves.
  */
 export async function setMaintenance(server: Server, until: number | null) {
+  const turn = nextTurn(server.id);
   if (until == null) {
-    updateServer(server.id, { mutedUntil: undefined });
-    if (server.alertsMuted) {
-      await setServerMuted(server, false);
-      syncQuietHours(server);
+    // Shown as on only once the server has agreed: otherwise it would stay silent unseen.
+    await runAgent(server, ['push', 'mute', '0'], { root: true }).catch((e: unknown) => {
+      // No agent, or one without mute: nothing there to silence alerts.
+      if (!(e instanceof AgentError && (e.code === 'NOT_INSTALLED' || e.code === 'BAD_ARGS')))
+        throw agentError(e);
+    });
+    if (turns.get(server.id) === turn) updateServer(server.id, { mutedUntil: undefined });
+    if ((getServer(server.id) ?? server).alertsMuted) {
+      const token = await getPushToken().catch(() => null);
+      if (token)
+        await runAgent(server, ['push', 'add', token], { root: true }).catch((e: unknown) => {
+          if (!(e instanceof AgentError && e.code === 'NOT_INSTALLED')) throw agentError(e);
+        });
+      updateServer(server.id, { alertsMuted: false });
+      void syncQuietHours(server);
     }
-    await runAgent(server, ['push', 'mute', '0'], { root: true }).catch(() => {});
     return;
   }
-  const sec = Math.max(60, Math.ceil((until - Date.now()) / 1000));
+  const sec = Math.min(MAX_MUTE_MS / 1000, Math.max(60, Math.ceil((until - Date.now()) / 1000)));
   try {
     await runAgent(server, ['push', 'mute', String(sec)], { root: true });
   } catch (e) {
     throw agentError(e);
   }
-  updateServer(server.id, { mutedUntil: until });
+  if (turns.get(server.id) === turn) updateServer(server.id, { mutedUntil: until });
+}
+
+/** Counts changes of a server's mute: an answer asked for before the last one is out of date. */
+const turns = new Map<string, number>();
+function nextTurn(id: string) {
+  const n = (turns.get(id) ?? 0) + 1;
+  turns.set(id, n);
+  return n;
+}
+
+/** Takes over the mute the server really has: a bot or another phone may have changed it. */
+export async function readMaintenance(server: Server) {
+  if (server.host === 'demo') return;
+  const turn = turns.get(server.id);
+  const st = await runAgent<{ muteUntil: number }>(server, ['push', 'status'], {
+    root: true,
+  }).catch(() => null);
+  if (!st || turns.get(server.id) !== turn) return;
+  const until = (st.muteUntil ?? 0) * 1000;
+  const was = getServer(server.id)?.mutedUntil ?? 0;
+  const now = Date.now();
+  if (until > now ? Math.abs(until - was) > 5000 : was > now)
+    updateServer(server.id, { mutedUntil: until > now ? until : undefined });
 }
 
 /** Before a reboot: 10 minutes of silence, unless already muted for longer. */

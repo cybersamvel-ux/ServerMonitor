@@ -1,7 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   StyleSheet,
@@ -73,6 +74,8 @@ import {
   firingNow,
   ruleLabel,
 } from '@/lib/alerts';
+import { openMute } from '@/components/maintenance';
+import { readMaintenance, setMaintenance, untilText, useNow } from '@/lib/maintenance';
 import { getPushToken } from '@/lib/notifications';
 import { alertAbout, alertHref } from '@/lib/alert-links';
 import { allServers, getServer, updateServer, useServer } from '@/lib/servers';
@@ -250,7 +253,16 @@ export default function AlertsScreen() {
   ).data;
   const phoneKey = useDeviceKey().key;
   const containerNames = [...new Set((docker.data ?? []).map((c) => c.name))].sort();
-  const muted = !!server?.alertsMuted;
+  // Silence until a time is kept by the server and also covers bots; `off` is this phone alone.
+  const now = useNow();
+  const off = !!server?.alertsMuted;
+  const quiet = (server?.mutedUntil ?? 0) > now;
+  const muted = off || quiet;
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    const s = getServer(id);
+    if (s) void readMaintenance(s);
+  }, [id]);
 
   const save = () =>
     run(['alerts', 'set', base64Encode(JSON.stringify({ rules }))], {
@@ -260,13 +272,27 @@ export default function AlertsScreen() {
       },
     });
 
-  const toggleMute = async (isMuted: boolean) => {
-    updateServer(id, { alertsMuted: isMuted });
-    // Push goes straight from the agent: drop or re-add this phone's token there.
+  const turnOff = async () => {
+    updateServer(id, { alertsMuted: true });
+    // Push goes straight from the agent: drop this phone's token there.
     const token = await getPushToken().catch(() => null);
-    if (token && (await run(['push', isMuted ? 'remove' : 'add', token])) && !isMuted) {
-      const s = getServer(id);
-      if (s) syncNotifyPrefs(s);
+    if (token) await run(['push', 'remove', token]);
+  };
+  /** Ends the silence as well as this phone's own switch. */
+  const turnOn = async () => {
+    const s = getServer(id);
+    if (!s || switching) return;
+    setSwitching(true);
+    try {
+      await setMaintenance(s, null);
+      void syncNotifyPrefs(getServer(id) ?? s);
+    } catch (e) {
+      notify(
+        tr('Уведомления не включились', 'Notifications are still off'),
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      setSwitching(false);
     }
   };
 
@@ -438,9 +464,11 @@ export default function AlertsScreen() {
                   ? tr('Агент не следит', 'Agent is not watching')
                   : firing.length
                     ? `${firing.length} ${pl(firing.length, 'проблема', 'проблемы', 'проблем', 'problem', 'problems')}`
-                    : muted
-                      ? tr('Уведомления выключены', 'Notifications off')
-                      : tr('Всё спокойно', 'All quiet')}
+                    : quiet
+                      ? tr('Тишина', 'Muted')
+                      : off
+                        ? tr('Уведомления выключены', 'Notifications off')
+                        : tr('Всё спокойно', 'All quiet')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {evs[0] && !firing.length
@@ -486,13 +514,37 @@ export default function AlertsScreen() {
                 {tr('Уведомления с этого сервера', 'Notifications from this server')}
               </ThemedText>
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-                {muted
-                  ? tr('не приходят, события только записываются', 'off, events are only recorded')
-                  : tr('приходят на этот телефон', 'delivered to this phone')}
+                {quiet
+                  ? tr(
+                      `тишина ${untilText(server!.mutedUntil!, now)}, и в ботах тоже`,
+                      `muted ${untilText(server!.mutedUntil!, now)}, in bots too`,
+                    )
+                  : off
+                    ? tr('не приходят на этот телефон', 'not delivered to this phone')
+                    : tr('приходят на этот телефон', 'delivered to this phone')}
               </ThemedText>
             </View>
-            <Switch style={styles.switch} value={!muted} onValueChange={(on) => toggleMute(!on)} />
+            {switching ? (
+              <ActivityIndicator />
+            ) : (
+              <Switch
+                style={styles.switch}
+                value={!muted}
+                onValueChange={(on) => void (on ? turnOn() : turnOff())}
+              />
+            )}
           </View>
+          {!quiet && (
+            <View style={styles.cardRow}>
+              <View style={styles.flex}>
+                <ThemedText style={styles.title}>{tr('Тишина', 'Mute')}</ThemedText>
+                <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                  {tr('на время, вместе с ботами', 'for a while, bots included')}
+                </ThemedText>
+              </View>
+              <SmallButton label={tr('Выбрать', 'Choose')} onPress={() => openMute([id])} />
+            </View>
+          )}
         </View>
 
         {daemonDown && (
@@ -530,7 +582,7 @@ export default function AlertsScreen() {
             </View>
             <SmallButton
               label={tr('Подключить', 'Connect')}
-              disabled={!!busy || muted}
+              disabled={!!busy || off}
               onPress={enablePush}
             />
           </View>

@@ -37,7 +37,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { AgentUpdateBanner } from '@/components/agent-update-banner';
-import { showMaintenanceSheet } from '@/components/maintenance';
+import { openMute } from '@/components/maintenance';
 import { EmptyServers } from '@/components/empty-servers';
 import { HomeHeader, LargeTitle, useHeaderHeight } from '@/components/home-header';
 import { FleetSummary, HomeActions, type HomeAction } from '@/components/fleet-summary';
@@ -371,7 +371,7 @@ export default function ServersScreen() {
     }
   };
 
-  const bulkMute = () => showMaintenanceSheet(chosen, setBulk);
+  const bulkMute = () => openMute(chosen.filter((s) => s.host !== 'demo').map((s) => s.id));
 
   const bulkAgent = () => {
     const list = chosen.filter((s) => s.host !== 'demo');

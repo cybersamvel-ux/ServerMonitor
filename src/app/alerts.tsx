@@ -4,10 +4,9 @@ import { ActivityIndicator, AppState, Switch } from 'react-native';
 
 import { AchatPromo, kindOf, useAddChannelRows } from '@/components/channel-kinds';
 import { ListRow, ListSection } from '@/components/grouped-list';
-import { showMaintenanceSheet } from '@/components/maintenance';
+import { openMute } from '@/components/maintenance';
 import { usePhoneNotifyRows } from '@/components/phone-notify-rows';
 import { Screen } from '@/components/screen';
-import { ServerPicker } from '@/components/server-scope';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { useFleetAlerts } from '@/hooks/use-fleet-alerts';
 import { useTheme } from '@/hooks/use-theme';
@@ -27,7 +26,8 @@ import {
 import { pl, tr } from '@/lib/i18n';
 import { onNetworkChange } from '@/lib/network-watch';
 import { NOTIFY_MIN_AGENT, setRules } from '@/lib/notify-extras';
-import { isMuted, ordered, useServers } from '@/lib/servers';
+import { readMaintenance } from '@/lib/maintenance';
+import { allServers, isMuted, ordered, useServers } from '@/lib/servers';
 
 const serversWord = (n: number) =>
   `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
@@ -48,7 +48,6 @@ export default function AllAlertsScreen() {
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [muting, setMuting] = useState(false);
   const { refresh } = fleet;
   const phoneRows = usePhoneNotifyRows();
 
@@ -60,6 +59,8 @@ export default function AllAlertsScreen() {
         setNow(Date.now());
         refresh();
       };
+      // Muted from a bot or another phone.
+      allServers().forEach((s) => void readMaintenance(s));
       if (first.current) {
         first.current = false;
         // Servers that were away when a bot was saved.
@@ -157,7 +158,6 @@ export default function AllAlertsScreen() {
   const hasAchat = global.channels.some((c) => c.form.kind === 'achat');
   const addRows = useAddChannelRows(hasAchat, bot);
   const left = pendingRemovals(global);
-  const mutingText = busy?.startsWith('mute:') ? busy.slice(5) : null;
 
   if (!servers.length)
     return (
@@ -292,11 +292,14 @@ export default function AllAlertsScreen() {
           icon={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }}
           iconColor="#5856D6"
           title={tr('Тишина', 'Mute')}
-          subtitle={mutingText ?? tr('Выбрать серверы и время', 'Choose servers and time')}
-          value={mutingText || !muted ? undefined : serversWord(muted)}
-          right={mutingText ? <ActivityIndicator /> : undefined}
+          subtitle={
+            muted
+              ? tr('Посмотреть и включить обратно', 'See and turn back on')
+              : tr('Выбрать серверы и время', 'Choose servers and time')
+          }
+          value={muted ? serversWord(muted) : undefined}
           chevron
-          onPress={busy ? undefined : () => setMuting(true)}
+          onPress={() => openMute()}
         />
         {servers.length > 1 && (
           <ListRow
@@ -354,23 +357,6 @@ export default function AllAlertsScreen() {
       </ListSection>
 
       <ListSection header={tr('Этот телефон', 'This phone')}>{phoneRows}</ListSection>
-
-      <ServerPicker
-        visible={muting}
-        servers={servers}
-        picked={new Set(servers.filter((s) => isMuted(s, now)).map((s) => s.id))}
-        onClose={(next) => {
-          setMuting(false);
-          const list = servers.filter((s) => next?.has(s.id));
-          if (!list.length) return;
-          const show = (text: string | null) => {
-            setBusy(text ? `mute:${text}` : null);
-            setNow(Date.now());
-          };
-          // The picker has to be gone before the system sheet can open.
-          setTimeout(() => showMaintenanceSheet(list, show), 600);
-        }}
-      />
     </Screen>
   );
 }

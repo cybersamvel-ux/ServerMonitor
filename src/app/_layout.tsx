@@ -64,6 +64,7 @@ export default function RootLayout() {
             name="alerts-rules"
             options={{ title: tr('Правила алертов', 'Alert rules') }}
           />
+          <Stack.Screen name="mute" options={{ title: tr('Тишина', 'Mute') }} />
           <Stack.Screen name="bot" options={{ title: tr('Бот', 'Bot') }} />
           <Stack.Screen name="server/[id]/index" options={{ title: tr('Сервер', 'Server') }} />
           <Stack.Screen name="server/[id]/docker" options={{ title: 'Docker' }} />
