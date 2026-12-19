@@ -110,6 +110,7 @@ export function ListRow({
   title,
   titleColor,
   subtitle,
+  subtitleLines,
   value,
   right,
   onPress,
@@ -121,6 +122,8 @@ export function ListRow({
   title: string;
   titleColor?: string;
   subtitle?: string;
+  /** Cuts a long subtitle after this many lines. */
+  subtitleLines?: number;
   /** Current value, in grey at the right. */
   value?: string;
   right?: ReactNode;
@@ -147,7 +150,11 @@ export function ListRow({
           {title}
         </ThemedText>
         {subtitle && (
-          <ThemedText type="small" themeColor="textSecondary" style={styles.subtitle}>
+          <ThemedText
+            type="small"
+            themeColor="textSecondary"
+            style={styles.subtitle}
+            numberOfLines={subtitleLines}>
             {subtitle}
           </ThemedText>
         )}

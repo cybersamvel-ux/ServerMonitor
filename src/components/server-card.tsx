@@ -204,7 +204,7 @@ export function ServerCard({
             </View>
             <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
               {privacy.address(server)}
-              {m && status === 'online' ? `  ·  ${formatUptime(m.uptime)}` : ''}
+              {m && status === 'online' ? ` · ${formatUptime(m.uptime)}` : ''}
             </ThemedText>
           </View>
           <StatusPill status={status} latency={latency} rebooting={!!rebooting} />

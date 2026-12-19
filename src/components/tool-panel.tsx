@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -14,34 +14,36 @@ import { dashboardLayout, type Tool } from '@/lib/tools';
 const GRID_FROM = 560;
 
 /**
- * The server screen's tools: a search field, favourite tiles, then the rest by section
+ * The server screen's tools: favourite tiles, a search field, then the rest by section
  * (foldable). Lists on a phone, a grid of cards on wide screens.
  */
 export function ToolPanel({
   tools,
   subtitle,
   onOpen,
+  middle,
 }: {
   /** Tools this server has. */
   tools: Tool[];
   /** A live subtitle for a tool (reboot needed, disk full…), or its usual hint. */
   subtitle: (t: Tool) => string;
   onOpen: (t: Tool) => void;
+  /** Shown between the favourites and the full list. */
+  middle?: ReactNode;
 }) {
   const theme = useTheme();
   const s = useSettings();
   const [query, setQuery] = useState('');
   const [width, setWidth] = useState(0);
-  const layout = dashboardLayout(
-    tools,
-    {
-      favorites: s.dashFavorites,
-      hidden: s.dashHidden,
-      sectionOrder: s.dashSectionOrder,
-      collapsed: s.dashCollapsed,
-    },
-    query,
-  );
+  const config = {
+    favorites: s.dashFavorites,
+    hidden: s.dashHidden,
+    sectionOrder: s.dashSectionOrder,
+    collapsed: s.dashCollapsed,
+  };
+  const layout = dashboardLayout(tools, config, query);
+  // Above the search field: they stay while searching, or the field would jump.
+  const { favorites } = dashboardLayout(tools, config);
   const grid = width >= GRID_FROM;
   const tileCols = grid ? Math.max(4, Math.floor(width / 130)) : 4;
   const cardCols = Math.max(2, Math.floor(width / 250));
@@ -60,6 +62,8 @@ export function ToolPanel({
       iconColor={t.color}
       title={t.title}
       subtitle={subtitle(t)}
+      // One line each keeps the long list short; search results show the whole hint.
+      subtitleLines={layout.results ? undefined : 1}
       chevron
       onPress={() => onOpen(t)}
     />
@@ -98,6 +102,32 @@ export function ToolPanel({
 
   return (
     <View style={styles.wrap} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {favorites.length > 0 && (
+        <View style={styles.tiles}>
+          {favorites.map((t) => (
+            <Pressable
+              key={t.path}
+              onPress={() => onOpen(t)}
+              accessibilityRole="button"
+              accessibilityLabel={t.title}
+              style={({ pressed }) => [
+                styles.tile,
+                { width: `${100 / tileCols - 2}%`, backgroundColor: theme.backgroundElement },
+                pressed && { backgroundColor: theme.backgroundSelected },
+              ]}>
+              <View style={[styles.tileIcon, { backgroundColor: t.color }]}>
+                <SymbolView name={t.icon} size={20} tintColor="#fff" />
+              </View>
+              <ThemedText style={styles.tileTitle} numberOfLines={2}>
+                {t.title}
+              </ThemedText>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      {middle}
+
       <View style={[styles.search, { backgroundColor: theme.backgroundElement }]}>
         <SymbolView
           name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
@@ -131,30 +161,6 @@ export function ToolPanel({
         )
       ) : (
         <>
-          {layout.favorites.length > 0 && (
-            <View style={styles.tiles}>
-              {layout.favorites.map((t) => (
-                <Pressable
-                  key={t.path}
-                  onPress={() => onOpen(t)}
-                  accessibilityRole="button"
-                  accessibilityLabel={t.title}
-                  style={({ pressed }) => [
-                    styles.tile,
-                    { width: `${100 / tileCols - 2}%`, backgroundColor: theme.backgroundElement },
-                    pressed && { backgroundColor: theme.backgroundSelected },
-                  ]}>
-                  <View style={[styles.tileIcon, { backgroundColor: t.color }]}>
-                    <SymbolView name={t.icon} size={20} tintColor="#fff" />
-                  </View>
-                  <ThemedText style={styles.tileTitle} numberOfLines={2}>
-                    {t.title}
-                  </ThemedText>
-                </Pressable>
-              ))}
-            </View>
-          )}
-
           {layout.sections.map((sec) => (
             <View key={sec.id} style={styles.section}>
               <ListSection

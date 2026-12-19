@@ -124,6 +124,11 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
     else router.back();
   };
 
+  const opener = (path: Feature) =>
+    supports(platform, path)
+      ? () => router.push(`/server/${server.id}/${path}` as Href)
+      : undefined;
+
   const serverMenu = () =>
     showSheet(server.name, undefined, [
       {
@@ -284,20 +289,24 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
             </View>
           )
         )}
-      </View>
 
-      {/* Gauges */}
-      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-        <View style={styles.rings}>
-          <Gauge label="CPU" value={cpu} detail={m ? formatCores(m.cpu.cores) : ' '} />
+        <View style={[styles.rings, styles.ringsTop]}>
+          <Gauge
+            label="CPU"
+            value={cpu}
+            onPress={opener('processes')}
+            detail={m ? formatCores(m.cpu.cores) : ' '}
+          />
           <Gauge
             label="RAM"
             value={ram}
+            onPress={opener('processes')}
             detail={m ? `${formatBytes(m.memory.used)} / ${formatBytes(m.memory.total)}` : ' '}
           />
           <Gauge
             label={tr('Диск', 'Disk')}
             value={disk}
+            onPress={opener('disk')}
             detail={m?.disk ? `${formatBytes(m.disk.used)} / ${formatBytes(m.disk.total)}` : ' '}
           />
         </View>
@@ -307,17 +316,8 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
         ) : (
           // First metrics on their way: keep the block's place.
           <View style={styles.loadBlock}>
-            <Skeleton width="45%" height={14} />
-            <View style={styles.loadCols}>
-              {[0, 1, 2].map((i) => (
-                <View key={i} style={styles.loadCol}>
-                  <Skeleton width={44} height={20} />
-                  <Skeleton width={52} height={11} />
-                </View>
-              ))}
-            </View>
-            <Skeleton height={11} />
-            <Skeleton width="70%" height={11} />
+            <Skeleton width="30%" height={14} />
+            <Skeleton width="45%" height={28} />
           </View>
         )}
         {m?.swap && (
@@ -336,7 +336,7 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
                   : tr('не настроен', 'not configured')}
               </ThemedText>
             </View>
-            {m.swap.total > 0 && (
+            {m.swap.used > 0 && (
               <View style={[styles.track, { backgroundColor: theme.backgroundSelected }]}>
                 <View
                   style={[
@@ -353,34 +353,27 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
         )}
       </View>
 
-      {/* History */}
-      <ChartCard
-        title="CPU"
-        value={cpu}
-        values={cpuHistory}
-        color={levelColor(cpu ?? 0)}
-        caption={m?.cpu.model}
-        minutes={historyMinutes}
-      />
-      <ChartCard
-        title={tr('Память', 'Memory')}
-        value={ram}
-        values={memHistory}
-        color={levelColor(ram ?? 0)}
-        caption={
-          m
-            ? tr(
-                `${formatBytes(m.memory.used)} из ${formatBytes(m.memory.total)}`,
-                `${formatBytes(m.memory.used)} of ${formatBytes(m.memory.total)}`,
-              )
-            : undefined
-        }
-        fullScale
-        minutes={historyMinutes}
-      />
-
-      {/* Tools: favourites, then by section; agent tools once it's installed */}
+      {/* Favourite tools, the last minutes' charts, then every tool by section */}
       <ToolPanel
+        middle={
+          <View style={styles.charts}>
+            <ChartCard
+              title="CPU"
+              value={cpu}
+              values={cpuHistory}
+              color={levelColor(cpu ?? 0)}
+              minutes={historyMinutes}
+            />
+            <ChartCard
+              title={tr('Память', 'Memory')}
+              value={ram}
+              values={memHistory}
+              color={levelColor(ram ?? 0)}
+              fullScale
+              minutes={historyMinutes}
+            />
+          </View>
+        }
         tools={ALL_TOOLS.filter(
           (t) => (!t.agent || agent?.installed) && supports(platform, t.path as Feature),
         )}
@@ -459,19 +452,36 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
   );
 }
 
-function Gauge({ label, value, detail }: { label: string; value: number | null; detail: string }) {
+function Gauge({
+  label,
+  value,
+  detail,
+  onPress,
+}: {
+  label: string;
+  value: number | null;
+  detail: string;
+  /** Opens what uses it: processes, the disk. */
+  onPress?: () => void;
+}) {
   const levelColor = useLevelColor();
   return (
-    <View style={styles.gauge}>
-      <Ring label={label} value={value} color={levelColor(value ?? 0)} size={84} stroke={8} />
+    <Pressable
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      style={({ pressed }) => [styles.gauge, pressed && { opacity: 0.6 }]}>
+      <Ring label={label} value={value} color={levelColor(value ?? 0)} size={76} stroke={7} />
       <ThemedText
         type="small"
         themeColor="textSecondary"
         style={styles.gaugeDetail}
-        numberOfLines={1}>
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}>
         {detail}
       </ThemedText>
-    </View>
+    </Pressable>
   );
 }
 
@@ -481,48 +491,57 @@ function Gauge({ label, value, detail }: { label: string; value: number | null; 
  * the CPU is fully busy, above that processes wait in a queue.
  */
 function LoadBlock({ load, cores }: { load: [number, number, number]; cores: number }) {
+  const theme = useTheme();
   const levelColor = useLevelColor();
   const perCore = (l: number) => (cores > 0 ? (l / cores) * 100 : 0);
   const now = perCore(load[0]);
   const summary =
     now >= 100
-      ? tr('перегрузка: процессы ждут в очереди', 'overloaded: processes are queued')
+      ? tr('перегрузка: очередь к CPU', 'overloaded')
       : now >= 75
-        ? tr('высокая нагрузка', 'high load')
+        ? tr('высокая', 'high')
         : now >= 30
-          ? tr('умеренная нагрузка', 'moderate load')
-          : tr('процессор почти свободен', 'CPU almost idle');
+          ? tr('умеренная', 'moderate')
+          : tr('CPU почти свободен', 'CPU almost idle');
+  const explain = () =>
+    Alert.alert(
+      tr('Средняя нагрузка', 'Load average'),
+      tr(
+        `Среднее число процессов, которые выполнялись или ждали процессор. У сервера ${formatCores(cores)}: значение до ${cores} — норма, выше — процессы встают в очередь.`,
+        `Average number of processes running or waiting for the CPU. The server has ${formatCores(cores)}: up to ${cores} is normal, above that processes queue up.`,
+      ),
+    );
   return (
-    <View style={styles.loadBlock}>
-      <View style={styles.swapRow}>
-        <ThemedText type="smallBold" style={styles.blockTitle}>
-          {tr('Средняя нагрузка', 'Load average')}
-        </ThemedText>
-        <ThemedText type="small" style={[styles.swapText, { color: levelColor(now) }]}>
+    <Pressable
+      onPress={explain}
+      accessibilityRole="button"
+      style={({ pressed }) => [styles.loadRow, pressed && { opacity: 0.6 }]}>
+      <View style={styles.loadText}>
+        <View style={styles.loadTitle}>
+          <ThemedText type="smallBold" style={styles.blockTitle}>
+            {tr('Нагрузка', 'Load')}
+          </ThemedText>
+          <SymbolView
+            name={{ ios: 'info.circle', android: 'info', web: 'info' }}
+            size={13}
+            tintColor={theme.textSecondary}
+          />
+        </View>
+        <ThemedText type="small" style={[styles.loadLabel, { color: levelColor(now) }]}>
           {summary}
         </ThemedText>
       </View>
-      <View style={styles.loadCols}>
-        {[tr('за 1 мин', '1 min'), tr('за 5 мин', '5 min'), tr('за 15 мин', '15 min')].map(
-          (label, i) => (
-            <View key={label} style={styles.loadCol}>
-              <ThemedText style={[styles.loadValue, { color: levelColor(perCore(load[i])) }]}>
-                {formatNumber(load[i], 2)}
-              </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary" style={styles.loadLabel}>
-                {label}
-              </ThemedText>
-            </View>
-          ),
-        )}
-      </View>
-      <ThemedText type="small" themeColor="textSecondary" style={styles.loadHint}>
-        {tr(
-          `Среднее число процессов, которые выполнялись или ждали процессор. У сервера ${formatCores(cores)}: значение до ${cores} — норма, выше — процессы встают в очередь.`,
-          `Average number of processes running or waiting for the CPU. The server has ${formatCores(cores)}: up to ${cores} is normal, above that processes queue up.`,
-        )}
-      </ThemedText>
-    </View>
+      {[tr('1 мин', '1 min'), tr('5 мин', '5 min'), tr('15 мин', '15 min')].map((label, i) => (
+        <View key={label} style={styles.loadCol}>
+          <ThemedText style={[styles.loadValue, { color: levelColor(perCore(load[i])) }]}>
+            {formatNumber(load[i], 2)}
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary" style={styles.loadLabel}>
+            {label}
+          </ThemedText>
+        </View>
+      ))}
+    </Pressable>
   );
 }
 
@@ -531,7 +550,6 @@ function ChartCard({
   value,
   values,
   color,
-  caption,
   minutes,
   fullScale,
 }: {
@@ -539,7 +557,6 @@ function ChartCard({
   value: number | null;
   values: number[];
   color: string;
-  caption?: string;
   minutes: number;
   fullScale?: boolean;
 }) {
@@ -547,14 +564,14 @@ function ChartCard({
   // No sample yet: placeholders instead of an empty chart and a dash.
   const waiting = value == null && values.length === 0;
   return (
-    <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+    <View style={[styles.card, styles.chart, { backgroundColor: theme.backgroundElement }]}>
       <View style={styles.chartHead}>
         <View>
           <ThemedText type="smallBold" style={styles.chartTitle}>
             {title}
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary" style={styles.chartSub}>
-            {tr(`последние ${minutes} мин`, `last ${minutes} min`)}
+            {tr(`за ${minutes} мин`, `last ${minutes} min`)}
           </ThemedText>
         </View>
         {waiting ? (
@@ -566,27 +583,16 @@ function ChartCard({
         )}
       </View>
       {waiting ? (
-        <Skeleton height={72} radius={8} />
+        <Skeleton height={48} radius={8} />
       ) : (
         <LineChart
           values={values}
           slots={HISTORY}
-          height={72}
+          height={48}
           color={color}
           fullScale={fullScale}
         />
       )}
-      {waiting && caption === undefined ? (
-        <Skeleton width="55%" height={12} />
-      ) : caption ? (
-        <ThemedText
-          type="small"
-          themeColor="textSecondary"
-          style={styles.chartSub}
-          numberOfLines={1}>
-          {caption}
-        </ThemedText>
-      ) : null}
     </View>
   );
 }
@@ -612,16 +618,20 @@ const styles = StyleSheet.create({
   agentTag: { fontSize: 12, lineHeight: 16 },
   errorBox: { borderRadius: 12, padding: Spacing.two + 4, gap: 2 },
   rings: { flexDirection: 'row', justifyContent: 'space-between' },
+  ringsTop: { marginTop: 8 },
+  charts: { flexDirection: 'row', gap: 12 },
+  chart: { flex: 1 },
   gauge: { flex: 1, alignItems: 'center', gap: 2 },
   gaugeDetail: { fontSize: 11, lineHeight: 14, fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth },
   loadBlock: { gap: 8 },
   blockTitle: { fontSize: 15, lineHeight: 20 },
-  loadCols: { flexDirection: 'row' },
-  loadCol: { flex: 1, alignItems: 'center', gap: 1 },
-  loadValue: { fontSize: 22, lineHeight: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  loadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  loadText: { flex: 1, gap: 1 },
+  loadTitle: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  loadCol: { alignItems: 'center', gap: 1, minWidth: 40 },
+  loadValue: { fontSize: 16, lineHeight: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
   loadLabel: { fontSize: 12, lineHeight: 16 },
-  loadHint: { fontSize: 12, lineHeight: 16 },
   swapRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -634,7 +644,7 @@ const styles = StyleSheet.create({
   chartHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   chartTitle: { fontSize: 15, lineHeight: 20 },
   chartSub: { fontSize: 12, lineHeight: 16 },
-  chartValue: { fontSize: 28, lineHeight: 32, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  chartValue: { fontSize: 20, lineHeight: 24, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });
 
 function MoreButton({ onPress }: { onPress: () => void }) {
@@ -647,9 +657,10 @@ function MoreButton({ onPress }: { onPress: () => void }) {
       accessibilityLabel={tr('Действия с сервером', 'Server actions')}
       style={({ pressed }) => pressed && { opacity: 0.5 }}>
       <SymbolView
-        name={{ ios: 'ellipsis.circle', android: 'more_vert', web: 'more_vert' }}
-        size={22}
-        tintColor={theme.accent}
+        name={{ ios: 'ellipsis', android: 'more_vert', web: 'more_vert' }}
+        size={20}
+        weight="semibold"
+        tintColor={theme.text}
       />
     </Pressable>
   );
