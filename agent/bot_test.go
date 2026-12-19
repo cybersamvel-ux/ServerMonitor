@@ -96,6 +96,7 @@ func startSession(t *testing.T, c channel) *botSession {
 	}
 	s := newBotSession()
 	s.sync, s.me, s.chans, s.lastSeen = true, "ops_bot", []channel{n}, time.Now()
+	s.asked, s.menuFor = time.Now(), s.menuKey()
 	return s
 }
 

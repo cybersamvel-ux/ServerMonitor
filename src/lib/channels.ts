@@ -55,7 +55,14 @@ export type Channel = {
   rev?: number;
   digest?: { every: 'day' | 'week'; at: number; weekday?: number; tz?: string };
   /** Last deliveries, unix seconds. */
-  state?: { okAt?: number; failAt?: number; error?: string };
+  state?: {
+    okAt?: number;
+    failAt?: number;
+    error?: string;
+    /** Agent 0.4.3+: alerts kept back by the “critical only” level. */
+    skipped?: number;
+    skippedTitle?: string;
+  };
 };
 
 /** The edit form: every field as text; secrets are blank when already saved. */
@@ -224,6 +231,20 @@ export function channelPayload(f: ChannelForm, id: string) {
 export const newChannelId = () =>
   `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
+/** What “critical only” keeps back: the usual answer to “the test came, the alerts don't”. */
+export function keptBack(c?: Pick<Channel, 'state'>) {
+  const s = c?.state;
+  if (s?.skipped && s.skippedTitle)
+    return tr(
+      `Пропущено алертов: ${s.skipped}. Последний: ${s.skippedTitle}`,
+      `Alerts kept back: ${s.skipped}. The last one: ${s.skippedTitle}`,
+    );
+  return tr(
+    'Сейчас не приходят процессор, нагрузка, трафик, SSL, бэкапы, обновления и входы.',
+    "CPU, load, traffic, SSL, backups, updates and logins don't arrive now.",
+  );
+}
+
 /** Where the alerts go, in one line. */
 export function channelTarget(c: Channel) {
   switch (c.kind) {
@@ -307,6 +328,8 @@ export type BotStatus = {
   /** The messenger refused the token, or the server can't reach it. */
   error?: string;
   webhook?: boolean;
+  /** The owner switched inline mode on (agent 0.4.3+). */
+  inline?: boolean;
   chats: BotChat[];
   /** When this server's agent last read the bot's messages, unix seconds. */
   run?: { started: number; at: number; error?: string };

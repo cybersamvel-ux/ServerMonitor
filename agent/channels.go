@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type channel struct {
@@ -89,6 +90,38 @@ type channelMsg struct {
 	Target   string `json:"target,omitempty"`
 	Critical bool   `json:"critical"`
 	TS       int64  `json:"ts"` // unix ms
+	// Whose name stands before the headline in Title, and how long a problem that is
+	// over had lasted (seconds).
+	Server string `json:"server,omitempty"`
+	Lasted int64  `json:"lasted,omitempty"`
+}
+
+// botText lays a message out for a chat: headline, server, what happened.
+func botText(m channelMsg, lg lang) string {
+	headline := cutRunes(m.Title, 300)
+	server := m.Server
+	rest, ok := strings.CutPrefix(headline, server+": ")
+	if ok && server != "" {
+		headline = rest
+		if r := []rune(rest); len(r) > 0 {
+			headline = string(unicode.ToUpper(r[0])) + string(r[1:])
+		}
+	} else {
+		server = "" // an older message: the name stays in the headline
+	}
+	s := m.icon() + " <b>" + html.EscapeString(headline) + "</b>"
+	if server != "" {
+		s += "\n🖥 " + html.EscapeString(server)
+	}
+	body := html.EscapeString(cutRunes(m.Body, 1700))
+	if m.RuleID == "digest" {
+		body = bullets(cutRunes(m.Body, 1700))
+	}
+	s += "\n\n" + body
+	if m.Lasted >= 60 {
+		s += "\n\n⏱ " + TL(lg, "Длилось ", "Lasted ") + formatDuration(int(m.Lasted), lg)
+	}
+	return s
 }
 
 const (
@@ -399,6 +432,12 @@ func (m channelMsg) icon() string {
 	if m.Critical && m.State == "firing" {
 		return "🔴"
 	}
+	switch {
+	case m.RuleID == "digest":
+		return "📊"
+	case m.State == "test":
+		return "🔔"
+	}
 	return alertIcon(m.Metric, m.State)
 }
 
@@ -419,7 +458,7 @@ func sendChannel(c channel, m channelMsg) error {
 	case "achat", "telegram":
 		p := map[string]any{
 			"chat_id":                  c.Chat,
-			"text":                     m.icon() + " <b>" + html.EscapeString(cutRunes(m.Title, 300)) + "</b>\n" + html.EscapeString(cutRunes(m.Body, 1700)),
+			"text":                     botText(m, parseLang(c.Lang)),
 			"parse_mode":               "HTML",
 			"disable_web_page_preview": true,
 			"disable_notification":     m.State == "info",

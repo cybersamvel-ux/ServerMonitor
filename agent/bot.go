@@ -230,13 +230,20 @@ type botUpdate struct {
 		From    botFrom     `json:"from"`
 		Message *botMessage `json:"message"`
 		Data    string      `json:"data"`
+		// Instead of Message: the button is under a message sent in inline mode.
+		InlineID string `json:"inline_message_id"`
 	} `json:"callback_query"`
+	Inline *botInlineQuery `json:"inline_query"`
+	Chosen *botChosen      `json:"chosen_inline_result"`
 }
 
 type botSession struct {
 	chans []channel // same bot, maybe different chats
 	me    string    // the bot's @name
 	asked time.Time // when the name was last asked for
+	// The owner switched inline mode on for the bot.
+	inline  bool
+	menuFor string // what the command menu was made for
 
 	primed   bool // the updates waiting at the start were skipped
 	next     int64
@@ -313,16 +320,18 @@ func (s *botSession) sharedOffset(now time.Time) int64 {
 // poll asks for updates once and handles the new ones.
 func (s *botSession) poll(now time.Time) error {
 	c := s.bot()
-	if s.me == "" && now.Sub(s.asked) > time.Minute {
+	// Asked again now and then: inline mode may be switched on meanwhile.
+	if wait := now.Sub(s.asked); wait > 10*time.Minute || (s.me == "" && wait > time.Minute) {
 		s.asked = now
 		s.hello()
 	}
+	s.setMenu()
 	// Telegram picks a new random update id after a week of silence.
 	if s.next > 0 && now.Sub(s.lastSeen) > 6*24*time.Hour {
 		s.next, s.lastSeen = 0, now
 	}
 	shared := s.shared(now)
-	p := map[string]any{"limit": 100, "timeout": 0, "allowed_updates": []string{"message", "callback_query", "my_chat_member", "channel_post"}}
+	p := map[string]any{"limit": 100, "timeout": 0, "allowed_updates": []string{"message", "callback_query", "my_chat_member", "channel_post", "inline_query", "chosen_inline_result"}}
 	if shared {
 		s.sharedOffset(now)
 	} else if s.primed {
@@ -367,7 +376,7 @@ func (s *botSession) poll(now time.Time) error {
 	return nil
 }
 
-// hello learns the bot's name and sets its command menu.
+// hello learns the bot's name and whether it has inline mode.
 func (s *botSession) hello() {
 	c := s.bot()
 	raw, err := c.botCall("getMe", map[string]any{})
@@ -377,14 +386,41 @@ func (s *botSession) hello() {
 	var me struct {
 		Result struct {
 			Username string `json:"username"`
+			Inline   bool   `json:"supports_inline_queries"`
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(raw, &me)
-	s.me = me.Result.Username
-	if p := s.peers(); len(p) > 1 && p[0].K != c.botKey() {
+	s.mu.Lock()
+	s.me, s.inline = me.Result.Username, me.Result.Inline
+	s.mu.Unlock()
+}
+
+func (s *botSession) controlled() bool {
+	for _, x := range s.chans {
+		if x.Bot == "control" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *botSession) menuKey() string {
+	return fmt.Sprint(s.bot().Lang, s.controlled(), len(s.peers()) > 1)
+}
+
+// setMenu fills the "/" menu with the commands that work now: again when control is
+// switched on or off, or a second server joins.
+func (s *botSession) setMenu() {
+	c := s.bot()
+	control, many, want := s.controlled(), len(s.peers()) > 1, s.menuKey()
+	if s.me == "" || s.menuFor == want {
+		return
+	}
+	s.menuFor = want
+	if many && s.peers()[0].K != c.botKey() {
 		return // one server is enough
 	}
-	_, _ = c.botCall("setMyCommands", map[string]any{"commands": botCommandMenu(parseLang(c.Lang))})
+	_, _ = c.botCall("setMyCommands", map[string]any{"commands": botCommandMenu(parseLang(c.Lang), control, many)})
 }
 
 func (s *botSession) dispatch(u botUpdate) {
@@ -463,15 +499,15 @@ func (s *botSession) knows(id int64) bool {
 }
 
 // groupAdmin asks the messenger whether a person runs the group or channel.
-func (s *botSession) groupAdmin(c *channel, m *botMessage, from int64) bool {
-	key := fmt.Sprint(m.Chat.ID, "/", from)
+func (s *botSession) groupAdmin(c *channel, chat string, from int64) bool {
+	key := fmt.Sprint(chat, "/", from)
 	s.mu.Lock()
 	ok := time.Since(s.admins[key]) < time.Minute
 	s.mu.Unlock()
 	if ok {
 		return true
 	}
-	raw, err := c.botCall("getChatMember", map[string]any{"chat_id": m.Chat.ID, "user_id": from})
+	raw, err := c.botCall("getChatMember", map[string]any{"chat_id": chat, "user_id": from})
 	if err != nil {
 		return false
 	}
@@ -516,12 +552,15 @@ func (s *botSession) answers(m *botMessage, peers []botPeer, self string, now ti
 
 type botButton struct {
 	Text string `json:"text"`
-	Data string `json:"callback_data"`
+	Data string `json:"callback_data,omitempty"`
+	// Opens the choice of a chat to send a view to (inline mode).
+	Share *string `json:"switch_inline_query,omitempty"`
 }
 
 type botView struct {
 	Text string
 	Rows [][]botButton
+	Keys map[string]any // the keyboard under the input field, instead of Rows
 }
 
 // botReq is one command or button, already matched to a connected chat.
@@ -530,7 +569,10 @@ type botReq struct {
 	lg      lang
 	name    string // this server's name
 	trusted func() bool
+	inline  bool
 }
+
+func userID(id int64) string { return fmt.Sprint(id) }
 
 func (q *botReq) t(ru, en string) string { return TL(q.lg, ru, en) }
 
@@ -548,6 +590,9 @@ func botData(key, cmd, arg string) string {
 
 func (s *botSession) request(c *channel, trust int, m *botMessage, from int64) *botReq {
 	q := &botReq{c: c, lg: parseLang(c.Lang)}
+	s.mu.Lock()
+	q.inline = s.inline
+	s.mu.Unlock()
 	q.name, _ = os.Hostname()
 	for _, p := range c.Peers {
 		if p.K == c.Self {
@@ -557,7 +602,7 @@ func (s *botSession) request(c *channel, trust int, m *botMessage, from int64) *
 	var known, ok bool
 	q.trusted = func() bool {
 		if !known {
-			known, ok = true, trust == trustYes || (trust == trustAdmins && s.groupAdmin(c, m, from))
+			known, ok = true, trust == trustYes || (trust == trustAdmins && s.groupAdmin(c, fmt.Sprint(m.Chat.ID), from))
 		}
 		return ok
 	}
@@ -567,6 +612,17 @@ func (s *botSession) request(c *channel, trust int, m *botMessage, from int64) *
 func (s *botSession) handle(u botUpdate) {
 	if cb := u.Callback; cb != nil && cb.Message != nil {
 		s.handleButton(cb.ID, cb.From.ID, cb.Message, cb.Data)
+		return
+	} else if cb != nil && cb.InlineID != "" {
+		s.handleInlineButton(cb.ID, cb.From.ID, cb.InlineID, cb.Data)
+		return
+	}
+	if u.Inline != nil {
+		s.handleInline(u.Inline)
+		return
+	}
+	if u.Chosen != nil {
+		s.handleChosen(u.Chosen)
 		return
 	}
 	if u.Message != nil {
@@ -583,7 +639,10 @@ func (s *botSession) splitCommand(text string) (cmd, arg string, ok bool) {
 	}
 	cmd, arg, _ = strings.Cut(strings.ReplaceAll(text[1:], "\n", " "), " ")
 	cmd, at, mentioned := strings.Cut(cmd, "@")
-	if mentioned && !strings.EqualFold(at, s.me) {
+	s.mu.Lock()
+	me := s.me
+	s.mu.Unlock()
+	if mentioned && !strings.EqualFold(at, me) {
 		return "", "", false
 	}
 	return strings.ToLower(cmd), strings.TrimSpace(arg), cmd != ""
@@ -607,6 +666,10 @@ func takeServer(peers []botPeer, arg string) (key, rest string) {
 
 func (s *botSession) handleText(m *botMessage) {
 	cmd, arg, ok := s.splitCommand(m.Text)
+	if !ok && m.Chat.Type == "private" {
+		cmd = keyCommand(m.Text)
+		ok = cmd != ""
+	}
 	if !ok {
 		return
 	}
@@ -634,7 +697,23 @@ func (s *botSession) handleText(m *botMessage) {
 	self := c.botKey()
 	reply := func(v botView) { _ = botSend(*c, fmt.Sprint(m.Chat.ID), m.Thread, 0, v) }
 
+	// Start in a private chat also brings up the keyboard.
+	start := func(next botView) {
+		v := q.help()
+		if m.Chat.Type != "private" {
+			v.Rows = next.Rows
+			reply(v)
+			return
+		}
+		v.Keys = q.keyboard()
+		reply(v)
+		reply(next)
+	}
 	if len(c.Peers) < 2 {
+		if cmd == "start" {
+			start(q.run("menu", ""))
+			return
+		}
 		reply(q.run(cmd, arg))
 		return
 	}
@@ -648,7 +727,9 @@ func (s *botSession) handleText(m *botMessage) {
 		time.Sleep(q.stagger())
 		reply(botView{Text: q.line()})
 	case !s.answers(m, c.Peers, self, time.Now()):
-	case cmd == "start" || cmd == "help":
+	case cmd == "start":
+		start(q.servers("st", ""))
+	case cmd == "help":
 		v := q.help()
 		v.Rows = q.serverRows("st", "")
 		reply(v)
@@ -735,7 +816,9 @@ func botSend(c channel, chat string, thread, edit int64, v botView) error {
 		return nil
 	}
 	p := map[string]any{"chat_id": chat, "text": v.Text, "parse_mode": "HTML", "disable_web_page_preview": true}
-	if len(v.Rows) > 0 {
+	if v.Keys != nil {
+		p["reply_markup"] = v.Keys
+	} else if len(v.Rows) > 0 {
 		p["reply_markup"] = map[string]any{"inline_keyboard": v.Rows}
 	}
 	method := "sendMessage"

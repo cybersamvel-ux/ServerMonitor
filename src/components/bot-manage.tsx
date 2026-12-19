@@ -99,6 +99,8 @@ export function BotManage({ id }: { id: string }) {
     await botUnhook(hooked, id);
     await check();
   };
+  // Known only from an agent that tells it (0.4.3+).
+  const inline = answers.find((r) => r.data?.inline !== undefined)?.data?.inline;
   const right = (job: Job) => (busy === job ? <ActivityIndicator /> : undefined);
   return (
     <>
@@ -157,6 +159,14 @@ export function BotManage({ id }: { id: string }) {
             titleColor={theme.accent}
             right={right('restart')}
             onPress={busy ? undefined : () => void run('restart', restart)}
+          />
+        )}
+        {commands && inline !== undefined && (
+          <ListRow
+            icon={{ ios: 'at', android: 'alternate_email', web: 'alternate_email' }}
+            iconColor={inline ? '#34C759' : '#8E8E93'}
+            title={tr('Отправка в любой чат', 'Sending to any chat')}
+            value={inline ? tr('включена', 'on') : tr('выключена', 'off')}
           />
         )}
         {commands && hooked && (

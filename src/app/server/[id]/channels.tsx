@@ -16,6 +16,7 @@ import {
   CHANNELS_MIN_AGENT,
   channelTarget,
   formOf,
+  keptBack,
   KIND_LABEL,
   removeChannel,
   saveChannel,
@@ -158,6 +159,24 @@ export default function ChannelsScreen() {
       },
     ]);
 
+  /** Under a channel that takes only the critical alerts: what is missing, and all of them in a tap. */
+  const allRow = (key: string, text: string, run: () => void) => (
+    <ListRow
+      key={`${key}/all`}
+      icon={{
+        ios: 'bell.badge.fill',
+        android: 'notifications_active',
+        web: 'notifications_active',
+      }}
+      iconColor="#FF9500"
+      title={tr('Присылать все алерты', 'Send all alerts')}
+      titleColor={theme.accent}
+      subtitle={text}
+      subtitleLines={3}
+      onPress={busy ? undefined : run}
+    />
+  );
+
   const status = (c: Channel) => {
     if (c.state?.error) return tr(`Ошибка: ${c.state.error}`, `Error: ${c.state.error}`);
     return [
@@ -207,11 +226,12 @@ export default function ChannelsScreen() {
             'Переключатель и уровень здесь действуют только на этот сервер. Сам бот настраивается в «Алерты и боты».',
             'The switch and the level here apply to this server only. The bot itself is set up in “Alerts and bots”.',
           )}>
-          {shared.map((c) => {
+          {shared.flatMap((c) => {
             const o = c.overrides[id];
             const p = pushedTo(global.pushed, c.id, id);
             const level = o?.level ?? c.form.level;
-            return (
+            const on = c.form.enabled && o?.enabled !== false;
+            return [
               <ListRow
                 key={c.id}
                 icon={kindOf(c.form.kind).icon}
@@ -244,8 +264,15 @@ export default function ChannelsScreen() {
                   )
                 }
                 onPress={busy ? undefined : () => sharedMenu(c, level)}
-              />
-            );
+              />,
+              on &&
+                level === 'critical' &&
+                allRow(
+                  c.id,
+                  keptBack(list?.find((x) => x.id === c.id)),
+                  () => void override(c, { level: 'all' }),
+                ),
+            ];
           })}
         </ListSection>
       )}
@@ -256,7 +283,7 @@ export default function ChannelsScreen() {
             'Сообщения отправляет сам сервер, телефон может быть выключен. Токены и пароли хранятся только на нём.',
             'The server sends the messages itself, the phone may be off. Tokens and passwords are kept only there.',
           )}>
-          {own.map((c) => (
+          {own.flatMap((c) => [
             <ListRow
               key={c.id}
               icon={kindOf(c.kind).icon}
@@ -276,8 +303,16 @@ export default function ChannelsScreen() {
                 )
               }
               onPress={busy ? undefined : () => menu(c)}
-            />
-          ))}
+            />,
+            c.enabled &&
+              c.level === 'critical' &&
+              allRow(
+                c.id,
+                keptBack(c),
+                () =>
+                  void act(c, (s) => saveChannel(s, { ...formOf(c.kind, c), level: 'all' }, c.id)),
+              ),
+          ])}
           {addRows}
         </ListSection>
       )}

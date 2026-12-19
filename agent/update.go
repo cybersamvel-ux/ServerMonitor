@@ -348,7 +348,7 @@ func announceUpdate() {
 	text := func(lg lang) (string, string) {
 		return TL(lg, "агент обновлён", "agent updated"), TL(lg, "Версия ", "Version ") + from + " → " + version
 	}
-	queueChannels(activeChannels(), channelMsg{Host: host, State: "info", RuleID: "agent-update", TS: nowMs()}, channelText(text, f.serverName(host)), time.Now())
+	queueChannels(activeChannels(), channelMsg{Host: host, State: "info", RuleID: "agent-update", TS: nowMs(), Server: f.serverName(host)}, channelText(text, f.serverName(host)), time.Now())
 	if len(f.Tokens) == 0 {
 		return
 	}

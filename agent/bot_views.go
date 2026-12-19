@@ -26,10 +26,12 @@ var botCmds = map[string]string{
 // "control" = also needs control switched on for the bot.
 var botNeeds = map[string]string{"mu": "trusted", "ask": "control", "do": "control", "lg": "control", "rb": "control"}
 
-func botCommandMenu(lg lang) []map[string]string {
+// botCommandMenu: only what works with this bot's settings.
+func botCommandMenu(lg lang, control, many bool) []map[string]string {
 	t := func(ru, en string) string { return TL(lg, ru, en) }
 	var out []map[string]string
 	for _, c := range [][2]string{
+		{"menu", t("Меню с кнопками", "Menu with buttons")},
 		{"status", t("Состояние сервера", "Server status")},
 		{"servers", t("Список серверов", "List of servers")},
 		{"all", t("Все серверы коротко", "All servers in short")},
@@ -47,6 +49,9 @@ func botCommandMenu(lg lang) []map[string]string {
 		{"reboot", t("Перезагрузить сервер", "Reboot the server")},
 		{"help", t("Что умеет бот", "What the bot can do")},
 	} {
+		if (!control && (c[0] == "restart" || c[0] == "logs" || c[0] == "reboot")) || (!many && (c[0] == "servers" || c[0] == "all")) {
+			continue
+		}
 		out = append(out, map[string]string{"command": c[0], "description": c[1]})
 	}
 	return out
@@ -54,6 +59,20 @@ func botCommandMenu(lg lang) []map[string]string {
 
 func (q *botReq) head(icon string) string {
 	return icon + " <b>" + html.EscapeString(q.name) + "</b>\n"
+}
+
+// title: what a message shows and which server it is about.
+func (q *botReq) title(icon, what string) string {
+	return icon + " <b>" + what + "</b> · " + html.EscapeString(q.name) + "\n\n"
+}
+
+// ago: "5 мин назад".
+func (q *botReq) ago(ts int64) string {
+	sec := (nowMs() - ts) / 1000
+	if sec < 60 {
+		return q.t("только что", "just now")
+	}
+	return span(sec, q.lg) + q.t(" назад", " ago")
 }
 
 func (q *botReq) back() []botButton {
@@ -85,6 +104,8 @@ func (q *botReq) run(cmd, arg string) botView {
 		v := q.help()
 		v.Rows = q.menuRows()
 		return v
+	case "menu":
+		return botView{Text: q.head("🖥") + "\n" + q.t("Что показать?", "What to show?"), Rows: q.menuRows()}
 	case "id":
 		return botView{Text: q.t("Номер чата: ", "Chat number: ") + "<code>" + html.EscapeString(q.c.Chat) + "</code>"}
 	case "all":
@@ -195,18 +216,29 @@ func (q *botReq) button(code, arg string) botView {
 // ---------- views ----------
 
 func (q *botReq) help() botView {
-	what := q.t("Бот присылает алерты ваших серверов и отвечает на команды.", "The bot sends alerts of your servers and answers commands.")
-	lines := []string{"👋 <b>ServerMonitor</b>\n" + what, ""}
-	for _, c := range botCommandMenu(q.lg) {
-		if c["command"] != "help" {
-			lines = append(lines, "/"+c["command"]+" — "+html.EscapeString(c["description"]))
+	lines := []string{"👋 <b>ServerMonitor</b>", "",
+		q.t("Сообщаю о проблемах на серверах и показываю их состояние. Нажимайте кнопки или команды ниже.", "I report problems on your servers and show how they are doing. Use the buttons or the commands below.")}
+	for _, c := range botCommandMenu(q.lg, q.c.Bot == "control", len(q.c.Peers) > 1) {
+		switch c["command"] {
+		case "menu":
+			lines = append(lines, "", "<b>"+q.t("Посмотреть", "Look")+"</b>")
+		case "mute":
+			lines = append(lines, "", "<b>"+q.t("Уведомления", "Notifications")+"</b>")
+		case "restart":
+			lines = append(lines, "", "<b>"+q.t("Управлять", "Control")+"</b>")
+		case "help":
+			continue
 		}
+		lines = append(lines, "/"+c["command"]+" — "+html.EscapeString(c["description"]))
 	}
 	if len(q.c.Peers) > 1 {
-		lines = append(lines, "", q.t("Команду можно дать сразу одному серверу: ", "A command can name its server: ")+"<code>/status "+html.EscapeString(q.name)+"</code>")
+		lines = append(lines, "", "💡 "+q.t("Можно сразу назвать сервер: ", "You can name the server: ")+"<code>/status "+html.EscapeString(q.name)+"</code>")
+	}
+	if q.inline {
+		lines = append(lines, "", "💡 "+q.t("В любом чате наберите имя бота через @ и отправьте туда состояние сервера.", "In any chat type the bot's @name to send a server's status there."))
 	}
 	if q.c.Bot != "control" {
-		lines = append(lines, "", q.t("Перезапуск, логи и перезагрузка выключены в настройках бота.", "Restart, logs and reboot are off in the bot settings."))
+		lines = append(lines, "", "🔒 "+q.t("Перезапуск, логи и перезагрузка выключены в настройках бота.", "Restart, logs and reboot are off in the bot settings."))
 	}
 	return botView{Text: strings.Join(lines, "\n")}
 }
@@ -229,7 +261,7 @@ func (q *botReq) serverRows(code, arg string) [][]botButton {
 
 // servers asks which server a command is for.
 func (q *botReq) servers(code, arg string) botView {
-	text := "🖥 <b>" + q.t("Выберите сервер", "Choose a server") + "</b>\n" +
+	text := "🖥 <b>" + q.t("Выберите сервер", "Choose a server") + "</b>\n\n" +
 		q.t("Если кнопка не отвечает, сервер сейчас не на связи.", "If a button doesn't respond, that server is offline.")
 	if code == "mu" || code == "mm" {
 		sec, ok := parseMute(arg)
@@ -256,13 +288,18 @@ func (q *botReq) servers(code, arg string) botView {
 
 func (q *botReq) menuRows() [][]botButton {
 	rows := [][]botButton{
-		{q.btn(q.t("↻ Обновить", "↻ Refresh"), "st", ""), q.btn(q.t("🚨 Проблемы", "🚨 Problems"), "al", "")},
+		{q.btn(q.t("📊 Состояние", "📊 Status"), "st", ""), q.btn(q.t("🚨 Проблемы", "🚨 Problems"), "al", "")},
 		{q.btn(q.t("🐳 Контейнеры", "🐳 Containers"), "dk", ""), q.btn(q.t("⚙️ Сервисы", "⚙️ Services"), "sv", "")},
 		{q.btn(q.t("🌐 Сайты", "🌐 Sites"), "si", ""), q.btn(q.t("📈 Трафик", "📈 Traffic"), "tr", "")},
-		{q.btn(q.t("🕓 События", "🕓 Events"), "hi", ""), q.btn(q.t("🔕 Тишина", "🔕 Mute"), "mm", "")},
+		{q.btn(q.t("🕓 События", "🕓 Events"), "hi", ""), q.btn(q.t("📋 Сводка", "📋 Summary"), "rp", "")},
+		{q.btn(q.t("🔕 Тишина", "🔕 Mute"), "mm", "")},
 	}
 	if q.c.Bot == "control" {
 		rows = append(rows, []botButton{q.btn(q.t("⏻ Перезагрузить", "⏻ Reboot"), "rb", "")})
+	}
+	if q.inline {
+		query := q.name + " "
+		rows = append(rows, []botButton{{Text: q.t("↗️ Отправить в чат", "↗️ Send to a chat"), Share: &query}})
 	}
 	if len(q.c.Peers) > 1 {
 		rows = append(rows, []botButton{q.btn(q.t("Все серверы", "All servers"), "ls", "")})
@@ -304,28 +341,43 @@ func health(firing int, m *metricsData) string {
 	return "🟢"
 }
 
+// verdict: the same in words.
+func (q *botReq) verdict(firing int, m *metricsData) string {
+	switch {
+	case firing > 0:
+		return fmt.Sprintf(q.t("проблем: %d", "problems: %d"), firing)
+	case share(m.Disk) >= 90:
+		return q.t("диск почти заполнен", "disk almost full")
+	case share(m.Memory) >= 95:
+		return q.t("память на исходе", "memory running out")
+	}
+	return q.t("всё в порядке", "all good")
+}
+
 func (q *botReq) status() botView {
 	m, err := collectMetrics()
 	if err != nil {
 		return q.fail(err)
 	}
 	firing := currentFiringOrEmpty()
-	row := func(name string, p float64, extra string) string {
-		return fmt.Sprintf("<code>%-5s%s %3.0f%%</code>%s", name, bar(p), p, extra)
+	row := func(name string, p float64) string {
+		return fmt.Sprintf("<code>%-5s%s %3.0f%%</code>", name, bar(p), p)
 	}
-	gb := func(u usagePair) string {
-		return " " + formatGB(float64(u.Used), q.lg) + " / " + formatGB(float64(u.Total), q.lg)
-	}
+	gb := func(b uint64) string { return formatGB(float64(b), q.lg) }
 	lines := []string{
-		strings.TrimSuffix(q.head(health(len(firing), m)), "\n"),
-		row("CPU", m.CPU.Usage, ""),
-		row("RAM", share(m.Memory), gb(m.Memory)),
-		row(q.t("Диск", "Disk"), share(m.Disk), gb(m.Disk)),
+		health(len(firing), m) + " <b>" + html.EscapeString(q.name) + "</b> · " + q.verdict(len(firing), m), "",
+		row("CPU", m.CPU.Usage),
+		row("RAM", share(m.Memory)),
+		row(q.t("Диск", "Disk"), share(m.Disk)),
 	}
 	if m.Swap.Total > 0 && share(m.Swap) >= 1 {
-		lines = append(lines, row("Swap", share(m.Swap), gb(m.Swap)))
+		lines = append(lines, row("Swap", share(m.Swap)))
 	}
-	lines = append(lines, fmt.Sprintf(q.t("Нагрузка %.2f · аптайм %s", "Load %.2f · up %s"), m.Load[0], span(int64(m.Uptime), q.lg)))
+	lines = append(lines, "",
+		"🧠 "+fmt.Sprintf(q.t("Память: занято %s из %s", "Memory: %s of %s used"), gb(m.Memory.Used), gb(m.Memory.Total)),
+		"💾 "+fmt.Sprintf(q.t("Диск: свободно %s из %s", "Disk: %s of %s free"), gb(m.Disk.Total-min(m.Disk.Used, m.Disk.Total)), gb(m.Disk.Total)),
+		"⚖️ "+fmt.Sprintf(q.t("Средняя нагрузка: %.2f", "Load average: %.2f"), m.Load[0]),
+		"⏱ "+q.t("Без перезагрузки: ", "Up for ")+span(int64(m.Uptime), q.lg))
 	if cs, err := listContainers(); err == nil && len(cs) > 0 {
 		up := 0
 		for _, c := range cs {
@@ -333,16 +385,16 @@ func (q *botReq) status() botView {
 				up++
 			}
 		}
-		lines = append(lines, fmt.Sprintf(q.t("Контейнеры: работают %d из %d", "Containers: %d of %d running"), up, len(cs)))
+		lines = append(lines, "🐳 "+fmt.Sprintf(q.t("Контейнеры: работают %d из %d", "Containers: %d of %d running"), up, len(cs)))
 	}
 	if n := len(loadSecState().FirstSeen); n > 0 {
-		lines = append(lines, fmt.Sprintf(q.t("Обновления безопасности: %d", "Security updates: %d"), n))
+		lines = append(lines, "🛡 "+fmt.Sprintf(q.t("Обновления безопасности: %d", "Security updates: %d"), n))
 	}
 	if f, err := loadPush(); err == nil && f.MuteUntil > time.Now().Unix() {
 		lines = append(lines, "🔕 "+q.t("Тишина ещё ", "Muted for ")+span(f.MuteUntil-time.Now().Unix(), q.lg))
 	}
 	if len(firing) > 0 {
-		lines = append(lines, "", "<b>"+q.t("Сейчас не так:", "Problems now:")+"</b>")
+		lines = append(lines, "", "<b>"+q.t("Не решено", "Unresolved")+"</b>")
 		lines = append(lines, q.eventLines(firing, 5)...)
 	}
 	return botView{Text: strings.Join(lines, "\n"), Rows: q.menuRows()}
@@ -370,8 +422,21 @@ func (q *botReq) eventLines(ev []Event, limit int) []string {
 			out = append(out, fmt.Sprintf(q.t("…и ещё %d", "…and %d more"), len(ev)-limit))
 			break
 		}
-		ago := max(0, (nowMs()-e.TS)/1000)
-		out = append(out, "• "+html.EscapeString(cutRunes(eventText(e, q.lg), 250))+" <i>("+span(ago, q.lg)+")</i>")
+		out = append(out, "• "+html.EscapeString(cutRunes(eventText(e, q.lg), 250))+" <i>("+q.ago(e.TS)+")</i>")
+	}
+	return out
+}
+
+// problems: what is wrong now, each with its headline.
+func (q *botReq) problems(ev []Event, limit int) []string {
+	var out []string
+	for i, e := range ev {
+		if i == limit {
+			out = append(out, fmt.Sprintf(q.t("…и ещё %d", "…and %d more"), len(ev)-limit))
+			break
+		}
+		out = append(out, alertIcon(e.Metric, "firing")+" <b>"+html.EscapeString(cutRunes(eventTitle(e, q.lg), 100))+"</b>\n"+
+			html.EscapeString(cutRunes(eventText(e, q.lg), 250))+"\n<i>"+q.ago(e.TS)+"</i>")
 	}
 	return out
 }
@@ -379,7 +444,7 @@ func (q *botReq) eventLines(ev []Event, limit int) []string {
 func (q *botReq) alerts() botView {
 	f := currentFiringOrEmpty()
 	if len(f) == 0 {
-		return botView{Text: q.head("🟢") + q.t("Проблем нет.", "No problems."), Rows: [][]botButton{{q.btn(q.t("🕓 События", "🕓 Events"), "hi", "")}, q.back()}}
+		return botView{Text: q.title("🟢", q.t("Проблем нет", "No problems")) + q.t("Всё, за чем следят алерты, в порядке.", "Everything the alerts watch is fine."), Rows: [][]botButton{{q.btn(q.t("🕓 События", "🕓 Events"), "hi", "")}, q.back()}}
 	}
 	rows := [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "al", ""), q.btn(q.t("🔕 Тишина", "🔕 Mute"), "mm", "")}}
 	if q.c.Bot == "control" {
@@ -394,7 +459,7 @@ func (q *botReq) alerts() botView {
 			}
 		}
 	}
-	return botView{Text: q.head("🔴") + strings.Join(q.eventLines(f, 15), "\n"), Rows: append(rows, q.back())}
+	return botView{Text: cutLines(q.title("🚨", fmt.Sprintf(q.t("Не решено: %d", "Unresolved: %d"), len(f)))+strings.Join(q.problems(f, 15), "\n\n"), 3800), Rows: append(rows, q.back())}
 }
 
 // restartButton for the container or service an alert is about.
@@ -417,7 +482,7 @@ func (q *botReq) history() botView {
 		return q.fail(err)
 	}
 	if len(ev) == 0 {
-		return botView{Text: q.head("🕓") + q.t("Событий пока не было.", "No events yet."), Rows: [][]botButton{q.back()}}
+		return botView{Text: q.title("🕓", q.t("События", "Events")) + q.t("Событий пока не было.", "No events yet."), Rows: [][]botButton{q.back()}}
 	}
 	sorted := append([]Event{}, ev...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].TS > sorted[j].TS })
@@ -430,9 +495,9 @@ func (q *botReq) history() botView {
 		if icon == "" {
 			icon = "ℹ️"
 		}
-		lines = append(lines, icon+strings.TrimPrefix(q.eventLines([]Event{e}, 1)[0], "•"))
+		lines = append(lines, icon+" "+html.EscapeString(cutRunes(eventText(e, q.lg), 250))+"\n<i>"+q.ago(e.TS)+"</i>")
 	}
-	return botView{Text: q.head("🕓") + strings.Join(lines, "\n"), Rows: [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "hi", "")}, q.back()}}
+	return botView{Text: cutLines(q.title("🕓", q.t("Последние события", "Latest events"))+strings.Join(lines, "\n\n"), 3800), Rows: [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "hi", "")}, q.back()}}
 }
 
 func containerIcon(c container) string {
@@ -475,7 +540,7 @@ func (q *botReq) docker() botView {
 			}
 		}
 	}
-	return botView{Text: q.head("🐳") + strings.Join(lines, "\n"), Rows: append(rows, q.back())}
+	return botView{Text: cutLines(q.title("🐳", fmt.Sprintf(q.t("Контейнеры: %d", "Containers: %d"), len(cs)))+strings.Join(lines, "\n"), 3800), Rows: append(rows, q.back())}
 }
 
 func findContainerHash(hash string) (container, error) {
@@ -601,7 +666,7 @@ func (q *botReq) services() botView {
 	if q.c.Bot == "control" {
 		lines = append(lines, "", q.t("Любой другой: ", "Any other: ")+"<code>/restart nginx</code>")
 	}
-	return botView{Text: q.head("⚙️") + strings.Join(lines, "\n"), Rows: append(rows, q.back())}
+	return botView{Text: q.title("⚙️", q.t("Сервисы", "Services")) + strings.Join(lines, "\n"), Rows: append(rows, q.back())}
 }
 
 func (q *botReq) sites() botView {
@@ -630,7 +695,7 @@ func (q *botReq) sites() botView {
 			lines = append(lines, "🔴 "+name+" · "+html.EscapeString(cutRunes(e, 120)))
 		}
 	}
-	return botView{Text: cutLines(q.head("🌐")+strings.Join(lines, "\n"), 3800), Rows: [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "si", "")}, q.back()}}
+	return botView{Text: cutLines(q.title("🌐", q.t("Сайты", "Sites"))+strings.Join(lines, "\n"), 3800), Rows: [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "si", "")}, q.back()}}
 }
 
 // cutLines shortens HTML text at a line end, so no tag is cut in two.
@@ -660,7 +725,16 @@ func (q *botReq) traffic() botView {
 		d := st.Days[n-1]
 		lines = append(lines, d.Date+": ↓ "+g(d.Rx)+" · ↑ "+g(d.Tx))
 	}
-	return botView{Text: q.head("📈") + strings.Join(lines, "\n"), Rows: [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "tr", "")}, q.back()}}
+	return botView{Text: q.title("📈", q.t("Трафик", "Traffic")) + strings.Join(lines, "\n"), Rows: [][]botButton{{q.btn(q.t("↻ Обновить", "↻ Refresh"), "tr", "")}, q.back()}}
+}
+
+// bullets: plain lines as an HTML list.
+func bullets(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i, l := range lines {
+		lines[i] = "• " + html.EscapeString(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (q *botReq) report() botView {
@@ -669,14 +743,14 @@ func (q *botReq) report() botView {
 		cpu = u
 	}
 	_, body := digestText(digestCfg{Every: "day"}, time.Now(), cpu, len(currentFiringOrEmpty()), q.lg)
-	return botView{Text: q.head("📋") + html.EscapeString(body), Rows: [][]botButton{q.back()}}
+	return botView{Text: q.title("📋", q.t("Сводка за сутки", "Daily summary")) + bullets(body), Rows: [][]botButton{q.back()}}
 }
 
 // ---------- actions ----------
 
 func (q *botReq) muteMenu() botView {
 	f, _ := loadPush()
-	text := q.t("На сколько отключить уведомления этого сервера?", "Mute this server's alerts for how long?")
+	text := q.t("На сколько отключить уведомления этого сервера? События продолжат записываться.", "Mute this server's alerts for how long? Events are still recorded.")
 	rows := [][]botButton{
 		{q.btn(q.t("1 час", "1 hour"), "mu", "3600"), q.btn(q.t("8 часов", "8 hours"), "mu", "28800"), q.btn(q.t("Сутки", "1 day"), "mu", "86400")},
 	}
@@ -684,7 +758,7 @@ func (q *botReq) muteMenu() botView {
 		text = q.t("Уведомления выключены ещё ", "Alerts are muted for ") + span(left, q.lg)
 		rows = append(rows, []botButton{q.btn(q.t("🔔 Включить сейчас", "🔔 Unmute now"), "mu", "0")})
 	}
-	return botView{Text: q.head("🔕") + text, Rows: append(rows, q.back())}
+	return botView{Text: q.title("🔕", q.t("Тишина", "Mute")) + text, Rows: append(rows, q.back())}
 }
 
 // parseMute: "2h", "30m", "1d", "45" (minutes) → seconds.
@@ -903,7 +977,7 @@ func announceBack() {
 		c.Level = "all"
 		host, _ := os.Hostname()
 		took := max(0, time.Now().Unix()-mark.TS)
-		queueChannels([]channel{c}, channelMsg{Host: host, State: "resolved", RuleID: "reboot", TS: nowMs()}, func(lg lang) (string, string) {
+		queueChannels([]channel{c}, channelMsg{Host: host, Server: host, State: "resolved", RuleID: "reboot", TS: nowMs()}, func(lg lang) (string, string) {
 			return host + TL(lg, ": снова на связи", ": back online"), TL(lg, "Перезагрузка заняла ", "The reboot took ") + span(took, lg)
 		}, time.Now())
 	}

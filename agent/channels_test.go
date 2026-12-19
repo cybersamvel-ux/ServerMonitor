@@ -63,7 +63,7 @@ func TestChannelTelegramNtfyWebhook(t *testing.T) {
 	}
 	var tg map[string]any
 	_ = json.Unmarshal([]byte(rec.bodies[0]), &tg)
-	if rec.paths[0] != "/bot"+tgTok+"/sendMessage" || tg["chat_id"] != "-100500" || tg["message_thread_id"] != 7.0 || tg["text"] != "🔴 <b>web1: Диск</b>\n95%" {
+	if rec.paths[0] != "/bot"+tgTok+"/sendMessage" || tg["chat_id"] != "-100500" || tg["message_thread_id"] != 7.0 || tg["text"] != "🔴 <b>web1: Диск</b>\n\n95%" {
 		t.Fatalf("telegram: %s %v", rec.paths[0], tg)
 	}
 
@@ -333,7 +333,7 @@ func TestAchat(t *testing.T) {
 	if err := sendChannel(channel{Kind: "achat", URL: srv.URL, Token: tok, Chat: "-7000000099", Thread: 5}, m); err != nil {
 		t.Fatal(err)
 	}
-	if sent["text"] != "🔴 <b>web1: &lt;Диск&gt;</b>\na &amp; b" || sent["parse_mode"] != "HTML" || sent["message_thread_id"] != 5.0 {
+	if sent["text"] != "🔴 <b>web1: &lt;Диск&gt;</b>\n\na &amp; b" || sent["parse_mode"] != "HTML" || sent["message_thread_id"] != 5.0 {
 		t.Fatalf("sent: %v", sent)
 	}
 }

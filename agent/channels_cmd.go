@@ -118,7 +118,31 @@ func setChannel(c channel) (any, error) {
 	if err := saveChannels(list); err != nil {
 		return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), channelsPath(), err)
 	}
+	if c.Level == "all" {
+		clearSkipped(c.ID)
+	}
 	return c.view(), nil
+}
+
+// testBody tells what will come, and what is wrong already: an alert comes only when
+// something changes, so a problem from before would never be mentioned.
+func testBody(c channel) string {
+	lg := parseLang(c.Lang)
+	s := TL(lg, "Это проверка. Уведомления с этого сервера будут приходить сюда.", "This is a test. Alerts from this server will arrive here.")
+	if c.Level == "critical" {
+		s += "\n" + TL(lg, "Выбраны только важные: диск, память, не отвечает сервер, сайт, сервис или контейнер, сбой диска. Остальные алерты, например процессор и трафик, сюда не придут.",
+			"Critical only: disk, memory, a server, site, service or container that is down, a failing disk. Other alerts, such as CPU and traffic, won't come here.")
+	}
+	for i, e := range currentFiringOrEmpty() {
+		if i == 0 {
+			s += "\n\n" + TL(lg, "Уже сработало и не решено:", "Already firing:")
+		}
+		if i == 5 {
+			break
+		}
+		s += "\n• " + cutRunes(eventText(e, lg), 200)
+	}
+	return s
 }
 
 func removeChannel(id string) (any, error) {
@@ -149,8 +173,8 @@ func testChannel(id string) (any, error) {
 		}
 		host, _ := os.Hostname()
 		err := sendChannel(c, channelMsg{
-			Title: "ServerMonitor: " + host, Host: host, State: "test", TS: nowMs(),
-			Body: TL(parseLang(c.Lang), "Проверка канала: уведомления с этого сервера будут приходить сюда.", "Channel test: alerts from this server will arrive here."),
+			Title: host + TL(parseLang(c.Lang), ": проверка связи", ": test"), Host: host, Server: host, State: "test", TS: nowMs(),
+			Body: testBody(c),
 		})
 		noteChannel(c.ID, err, time.Now())
 		if err != nil {
@@ -359,10 +383,11 @@ func botStatus(id string) (any, error) {
 		Result struct {
 			Username string `json:"username"`
 			Name     string `json:"first_name"`
+			Inline   bool   `json:"supports_inline_queries"`
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(raw, &me)
-	out["bot"], out["name"] = me.Result.Username, me.Result.Name
+	out["bot"], out["name"], out["inline"] = me.Result.Username, me.Result.Name, me.Result.Inline
 	if raw, err = channelPost(c.botURL("getWebhookInfo"), map[string]any{}, "", ""); err == nil {
 		var h struct {
 			Result struct {

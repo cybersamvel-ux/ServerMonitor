@@ -401,10 +401,17 @@ export function ChannelForm({
         <>
           <ListSection
             header={tr('Какие алерты присылать', 'Which alerts to send')}
-            footer={tr(
-              'Важные: диск, память, не отвечает сервер, сайт, сервис или контейнер, сбой диска.',
-              'Critical: disk, memory, a server, site, service or container that is down, a failing disk.',
-            )}>
+            footer={
+              f.level === 'all'
+                ? tr(
+                    'Придёт всё, что включено в правилах алертов сервера.',
+                    "Everything switched on in the server's alert rules arrives.",
+                  )
+                : tr(
+                    'Придут только диск, память, сбой диска и то, что не отвечает: сервер, сайт, сервис, контейнер. Процессор, нагрузка, трафик, SSL, бэкапы, обновления и входы не придут.',
+                    "Only disk, memory, a failing disk and what is down arrive: a server, site, service, container. CPU, load, traffic, SSL, backups, updates and logins don't.",
+                  )
+            }>
             <View style={styles.form}>
               <SegmentedControl
                 value={f.level}
@@ -447,17 +454,33 @@ export function ChannelForm({
                 </View>
               </ListSection>
               {f.bot !== 'off' && (
-                <BotPeople
-                  members={f.members}
-                  onChange={(members) => set({ members })}
-                  control={f.bot === 'control'}
-                  chat={f.chat}
-                  chats={chats}
-                  servers={servers}
-                  searching={busy === 'chats'}
-                  canSearch={!busy && (!!f.token.trim() || !!saved?.hasToken)}
-                  onSearch={() => void findChats()}
-                />
+                <>
+                  <ListSection
+                    footer={tr(
+                      `Включается у ${BOT_MAKER[kind].name} командой /setinline. Потом в любом чате наберите @имя_бота и выберите, что отправить. Нужен агент 0.4.3.`,
+                      `Switched on at ${BOT_MAKER[kind].name} with /setinline. Then type @bot_name in any chat and pick what to send. Needs agent 0.4.3.`,
+                    )}>
+                    <ListRow
+                      icon={{ ios: 'at', android: 'alternate_email', web: 'alternate_email' }}
+                      iconColor="#AF52DE"
+                      title={tr('Отправка в любой чат', 'Sending to any chat')}
+                      subtitle={tr('Inline-режим бота', "The bot's inline mode")}
+                      onPress={() => open(BOT_MAKER[kind].url)}
+                      chevron
+                    />
+                  </ListSection>
+                  <BotPeople
+                    members={f.members}
+                    onChange={(members) => set({ members })}
+                    control={f.bot === 'control'}
+                    chat={f.chat}
+                    chats={chats}
+                    servers={servers}
+                    searching={busy === 'chats'}
+                    canSearch={!busy && (!!f.token.trim() || !!saved?.hasToken)}
+                    onSearch={() => void findChats()}
+                  />
+                </>
               )}
             </>
           )}
