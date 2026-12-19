@@ -1,3 +1,4 @@
+import { toAscii } from './idn';
 import type { SiteSpec } from './site-spec';
 
 const DOMAIN =
@@ -24,6 +25,7 @@ export function parseDomainList(text: string, main = ''): { domains: string[]; b
             .replace(/:\d+$/, '')
             .replace(/\.$/, ''),
         )
+        .map(toAscii)
         .filter((x) => x && x !== own),
     ),
   ];

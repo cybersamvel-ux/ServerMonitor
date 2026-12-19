@@ -42,6 +42,7 @@ import { upgradeMany, type BulkResult } from '@/lib/updates';
 import { logAction } from '@/lib/action-log';
 import { pl, tr } from '@/lib/i18n';
 import { type Server } from '@/lib/servers';
+import { parseDomainList } from '@/lib/site-batch';
 import type { FoundSite } from '@/lib/site-discovery';
 
 type Tab = 'command' | 'updates' | 'agent' | 'ips' | 'domains' | 'services';
@@ -500,7 +501,14 @@ function IpsTab({ servers }: { servers: Server[] }) {
   );
 }
 
-type DomainRow = { domain: string; on: string[]; points: string[]; ips: string[]; failed: boolean };
+type DomainRow = {
+  domain: string;
+  on: string[];
+  points: string[];
+  ips: string[];
+  failed: boolean;
+  cdn: boolean;
+};
 
 function DomainsTab({ servers }: { servers: Server[] }) {
   const theme = useTheme();
@@ -535,16 +543,7 @@ function DomainsTab({ servers }: { servers: Server[] }) {
         }
       },
     );
-    const typed = text
-      .split(/[\s,;]+/)
-      .map((d) =>
-        d
-          .trim()
-          .toLowerCase()
-          .replace(/^https?:\/\//, '')
-          .replace(/\/.*$/, ''),
-      )
-      .filter((d) => /\./.test(d));
+    const typed = parseDomainList(text).domains.filter((d) => /\./.test(d));
     const onServer = new Map<string, string[]>();
     for (const [id, sites] of sitesBy)
       for (const s of sites) {
@@ -565,6 +564,7 @@ function DomainsTab({ servers }: { servers: Server[] }) {
           points: res[j].servers,
           ips: res[j].ips,
           failed: res[j].failed,
+          cdn: res[j].cdn,
         }),
       );
       n += chunk.length;
@@ -579,6 +579,7 @@ function DomainsTab({ servers }: { servers: Server[] }) {
     if (r.failed) return { color: theme.textSecondary, text: tr('DNS не ответил', 'DNS failed') };
     if (!r.ips.length)
       return { color: theme.danger, text: tr('нет A/AAAA-записей', 'no A/AAAA records') };
+    if (r.cdn) return { color: theme.success, text: tr('через Cloudflare', 'via Cloudflare') };
     if (!r.points.length)
       return {
         color: theme.warning,

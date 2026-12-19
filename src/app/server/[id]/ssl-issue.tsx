@@ -23,6 +23,8 @@ import {
 } from '@/lib/docker-extras';
 import { IPS_COMMAND, lookup, serverIps, type DnsView } from '@/lib/domains';
 import { getServer } from '@/lib/servers';
+import { toUnicode } from '@/lib/idn';
+import { parseDomainList } from '@/lib/site-batch';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   installCertbot,
@@ -73,10 +75,7 @@ export default function SslIssueScreen() {
   const [busy, setBusy] = useBusyState<'install' | 'issue' | null>(null, 'busy');
   const [dnsMap, setDnsMap] = useState<Record<string, DnsView>>({});
 
-  const domains = input
-    .split(/[\s,]+/)
-    .map((d) => d.trim().toLowerCase())
-    .filter(Boolean);
+  const { domains } = parseDomainList(input);
   const bad = domains.filter((d) => !validDomain(d));
 
   // Domains in web server configs that serve plain http only.
@@ -250,7 +249,10 @@ export default function SslIssueScreen() {
       </Screen>
     );
 
-  const notHere = domains.filter((d) => dnsMap[d]?.here === false || dnsMap[d]?.a.length === 0);
+  const notHere = domains.filter((d) => {
+    const v = dnsMap[d];
+    return !!v && !v.failed && (v.here === false || !(v.a.length + v.aaaa.length));
+  });
 
   return (
     <Screen>
@@ -281,13 +283,15 @@ export default function SslIssueScreen() {
                   ? '#FF3B30'
                   : !v
                     ? '#8E8E93'
-                    : v.here
-                      ? '#34C759'
-                      : v.here === false || !v.a.length
-                        ? '#FF9500'
-                        : '#8E8E93'
+                    : v.stray.length
+                      ? '#FF9500'
+                      : v.here || v.cdn
+                        ? '#34C759'
+                        : v.here === false || !v.a.length
+                          ? '#FF9500'
+                          : '#8E8E93'
               }
-              title={d}
+              title={toUnicode(d)}
               subtitle={
                 !validDomain(d)
                   ? tr('некорректное имя', 'invalid name')
@@ -300,17 +304,27 @@ export default function SslIssueScreen() {
                             'нет A-записи — Let’s Encrypt не найдёт сервер',
                             'no A record — Let’s Encrypt won’t find the server',
                           )
-                        : v.here
+                        : v.cdn
                           ? tr(
-                              `смотрит на этот сервер (${[...v.a, ...v.aaaa][0]})`,
-                              `points to this server (${[...v.a, ...v.aaaa][0]})`,
+                              'через Cloudflare: проверка дойдёт, если за ним этот сервер',
+                              'via Cloudflare: the check gets through if this server is behind it',
                             )
-                          : v.here === false
+                          : v.stray.length
                             ? tr(
-                                `смотрит на ${[...v.a, ...v.aaaa].join(', ')} — не на этот сервер`,
-                                `points to ${[...v.a, ...v.aaaa].join(', ')} — not this server`,
+                                `кроме этого сервера ведёт на ${v.stray.join(', ')}: выпуск может сорваться`,
+                                `besides this server points to ${v.stray.join(', ')}: issuing may fail`,
                               )
-                            : [...v.a, ...v.aaaa].join(', ')
+                            : v.here
+                              ? tr(
+                                  `смотрит на этот сервер (${[...v.a, ...v.aaaa][0]})`,
+                                  `points to this server (${[...v.a, ...v.aaaa][0]})`,
+                                )
+                              : v.here === false
+                                ? tr(
+                                    `смотрит на ${[...v.a, ...v.aaaa].join(', ')} — не на этот сервер`,
+                                    `points to ${[...v.a, ...v.aaaa].join(', ')} — not this server`,
+                                  )
+                                : [...v.a, ...v.aaaa].join(', ')
               }
             />
           );

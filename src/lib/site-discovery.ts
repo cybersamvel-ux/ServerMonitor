@@ -64,9 +64,9 @@ const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-
 
 /**
  * Turns the raw lines into site addresses: no IPs, wildcards, localhost or
- * catch-alls; www.x is dropped when x itself is served.
+ * catch-alls; www.x is dropped when x itself is served, unless `www`.
  */
-export function parseFoundSites(stdout: string): FoundSite[] {
+export function parseFoundSites(stdout: string, www = false): FoundSite[] {
   if (!stdout.includes('__FOUND_OK__'))
     throw new Error(tr('Сервер не ответил', 'The server did not answer'));
   const certs = new Set<string>();
@@ -120,7 +120,7 @@ export function parseFoundSites(stdout: string): FoundSite[] {
       found.set(a, { host: a, url, source: r.source });
   }
   return [...found.values()]
-    .filter((s) => !(s.host.startsWith('www.') && found.has(s.host.slice(4))))
+    .filter((s) => www || !(s.host.startsWith('www.') && found.has(s.host.slice(4))))
     .sort((x, y) => x.host.localeCompare(y.host));
 }
 

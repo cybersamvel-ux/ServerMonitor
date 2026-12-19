@@ -57,6 +57,7 @@ export function alertHref(server: Server, about: AlertAbout, servers: Server[]):
   if (rule === 'digest') return to('report');
   if (rule === 'agent-update' || rule === 'unreachable') return `/server/${id}` as Href;
   if (rule === 'payment') return to('notes');
+  if (rule === 'domain') return to('domains');
 
   switch (metric) {
     case 'memory':

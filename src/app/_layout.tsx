@@ -17,6 +17,7 @@ import { initPurchases } from '@/lib/purchases';
 import { initGlobalChannels } from '@/lib/global-channels';
 import { initSync } from '@/lib/sync';
 import { endOrphanActivities, watchIncidents } from '@/lib/live-activity';
+import '@/lib/domain-reminder';
 import { resumeLeftoverJobs } from '@/lib/job-resume';
 import { initWidgetData } from '@/lib/widget-data';
 import { SiriIntents } from '@/lib/siri';

@@ -50,7 +50,7 @@ export async function whereDomainPoints(domain: string, ipsBy: Map<string, strin
   const servers = [...ipsBy.entries()]
     .filter(([, list]) => list.some((ip) => ips.includes(ip)))
     .map(([id]) => id);
-  return { ips, cname: v.cname, servers, failed: v.failed };
+  return { ips, cname: v.cname, servers, failed: v.failed, cdn: v.cdn };
 }
 
 export type ServiceKind = 'nginx' | 'apache' | 'php' | 'mysql' | 'postgres' | 'redis' | 'docker';
