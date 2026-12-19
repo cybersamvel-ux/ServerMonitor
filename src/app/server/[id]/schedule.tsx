@@ -1,34 +1,30 @@
 import * as Haptics from 'expo-haptics';
-import { router, useLocalSearchParams } from 'expo-router';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import { ALL_ORIENTATIONS } from '@/constants/theme';
-import { SymbolView } from 'expo-symbols';
+import { router, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
 import { useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
+import { CronForm } from '@/components/cron-form';
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { CronJobSheet, TimerSheet, type RunOutput } from '@/components/schedule-sheet';
 import { Screen } from '@/components/screen';
-import { ThemedText } from '@/components/themed-text';
 import { SegmentedControl } from '@/components/segmented-control';
-import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
+import { ThemedText } from '@/components/themed-text';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
+import { tr } from '@/lib/i18n';
+import { useServerPlatform } from '@/lib/platform';
+import { usePrivacy } from '@/lib/privacy';
+import { useBusyState } from '@/lib/refresh-tracker';
 import {
   SCHEDULE_COMMAND,
   addCronJob,
+  changeCronJob,
   cronText,
+  nextCron,
   parseSchedule,
+  readableSystemJobs,
   relTime,
   removeCronJob,
   runCronNow,
@@ -37,36 +33,28 @@ import {
   startCron,
   timerText,
   toggleCronJob,
-  validCronSchedule,
   type CronJob,
   type Timer,
 } from '@/lib/schedule';
-import { tr } from '@/lib/i18n';
-import { useServerPlatform } from '@/lib/platform';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
 
 const parse = (r: { stdout: string }) => parseSchedule(r.stdout);
 
 type Tab = 'cron' | 'timers';
 
-/** Ready-made schedules for the add form. */
-const PRESETS: { label: string; value: string }[] = [
-  { label: tr('Каждые 5 мин', 'Every 5 min'), value: '*/5 * * * *' },
-  { label: tr('Каждый час', 'Hourly'), value: '0 * * * *' },
-  { label: tr('Каждый день в 03:00', 'Daily at 03:00'), value: '0 3 * * *' },
-  { label: tr('По воскресеньям', 'Sundays'), value: '0 4 * * 0' },
-  { label: tr('Раз в месяц', 'Monthly'), value: '0 5 1 * *' },
-  { label: tr('При загрузке', 'At boot'), value: '@reboot' },
-];
-
 const short = (cmd: string, n = 90) => (cmd.length > n ? `${cmd.slice(0, n - 1)}…` : cmd);
+const isFailed = (t: Timer) => !t.running && !!t.result && t.result !== 'success';
 
 export default function ScheduleScreen() {
   const { id, tab: tabParam } = useLocalSearchParams<{ id: string; tab?: Tab }>();
   const theme = useTheme();
-  const q = useShellQuery(id, SCHEDULE_COMMAND, parse, { root: true });
+  const privacy = usePrivacy();
+  const focused = useIsFocused();
+  const q = useShellQuery(id, SCHEDULE_COMMAND, parse, {
+    root: true,
+    pollMs: focused ? 60_000 : 0,
+  });
   const platform = useServerPlatform(id);
   // systemd timers exist only with systemd (unknown platform: whatever the server reports).
   const hasTimers = !platform || platform.init === 'systemd';
@@ -74,134 +62,154 @@ export default function ScheduleScreen() {
   const tab: Tab = hasTimers ? tabState : 'cron';
   const [showSystem, setShowSystem] = useState(false);
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
-  const [adding, setAdding] = useState(false);
-  const [output, setOutput] = useState<{ title: string; text: string; code: number } | null>(null);
+  const [form, setForm] = useState<{ job?: CronJob } | null>(null);
+  const [openJob, setOpenJob] = useState<CronJob | null>(null);
+  const [openTimer, setOpenTimer] = useState<string | null>(null);
+  const [outputs, setOutputs] = useState<Record<string, RunOutput>>({});
 
   const d = q.data;
   const now = d?.now ?? 0;
+  const errorOf = (e: unknown) => privacy.text(e instanceof Error ? e.message : String(e));
+  const ok = () => {
+    if (Platform.OS !== 'web')
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  };
 
+  /** Runs an action; true when it worked. */
   const act = async (key: string, title: string, fn: () => Promise<unknown>) => {
     setBusy(key);
     try {
       await fn();
-      if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
+      ok();
+      return true;
     } catch (e) {
-      Alert.alert(title, e instanceof Error ? e.message : String(e));
+      notify(title, errorOf(e));
+      return false;
     } finally {
       setBusy(null);
       q.refresh();
     }
   };
 
-  const runNow = (job: CronJob) => {
+  const runNow = async (job: CronJob) => {
     const s = getServer(id);
-    if (!s) return;
-    Alert.alert(
-      tr('Запустить сейчас?', 'Run now?'),
-      tr(
-        `${short(job.command, 200)}\n\nОт имени ${job.user}, в том же окружении, что у cron (PATH=/usr/bin:/bin и переменные из crontab), не дольше 2 минут. Приложение покажет вывод.`,
-        `${short(job.command, 200)}\n\nAs ${job.user}, in the same environment cron uses (PATH=/usr/bin:/bin and the crontab's variables), up to 2 minutes. The app will show the output.`,
-      ),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Запустить', 'Run'),
-          onPress: async () => {
-            setBusy(job.key);
-            try {
-              const r = await runCronNow(s, job);
-              setOutput({ title: short(job.command, 60), text: r.output, code: r.code });
-            } catch (e) {
-              Alert.alert(
-                tr('Не запустилось', 'Did not start'),
-                e instanceof Error ? e.message : String(e),
-              );
-            } finally {
-              setBusy(null);
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  const openJob = (job: CronJob) => {
-    const s = getServer(id);
-    if (!s) return;
-    const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [
-      { text: tr('Запустить сейчас', 'Run now'), onPress: () => runNow(job) },
-    ];
-    if (job.kind === 'user') {
-      buttons.push({
-        text: job.enabled ? tr('Выключить', 'Disable') : tr('Включить', 'Enable'),
-        onPress: () =>
-          act(job.key, tr('Не получилось', 'Failed'), () => toggleCronJob(s, job, !job.enabled)),
-      });
-      buttons.push({
-        text: tr('Удалить', 'Delete'),
-        style: 'destructive',
-        onPress: () =>
-          Alert.alert(tr('Удалить задачу?', 'Delete job?'), short(job.command, 200), [
-            { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-            {
-              text: tr('Удалить', 'Delete'),
-              style: 'destructive',
-              onPress: () =>
-                act(job.key, tr('Не удалилась', 'Could not delete'), () => removeCronJob(s, job)),
-            },
-          ]),
-      });
+    if (!s || busy) return;
+    if (
+      !(await confirmAction(
+        tr('Запустить сейчас?', 'Run now?'),
+        tr(
+          `${short(privacy.text(job.command), 200)}\n\nОт имени ${job.user} и с теми же переменными, что у cron. Если за 2 минуты не закончит, приложение её остановит.`,
+          `${short(privacy.text(job.command), 200)}\n\nAs ${job.user} and with the same variables cron uses. If it isn't done in 2 minutes, the app stops it.`,
+        ),
+        tr('Запустить', 'Run'),
+        false,
+      ))
+    )
+      return;
+    setBusy(job.key);
+    try {
+      const r = await runCronNow(s, job);
+      setOutputs((o) => ({ ...o, [job.key]: { text: r.output, code: r.code } }));
+      if (r.code === 0) ok();
+    } catch (e) {
+      notify(tr('Не запустилась', 'Did not start'), errorOf(e));
+    } finally {
+      setBusy(null);
     }
-    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
-    const where =
-      job.kind === 'user'
-        ? tr(`crontab пользователя ${job.user}`, `crontab of user ${job.user}`)
-        : job.kind === 'dir'
-          ? job.command.replace(/\/[^/]+$/, '')
-          : tr(`${job.where}, от имени ${job.user}`, `${job.where}, as ${job.user}`);
-    Alert.alert(
-      cronText(job.schedule),
-      `${job.command}\n\n${where}${job.kind !== 'user' ? tr('\nСистемную задачу можно изменить в файле на сервере.', '\nA system job can be changed in its file on the server.') : ''}`,
-      buttons,
+  };
+
+  const toggle = async (job: CronJob) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    await act(job.key, tr('Не получилось', 'Didn’t work'), () =>
+      toggleCronJob(s, job, !job.enabled),
     );
   };
 
-  const openTimer = (t: Timer) => {
+  const remove = async (job: CronJob) => {
     const s = getServer(id);
-    if (!s) return;
-    Alert.alert(
-      t.id.replace(/\.timer$/, ''),
-      tr(`${t.description}\n\nЗапускает ${t.unit}`, `${t.description}\n\nRuns ${t.unit}`),
-      [
-        {
-          text: tr('Запустить сейчас', 'Run now'),
-          onPress: () => act(t.id, tr('Не запустился', 'Did not start'), () => runTimerNow(s, t)),
-        },
-        {
-          text: tr('Журнал запусков', 'Run log'),
-          onPress: () =>
-            router.push({ pathname: '/server/[id]/syslog', params: { id, unit: t.unit } }),
-        },
-        t.enabled
-          ? {
-              text: tr('Выключить таймер', 'Disable timer'),
-              style: 'destructive',
-              onPress: () =>
-                act(t.id, tr('Не получилось', 'Failed'), () => setTimerEnabled(s, t, false)),
-            }
-          : {
-              text: tr('Включить таймер', 'Enable timer'),
-              onPress: () =>
-                act(t.id, tr('Не получилось', 'Failed'), () => setTimerEnabled(s, t, true)),
-            },
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-      ],
-    );
+    if (!s || busy) return;
+    if (
+      !(await confirmAction(
+        tr('Удалить задачу?', 'Delete the job?'),
+        short(privacy.text(job.command), 200),
+        tr('Удалить', 'Delete'),
+      ))
+    )
+      return;
+    if (await act(job.key, tr('Не удалилась', 'Could not delete'), () => removeCronJob(s, job)))
+      setOpenJob(null);
+  };
+
+  const runTimer = async (t: Timer) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    if (
+      !(await confirmAction(
+        tr('Запустить сейчас?', 'Run now?'),
+        tr(
+          `${t.description || t.unit}. Расписание от этого не изменится.`,
+          `${t.description || t.unit}. The schedule stays the same.`,
+        ),
+        tr('Запустить', 'Run'),
+        false,
+      ))
+    )
+      return;
+    await act(t.id, tr('Не запустился', 'Did not start'), () => runTimerNow(s, t));
+  };
+
+  const toggleTimer = async (t: Timer) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    const on = !(t.enabled || t.active);
+    if (
+      !on &&
+      !(await confirmAction(
+        tr(
+          `Выключить ${t.id.replace(/\.timer$/, '')}?`,
+          `Turn off ${t.id.replace(/\.timer$/, '')}?`,
+        ),
+        tr(
+          `${t.description || t.unit}: больше не будет запускаться по расписанию, пока вы не включите таймер снова.`,
+          `${t.description || t.unit}: it won’t run on schedule until you turn the timer on again.`,
+        ),
+        tr('Выключить', 'Turn off'),
+      ))
+    )
+      return;
+    await act(t.id, tr('Не получилось', 'Didn’t work'), () => setTimerEnabled(s, t, on));
+  };
+
+  const go = (screen: string, params: Record<string, string>) => {
+    setOpenJob(null);
+    setOpenTimer(null);
+    router.push({
+      pathname: `/server/[id]/${screen}`,
+      params: { id, ...params },
+    } as unknown as Href);
   };
 
   const userJobs = d?.cron.filter((j) => j.kind === 'user') ?? [];
-  const systemJobs = d?.cron.filter((j) => j.kind !== 'user') ?? [];
-  const failedTimers = d?.timers.filter((t) => t.result && t.result !== 'success') ?? [];
+  const systemJobs = d ? readableSystemJobs(d.cron) : [];
+  const failedTimers = d?.timers.filter(isFailed) ?? [];
+  const cronRuns = !!d?.crond;
+  // The sheets follow the list: a refresh brings them the new last run and state.
+  const job = openJob && (d?.cron.find((j) => j.key === openJob.key) ?? openJob);
+  const shownJob = job && openJob ? { ...job, schedule: openJob.schedule } : null;
+  const timer = openTimer ? d?.timers.find((t) => t.id === openTimer) : undefined;
+
+  const jobText = (j: CronJob) => {
+    const next = j.enabled && cronRuns && d ? nextCron(j.schedule, now, d.tzOffset) : 0;
+    return [
+      short(privacy.text(j.command)),
+      j.user !== d?.me && j.user !== 'root' ? j.user : '',
+      next ? tr(`следующий ${relTime(next, now)}`, `next ${relTime(next, now)}`) : '',
+      j.lastRun ? tr(`был ${relTime(j.lastRun, now)}`, `ran ${relTime(j.lastRun, now)}`) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  };
 
   const jobRow = (j: CronJob) => (
     <ListRow
@@ -214,15 +222,37 @@ export default function ScheduleScreen() {
       iconColor={j.enabled ? (j.kind === 'user' ? '#5856D6' : '#8E8E93') : '#C7C7CC'}
       title={`${cronText(j.schedule)}${j.enabled ? '' : tr(' · выключена', ' · disabled')}`}
       titleColor={j.enabled ? undefined : theme.textSecondary}
-      subtitle={`${short(j.command)}${j.kind === 'user' ? '' : ` · ${j.user}`}${j.lastRun ? ` · ${tr('запуск', 'ran')} ${relTime(j.lastRun, now)}` : ''}`}
-      onPress={busy ? undefined : () => openJob(j)}
+      subtitle={jobText(j)}
+      onPress={() => setOpenJob(j)}
+      chevron={busy !== j.key}
       right={busy === j.key ? <ActivityIndicator /> : undefined}
+    />
+  );
+
+  const cronForm = form && d && (
+    <CronForm
+      job={form.job}
+      me={d.me}
+      clock={d}
+      onClose={() => setForm(null)}
+      onSave={async (user, schedule, command) => {
+        const s = getServer(id);
+        if (!s) return;
+        const old = form.job;
+        if (old) {
+          const line = await changeCronJob(s, old, schedule, command);
+          setOpenJob({ ...old, schedule, command, raw: line, key: `U:${user}:${line}` });
+        } else await addCronJob(s, user, schedule, command);
+        ok();
+        setForm(null);
+        q.refresh();
+      }}
     />
   );
 
   return (
     <Screen refreshing={q.loading && !!d} onRefresh={q.refresh}>
-      <ErrorText error={q.error} />
+      <ErrorText error={q.error && privacy.text(q.error.message)} />
       {q.loading && !d && <ScreenSkeleton sections={[4, 4]} />}
 
       {d && (
@@ -232,7 +262,7 @@ export default function ScheduleScreen() {
               value={tab}
               onChange={setTab}
               options={[
-                { value: 'cron', label: `Cron · ${d.cron.length}` },
+                { value: 'cron', label: `Cron · ${userJobs.length + systemJobs.length}` },
                 {
                   value: 'timers',
                   label: `${tr('Таймеры', 'Timers')} · ${d.timers.length}`,
@@ -281,8 +311,8 @@ export default function ScheduleScreen() {
                 footer={
                   userJobs.length
                     ? tr(
-                        `Время — по часам сервера (${d.tz}). Нажмите на задачу, чтобы запустить, выключить или удалить.`,
-                        `Times are in server time (${d.tz}). Tap a job to run, disable or delete it.`,
+                        `Время по часам сервера (${d.tz}). Нажмите на задачу, чтобы запустить, изменить или выключить.`,
+                        `Times are in server time (${d.tz}). Tap a job to run, change or turn it off.`,
                       )
                     : tr(
                         'Задачи из crontab пользователей сервера.',
@@ -294,8 +324,8 @@ export default function ScheduleScreen() {
                   icon={{ ios: 'plus', android: 'add', web: 'add' }}
                   iconColor="#34C759"
                   title={tr('Добавить задачу', 'Add job')}
-                  titleColor={theme.accent}
-                  onPress={() => setAdding(true)}
+                  titleColor={d.crontab ? theme.accent : theme.textSecondary}
+                  onPress={d.crontab ? () => setForm({}) : undefined}
                 />
               </ListSection>
 
@@ -303,8 +333,8 @@ export default function ScheduleScreen() {
                 <ListSection
                   header={tr('Системные', 'System')}
                   footer={tr(
-                    'Задачи из /etc/crontab, /etc/cron.d и cron.daily/weekly — их ставят пакеты (обновления, сертификаты, ротация логов).',
-                    'Jobs from /etc/crontab, /etc/cron.d and cron.daily/weekly — installed by packages (updates, certificates, log rotation).',
+                    'Их ставят пакеты: обновления, сертификаты, чистка журналов.',
+                    'Packages bring them: updates, certificates, log cleanup.',
                   )}>
                   {(showSystem ? systemJobs : systemJobs.slice(0, 4)).map(jobRow)}
                   {systemJobs.length > 4 && (
@@ -336,8 +366,8 @@ export default function ScheduleScreen() {
                   : undefined
               }
               footer={tr(
-                'Таймеры systemd — замена cron: запускают сервис по расписанию. Нажмите, чтобы запустить сейчас, открыть журнал или выключить.',
-                'systemd timers are an alternative to cron: they start a service on a schedule. Tap to run now, open the log or disable.',
+                'Таймеры делают то же, что cron: запускают службу по расписанию. Нажмите, чтобы запустить сейчас, посмотреть журнал или выключить.',
+                'Timers do the same as cron: they start a service on a schedule. Tap to run now, see the log or turn off.',
               )}>
               {d.timers.length === 0 && (
                 <ListRow
@@ -349,13 +379,12 @@ export default function ScheduleScreen() {
               {[...d.timers]
                 .sort(
                   (a, b) =>
-                    Number(b.result !== '' && b.result !== 'success') -
-                      Number(a.result !== '' && a.result !== 'success') ||
+                    Number(isFailed(b)) - Number(isFailed(a)) ||
                     Number(b.enabled) - Number(a.enabled) ||
                     (a.next || Infinity) - (b.next || Infinity),
                 )
                 .map((t) => {
-                  const failed = t.result && t.result !== 'success';
+                  const failed = isFailed(t);
                   const parts = [timerText(t.schedule)];
                   if (!t.enabled && !t.active) parts.push(tr('выключен', 'disabled'));
                   else if (t.running) parts.push(tr('выполняется', 'running'));
@@ -369,7 +398,8 @@ export default function ScheduleScreen() {
                       title={`${t.id.replace(/\.timer$/, '')}${failed ? ` · ${tr('ошибка', 'failed')}${t.status ? ` (${tr('код', 'code')} ${t.status})` : ''}` : ''}`}
                       titleColor={failed ? theme.danger : undefined}
                       subtitle={`${t.description ? `${t.description} · ` : ''}${parts.join(' · ')}`}
-                      onPress={busy ? undefined : () => openTimer(t)}
+                      onPress={() => setOpenTimer(t.id)}
+                      chevron={busy !== t.id}
                       right={busy === t.id ? <ActivityIndicator /> : undefined}
                     />
                   );
@@ -379,230 +409,46 @@ export default function ScheduleScreen() {
         </>
       )}
 
-      <AddJobModal
-        visible={adding}
-        me={d?.me ?? ''}
-        onClose={() => setAdding(false)}
-        onAdd={async (user, schedule, command) => {
-          const s = getServer(id);
-          if (!s) return;
-          await addCronJob(s, user, schedule, command);
-          setAdding(false);
-          q.refresh();
-        }}
-      />
-
-      <Modal
-        supportedOrientations={ALL_ORIENTATIONS}
-        visible={!!output}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setOutput(null)}>
-        <View style={[styles.sheet, { backgroundColor: theme.background }]}>
-          <View style={styles.sheetHead}>
-            <ThemedText style={[styles.title, styles.flex]} numberOfLines={1}>
-              {output?.code === 0
-                ? tr('Выполнено', 'Completed')
-                : tr(`Код выхода ${output?.code}`, `Exit code ${output?.code}`)}
-            </ThemedText>
-            <Pressable onPress={() => setOutput(null)} hitSlop={10}>
-              <ThemedText style={[styles.link, { color: theme.accent }]}>
-                {tr('Готово', 'Done')}
-              </ThemedText>
-            </Pressable>
-          </View>
-          <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-            {output?.title}
-          </ThemedText>
-          <ScrollView
-            style={[styles.out, { backgroundColor: theme.backgroundElement }]}
-            contentContainerStyle={styles.outInner}>
-            <ThemedText style={styles.mono} selectable>
-              {output?.text || tr('(пустой вывод)', '(no output)')}
-            </ThemedText>
-          </ScrollView>
-        </View>
-      </Modal>
+      {shownJob && d && (
+        <CronJobSheet
+          job={shownJob}
+          clock={d}
+          cronRuns={cronRuns}
+          busy={busy === shownJob.key}
+          output={outputs[shownJob.key]}
+          onRun={() => void runNow(shownJob)}
+          onEdit={() => setForm({ job: shownJob })}
+          onToggle={() => void toggle(shownJob)}
+          onDelete={() => void remove(shownJob)}
+          onOpenFile={() =>
+            go('edit-file', {
+              path: shownJob.kind === 'dir' ? shownJob.command : shownJob.where,
+              root: '1',
+            })
+          }
+          onClose={() => setOpenJob(null)}>
+          {cronForm}
+        </CronJobSheet>
+      )}
+      {timer && d && (
+        <TimerSheet
+          serverId={id}
+          timer={timer}
+          clock={d}
+          busy={busy === timer.id}
+          onRun={() => void runTimer(timer)}
+          onToggle={() => void toggleTimer(timer)}
+          onLog={() => go('syslog', { unit: timer.unit })}
+          onAlert={() => go('alerts', { service: timer.unit })}
+          onClose={() => setOpenTimer(null)}
+        />
+      )}
+      {!shownJob && cronForm}
     </Screen>
   );
 }
 
-function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  const theme = useTheme();
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[styles.chip, { backgroundColor: active ? theme.text : theme.backgroundElement }]}>
-      <ThemedText style={[styles.chipText, { color: active ? theme.background : theme.text }]}>
-        {label}
-      </ThemedText>
-    </Pressable>
-  );
-}
-
-function AddJobModal({
-  visible,
-  me,
-  onClose,
-  onAdd,
-}: {
-  visible: boolean;
-  me: string;
-  onClose: () => void;
-  onAdd: (user: string, schedule: string, command: string) => Promise<void>;
-}) {
-  const theme = useTheme();
-  const [schedule, setSchedule] = useState('0 3 * * *');
-  const [command, setCommand] = useState('');
-  const [asRoot, setAsRoot] = useState(false);
-  const [saving, setSaving] = useBusyState(false, 'AddJobModal.saving');
-  const ok = validCronSchedule(schedule) && command.trim().length > 0;
-  const user = asRoot ? 'root' : me;
-  const input = [styles.input, { color: theme.text, backgroundColor: theme.backgroundElement }];
-
-  return (
-    <Modal
-      supportedOrientations={ALL_ORIENTATIONS}
-      visible={visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={saving ? () => {} : onClose}>
-      <KeyboardAwareScrollView
-        bottomOffset={24}
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.sheet}
-        keyboardShouldPersistTaps="handled">
-        <View style={styles.sheetHead}>
-          <ThemedText style={[styles.title, styles.flex]}>
-            {tr('Новая задача', 'New job')}
-          </ThemedText>
-          <Pressable onPress={onClose} disabled={saving} hitSlop={10}>
-            <ThemedText style={[styles.link, { color: theme.accent }]}>
-              {tr('Отмена', 'Cancel')}
-            </ThemedText>
-          </Pressable>
-        </View>
-
-        <ThemedText style={styles.label}>{tr('Когда', 'When')}</ThemedText>
-        <View style={styles.presets}>
-          {PRESETS.map((p) => (
-            <Chip
-              key={p.value}
-              label={p.label}
-              active={schedule === p.value}
-              onPress={() => setSchedule(p.value)}
-            />
-          ))}
-        </View>
-        <TextInput
-          value={schedule}
-          onChangeText={setSchedule}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={[...input, styles.mono]}
-          placeholder={tr('мин час день месяц день_недели', 'min hour day month weekday')}
-          placeholderTextColor={theme.textSecondary}
-        />
-        <ThemedText
-          style={[
-            styles.small,
-            { color: validCronSchedule(schedule) ? theme.textSecondary : theme.danger },
-          ]}>
-          {validCronSchedule(schedule)
-            ? cronText(schedule.trim())
-            : tr(
-                'Формат: минута час день месяц день_недели, например 30 2 * * *',
-                'Format: minute hour day month weekday, e.g. 30 2 * * *',
-              )}
-        </ThemedText>
-
-        <ThemedText style={styles.label}>{tr('Команда', 'Command')}</ThemedText>
-        <TextInput
-          value={command}
-          onChangeText={setCommand}
-          autoCapitalize="none"
-          autoCorrect={false}
-          multiline
-          style={[...input, styles.mono, styles.cmd]}
-          placeholder="/home/user/backup.sh >> /var/log/backup.log 2>&1"
-          placeholderTextColor={theme.textSecondary}
-        />
-        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          {tr(
-            'Пишите полные пути: у cron короткий PATH. Знак % нужно писать как \\%.',
-            'Use full paths: cron has a short PATH. Write % as \\%.',
-          )}
-        </ThemedText>
-
-        <ThemedText style={styles.label}>{tr('От имени', 'Run as')}</ThemedText>
-        <View style={styles.presets}>
-          <Chip
-            label={me || tr('мой пользователь', 'my user')}
-            active={!asRoot}
-            onPress={() => setAsRoot(false)}
-          />
-          {me !== 'root' && <Chip label="root" active={asRoot} onPress={() => setAsRoot(true)} />}
-        </View>
-
-        <Button
-          title={tr('Добавить', 'Add')}
-          disabled={!ok || saving || !user}
-          loading={saving}
-          onPress={async () => {
-            setSaving(true);
-            try {
-              await onAdd(user, schedule.trim(), command.trim().replace(/\s*\n\s*/g, ' '));
-              setCommand('');
-            } catch (e) {
-              Alert.alert(
-                tr('Не добавлена', 'Not added'),
-                e instanceof Error ? e.message : String(e),
-              );
-            } finally {
-              setSaving(false);
-            }
-          }}
-        />
-        <View style={styles.hint}>
-          <SymbolView
-            name={{ ios: 'info.circle', android: 'info', web: 'info' }}
-            size={14}
-            tintColor={theme.textSecondary}
-          />
-          <ThemedText style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
-            {tr(
-              'Перед изменением crontab копия сохраняется в',
-              'Before changing the crontab, a copy is saved to',
-            )}{' '}
-            /var/backups/servermonitor/crontab-{user || '…'}.bak
-          </ThemedText>
-        </View>
-      </KeyboardAwareScrollView>
-    </Modal>
-  );
-}
-
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  loader: { marginTop: 40 },
-  chip: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
-  chipText: { fontSize: 14, lineHeight: 18, fontWeight: '500' },
   warn: { borderRadius: 12, padding: 12, gap: 10 },
   small: { fontSize: 13, lineHeight: 18 },
-  title: { fontSize: 18, lineHeight: 23, fontWeight: '700' },
-  label: { fontSize: 15, lineHeight: 20, fontWeight: '600', marginTop: 8 },
-  link: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
-  sheet: { flexGrow: 1, padding: 20, gap: 10 },
-  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 4 },
-  presets: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  input: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
-  cmd: { minHeight: 70, textAlignVertical: 'top' },
-  mono: {
-    fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  out: { flex: 1, borderRadius: 12 },
-  outInner: { padding: 12 },
-  hint: { flexDirection: 'row', gap: 6, alignItems: 'flex-start' },
 });

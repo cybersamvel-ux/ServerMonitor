@@ -80,6 +80,8 @@ export type Timer = {
   description: string;
   unit: string;
   enabled: boolean;
+  /** No start-at-boot setting of its own (static, generated): it can't be switched off for good. */
+  fixed: boolean;
   active: boolean;
   next: number;
   last: number;
@@ -95,6 +97,8 @@ export type Schedule = {
   uptime: number;
   now: number;
   tz: string;
+  /** Seconds the server's clock is ahead of UTC. */
+  tzOffset: number;
   crond: boolean;
   /** The crontab command exists (minimal Arch, some containers lack it). */
   crontab: boolean;
@@ -166,6 +170,7 @@ export function parseSchedule(stdout: string): Schedule {
       enabled: /^(enabled|static|enabled-runtime|alias|indirect|generated)$/.test(
         t.UnitFileState ?? '',
       ),
+      fixed: /^(static|generated|transient)$/.test(t.UnitFileState ?? ''),
       active: t.ActiveState === 'active',
       next:
         Number(t.NextElapseUSecRealtime) ||
@@ -243,6 +248,14 @@ export function parseSchedule(stdout: string): Schedule {
   }
   flush();
 
+  // The same line twice in one crontab: the keys must still differ.
+  const seen = new Map<string, number>();
+  for (const j of cron) {
+    const n = (seen.get(j.key) ?? 0) + 1;
+    seen.set(j.key, n);
+    if (n > 1) j.key += `#${n}`;
+  }
+
   // Last run: the newest log line with the same user and command.
   for (const j of cron) {
     if (j.kind === 'dir') {
@@ -264,6 +277,7 @@ export function parseSchedule(stdout: string): Schedule {
     uptime,
     now,
     tz: head?.[3] ?? '',
+    tzOffset: tzOffSec,
     crond: /^crond=1/m.test(stdout),
     crontab: /^crontab=1/m.test(stdout),
     cron,
@@ -297,27 +311,129 @@ const DOW = isEn
   : ['воскресенье', 'понедельник', 'вторник', 'среду', 'четверг', 'пятницу', 'субботу'];
 /** Joins times: «03:00 и 15:00». */
 const AND = tr(' и ', ' and ');
-const DOW_ALIASES: Record<string, string> = {
-  sun: '0',
-  mon: '1',
-  tue: '2',
-  wed: '3',
-  thu: '4',
-  fri: '5',
-  sat: '6',
-  '7': '0',
-};
 const pad = (n: string) => n.padStart(2, '0');
 
+// ---------- cron fields ----------
+
+const FIELD = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31 },
+  { min: 1, max: 12, names: MONTHS },
+  { min: 0, max: 7, names: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] },
+] as const;
+
+/** One cron field as its values ("1-5", "*\/10", "mon,wed", "0-30/5"); null when cron would refuse it. */
+function cronField(text: string, at: number): number[] | null {
+  const f: { min: number; max: number; names?: readonly string[] } = FIELD[at];
+  const value = (s: string) => {
+    if (/^\d{1,2}$/.test(s)) return Number(s);
+    const k = f.names?.indexOf(s.toLowerCase()) ?? -1;
+    return k < 0 ? NaN : k + f.min;
+  };
+  const out = new Set<number>();
+  for (const part of text.split(',')) {
+    const m = part.match(/^(\*|\w+)(?:-(\w+))?(?:\/(\d{1,2}))?$/);
+    if (!m) return null;
+    const [, a, b, s] = m;
+    const step = s == null ? 1 : Number(s);
+    if (!step || (a === '*' && b != null)) return null;
+    const from = a === '*' ? f.min : value(a);
+    const to = a === '*' ? (at === 4 ? 6 : f.max) : b != null ? value(b) : s == null ? from : f.max;
+    if (!(from >= f.min && to <= f.max && from <= to)) return null;
+    for (let v = from; v <= to; v += step) out.add(at === 4 && v === 7 ? 0 : v);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+
+/** The five fields of a schedule as lists of values, or null. */
+function cronFields(schedule: string) {
+  const f = schedule.trim().split(/\s+/);
+  if (f.length !== 5) return null;
+  const v = f.map(cronField);
+  return v.some((x) => !x) ? null : (v as number[][]);
+}
+
+const AS_FIELDS: Record<string, string> = {
+  '@yearly': '0 0 1 1 *',
+  '@annually': '0 0 1 1 *',
+  '@monthly': '0 0 1 * *',
+  '@weekly': '0 0 * * 0',
+  '@daily': '0 0 * * *',
+  '@midnight': '0 0 * * *',
+  '@hourly': '0 * * * *',
+};
+
+/**
+ * When cron runs the job next (seconds), by the server's clock; 0 when never or at boot.
+ * With both a day of the month and a weekday given, either one is enough: cron's own rule.
+ */
+export function nextCron(schedule: string, now: number, tzOffset = 0): number {
+  const text = AS_FIELDS[schedule] ?? schedule;
+  const v = cronFields(text);
+  if (!v) return 0;
+  const [mi, h, dom, mon, dow] = v;
+  const f = text.trim().split(/\s+/);
+  const either = !f[2].startsWith('*') && !f[4].startsWith('*');
+  const local = now + tzOffset;
+  const today = Math.floor(local / 86_400);
+  // Four years and a day: "29 February" comes too.
+  for (let d = today; d < today + 1462; d++) {
+    const date = new Date(d * 86_400_000);
+    if (!mon.includes(date.getUTCMonth() + 1)) continue;
+    const a = dom.includes(date.getUTCDate());
+    const b = dow.includes(date.getUTCDay());
+    if (either ? !a && !b : !a || !b) continue;
+    for (const hh of h)
+      for (const mm of mi) {
+        const at = d * 86_400 + hh * 3600 + mm * 60;
+        if (at > local) return at - tzOffset;
+      }
+  }
+  return 0;
+}
+
 function dowList(s: string) {
-  const norm = s.toLowerCase().replace(/[a-z]{3}/g, (x) => DOW_ALIASES[x] ?? x);
-  if (norm === '1-5') return tr('по будням', 'on weekdays');
-  if (norm === '0,6' || norm === '6,0' || norm === '6-7' || norm === '6,7')
-    return tr('по выходным', 'on weekends');
-  if (!/^[0-7](,[0-7])*$/.test(norm)) return null;
-  const days = norm.split(',').map((d) => DOW[Number(DOW_ALIASES[d] ?? d)]);
-  if (isEn) return `on ${days.join(', ')}`;
-  return `в ${days.join(', ')}`.replace('в вторник', 'во вторник');
+  const v = cronField(s, 4);
+  if (!v) return null;
+  const key = v.join();
+  if (key === '1,2,3,4,5') return tr('по будням', 'on weekdays');
+  if (key === '0,6') return tr('по выходным', 'on weekends');
+  if (v.length === 7) return tr('каждый день', 'every day');
+  // Monday first.
+  const days = [...v].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => DOW[d]);
+  const list =
+    days.length > 1 ? `${days.slice(0, -1).join(', ')}${AND}${days[days.length - 1]}` : days[0];
+  if (isEn) return `on ${list}`;
+  return `в ${list}`.replace(/^в вторник/, 'во вторник');
+}
+
+const MONTH_OF = isEn
+  ? 'January February March April May June July August September October November December'.split(
+      ' ',
+    )
+  : 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+
+/** Which days, in words; '' for every day, null when there is no short way to say it. */
+function dayText(dom: string, mon: string, dow: string): string | null {
+  if (mon === '*' && dom === '*') return dow === '*' ? '' : dowList(dow);
+  if (dow !== '*' || !/^\d+(,\d+)*$/.test(dom)) return null;
+  const days = cronField(dom, 2);
+  if (!days) return null;
+  if (mon === '*') {
+    const list = days.map((d) => (isEn ? String(d) : `${d}-го`)).join(AND);
+    return tr(
+      `${list} числа каждого месяца`,
+      `on day${days.length > 1 ? 's' : ''} ${list} of every month`,
+    );
+  }
+  const months = cronField(mon, 3);
+  if (!months || months.length * days.length > 4) return null;
+  return months
+    .flatMap((m) =>
+      days.map((d) => (isEn ? `on ${MONTH_OF[m - 1]} ${d}` : `${d} ${MONTH_OF[m - 1]}`)),
+    )
+    .join(AND);
 }
 
 /** "30 3 * * *" → «каждый день в 03:30»; anything unusual is shown as is. */
@@ -334,38 +450,110 @@ export function cronText(schedule: string): string {
     '@hourly': tr('раз в час', 'hourly'),
   };
   if (special[schedule]) return special[schedule];
-  const f = schedule.split(/\s+/);
-  if (f.length !== 5) return schedule;
+  const f = schedule.trim().split(/\s+/);
+  if (f.length !== 5 || !cronFields(schedule)) return schedule;
   const [mi, h, dom, mon, dow] = f;
+  const day = dayText(dom, mon, dow);
+  if (day == null) return schedule;
   const num = /^\d+$/;
-  if (mon !== '*') return schedule;
-  if (mi === '*' && h === '*' && dom === '*' && dow === '*')
-    return tr('каждую минуту', 'every minute');
-  const step = mi.match(/^\*\/(\d+)$/);
-  if (step && h === '*' && dom === '*' && dow === '*')
-    return tr(`каждые ${step[1]} мин`, `every ${step[1]} min`);
-  if (num.test(mi) && h === '*' && dom === '*' && dow === '*')
-    return tr(`каждый час в :${pad(mi)}`, `every hour at :${pad(mi)}`);
-  const hstep = h.match(/^\*\/(\d+)$/);
-  if (num.test(mi) && hstep && dom === '*' && dow === '*')
-    return tr(`каждые ${hstep[1]} ч в :${pad(mi)}`, `every ${hstep[1]} h at :${pad(mi)}`);
-  if (num.test(mi) && /^\d+(,\d+)*$/.test(h)) {
+  const list = /^\d+(,\d+)*$/;
+  const tail = day ? `, ${day}` : '';
+
+  // At given times.
+  if (num.test(mi) && list.test(h)) {
     const times = h
       .split(',')
       .map((x) => `${pad(x)}:${pad(mi)}`)
       .join(AND);
-    if (dom === '*' && dow === '*') return tr(`каждый день в ${times}`, `every day at ${times}`);
-    if (dom === '*') {
-      const d = dowList(dow);
-      if (d) return tr(`${d} в ${times}`, `${d} at ${times}`);
-    }
-    if (num.test(dom) && dow === '*')
-      return tr(
-        `${dom}-го числа каждого месяца в ${times}`,
-        `on day ${dom} of every month at ${times}`,
-      );
+    const on = day || tr('каждый день', 'every day');
+    return tr(`${on} в ${times}`, `${on} at ${times}`);
   }
+
+  // Between given hours.
+  const range = h.match(/^(\d+)-(\d+)$/);
+  const hours = range
+    ? (last: string) =>
+        tr(
+          ` с ${pad(range[1])}:00 до ${pad(range[2])}:${last}`,
+          ` from ${pad(range[1])}:00 to ${pad(range[2])}:${last}`,
+        )
+    : null;
+  if (h === '*' || hours) {
+    if (mi === '*' || mi === '*/1')
+      return tr('каждую минуту', 'every minute') + (hours?.('59') ?? '') + tail;
+    const step = mi.match(/^\*\/(\d+)$/);
+    if (step)
+      return (
+        tr(`каждые ${step[1]} мин`, `every ${step[1]} min`) +
+        (hours?.(String(Math.floor(59 / Number(step[1])) * Number(step[1])).padStart(2, '0')) ??
+          '') +
+        tail
+      );
+    if (range && num.test(mi))
+      return (
+        tr(
+          `каждый час с ${pad(range[1])}:${pad(mi)} до ${pad(range[2])}:${pad(mi)}`,
+          `every hour from ${pad(range[1])}:${pad(mi)} to ${pad(range[2])}:${pad(mi)}`,
+        ) + tail
+      );
+    if (list.test(mi) && !range) {
+      const at = mi
+        .split(',')
+        .map((x) => `:${pad(x)}`)
+        .join(AND);
+      return tr(`каждый час в ${at}`, `every hour at ${at}`) + tail;
+    }
+  }
+  const hstep = h.match(/^\*\/(\d+)$/);
+  if (num.test(mi) && hstep)
+    return (
+      (hstep[1] === '1'
+        ? tr(`каждый час в :${pad(mi)}`, `every hour at :${pad(mi)}`)
+        : tr(`каждые ${hstep[1]} ч в :${pad(mi)}`, `every ${hstep[1]} h at :${pad(mi)}`)) + tail
+    );
   return schedule;
+}
+
+/** «сегодня в 03:00», «завтра в 03:00», «24.12 в 03:00» by the server's clock. */
+export function whenText(sec: number, now: number, tzOffset: number) {
+  const at = new Date((sec + tzOffset) * 1000);
+  const time = `${pad(String(at.getUTCHours()))}:${pad(String(at.getUTCMinutes()))}`;
+  const days = Math.floor((sec + tzOffset) / 86_400) - Math.floor((now + tzOffset) / 86_400);
+  const day =
+    days === 0
+      ? tr('сегодня', 'today')
+      : days === 1
+        ? tr('завтра', 'tomorrow')
+        : days === -1
+          ? tr('вчера', 'yesterday')
+          : `${pad(String(at.getUTCDate()))}.${pad(String(at.getUTCMonth() + 1))}${Math.abs(days) > 300 ? `.${at.getUTCFullYear()}` : ''}`;
+  return tr(`${day} в ${time}`, `${day} at ${time}`);
+}
+
+/**
+ * System jobs as people think of them: the files of cron.daily & co. get the hour their
+ * "run-parts" line gives them, and those lines themselves go.
+ */
+export function readableSystemJobs(cron: CronJob[]): CronJob[] {
+  const dirs = new Map<string, string>();
+  const dirOf = (j: CronJob) =>
+    j.command.match(
+      /run-parts\b.*?(\/etc\/(?:cron\.|periodic\/)(?:15min|hourly|daily|weekly|monthly))/,
+    )?.[1];
+  for (const j of cron) {
+    const d = j.kind !== 'dir' && dirOf(j);
+    if (d) dirs.set(d, j.schedule);
+  }
+  return cron
+    .filter((j) => {
+      if (j.kind === 'user') return false;
+      const d = j.kind === 'system' && dirOf(j);
+      return !d;
+    })
+    .map((j) => {
+      const at = j.kind === 'dir' ? dirs.get(j.command.replace(/\/[^/]+$/, '')) : undefined;
+      return at ? { ...j, schedule: at } : j;
+    });
 }
 
 const CAL_DAILY = /^(\*-\*-\*|daily)\s+(\d{1,2}(?:,\d{1,2})*):(\d{2})(?::00)?$/;
@@ -375,6 +563,8 @@ const CAL_WEEK =
   /^([A-Z][a-z]{2}(?:(?:,|\.\.)[A-Z][a-z]{2})*)\s+\*-\*-\*\s+(\d{1,2}):(\d{2})(?::00)?$/;
 /** "*-*-01 00:00:00": a day of every month. */
 const CAL_MONTH = /^\*-\*-(\d{1,2})\s+(\d{1,2}):(\d{2})(?::00)?$/;
+/** "*-*-* *:09,39:00": at given minutes of every hour. */
+const CAL_MINUTES = /^\*-\*-\*\s+\*:(\d{1,2}(?:,\d{1,2})*)(?::00)?$/;
 /** "*-*-* *:00/15:00": every N minutes. */
 const CAL_EVERY_MIN = /^\*-\*-\*\s+\*:(\d{1,2})\/(\d{1,2})(?::00)?$/;
 
@@ -416,10 +606,19 @@ export function timerText(schedule: string): string {
           `${Number(mo[1])}-го числа каждого месяца в ${pad(mo[2])}:${mo[3]}`,
           `on day ${Number(mo[1])} of every month at ${pad(mo[2])}:${mo[3]}`,
         );
+      const ml = s.match(CAL_MINUTES);
+      if (ml) return cronText(`${ml[1]} * * * *`);
       const em = s.match(CAL_EVERY_MIN);
       if (em) return tr(`каждые ${Number(em[2])} мин`, `every ${Number(em[2])} min`);
       const mono = s.match(/^On(UnitActive|UnitInactive|Boot|Startup|Active)Sec=(.+)$/);
       if (mono) {
+        const round: Record<string, string> = {
+          '1min': tr('каждую минуту', 'every minute'),
+          '1h': tr('раз в час', 'hourly'),
+          '1d': tr('раз в день', 'daily'),
+          '1w': tr('раз в неделю', 'weekly'),
+        };
+        if (/^Unit/.test(mono[1]) && round[mono[2].trim()]) return round[mono[2].trim()];
         const v = mono[2]
           .replace(/(\d+)\s*(min|m)\b/g, tr('$1 мин', '$1 min'))
           .replace(/(\d+)\s*h\b/g, tr('$1 ч', '$1 h'))
@@ -456,26 +655,38 @@ export function relTime(sec: number, now: number) {
 
 // ---------- changing users' crontabs ----------
 
+const STALE_JOB = tr(
+  'Задача уже изменена на сервере — обновите список',
+  'The job has already changed on the server — refresh the list',
+);
+
 const USER_RE = /^[a-z_][a-z0-9_.-]*\$?$/i;
 
 /** Rewrites a user's crontab with `edit` applied to its lines; keeps a backup. */
 async function editCrontab(server: Server, user: string, edit: (lines: string[]) => string[]) {
   if (!USER_RE.test(user)) throw new Error(tr('Некорректный пользователь', 'Invalid user'));
   const u = shq(user);
-  const cur = await runShell(server, `crontab -u ${u} -l 2>/dev/null; echo __END__`, {
-    root: true,
-  });
-  if (!cur.stdout.includes('__END__'))
-    throw new Error(tr('Не удалось прочитать crontab', 'Could not read the crontab'));
+  // A crontab that could not be read must not look like an empty one: it would be overwritten.
+  const cur = await runShell(
+    server,
+    `export LC_ALL=C; crontab -u ${u} -l; rc=$?; echo "__END__ $rc $(crontab -u ${u} -l 2>/dev/null | cksum | tr ' ' '-')"`,
+    { root: true },
+  );
+  const end = cur.stdout.match(/__END__ (\d+) ([\d-]+)\s*$/);
+  if (!end || (end[1] !== '0' && !/no crontab for|can't open|no such file/i.test(cur.stderr)))
+    throw new Error(
+      cur.stderr.trim() || tr('Не удалось прочитать crontab', 'Could not read the crontab'),
+    );
   const text = cur.stdout.slice(0, cur.stdout.lastIndexOf('__END__'));
   const lines = text.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   const next = edit(lines);
-  const body = `${next.join('\n')}\n`;
+  const body = next.length ? `${next.join('\n')}\n` : '';
   const r = await runShell(
     server,
     [
       'set -e',
+      `[ "$(crontab -u ${u} -l 2>/dev/null | cksum | tr ' ' '-')" = ${end[2]} ] || { echo __CHANGED__; exit 0; }`,
       // Not /tmp: a crontab can hold secrets, and a fixed /tmp name can be a planted link.
       'umask 077; mkdir -p /var/backups/servermonitor',
       `crontab -u ${u} -l > /var/backups/servermonitor/crontab-${user}.bak 2>/dev/null || true`,
@@ -484,6 +695,7 @@ async function editCrontab(server: Server, user: string, edit: (lines: string[])
     ].join('\n'),
     { root: true },
   );
+  if (r.stdout.includes('__CHANGED__')) throw new Error(STALE_JOB);
   if (!r.stdout.includes('__OK__'))
     throw new Error(
       (r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n') ||
@@ -493,15 +705,43 @@ async function editCrontab(server: Server, user: string, edit: (lines: string[])
 
 export function validCronSchedule(s: string) {
   const f = s.trim().split(/\s+/);
-  if (f.length === 1) return SPECIAL.test(f[0]);
-  return f.length === 5 && f.every((x) => /^[\d*/,\-A-Za-z]+$/.test(x));
+  return f.length === 1 ? SPECIAL.test(f[0]) : cronFields(s) != null;
+}
+
+function cronLine(schedule: string, command: string) {
+  if (!validCronSchedule(schedule)) throw new Error(tr('Неверное расписание', 'Invalid schedule'));
+  if (!command.trim() || /[\r\n]/.test(command.trim()))
+    throw new Error(tr('Команда должна быть в одну строку', 'The command must be a single line'));
+  return `${schedule.trim()} ${command.trim()}`;
+}
+
+/** cron cuts the command at an unescaped % (the rest goes to its input). */
+export const hasBarePercent = (command: string) => /(^|[^\\])%/.test(command);
+
+/** Returns the new line. */
+export async function changeCronJob(
+  server: Server,
+  job: CronJob,
+  schedule: string,
+  command: string,
+) {
+  const line = cronLine(schedule, command);
+  await logged(
+    server,
+    tr(`Cron: изменена задача (${job.user})`, `Cron: job changed (${job.user})`),
+    () =>
+      editCrontab(server, job.user, (lines) => {
+        const i = lines.findIndex((l) => l.trim() === job.raw.trim());
+        if (i < 0) throw new Error(STALE_JOB);
+        return lines.map((l, k) => (k === i ? (job.enabled ? '' : OFF) + line : l));
+      }),
+    line,
+  );
+  return line;
 }
 
 export function addCronJob(server: Server, user: string, schedule: string, command: string) {
-  const line = `${schedule.trim()} ${command.trim()}`;
-  if (!validCronSchedule(schedule)) throw new Error(tr('Неверное расписание', 'Invalid schedule'));
-  if (!command.trim() || /\n/.test(command))
-    throw new Error(tr('Команда должна быть в одну строку', 'The command must be a single line'));
+  const line = cronLine(schedule, command);
   return logged(
     server,
     tr(`Cron: добавлена задача (${user})`, `Cron: job added (${user})`),
@@ -517,13 +757,7 @@ export function removeCronJob(server: Server, job: CronJob) {
     () =>
       editCrontab(server, job.user, (lines) => {
         const i = lines.findIndex((l) => l.trim() === job.raw.trim());
-        if (i < 0)
-          throw new Error(
-            tr(
-              'Задача уже изменена — обновите список',
-              'The job has already changed — refresh the list',
-            ),
-          );
+        if (i < 0) throw new Error(STALE_JOB);
         return lines.filter((_, k) => k !== i);
       }),
     job.raw,
@@ -539,13 +773,7 @@ export function toggleCronJob(server: Server, job: CronJob, on: boolean) {
     () =>
       editCrontab(server, job.user, (lines) => {
         const i = lines.findIndex((l) => l.trim() === job.raw.trim());
-        if (i < 0)
-          throw new Error(
-            tr(
-              'Задача уже изменена — обновите список',
-              'The job has already changed — refresh the list',
-            ),
-          );
+        if (i < 0) throw new Error(STALE_JOB);
         const plain = job.raw.startsWith(OFF) ? job.raw.slice(OFF.length) : job.raw;
         return lines.map((l, k) => (k === i ? (on ? plain : OFF + plain) : l));
       }),
