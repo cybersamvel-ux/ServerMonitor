@@ -1,13 +1,15 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import { router, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { ServiceSheet, type ServiceAct } from '@/components/service-sheet';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { useAgentAction } from '@/hooks/use-agent-action';
@@ -16,12 +18,15 @@ import { runShell, useAgentQuery } from '@/lib/agent';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { pl, tr } from '@/lib/i18n';
+import { formatBytes } from '@/lib/metrics';
 import { useServerPlatform } from '@/lib/platform';
+import { usePrivacy } from '@/lib/privacy';
 import {
   AUTOSTART_COMMAND,
   SERVICE_STATE as KIND_LABEL,
   autostartCommand,
-  parseAutostart,
+  parseInstalled,
+  serviceAction,
   isSystemService,
   serviceKind as kindOf,
   shortService as short,
@@ -32,19 +37,13 @@ import { useBusyState } from '@/lib/refresh-tracker';
 
 type Filter = 'all' | 'running' | 'stopped' | 'failed';
 
-const SSH_NOTE = tr(
-  'Через SSH приложение подключается к серверу. После остановки подключиться не получится, пока сервис не запустят с консоли хостинга.',
-  'The app connects to the server over SSH. Once it is stopped, you cannot connect until the service is started from the hosting console.',
-);
 const DOCKER_NOTE = tr(
   'Остановятся все контейнеры на сервере.',
   'All containers on the server will stop.',
 );
 
-/** Services whose stop cuts the app off or takes a lot down with it. */
+/** Services whose stop takes a lot down with it. */
 const CRITICAL: Record<string, string> = {
-  ssh: SSH_NOTE,
-  sshd: SSH_NOTE,
   smagent: tr(
     'Это агент приложения: перестанут работать алерты и управление сервером.',
     'This is the app agent: alerts and server management will stop working.',
@@ -61,21 +60,31 @@ export default function ServicesScreen() {
   // `find`: opened from an alert about this service.
   const { id, find } = useLocalSearchParams<{ id: string; find?: string }>();
   const theme = useTheme();
-  const q = useAgentQuery<Service[]>(id, ['services'], { pollMs: 15_000 });
+  const privacy = usePrivacy();
+  const focused = useIsFocused();
+  const q = useAgentQuery<Service[]>(id, ['services'], { pollMs: focused ? 15_000 : 0 });
   const platform = useServerPlatform(id);
   const systemd = !platform || platform.init === 'systemd';
   const { run, busy } = useAgentAction(id);
   const windows = platform?.family === 'windows';
   // Start at boot, and the installed-but-stopped services the running list leaves out.
-  const auto = useShellQuery(id, windows ? null : AUTOSTART_COMMAND, (r) =>
-    parseAutostart(r.stdout),
+  // With systemd also the memory each one takes and since when it runs.
+  const installed = useShellQuery(
+    id,
+    windows ? null : AUTOSTART_COMMAND,
+    (r) => parseInstalled(r.stdout),
+    { pollMs: focused && systemd ? 30_000 : 0 },
   );
+  const auto = installed.data?.auto;
   const [autoBusy, setAutoBusy] = useBusyState<string | null>(null, 'autoBusy');
   const autoOf = (name: string) =>
-    auto.data?.get(name) ?? auto.data?.get(`${name}.service`) ?? auto.data?.get(short(name));
+    auto?.get(name) ?? auto?.get(`${name}.service`) ?? auto?.get(short(name));
+  const infoOf = (name: string) => installed.data?.info.get(name);
   const [query, setQuery] = useState(find ?? '');
   const [filter, setFilter] = useState<Filter>('all');
   const [showSystem, setShowSystem] = useState(false);
+  const [opened, setOpened] = useState<string | null>(find ? short(find) : null);
+  const [acting, setActing] = useBusyState<string | null>(null, 'acting');
 
   const color = (k: Kind) =>
     k === 'running'
@@ -89,7 +98,7 @@ export default function ServicesScreen() {
   const listed = q.data ?? [];
   const known = new Set(listed.map((s) => short(s.name)));
   const extra: Service[] = q.data
-    ? [...(auto.data?.entries() ?? [])]
+    ? [...(auto?.entries() ?? [])]
         .filter(([n, a]) => a !== 'fixed' && !known.has(short(n)))
         .map(([n]) => ({ name: n, active: 'inactive', sub: 'dead', description: '' }))
     : [];
@@ -120,40 +129,98 @@ export default function ServicesScreen() {
     );
   const hidden = matches.length - shown.length;
 
-  const act = async (s: Service, action: 'start' | 'stop' | 'restart') => {
+  // A stopped service without a start-at-boot setting leaves the list: its sheet stays, so it
+  // can be started again.
+  const openService: Service | undefined = !opened
+    ? undefined
+    : (all.find((x) => short(x.s.name) === opened)?.s ??
+      (q.data && auto?.has(`${opened}.service`)
+        ? { name: `${opened}.service`, active: 'inactive', sub: 'dead', description: '' }
+        : undefined));
+
+  const act = async (s: Service, action: ServiceAct): Promise<void> => {
+    const srv = getServer(id);
+    if (!srv || acting) return;
     const name = short(s.name);
-    const critical = CRITICAL[name];
-    const confirm: [string, string] | undefined =
-      action === 'start'
-        ? undefined
-        : [
-            action === 'stop'
-              ? tr(`Остановить ${name}?`, `Stop ${name}?`)
-              : tr(`Перезапустить ${name}?`, `Restart ${name}?`),
-            critical && action === 'stop'
-              ? critical
-              : action === 'stop'
-                ? autoOf(s.name) === 'on'
-                  ? tr(
-                      `${describe(s)}. После перезагрузки сервера он снова запустится сам — чтобы этого не было, выключите автозапуск.`,
-                      `${describe(s)}. It will start again after a server reboot — turn off start at boot to prevent that.`,
-                    )
-                  : tr(
-                      `${describe(s)}. Сам он больше не запустится.`,
-                      `${describe(s)}. It won’t start again by itself.`,
-                    )
-                : tr(
-                    `${describe(s)}. Сервис будет недоступен несколько секунд.`,
-                    `${describe(s)}. The service will be unavailable for a few seconds.`,
-                  ),
-          ];
-    await run(['service', 'action', action, s.name], { confirm, onDone: q.refresh });
+    if (action === 'stop' || action === 'restart') {
+      const stop = action === 'stop';
+      const sure = await confirmAction(
+        stop
+          ? tr(`Остановить ${name}?`, `Stop ${name}?`)
+          : tr(`Перезапустить ${name}?`, `Restart ${name}?`),
+        stop
+          ? [
+              CRITICAL[name] ?? describe(s),
+              autoOf(s.name) === 'on'
+                ? tr(
+                    'После перезагрузки сервера он снова запустится сам. Чтобы этого не было, выключите автозапуск.',
+                    'It will start again after a server reboot. Turn off start at boot to prevent that.',
+                  )
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : name === 'docker' || name === 'containerd'
+            ? tr(
+                'Контейнеры перезапустятся вместе с ним. Без политики перезапуска они останутся остановленными.',
+                'Containers restart with it. Those without a restart policy stay stopped.',
+              )
+            : tr(
+                `${describe(s)}. Сервис будет недоступен несколько секунд.`,
+                `${describe(s)}. The service will be unavailable for a few seconds.`,
+              ),
+        stop ? tr('Остановить', 'Stop') : tr('Перезапустить', 'Restart'),
+        stop,
+      );
+      if (!sure) return;
+    }
+    // Other inits go through the agent, which knows their commands.
+    if (
+      !installed.data?.info.size &&
+      (action === 'start' || action === 'stop' || action === 'restart')
+    ) {
+      await run(['service', 'action', action, s.name], { onDone: q.refresh });
+      return;
+    }
+    setActing(s.name);
+    try {
+      const sockets = (infoOf(s.name)?.via ?? []).filter((x) => x.endsWith('.socket'));
+      await serviceAction(
+        srv,
+        s.name,
+        action as Exclude<ServiceAct, 'boot-on' | 'boot-off'>,
+        sockets,
+      );
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (e) {
+      notify(
+        tr('Не получилось', 'Failed'),
+        privacy.text(e instanceof Error ? e.message : String(e)),
+      );
+    } finally {
+      setActing(null);
+      q.refresh();
+      installed.refresh();
+    }
   };
 
-  const setAutostart = async (s: Service, on: boolean, now = false) => {
+  const setAutostart = async (s: Service, on: boolean) => {
     const srv = getServer(id);
     if (!srv) return;
     const name = short(s.name);
+    if (
+      !on &&
+      !(await confirmAction(
+        tr(`Выключить автозапуск ${name}?`, `Stop ${name} starting at boot?`),
+        tr(
+          'Сейчас сервис продолжит работать, но после перезагрузки сервера сам не запустится.',
+          'The service keeps running now, but won’t start by itself after a server reboot.',
+        ),
+        tr('Выключить', 'Turn off'),
+      ))
+    )
+      return;
     setAutoBusy(s.name);
     try {
       await logged(
@@ -162,7 +229,7 @@ export default function ServicesScreen() {
           ? tr(`Автозапуск ${name} включён`, `Start at boot on: ${name}`)
           : tr(`Автозапуск ${name} выключен`, `Start at boot off: ${name}`),
         async () => {
-          const r = await runShell(srv, autostartCommand(s.name, on, now), { root: true });
+          const r = await runShell(srv, autostartCommand(s.name, on), { root: true });
           if (!r.stdout.includes('__OK__'))
             throw new Error(
               (r.stdout + '\n' + r.stderr).trim().split('\n').slice(-3).join('\n') ||
@@ -170,90 +237,36 @@ export default function ServicesScreen() {
             );
         },
       );
-      auto.refresh();
-      q.refresh();
     } catch (e) {
-      Alert.alert(tr('Не получилось', 'Failed'), e instanceof Error ? e.message : String(e));
+      notify(
+        tr('Не получилось', 'Failed'),
+        privacy.text(e instanceof Error ? e.message : String(e)),
+      );
     } finally {
       setAutoBusy(null);
+      installed.refresh();
+      q.refresh();
     }
   };
 
-  const open = (s: Service, k: Kind) => {
-    const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [];
-    if (k === 'running' || k === 'starting' || k === 'done') {
-      buttons.push({ text: tr('Перезапустить', 'Restart'), onPress: () => act(s, 'restart') });
-      buttons.push({
-        text: tr('Остановить', 'Stop'),
-        style: 'destructive',
-        onPress: () => act(s, 'stop'),
-      });
-    } else {
-      buttons.push({ text: tr('Запустить', 'Start'), onPress: () => act(s, 'start') });
-      if (k === 'failed')
-        buttons.push({ text: tr('Перезапустить', 'Restart'), onPress: () => act(s, 'restart') });
-    }
-    const a = windows ? undefined : autoOf(s.name);
-    const name = short(s.name);
-    if (a === 'off' && k !== 'running' && k !== 'starting')
-      buttons.unshift({
-        text: tr('Запустить и включить автозапуск', 'Start and start at boot'),
-        onPress: () => void setAutostart(s, true, true),
-      });
-    if (a === 'off')
-      buttons.push({
-        text: tr('Включить автозапуск', 'Start at boot'),
-        onPress: () => void setAutostart(s, true),
-      });
-    if (a === 'on')
-      buttons.push({
-        text: tr('Выключить автозапуск', 'Don’t start at boot'),
-        style: 'destructive',
-        onPress: () =>
-          Alert.alert(
-            tr(`Выключить автозапуск ${name}?`, `Stop ${name} starting at boot?`),
-            CRITICAL[name] ??
-              tr(
-                'Сейчас сервис продолжит работать, но после перезагрузки сервера сам не запустится.',
-                'The service keeps running now, but won’t start by itself after a server reboot.',
-              ),
-            [
-              { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-              {
-                text: tr('Выключить', 'Turn off'),
-                style: 'destructive',
-                onPress: () => void setAutostart(s, false),
-              },
-            ],
-          ),
-      });
-    // journalctl -u with systemd; the service's own log or the system log elsewhere; Windows event logs.
-    buttons.push({
-      text: tr('Журнал', 'Log'),
-      onPress: () => router.push({ pathname: '/server/[id]/syslog', params: { id, unit: s.name } }),
-    });
-    buttons.push({
-      text: tr('Уведомлять, если упадёт', 'Notify if it fails'),
-      onPress: () =>
-        router.push({ pathname: '/server/[id]/alerts', params: { id, service: s.name } }),
-    });
-    buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
-    const bootLine =
-      a === 'on'
-        ? tr('\nПосле перезагрузки: запустится сам', '\nAfter reboot: starts by itself')
-        : a === 'off'
-          ? tr('\nПосле перезагрузки: сам не запустится', '\nAfter reboot: won’t start by itself')
-          : '';
-    Alert.alert(
-      name,
-      `${describe(s)}\n${tr('Состояние', 'State')}: ${KIND_LABEL[k]} (${s.active}/${s.sub})${bootLine}`,
-      buttons,
-    );
+  const go = (screen: string, params: Record<string, string>) => {
+    setOpened(null);
+    router.push({
+      pathname: `/server/[id]/${screen}`,
+      params: { id, ...params },
+    } as unknown as Href);
   };
+  const working = (name: string) =>
+    acting === name || autoBusy === name || !!busy?.split(' ').includes(name);
 
   return (
-    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
-      <ErrorText error={q.error} />
+    <Screen
+      refreshing={q.loading && !!q.data}
+      onRefresh={() => {
+        q.refresh();
+        installed.refresh();
+      }}>
+      <ErrorText error={q.error && privacy.text(q.error.message)} />
       {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
 
       {q.data && (
@@ -326,8 +339,8 @@ export default function ServicesScreen() {
           <ListSection
             plain
             footer={tr(
-              'Нажмите на сервис, чтобы запустить, остановить или перезапустить его.',
-              'Tap a service to start, stop or restart it.',
+              'Нажмите на сервис, чтобы управлять им, посмотреть журнал и автозапуск.',
+              'Tap a service to control it, see its log and start at boot.',
             )}>
             {shown.length === 0 ? (
               <View style={styles.row}>
@@ -340,13 +353,13 @@ export default function ServicesScreen() {
             ) : (
               shown.map(({ s, k }) => {
                 const c = color(k);
-                const working = !!busy?.includes(s.name) || autoBusy === s.name;
+                const info = infoOf(s.name);
                 const boot = windows ? undefined : autoOf(s.name);
                 return (
                   <Pressable
                     key={s.name}
-                    disabled={!!busy || !!autoBusy}
-                    onPress={() => open(s, k)}
+                    accessibilityRole="button"
+                    onPress={() => setOpened(short(s.name))}
                     style={({ pressed }) => [
                       styles.row,
                       pressed && { backgroundColor: theme.backgroundSelected },
@@ -369,10 +382,19 @@ export default function ServicesScreen() {
                           .join(' · ') || ' '}
                       </ThemedText>
                     </View>
-                    {working ? (
+                    {working(s.name) ? (
                       <ActivityIndicator />
                     ) : (
-                      <ThemedText style={[styles.state, { color: c }]}>{KIND_LABEL[k]}</ThemedText>
+                      <View style={styles.right}>
+                        <ThemedText style={[styles.state, { color: c }]}>
+                          {KIND_LABEL[k]}
+                        </ThemedText>
+                        {k === 'running' && !!info?.memory && (
+                          <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+                            {formatBytes(info.memory)}
+                          </ThemedText>
+                        )}
+                      </View>
                     )}
                   </Pressable>
                 );
@@ -424,13 +446,31 @@ export default function ServicesScreen() {
           )}
         </>
       )}
+
+      {openService && (
+        <ServiceSheet
+          key={openService.name}
+          serverId={id}
+          service={openService}
+          info={infoOf(openService.name)}
+          autostart={windows ? undefined : autoOf(openService.name)}
+          detailed={systemd && !windows}
+          busy={working(openService.name)}
+          onAct={(a) =>
+            a === 'boot-on' || a === 'boot-off'
+              ? void setAutostart(openService, a === 'boot-on')
+              : void act(openService, a)
+          }
+          onGo={go}
+          onClose={() => setOpened(null)}
+        />
+      )}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  loader: { marginTop: 24 },
   card: { borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
@@ -456,6 +496,7 @@ const styles = StyleSheet.create({
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
   name: { fontSize: 16, lineHeight: 21 },
+  right: { alignItems: 'flex-end' },
   state: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
   toggle: { alignItems: 'center', paddingVertical: 8 },
 });

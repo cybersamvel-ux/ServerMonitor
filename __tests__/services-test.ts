@@ -14,11 +14,19 @@
 import {
   AUTOSTART_COMMAND,
   autostartCommand,
+  failureText,
   isSystemService,
   parseAutostart,
+  parseInstalled,
+  parseServiceDetail,
+  serviceActionCommand,
+  serviceDetailCommand,
   serviceKind,
   shortService,
 } from "@/lib/services";
+
+jest.mock("@/lib/agent", () => ({ runShell: jest.fn() }));
+jest.mock("@/lib/action-log", () => ({ logged: jest.fn() }));
 
 const OPENRC = `A backlight disabled
 A binfmt disabled
@@ -138,6 +146,8 @@ describe("services helpers", () => {
     expect(serviceKind(s("deactivating", "stop"))).toBe("starting");
     expect(serviceKind(s("inactive", "dead"))).toBe("stopped");
     expect(serviceKind(s("weird", ""))).toBe("stopped");
+    // Falls and is started again and again.
+    expect(serviceKind(s("activating", "auto-restart"))).toBe("failed");
   });
 
   test("isSystemService per init", () => {
@@ -178,5 +188,68 @@ describe("services helpers", () => {
       "systemctl disable nginx",
     );
     expect(() => autostartCommand("x; rm -rf /", true)).toThrow();
+  });
+});
+
+describe("installed services with systemd", () => {
+  const r = parseInstalled(`A ssh.service disabled
+A nginx.service disabled
+A docker.service enabled
+A cups.service disabled
+W ssh.socket
+W docker.socket
+UP 1000
+I ssh.service 4194304 400 ssh.socket
+I nginx.service - - -
+I docker.service 83886080 1200 docker.socket
+I cups.service - - cups.socket cups.path
+M docker.service 52428800
+__AUTO_OK__`)!;
+  test("a service its socket starts is not \"off at boot\"", () => {
+    expect(r.auto.get("ssh.service")).toBe("fixed");
+    expect(r.info.get("ssh.service")).toEqual({ memory: 4194304, age: 600, via: ["ssh.socket"] });
+    expect(r.auto.get("nginx.service")).toBe("off");
+    // Its sockets are off too.
+    expect(r.auto.get("cups.service")).toBe("off");
+    expect(r.auto.get("docker.service")).toBe("on");
+  });
+  test("a start time after the uptime is dropped", () => {
+    expect(r.info.get("docker.service")?.age).toBeUndefined();
+    expect(r.info.get("docker.service")?.memory).toBe(52428800);
+  });
+});
+
+describe("one service", () => {
+  test("detail", () => {
+    const d = parseServiceDetail({
+      stdout: `MainPID=812
+ActiveState=failed
+SubState=failed
+Result=exit-code
+ExecMainStatus=1
+NRestarts=3
+TasksCurrent=[not set]
+CanReload=yes
+port=tcp 0.0.0.0:80
+port=tcp [::]:80
+port=tcp 127.0.0.1:9000
+log=2026-12-19T08:50:48+0000 web nginx[12]: bind() to 0.0.0.0:80 failed
+__SD_OK__`,
+    });
+    expect(d).toMatchObject({ pid: 812, restarts: 3, canReload: true, tasks: undefined });
+    expect(d.ports[0]).toBe("80");
+    expect(d.ports[1]).toMatch(/^9000 \(/);
+    expect(d.log).toEqual(["19.12 08:50:48  bind() to 0.0.0.0:80 failed"]);
+    expect(failureText(d)).toContain("1");
+    expect(failureText({ result: "success", sub: "running" })).toBeNull();
+    expect(serviceDetailCommand("x; rm")).toBeNull();
+  });
+  test("actions", () => {
+    const restart = serviceActionCommand("nginx.service", "restart");
+    expect(restart.indexOf("nginx -t")).toBeLessThan(restart.indexOf("systemctl restart"));
+    expect(serviceActionCommand("docker", "stop", ["docker.socket"])).toContain(
+      "systemctl stop docker.socket docker.service",
+    );
+    expect(() => serviceActionCommand("a b", "stop")).toThrow();
   });
 });
