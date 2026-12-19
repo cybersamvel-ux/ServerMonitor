@@ -3,7 +3,12 @@ import path from 'path';
 
 import {
   ADMINER_PORT,
+  createDbScript,
   DB_COMMAND,
+  dumpSource,
+  restoreScript,
+  uninstallScript,
+  type Db,
   DUMPS_DIR,
   panelTitle,
   parseDatabases,
@@ -17,7 +22,10 @@ import {
 // (keys in db0 and db2), started by hand (no systemd). NOTE: run with the host-PostgreSQL check
 // patched to `ls /usr/lib/postgresql/*/bin/postgres` — the original check never matches on Debian
 // (see the last test in this file).
-const DEBIAN = fs.readFileSync(path.join(__dirname, 'fixtures', 'databases', 'debian-host.txt'), 'utf8');
+const DEBIAN = fs.readFileSync(
+  path.join(__dirname, 'fixtures', 'databases', 'debian-host.txt'),
+  'utf8',
+);
 
 // Hand-written from psql / mysql / redis-cli error texts: Docker containers that refuse the login,
 // a stopped one, and Mongo.
@@ -190,10 +198,16 @@ __DBCONF_OK__
     });
   });
   test('duplicates dropped, CRLF, empty, no marker', () => {
-    expect(parseDbConfigs('mongo\t/etc/mongod.conf\r\nmongo\t/etc/mongod.conf\r\n__DBCONF_OK__\r\n').mongo).toEqual([
-      '/etc/mongod.conf',
-    ]);
-    expect(parseDbConfigs('__DBCONF_OK__')).toEqual({ postgres: [], mysql: [], redis: [], mongo: [] });
+    expect(
+      parseDbConfigs('mongo\t/etc/mongod.conf\r\nmongo\t/etc/mongod.conf\r\n__DBCONF_OK__\r\n')
+        .mongo,
+    ).toEqual(['/etc/mongod.conf']);
+    expect(parseDbConfigs('__DBCONF_OK__')).toEqual({
+      postgres: [],
+      mysql: [],
+      redis: [],
+      mongo: [],
+    });
     expect(() => parseDbConfigs('')).toThrow(/\S/);
   });
 });
@@ -245,4 +259,64 @@ describe('parseDbPrecheck', () => {
     expect(r.busy.size + r.pkgs.size).toBe(0);
     expect(() => parseDbPrecheck('port=5432')).toThrow(/\S/);
   });
+});
+
+test('"admin" is hidden only in MongoDB: elsewhere it is somebody’s database', () => {
+  const d = parseDatabases(
+    '== DB postgres docker active pg\nsize|admin|10\nsize|config|5\n== DB mongo docker active m\nsize|admin|10\nsize|shop|1\n__DB_OK__',
+  );
+  expect(d.map((x) => x.sizes.map((s) => s.name))).toEqual([['admin', 'config'], ['shop']]);
+});
+
+const db = (kind: Db['kind'], where: Db['where'], name: string): Db => ({
+  kind,
+  where,
+  name,
+  active: true,
+  sizes: [],
+});
+
+describe('dumpSource', () => {
+  const dbs = [
+    db('postgres', 'docker', 'a-chat'),
+    db('postgres', 'docker', 'a-chat-postgres-1'),
+    db('mysql', 'host', 'mariadb'),
+  ];
+  test('finds the longest matching server, dashes in names', () => {
+    const r = dumpSource('docker-a-chat-postgres-1-my-db-20261219-101500.dump', dbs);
+    expect([r.kind, r.db?.name, r.name]).toEqual(['postgres', 'a-chat-postgres-1', 'my-db']);
+    expect(dumpSource('host-mariadb-shop-20261219-101500.sql.gz', dbs).name).toBe('shop');
+  });
+  test('unknown server: only the kind', () => {
+    expect(dumpSource('docker-gone-x-20261219-101500.dump', dbs)).toEqual({ kind: 'postgres' });
+    expect(dumpSource('notes.txt', dbs)).toEqual({ kind: null });
+  });
+});
+
+describe('restore', () => {
+  const pg = db('postgres', 'docker', 'pg');
+  test('the current database is dumped before it is replaced, in one transaction', () => {
+    const s = restoreScript(pg, 'x.dump', 'shop', 'shop', true);
+    expect(s.indexOf('pg_dump')).toBeGreaterThan(0);
+    expect(s.indexOf('pg_dump')).toBeLessThan(s.indexOf('pg_restore'));
+    expect(s).toContain('-1 --clean --if-exists');
+    expect(s).not.toContain('drop database');
+  });
+  test('names that could break out are refused; Redis and an unknown Mongo dump too', () => {
+    expect(() => restoreScript(pg, 'x.dump', 'shop', 'a"; drop', false)).toThrow(/Имя базы/);
+    expect(() => restoreScript(pg, '../x.dump', 'shop', 'a', false)).toThrow();
+    expect(() => restoreScript(db('redis', 'host', 'redis'), 'x.rdb', 'all', 'a', false)).toThrow();
+    expect(() =>
+      restoreScript(db('mongo', 'host', 'mongod'), 'x.archive.gz', undefined, 'a', false),
+    ).toThrow();
+    expect(() => createDbScript(pg, "a'b", 'Passw0rd12')).toThrow(/Имя/);
+  });
+});
+
+test('uninstall: data goes only after the packages are gone', () => {
+  const s = uninstallScript('STOP', 'START', 'mysql', true);
+  expect(s.indexOf('[ -z "$(list)" ]')).toBeLessThan(s.indexOf('rm -rf'));
+  expect(s.indexOf('[ -n "$L" ]')).toBeLessThan(s.indexOf('STOP'));
+  expect(s).not.toMatch(/rm -rf .*\/etc\/mysql/);
+  expect(uninstallScript('STOP', 'START', 'mysql', false)).not.toContain('rm -rf');
 });

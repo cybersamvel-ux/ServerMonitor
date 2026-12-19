@@ -1,10 +1,12 @@
+import * as Clipboard from 'expo-clipboard';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { ActivityIndicator, Alert, Platform, StyleSheet } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, Alert, Platform } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
-import { ThemedText } from '@/components/themed-text';
+import { askText } from '@/components/text-prompt';
 import { confirmAction, ErrorText } from '@/components/ui';
 import { PanelNotice } from '@/components/panel-notice';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -30,7 +32,10 @@ import {
   type DbKind,
   type InstallableDb,
   deleteDump,
-  dumpDatabase,
+  createDb,
+  dumpDatabases,
+  dumpSource,
+  restoreDump,
   DUMPS_COMMAND,
   DUMPS_DIR,
   parseDatabases,
@@ -39,11 +44,11 @@ import {
   type Db,
   type DumpFile,
 } from '@/lib/databases';
+import { genPassword } from '@/lib/docker-run';
 import { download } from '@/lib/files';
 import { when } from '@/lib/history';
 import { locale, tr } from '@/lib/i18n';
 import { formatBytes } from '@/lib/metrics';
-import { useTheme } from '@/hooks/use-theme';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState } from '@/lib/refresh-tracker';
@@ -127,16 +132,18 @@ function summary(d: Db) {
 
 export default function DatabasesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const theme = useTheme();
   const q = useShellQuery(id, DB_COMMAND, parse, { root: true });
   const dumps = useShellQuery(id, DUMPS_COMMAND, parseD, { root: true });
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const dbs = q.data ?? [];
+  /** The database server whose whole list is open. */
+  const [all, setAll] = useState('');
   const conf = useShellQuery(id, DB_CONFIGS_COMMAND, parseC, { root: true });
   const panels = useShellQuery(id, DB_PANELS_COMMAND, parseP, { root: true });
   const pre = useShellQuery(id, DB_PRECHECK_COMMAND, parsePre, { root: true });
   const refreshAll = () => {
     q.refresh();
+    dumps.refresh();
     conf.refresh();
     panels.refresh();
     pre.refresh();
@@ -159,6 +166,20 @@ export default function DatabasesScreen() {
     } finally {
       setBusy(null);
     }
+  };
+
+  /** Deletes or overwrites data: the name has to be typed. */
+  const typedOk = async (title: string, text: string, word: string, what: string) => {
+    const typed = await askText({
+      title,
+      message: `${text} ${tr(`Чтобы подтвердить, введите ${what}: ${word}`, `To confirm, type ${what}: ${word}`)}`,
+    });
+    if (typed != null && typed !== word)
+      Alert.alert(
+        tr('Ничего не сделано', 'Nothing was done'),
+        tr('Имя не совпало.', 'The name didn’t match.'),
+      );
+    return typed === word;
   };
 
   const install = async (kind: InstallableDb) => {
@@ -190,27 +211,38 @@ export default function DatabasesScreen() {
         {
           text: tr('Удалить программу, данные оставить', 'Remove the program, keep data'),
           destructive: true,
-          run: () => act(key, () => uninstallDb(s, d, false), tr('Удалено', 'Removed')),
+          run: async () => {
+            if (
+              await confirmAction(
+                tr(`Удалить ${DB_NAMES[d.kind]}?`, `Remove ${DB_NAMES[d.kind]}?`),
+                tr(
+                  'База остановится. Файлы данных останутся на диске: если поставить ту же версию снова, базы вернутся.',
+                  'The database stops. Its data files stay on the disk: install the same version again and the databases are back.',
+                ),
+                tr('Удалить', 'Remove'),
+              )
+            )
+              void act(key, () => uninstallDb(s, d, false), tr('Удалено', 'Removed'));
+          },
         },
         {
-          text: tr('Удалить вместе со всеми данными', 'Remove with all data'),
+          text: tr('Удалить вместе со всеми данными…', 'Remove with all data…'),
           destructive: true,
-          run: () =>
-            Alert.alert(
-              tr('Удалить все базы безвозвратно?', 'Delete all databases for good?'),
-              tr(
-                'Папка с данными и конфиги будут стёрты. Вернуть можно только из дампа.',
-                'The data folder and configs are wiped. Only a dump can bring them back.',
-              ),
-              [
-                { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-                {
-                  text: tr('Удалить всё', 'Delete everything'),
-                  style: 'destructive',
-                  onPress: () => act(key, () => uninstallDb(s, d, true), tr('Удалено', 'Removed')),
-                },
-              ],
-            ),
+          run: async () => {
+            const list = d.sizes.map((x) => x.name).join(', ');
+            if (
+              await typedOk(
+                tr('Удалить все базы безвозвратно?', 'Delete all databases for good?'),
+                tr(
+                  `Сотрутся все данные и конфиги${list ? `, в том числе базы ${list}` : ''}. Вернуть можно только из дампа.`,
+                  `All data and configs are wiped${list ? `, including ${list}` : ''}. Only a dump can bring them back.`,
+                ),
+                s.name.trim(),
+                tr('имя сервера', 'the server’s name'),
+              )
+            )
+              void act(key, () => uninstallDb(s, d, true), tr('Удалено', 'Removed'));
+          },
         },
       ],
     );
@@ -293,8 +325,8 @@ export default function DatabasesScreen() {
       tr(`Установить ${ROW_TITLE[kind]}`, `Install ${ROW_TITLE[kind]}`),
       have.length
         ? tr(
-            `Уже есть: ${have.join(', ')}. Обычно вторая не нужна — новую базу данных можно создать в существующей (например, через Adminer).`,
-            `Already here: ${have.join(', ')}. Usually you don’t need a second one — create a new database inside the existing one (e.g. with Adminer).`,
+            `Уже есть: ${have.join(', ')}. Обычно вторая не нужна — новую базу данных можно создать в существующей: нажмите на неё и выберите «Создать базу».`,
+            `Already here: ${have.join(', ')}. Usually you don’t need a second one — create a new database inside the existing one: tap it and choose “New database”.`,
           )
         : hostHas
           ? tr(
@@ -324,15 +356,74 @@ export default function DatabasesScreen() {
   };
   const panelList = panels.data ?? [];
 
-  const dump = async (d: Db, dbName: string) => {
+  /** "shop · a-chat-postgres-1" instead of a file name that doesn't fit. */
+  const dumpTitle = (f: DumpFile) => {
+    const src = dumpSource(f.file, dbs);
+    return src.db
+      ? `${src.kind === 'redis' ? 'Redis' : src.name} · ${src.db.where === 'host' ? DB_NAMES[src.db.kind] : src.db.name}`
+      : f.file;
+  };
+
+  const dump = async (d: Db, names: string[]) => {
     const s = getServer(id);
     if (!s || busy) return;
-    const key = `dump:${d.where}:${d.name}:${dbName}`;
-    setBusy(key);
+    const one = names.length === 1 && d.kind !== 'redis';
+    setBusy(one ? `dump:${d.where}:${d.name}:${names[0]}` : `${d.where}:${d.name}`);
     try {
-      const file = await dumpDatabase(s, d, dbName);
+      const files = await dumpDatabases(s, d, names);
+      Alert.alert(
+        tr('Дамп готов', 'Dump ready'),
+        files.length === 1
+          ? files[0]
+          : tr(`Файлов: ${files.length}, в ${DUMPS_DIR}`, `${files.length} files in ${DUMPS_DIR}`),
+      );
+    } catch (e) {
+      Alert.alert(
+        tr('Не получилось', 'Something went wrong'),
+        (e instanceof Error ? e.message : String(e)).replace(/^__FILE__/gm, '✓ '),
+      );
+    } finally {
       dumps.refresh();
-      Alert.alert(tr('Дамп готов', 'Dump ready'), file);
+      setBusy(null);
+    }
+  };
+
+  /** A new database with its own user; the password is shown once. */
+  const create = async (d: Db) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    const name = (
+      await askText({
+        title: tr('Новая база', 'New database'),
+        message: tr(
+          'Имя латиницей. Создам базу и пользователя с таким же именем и своим паролем.',
+          'A name in Latin letters. Creates the database and a user of the same name with its own password.',
+        ),
+      })
+    )?.trim();
+    if (!name) return;
+    setBusy(`${d.where}:${d.name}`);
+    try {
+      const url = await createDb(s, d, name, genPassword());
+      q.refresh();
+      Alert.alert(
+        tr(`База ${name} создана`, `Database ${name} created`),
+        `${url}\n\n${
+          d.where === 'docker'
+            ? tr(
+                'Этот адрес для контейнеров в той же сети Docker. Пароль больше нигде не показывается, сохраните его.',
+                'This address is for containers in the same Docker network. The password isn’t shown again, save it.',
+              )
+            : tr(
+                'Адрес для программ на этом сервере. Пароль больше нигде не показывается, сохраните его.',
+                'The address for programs on this server. The password isn’t shown again, save it.',
+              )
+        }`,
+        [
+          { text: tr('Закрыть', 'Close'), style: 'cancel' },
+          { text: tr('Скопировать', 'Copy'), onPress: () => void Clipboard.setStringAsync(url) },
+        ],
+      );
     } catch (e) {
       Alert.alert(
         tr('Не получилось', 'Something went wrong'),
@@ -343,10 +434,112 @@ export default function DatabasesScreen() {
     }
   };
 
+  const restore = async (f: DumpFile, d: Db, from: string | undefined, replace: boolean) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    let into = from ?? '';
+    if (replace) {
+      const ok = await typedOk(
+        tr(`Вернуть ${into} из дампа?`, `Restore ${into} from the dump?`),
+        tr(
+          `Таблицы базы заменятся на те, что были ${when(f.at / 1000)}: всё, что записано позже, пропадёт. Текущее содержимое сначала сохранится отдельным дампом. Приложения на это время лучше остановить.`,
+          `The database’s tables are replaced with the ones from ${when(f.at / 1000)}: anything written later is gone. The current content is saved to a separate dump first. Better stop the apps meanwhile.`,
+        ),
+        into,
+        tr('имя базы', 'the database’s name'),
+      );
+      if (!ok) return;
+    } else {
+      const free = from && !d.sizes.some((x) => x.name === from);
+      const typed = await askText({
+        title: tr('Восстановить в новую базу', 'Restore to a new database'),
+        message: tr(
+          'Существующие базы не изменятся. Имя новой базы:',
+          'Existing databases don’t change. The new database’s name:',
+        ),
+        value: from ? (free ? from : `${from}_restored`) : '',
+      });
+      into = typed?.trim() ?? '';
+      if (!into) return;
+      if (d.sizes.some((x) => x.name === into)) {
+        Alert.alert(
+          tr('Такая база уже есть', 'This database exists'),
+          tr('Выберите другое имя.', 'Choose another name.'),
+        );
+        return;
+      }
+    }
+    setBusy(f.file);
+    try {
+      const old = await restoreDump(s, d, f.file, from, into, replace);
+      Alert.alert(
+        tr('Восстановлено', 'Restored'),
+        replace
+          ? tr(
+              `База ${into}. Прежнее содержимое: ${old}`,
+              `Database ${into}. Previous content: ${old}`,
+            )
+          : d.kind === 'mysql'
+            ? tr(
+                `База ${into}. Доступ к ней пока только у администратора.`,
+                `Database ${into}. Only the administrator has access to it for now.`,
+              )
+            : tr(`База ${into}`, `Database ${into}`),
+      );
+    } catch (e) {
+      Alert.alert(
+        tr('Не восстановлено', 'Not restored'),
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      q.refresh();
+      dumps.refresh();
+      setBusy(null);
+    }
+  };
+
   const dumpMenu = (f: DumpFile) => {
     const s = getServer(id);
     if (!s) return;
-    showSheet(f.file, `${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}`, [
+    const src = dumpSource(f.file, dbs);
+    const usable = dbs.filter((d) => d.active && !d.error && d.kind === src.kind);
+    // Known where it came from: back there. Otherwise into any database server of its kind.
+    const targets = src.db
+      ? usable.filter((d) => d === src.db)
+      : src.kind === 'postgres' || src.kind === 'mysql'
+        ? usable
+        : [];
+    const about =
+      src.kind === 'redis'
+        ? tr(
+            ' Снимок Redis восстанавливается вручную: остановите Redis и положите файл вместо dump.rdb.',
+            ' A Redis snapshot is restored by hand: stop Redis and put the file in place of dump.rdb.',
+          )
+        : !targets.length && q.data
+          ? tr(
+              ' Чтобы восстановить, нужна работающая база, из которой он сделан.',
+              ' To restore it, the database it was made from has to be running.',
+            )
+          : '';
+    showSheet(f.file, `${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}.${about}`, [
+      ...(src.kind === 'redis'
+        ? []
+        : targets.slice(0, 4).map((d) => ({
+            text:
+              targets.length > 1
+                ? tr(`В новую базу на ${d.name}`, `To a new database on ${d.name}`)
+                : tr('Восстановить в новую базу', 'Restore to a new database'),
+            run: () => void restore(f, d, src.name, false),
+          }))),
+      ...(src.db && src.name && targets.length && src.db.sizes.some((x) => x.name === src.name)
+        ? [
+            {
+              text: tr(`Заменить базу ${src.name}…`, `Replace the database ${src.name}…`),
+              destructive: true,
+              run: () => void restore(f, src.db!, src.name, true),
+            },
+          ]
+        : []),
       {
         text: tr('Скачать на телефон', 'Download to the phone'),
         run: async () => {
@@ -399,13 +592,33 @@ export default function DatabasesScreen() {
       d.where === 'docker' ? tr('в контейнере Docker', 'in a Docker container') : undefined,
       [
         ...(d.active && !d.error && d.kind === 'redis'
-          ? [{ text: tr('Снимок данных (RDB)', 'Data snapshot (RDB)'), run: () => dump(d, 'all') }]
+          ? [
+              {
+                text: tr('Снимок данных (RDB)', 'Data snapshot (RDB)'),
+                run: () => void dump(d, ['all']),
+              },
+            ]
           : []),
-        ...(d.active && !d.error && d.kind !== 'redis'
-          ? d.sizes.slice(0, 6).map((x) => ({
-              text: tr(`Дамп базы ${x.name}`, `Dump database ${x.name}`),
-              run: () => dump(d, x.name),
-            }))
+        ...(d.active && !d.error && (d.kind === 'postgres' || d.kind === 'mysql')
+          ? [{ text: tr('Создать базу…', 'New database…'), run: () => void create(d) }]
+          : []),
+        ...(d.active && !d.error && d.kind !== 'redis' && d.sizes.length
+          ? [
+              {
+                text:
+                  d.sizes.length > 1
+                    ? tr(
+                        `Дамп всех баз (${d.sizes.length})`,
+                        `Dump all databases (${d.sizes.length})`,
+                      )
+                    : tr(`Дамп базы ${d.sizes[0].name}`, `Dump database ${d.sizes[0].name}`),
+                run: () =>
+                  void dump(
+                    d,
+                    d.sizes.map((x) => x.name),
+                  ),
+              },
+            ]
           : []),
         {
           text: tr('Журнал', 'Log'),
@@ -507,15 +720,16 @@ export default function DatabasesScreen() {
               }
               subtitle={summary(d)}
               right={busy === key ? <ActivityIndicator /> : undefined}
+              chevron={busy !== key}
               onPress={() => menu(d)}
             />
-            {d.sizes.slice(0, 12).map((x) => (
+            {d.sizes.slice(0, all === key ? undefined : 12).map((x) => (
               <ListRow
                 key={x.name}
                 icon={{ ios: 'tablecells', android: 'table_chart', web: 'table_chart' }}
                 iconColor="#8E8E93"
                 title={x.name}
-                subtitle={`${formatBytes(x.bytes)}${d.active ? tr(' · нажмите для дампа', ' · tap to dump') : ''}`}
+                subtitle={`${formatBytes(x.bytes)}${d.active && !d.error ? tr(' · нажмите для дампа', ' · tap to dump') : ''}`}
                 right={
                   busy === `dump:${d.where}:${d.name}:${x.name}` ? <ActivityIndicator /> : undefined
                 }
@@ -530,18 +744,22 @@ export default function DatabasesScreen() {
                           ),
                           [
                             { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-                            { text: tr('Сделать дамп', 'Dump'), onPress: () => dump(d, x.name) },
+                            {
+                              text: tr('Сделать дамп', 'Dump'),
+                              onPress: () => void dump(d, [x.name]),
+                            },
                           ],
                         )
                     : undefined
                 }
               />
             ))}
-            {d.sizes.length > 12 && (
+            {d.sizes.length > 12 && all !== key && (
               <ListRow
                 icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
                 iconColor="#8E8E93"
                 title={tr(`ещё ${d.sizes.length - 12}`, `${d.sizes.length - 12} more`)}
+                onPress={() => setAll(key)}
               />
             )}
             {d.where === 'host' &&
@@ -589,13 +807,18 @@ export default function DatabasesScreen() {
         );
       })}
       {!!dumps.data?.length && (
-        <ListSection header={tr('Дампы', 'Dumps')} footer={DUMPS_DIR}>
+        <ListSection
+          header={tr('Дампы', 'Dumps')}
+          footer={tr(
+            `Нажмите на дамп, чтобы скачать его или восстановить. Лежат в ${DUMPS_DIR}.`,
+            `Tap a dump to download or restore it. Kept in ${DUMPS_DIR}.`,
+          )}>
           {dumps.data.map((f) => (
             <ListRow
               key={f.file}
               icon={{ ios: 'doc.zipper', android: 'folder_zip', web: 'folder_zip' }}
               iconColor="#FF9F0A"
-              title={f.file}
+              title={dumpTitle(f)}
               subtitle={`${when(f.at / 1000)} · ${formatBytes(f.kb * 1024)}`}
               right={busy === f.file ? <ActivityIndicator /> : undefined}
               onPress={() => dumpMenu(f)}
@@ -608,8 +831,8 @@ export default function DatabasesScreen() {
         <ListSection
           header={tr('Веб-панель', 'Web panel')}
           footer={tr(
-            'Таблицы, запросы и пользователи в браузере. Панель открывается через SSH-туннель — в интернет ничего не выставляется. В Adminer сервер базы — 127.0.0.1 (для контейнеров — их опубликованный порт).',
-            'Tables, queries and users in a browser. The panel opens through the SSH tunnel — nothing is exposed to the internet. In Adminer the database server is 127.0.0.1 (for containers, their published port).',
+            'Открывается через SSH-туннель, в интернет ничего не выставляется. Для входа в Adminer: сервер 127.0.0.1, пользователь и пароль базы.',
+            'Opens through the SSH tunnel, nothing is exposed to the internet. To log in to Adminer: server 127.0.0.1, the database’s user and password.',
           )}>
           {panelList.map((p) => (
             <ListRow
@@ -638,8 +861,8 @@ export default function DatabasesScreen() {
               iconColor="#34C759"
               title={tr('Поставить Adminer', 'Set up Adminer')}
               subtitle={tr(
-                'Одна панель для PostgreSQL, MySQL, MongoDB. Нужен Docker',
-                'One panel for PostgreSQL, MySQL, MongoDB. Needs Docker',
+                'Одна панель для PostgreSQL и MySQL. Нужен Docker',
+                'One panel for PostgreSQL and MySQL. Needs Docker',
               )}
               right={busy === 'adminer' ? <ActivityIndicator /> : undefined}
               onPress={() => {
@@ -670,8 +893,8 @@ export default function DatabasesScreen() {
         <ListSection
           header={tr('Установить базу', 'Install a database')}
           footer={tr(
-            'На сервер — пакетом из репозитория системы, слушает только 127.0.0.1. В Docker — контейнером из каталога, порт и пароль можно поменять в форме. Уже установленные и занятые порты учитываются.',
-            'On the server — a system package, listening on 127.0.0.1 only. In Docker — a container from the catalog; the port and password can be changed in the form. Existing databases and taken ports are taken into account.',
+            'Пакетом на сервер или контейнером в Docker. Занятые порты учитываются.',
+            'As a package on the server or a container in Docker. Taken ports are taken into account.',
           )}>
           {INSTALL_ROWS.map((r) => {
             const have = existing(r.kind);
@@ -701,20 +924,6 @@ export default function DatabasesScreen() {
           })}
         </ListSection>
       )}
-
-      {dbs.length > 0 && (
-        <ThemedText style={[styles.note, { color: theme.textSecondary }]}>
-          {tr(
-            'Нажмите на базу: перезапуск, журнал, дампы. Вход — как настроили пакеты: postgres через su, MySQL root по сокету или debian.cnf, пароль Redis из redis.conf; в Docker — из переменных контейнера.',
-            'Tap a database: restart, log, dumps. Login uses what the packages set up: postgres via su, MySQL root via socket or debian.cnf, the Redis password from redis.conf; in Docker, the container variables.',
-          )}
-        </ThemedText>
-      )}
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
-  note: { fontSize: 13, lineHeight: 18, textAlign: 'center', paddingHorizontal: 12 },
-});
