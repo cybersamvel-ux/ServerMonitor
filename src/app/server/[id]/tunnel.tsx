@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as WebBrowser from 'expo-web-browser';
 import { WebView } from 'react-native-webview';
@@ -9,6 +9,7 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, Input } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -219,27 +220,25 @@ export default function TunnelScreen() {
       );
     return (
       <View style={[styles.fill, { backgroundColor: theme.background, paddingTop: headerHeight }]}>
-        <Stack.Screen
-          options={{
-            title: `${open.title} · :${open.port}`,
-            headerRight: () => (
-              <View style={styles.headerButtons}>
-                <Pressable onPress={inSafari} hitSlop={10}>
-                  <ThemedText style={{ color: theme.accent }}>Safari</ThemedText>
-                </Pressable>
-                <Pressable onPress={() => setReload((n) => n + 1)} hitSlop={10}>
-                  <ThemedText style={{ color: theme.accent }}>
-                    {tr('Обновить', 'Reload')}
-                  </ThemedText>
-                </Pressable>
-                <Pressable onPress={stop} hitSlop={10}>
-                  <ThemedText style={{ color: theme.accent, fontWeight: '600' }}>
-                    {tr('Закрыть', 'Close')}
-                  </ThemedText>
-                </Pressable>
-              </View>
-            ),
-          }}
+        <Stack.Screen options={{ title: `${open.title} · :${open.port}` }} />
+        <HeaderActions
+          actions={[
+            {
+              icon: { ios: 'safari', android: 'open_in_browser' },
+              label: tr('Открыть в браузере', 'Open in the browser'),
+              onPress: inSafari,
+            },
+            {
+              icon: { ios: 'arrow.clockwise', android: 'refresh' },
+              label: tr('Обновить', 'Reload'),
+              onPress: () => setReload((n) => n + 1),
+            },
+            {
+              icon: { ios: 'xmark', android: 'close' },
+              label: tr('Закрыть', 'Close'),
+              onPress: stop,
+            },
+          ]}
         />
         {reconnecting && (
           <View style={[styles.banner, { backgroundColor: theme.warning }]}>
@@ -408,7 +407,6 @@ const styles = StyleSheet.create({
   pad: { padding: 12, gap: 10 },
   portRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   scheme: { width: 140 },
-  headerButtons: { flexDirection: 'row', gap: 16 },
   webLoader: { position: 'absolute', top: 40, left: 0, right: 0 },
   webError: { flex: 1, padding: 24, gap: 14, justifyContent: 'center' },
   small: { fontSize: 13, lineHeight: 18 },

@@ -1,10 +1,10 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { SymbolView } from 'expo-symbols';
-import { Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Linking, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, ErrorText, Input } from '@/components/ui';
 import { SkeletonSection } from '@/components/skeleton';
@@ -137,7 +137,7 @@ export default function DockerHubScreen() {
   if (repo)
     return (
       <Screen>
-        <Stack.Screen options={{ title: repo.name, headerRight: () => null }} />
+        <Stack.Screen options={{ title: repo.name }} />
         <ListSection>
           <ListRow
             icon={
@@ -224,42 +224,28 @@ export default function DockerHubScreen() {
       <Stack.Screen
         options={{
           title: filter === 'all' ? 'Docker Hub' : FILTERS.find(([f]) => f === filter)![1],
-          headerRight: () => (
-            <Pressable
-              hitSlop={8}
-              accessibilityLabel={tr('Фильтр', 'Filter')}
-              onPress={() =>
-                showSheet(
-                  tr('Показывать', 'Show'),
-                  undefined,
-                  FILTERS.map(([f, label]) => ({
-                    text: `${filter === f ? '✓ ' : ''}${label}`,
-                    run: () => setFilter(f),
-                  })),
-                )
-              }
-              style={styles.headerButton}>
-              <SymbolView
-                name={
-                  filter === 'all'
-                    ? {
-                        ios: 'line.3.horizontal.decrease.circle',
-                        android: 'filter_list',
-                        web: 'filter_list',
-                      }
-                    : {
-                        ios: 'line.3.horizontal.decrease.circle.fill',
-                        android: 'filter_alt',
-                        web: 'filter_alt',
-                      }
-                }
-                size={20}
-                weight="medium"
-                tintColor={filter === 'all' ? theme.text : theme.accent}
-              />
-            </Pressable>
-          ),
         }}
+      />
+      <HeaderActions
+        actions={[
+          {
+            icon:
+              filter === 'all'
+                ? { ios: 'line.3.horizontal.decrease', android: 'filter_list' }
+                : { ios: 'line.3.horizontal.decrease.circle.fill', android: 'filter_alt' },
+            label: tr('Фильтр', 'Filter'),
+            color: filter === 'all' ? undefined : theme.accent,
+            onPress: () =>
+              showSheet(
+                tr('Показывать', 'Show'),
+                undefined,
+                FILTERS.map(([f, label]) => ({
+                  text: `${filter === f ? '✓ ' : ''}${label}`,
+                  run: () => setFilter(f),
+                })),
+              ),
+          },
+        ]}
       />
       <Input
         value={query}
@@ -329,5 +315,4 @@ export default function DockerHubScreen() {
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   spinner: { paddingVertical: Spacing.three },
-  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
 });

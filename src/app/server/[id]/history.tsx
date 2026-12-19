@@ -1,10 +1,11 @@
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -89,29 +90,20 @@ export default function AlertHistoryScreen() {
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
-      <Stack.Screen
-        options={{
-          headerRight: () =>
-            all.length > 0 ? (
-              <Pressable
-                hitSlop={8}
-                disabled={!!busy}
-                accessibilityLabel={tr('Очистить историю', 'Clear history')}
-                onPress={clear}
-                style={styles.headerButton}>
-                {busy ? (
-                  <ActivityIndicator />
-                ) : (
-                  <SymbolView
-                    name={{ ios: 'trash', android: 'delete', web: 'delete' }}
-                    size={18}
-                    weight="medium"
-                    tintColor={theme.danger}
-                  />
-                )}
-              </Pressable>
-            ) : null,
-        }}
+      <HeaderActions
+        actions={[
+          ...(all.length > 0
+            ? [
+                {
+                  icon: { ios: 'trash', android: 'delete' } as const,
+                  label: tr('Очистить историю', 'Clear history'),
+                  color: theme.danger,
+                  disabled: !!busy,
+                  onPress: clear,
+                },
+              ]
+            : []),
+        ]}
       />
       <ErrorText error={q.error} />
       {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
@@ -231,7 +223,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   center: { textAlign: 'center' },
   loader: { marginTop: 24 },
-  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   empty: { alignItems: 'center', gap: 8, paddingTop: 60, paddingHorizontal: 24 },
   emptyTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
   group: { gap: 6 },

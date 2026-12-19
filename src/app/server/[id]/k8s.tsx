@@ -1,13 +1,13 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { EdgeScroll } from '@/components/edge-scroll';
 import { Button } from '@/components/button';
 import { InfoRow, ListRow, ListSection } from '@/components/grouped-list';
 import { JobLog } from '@/components/job-log';
 import { Screen } from '@/components/screen';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, confirmAction, ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -314,22 +314,20 @@ export default function KubeScreen() {
 
   return (
     <Screen refreshing={q.loading && !!ov} onRefresh={q.refresh}>
-      <Stack.Screen
-        options={{
-          title: 'Kubernetes',
-          headerRight: ov
-            ? () => (
-                <Pressable onPress={pickNs} style={styles.headerBtn} hitSlop={8}>
-                  <SymbolView
-                    name={{ ios: 'square.stack.3d.up', android: 'layers', web: 'layers' }}
-                    size={19}
-                    weight="medium"
-                    tintColor={sel.ns ? theme.accent : theme.text}
-                  />
-                </Pressable>
-              )
-            : undefined,
-        }}
+      <Stack.Screen options={{ title: 'Kubernetes' }} />
+      <HeaderActions
+        actions={[
+          ...(ov
+            ? [
+                {
+                  icon: { ios: 'square.stack.3d.up', android: 'layers' } as const,
+                  label: tr('Пространство имён', 'Namespace'),
+                  color: sel.ns ? theme.accent : undefined,
+                  onPress: pickNs,
+                },
+              ]
+            : []),
+        ]}
       />
 
       {q.loading && !ov && !q.error && <ScreenSkeleton card={120} sections={[4]} />}
@@ -658,7 +656,6 @@ function NavRow({
 }
 
 const styles = StyleSheet.create({
-  headerBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   chips: { gap: Spacing.two, paddingVertical: Spacing.two },
   job: { marginTop: Spacing.three },
   note: { textAlign: 'center', marginTop: Spacing.three },

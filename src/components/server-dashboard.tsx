@@ -25,6 +25,7 @@ import { RebootSection, useServerReboot } from '@/components/server-reboot';
 import { LineChart } from '@/components/line-chart';
 import { Ring } from '@/components/ring';
 import { Screen } from '@/components/screen';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { confirmAction } from '@/components/ui';
@@ -170,12 +171,18 @@ export function ServerDashboard({ id, embedded = false }: { id: string; embedded
           <MoreButton onPress={serverMenu} />
         </View>
       ) : (
-        <Stack.Screen
-          options={{
-            title: server.name,
-            headerRight: () => <MoreButton onPress={serverMenu} />,
-          }}
-        />
+        <>
+          <Stack.Screen options={{ title: server.name }} />
+          <HeaderActions
+            actions={[
+              {
+                icon: { ios: 'ellipsis', android: 'more_vert' },
+                label: tr('Действия с сервером', 'Server actions'),
+                onPress: serverMenu,
+              },
+            ]}
+          />
+        </>
       )}
 
       {agentOutdated(

@@ -5,7 +5,7 @@ import { ALL_ORIENTATIONS } from '@/constants/theme';
 import * as Haptics from 'expo-haptics';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { type SymbolViewProps } from 'expo-symbols';
 import { useRef, useState } from 'react';
 import {
   ActionSheetIOS,
@@ -23,6 +23,7 @@ import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { PathBar } from '@/components/path-bar';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton, SkeletonSection, skeletonRows } from '@/components/skeleton';
@@ -407,16 +408,17 @@ export default function FilesScreen() {
             : dir === '/'
               ? tr('Весь диск', 'Whole disk')
               : (dir.split(/[\\/]/).filter(Boolean).pop() ?? dir),
-          headerRight: () => (
-            <Pressable onPress={addMenu} hitSlop={10} disabled={!q.data}>
-              <SymbolView
-                name={{ ios: 'plus', android: 'add', web: 'add' }}
-                size={22}
-                tintColor={theme.accent}
-              />
-            </Pressable>
-          ),
         }}
+      />
+      <HeaderActions
+        actions={[
+          {
+            icon: { ios: 'plus', android: 'add' },
+            label: tr('Добавить', 'Add'),
+            disabled: !q.data,
+            onPress: addMenu,
+          },
+        ]}
       />
 
       <ErrorText error={q.error} />

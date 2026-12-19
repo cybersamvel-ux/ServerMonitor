@@ -1,4 +1,4 @@
-import { Stack, router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState, type ReactNode } from 'react';
 import {
@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '@/components/button';
 import { HostWatch } from '@/components/host-watch';
 import { Screen } from '@/components/screen';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText, notify } from '@/components/ui';
 import { MaxContentWidth } from '@/constants/theme';
@@ -385,30 +386,15 @@ export default function AlertsScreen() {
           docker.refresh();
           systemd.refresh();
         }}>
-        <Stack.Screen
-          options={{
-            headerRight: () => (
-              <Pressable
-                hitSlop={8}
-                accessibilityLabel={tr('История срабатываний', 'Alert history')}
-                onPress={() => router.push({ pathname: '/server/[id]/history', params: { id } })}
-                style={styles.headerButton}>
-                <SymbolView
-                  name={{
-                    ios: 'clock.arrow.circlepath',
-                    android: 'history',
-                    web: 'history',
-                  }}
-                  size={19}
-                  weight="medium"
-                  tintColor={theme.text}
-                />
-                {firing.length > 0 && (
-                  <View style={[styles.headerBadge, { backgroundColor: theme.danger }]} />
-                )}
-              </Pressable>
-            ),
-          }}
+        <HeaderActions
+          actions={[
+            {
+              icon: { ios: 'clock.arrow.circlepath', android: 'history' },
+              label: tr('История срабатываний', 'Alert history'),
+              badge: firing.length,
+              onPress: () => router.push({ pathname: '/server/[id]/history', params: { id } }),
+            },
+          ]}
         />
         {/* Status */}
         <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
@@ -1665,8 +1651,6 @@ function ContainerToggle({
 const styles = StyleSheet.create({
   loginEditor: { gap: 8, paddingTop: 4 },
   flex: { flex: 1 },
-  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  headerBadge: { position: 'absolute', top: 4, right: 3, width: 8, height: 8, borderRadius: 4 },
   bold: { fontWeight: '600' },
   loader: { marginTop: 16 },
   card: { borderRadius: 16, padding: 16, gap: 12 },

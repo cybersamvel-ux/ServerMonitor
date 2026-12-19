@@ -20,6 +20,7 @@ import Animated, { ZoomIn } from 'react-native-reanimated';
 
 import { LogRow } from '@/components/log-row';
 import { SegmentedControl } from '@/components/segmented-control';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -166,22 +167,17 @@ export default function SystemLogsScreen() {
           headerTransparent: false,
           headerStyle: { backgroundColor: theme.background },
           headerShadowVisible: false,
-          headerRight: () => (
-            <Pressable
-              hitSlop={8}
-              accessibilityLabel={tr('Выгрузить логи', 'Export logs')}
-              disabled={!shown.length}
-              onPress={share}
-              style={styles.headerButton}>
-              <SymbolView
-                name={{ ios: 'square.and.arrow.up', android: 'ios_share', web: 'ios_share' }}
-                size={18}
-                weight="medium"
-                tintColor={shown.length ? theme.text : theme.textSecondary}
-              />
-            </Pressable>
-          ),
         }}
+      />
+      <HeaderActions
+        actions={[
+          {
+            icon: { ios: 'square.and.arrow.up', android: 'ios_share' },
+            label: tr('Выгрузить логи', 'Export logs'),
+            disabled: !shown.length,
+            onPress: share,
+          },
+        ]}
       />
 
       <View style={styles.toolbar}>
@@ -591,7 +587,6 @@ const styles = StyleSheet.create({
   bannerBusy: { alignSelf: 'flex-start', marginTop: 4 },
   screen: { flex: 1 },
   flex: { flex: 1 },
-  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   toolbar: { paddingTop: 8, gap: 8 },
   searchRow: { flexDirection: 'row', gap: 8, marginHorizontal: 16 },
   search: {

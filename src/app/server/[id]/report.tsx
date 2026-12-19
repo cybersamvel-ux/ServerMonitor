@@ -1,12 +1,12 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
+import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, Share, StyleSheet, View } from 'react-native';
+import { Share, StyleSheet, View } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -73,22 +73,18 @@ export default function ReportScreen() {
 
   return (
     <Screen refreshing={q.loading && !!h} onRefresh={q.refresh}>
-      <Stack.Screen
-        options={{
-          headerRight: () =>
-            s?.from ? (
-              <Pressable
-                hitSlop={8}
-                onPress={share}
-                accessibilityLabel={tr('Поделиться отчётом', 'Share report')}>
-                <SymbolView
-                  name={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
-                  size={20}
-                  tintColor={theme.accent}
-                />
-              </Pressable>
-            ) : null,
-        }}
+      <HeaderActions
+        actions={[
+          ...(s?.from
+            ? [
+                {
+                  icon: { ios: 'square.and.arrow.up', android: 'share' } as const,
+                  label: tr('Поделиться отчётом', 'Share report'),
+                  onPress: share,
+                },
+              ]
+            : []),
+        ]}
       />
       <SegmentedControl
         value={period}

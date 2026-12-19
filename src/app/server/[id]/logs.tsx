@@ -20,6 +20,7 @@ import {
 
 import { SegmentedControl } from '@/components/segmented-control';
 import { LogRow } from '@/components/log-row';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -231,22 +232,17 @@ export default function LogsScreen() {
           headerTransparent: false,
           headerStyle: { backgroundColor: theme.background },
           headerShadowVisible: false,
-          headerRight: () => (
-            <Pressable
-              hitSlop={8}
-              accessibilityLabel={tr('Выгрузить логи', 'Export logs')}
-              disabled={!entries.length}
-              onPress={exportLogs}
-              style={styles.headerButton}>
-              <SymbolView
-                name={{ ios: 'square.and.arrow.up', android: 'ios_share', web: 'ios_share' }}
-                size={18}
-                weight="medium"
-                tintColor={entries.length ? theme.text : theme.textSecondary}
-              />
-            </Pressable>
-          ),
         }}
+      />
+      <HeaderActions
+        actions={[
+          {
+            icon: { ios: 'square.and.arrow.up', android: 'ios_share' },
+            label: tr('Выгрузить логи', 'Export logs'),
+            disabled: !entries.length,
+            onPress: exportLogs,
+          },
+        ]}
       />
 
       {/* Toolbar */}
@@ -533,7 +529,6 @@ const styles = StyleSheet.create({
   },
   liveDot: { width: 8, height: 8, borderRadius: 4 },
   liveText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
-  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   toolbar: { paddingTop: 8, gap: 8 },
   search: {
     flex: 1,

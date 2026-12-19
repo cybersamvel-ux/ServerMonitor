@@ -1,4 +1,4 @@
-import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
@@ -8,6 +8,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { LineChart } from '@/components/line-chart';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
+import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton, Skeleton } from '@/components/skeleton';
@@ -103,39 +104,19 @@ export default function DockerScreen() {
 
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
-      <Stack.Screen
-        options={{
-          headerRight: () => (
-            <View style={styles.navRow}>
-              <Pressable
-                hitSlop={8}
-                accessibilityLabel={tr('Запустить контейнер', 'Start a container')}
-                onPress={() =>
-                  router.push({ pathname: '/server/[id]/docker-apps', params: { id } })
-                }
-                style={styles.headerButton}>
-                <SymbolView
-                  name={{ ios: 'plus', android: 'add', web: 'add' }}
-                  size={18}
-                  weight="medium"
-                  tintColor={theme.text}
-                />
-              </Pressable>
-              <Pressable
-                hitSlop={8}
-                accessibilityLabel={tr('Алерты по контейнерам', 'Container alerts')}
-                onPress={() => router.push({ pathname: '/server/[id]/alerts', params: { id } })}
-                style={styles.headerButton}>
-                <SymbolView
-                  name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
-                  size={18}
-                  weight="medium"
-                  tintColor={theme.text}
-                />
-              </Pressable>
-            </View>
-          ),
-        }}
+      <HeaderActions
+        actions={[
+          {
+            icon: { ios: 'plus', android: 'add' },
+            label: tr('Запустить контейнер', 'Start a container'),
+            onPress: () => router.push({ pathname: '/server/[id]/docker-apps', params: { id } }),
+          },
+          {
+            icon: { ios: 'bell', android: 'notifications' },
+            label: tr('Алерты по контейнерам', 'Container alerts'),
+            onPress: () => router.push({ pathname: '/server/[id]/alerts', params: { id } }),
+          },
+        ]}
       />
       {/* Always mounted: an install keeps its progress while the list below fails and recovers. */}
       <DockerSetup id={id} onReady={q.refresh} onNeedsSetup={setNeedsSetup} />
@@ -748,7 +729,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   shrink: { flexShrink: 1 },
-  headerButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   center: { textAlign: 'center' },
   loader: { marginTop: 24 },
   summary: { borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
