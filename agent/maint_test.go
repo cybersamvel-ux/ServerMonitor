@@ -62,7 +62,7 @@ func TestBackups(t *testing.T) {
 	repo := filepath.Join(dir, "repo")
 	os.MkdirAll(repo, 0o755)
 	old := time.Now().Add(-50 * time.Hour)
-	os.WriteFile(filepath.Join(repo, "a"), nil, 0o644)
+	os.WriteFile(filepath.Join(repo, "a"), []byte("x"), 0o644)
 	os.Chtimes(filepath.Join(repo, "a"), old, old)
 	os.Chtimes(repo, old, old)
 	rules := []Rule{
@@ -81,12 +81,46 @@ func TestBackups(t *testing.T) {
 	if !r2.Cond || !strings.Contains(eventMessage(rules[1], "firing", r2, langRU), "не найдено") {
 		t.Fatalf("missing: %+v", r2)
 	}
-	os.WriteFile(filepath.Join(repo, "b"), nil, 0o644)
+	os.WriteFile(filepath.Join(repo, "b"), []byte("x"), 0o644)
 	snap = Snapshot{Backups: backupsSnapshot(rules)}
 	if evaluateRule(rules[0], snap).Cond {
 		t.Fatal("fresh backup still firing")
 	}
 	if validBackupTarget("file:relative") || validBackupTarget("unit:bad name") || !validBackupTarget("unit:restic-backup.service") {
 		t.Fatal("target validation")
+	}
+}
+
+// A folder is as fresh as its newest real copy: not its own date, not an empty file.
+func TestBackupFolderAge(t *testing.T) {
+	dir := t.TempDir()
+	if n, err := newestMtime(dir); err != nil || n != 0 {
+		t.Fatalf("empty folder: %d %v", n, err)
+	}
+	put := func(name, body string, age time.Duration) int64 {
+		p := filepath.Join(dir, name)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		_ = os.Chtimes(p, at, at)
+		return at.Unix()
+	}
+	old := put("a.gz", "x", 72*time.Hour)
+	put("failed.gz", "", time.Minute)
+	if n, _ := newestMtime(dir); n != old {
+		t.Fatalf("want the old copy, got %d seconds ago", time.Now().Unix()-n)
+	}
+	deep := put("db/b.gz", "x", time.Hour)
+	if n, _ := newestMtime(dir); n != deep {
+		t.Fatal("a copy in a subfolder was missed")
+	}
+	// rsnapshot: the files are old, the folder of the copy is new.
+	put("daily.0/host/etc/passwd", "x", 900*time.Hour)
+	at := time.Now().Add(-10 * time.Minute)
+	_ = os.Chtimes(filepath.Join(dir, "daily.0"), at, at)
+	if n, _ := newestMtime(dir); n != at.Unix() {
+		t.Fatal("the date of a folder copy was missed")
 	}
 }
