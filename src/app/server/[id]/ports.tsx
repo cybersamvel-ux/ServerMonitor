@@ -1,29 +1,36 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ActivityIndicator } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
-import { ThemedText } from '@/components/themed-text';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { Badge, ErrorText } from '@/components/ui';
-import { Spacing } from '@/constants/theme';
 import { showSheet } from '@/lib/action-sheet';
 import { useAgentQuery } from '@/lib/agent';
-import { KNOWN_PORTS, SENSITIVE, type Exposure, type Firewall } from '@/lib/firewall';
+import { OTHER_FW_COMMAND, parseOtherFirewall, type Exposure, type Firewall } from '@/lib/firewall';
 import { tr } from '@/lib/i18n';
 import {
   domainsByPort,
+  innerHost,
+  isSensitive,
+  maybeWeb,
   parsePortMap,
   PORT_MAP_COMMAND,
   portExposure,
   portOwner,
+  portService,
+  sitesOn,
+  ufwBypassed,
   type MappedPort,
 } from '@/lib/port-map';
+import { usePrivacy } from '@/lib/privacy';
 import { onServerChanged } from '@/lib/site-events';
 import { useShellQuery } from '@/lib/shell-query';
 import { parseWeb, WEB_COMMAND } from '@/lib/webserver';
 
 const parse = (r: { stdout: string }) => parsePortMap(r.stdout);
+const parseO = (r: { stdout: string }) => parseOtherFirewall(r.stdout);
 const parseW = (r: { stdout: string }) => parseWeb(r.stdout);
 
 const EXPOSURE: Record<
@@ -37,7 +44,17 @@ const EXPOSURE: Record<
   restricted: { label: tr('только с IP', 'specific IPs'), tone: 'success' },
   blocked: { label: tr('закрыт файрволом', 'closed by firewall'), tone: 'success' },
   local: { label: tr('только сервер', 'server only'), tone: 'muted' },
+  private: { label: tr('внутренняя сеть', 'inner network'), tone: 'muted' },
 };
+
+/** "a.com, b.com и ещё 5". */
+const some = (names: string[]) =>
+  names.length > 3
+    ? tr(
+        `${names.slice(0, 2).join(', ')} и ещё ${names.length - 2}`,
+        `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`,
+      )
+    : names.join(', ');
 
 const ICON = { ios: 'point.3.connected.trianglepath.dotted', android: 'hub', web: 'hub' } as const;
 
@@ -47,9 +64,19 @@ export default function PortsScreen() {
   const q = useShellQuery(id, PORT_MAP_COMMAND, parse, { root: true });
   const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
   const web = useShellQuery(id, WEB_COMMAND, parseW, { root: true });
+  const privacy = usePrivacy();
+  const fwData = fw.data ?? null;
+  const ufw = fwData?.backend === 'ufw' && fwData.active;
+  // No ufw (or no agent to ask): firewalld or hand-written rules may be there.
+  const other = useShellQuery(id, (fwData && !ufw) || fw.error ? OTHER_FW_COMMAND : null, parseO, {
+    root: true,
+  });
+  /** Until the firewall is known nothing is called open. */
+  const known = ufw || other.updatedAt != null || !!other.error;
   const refresh = () => {
     q.refresh();
     fw.refresh();
+    other.refresh();
     web.refresh();
   };
   useEffect(
@@ -63,28 +90,42 @@ export default function PortsScreen() {
 
   const ports = q.data?.ports ?? [];
   const domains = domainsByPort(web.data ?? null, q.data?.traefik ?? []);
-  const fwData = fw.data ?? null;
   const rows = ports.map((p) => {
-    const kind = portExposure(p, fwData);
-    return { p, kind, names: domains.get(p.port) ?? [] };
+    let kind = portExposure(p, fwData, other.data ?? null, q.data?.rules);
+    if (kind === 'docker' && q.data?.dockerFiltered) kind = 'filtered';
+    const names = domains.get(p.port) ?? [];
+    return {
+      p,
+      kind,
+      bypass: ufwBypassed(p, kind, fwData),
+      names: names.length ? names : sitesOn(p, web.data ?? null),
+    };
   });
-  const outside = rows.filter((r) => r.kind !== 'local' && r.p.proto === 'tcp');
-  const inside = rows.filter((r) => r.kind === 'local' && r.p.proto === 'tcp');
-  const udp = rows.filter((r) => r.p.proto === 'udp');
+  const inner = (r: (typeof rows)[number]) => r.kind === 'local' || r.kind === 'private';
+  const risky = ({ p, kind }: { p: MappedPort; kind: Exposure }) =>
+    known && isSensitive(p) && (kind === 'open' || kind === 'docker' || kind === 'allowed');
+  // What needs attention first.
+  const outside = rows
+    .filter((r) => !inner(r) && r.p.proto === 'tcp')
+    .sort((a, b) => Number(risky(b)) - Number(risky(a)) || Number(b.bypass) - Number(a.bypass));
+  const inside = rows.filter((r) => inner(r) && r.p.proto === 'tcp');
+  const udp = rows
+    .filter((r) => r.p.proto === 'udp')
+    .sort((a, b) => Number(inner(a)) - Number(inner(b)) || Number(risky(b)) - Number(risky(a)));
 
-  const menu = (p: MappedPort, names: string[]) => {
+  const menu = ({ p, kind, names, bypass }: (typeof rows)[number]) => {
     const owner = portOwner(p);
     const opts: { text: string; destructive?: boolean; run: () => void }[] = [];
-    if (p.proto === 'tcp')
+    if (maybeWeb(p))
       opts.push({
         text: tr('Открыть в приложении (туннель)', 'Open in the app (tunnel)'),
         run: () =>
           router.push({
             pathname: '/server/[id]/tunnel',
-            params: { id, port: String(p.port), title: owner },
+            params: { id, host: innerHost(p), port: String(p.port), title: owner },
           }),
       });
-    if (p.proto === 'tcp' && p.port !== 80 && p.port !== 443)
+    if (maybeWeb(p) && innerHost(p) === '127.0.0.1' && p.port !== 80 && p.port !== 443)
       opts.push({
         text: names.length
           ? tr('Ещё домен на этот порт', 'Another domain for this port')
@@ -106,7 +147,27 @@ export default function PortsScreen() {
         run: () =>
           router.push({ pathname: '/server/[id]/container', params: { id, cid: p.container! } }),
       });
-    if (!p.local)
+    if (p.unit?.endsWith('.service') && !p.app && !p.container)
+      opts.push({
+        text: tr(`Служба ${owner}`, `Service ${owner}`),
+        run: () =>
+          router.push({ pathname: '/server/[id]/services', params: { id, find: p.unit! } }),
+      });
+    // Not for SSH: the app itself comes through it.
+    if (
+      known &&
+      (kind === 'open' || kind === 'docker' || kind === 'allowed') &&
+      !/^sshd?$/.test(p.process)
+    )
+      opts.push({
+        text: tr('Закрыть снаружи (правило iptables)', 'Close from outside (iptables rule)'),
+        run: () =>
+          router.push({
+            pathname: '/server/[id]/iptables',
+            params: { id, port: String(p.port), proto: p.proto },
+          }),
+      });
+    if (kind !== 'local' && kind !== 'private')
       opts.push({
         text: tr('Файрвол', 'Firewall'),
         run: () => router.push({ pathname: '/server/[id]/network', params: { id } }),
@@ -114,7 +175,24 @@ export default function PortsScreen() {
     showSheet(
       `${p.proto.toUpperCase()} ${p.port} · ${owner}`,
       [
-        `${tr('Адрес', 'Address')}: ${p.addresses.join(', ')}`,
+        `${tr('Адрес', 'Address')}: ${p.addresses.map(privacy.host).join(', ')}`,
+        risky({ p, kind })
+          ? tr(
+              `${portService(p) ?? owner} доступен всем из интернета. Обычно такое держат закрытым.`,
+              `${portService(p) ?? owner} is open to the whole internet. It is usually kept closed.`,
+            )
+          : known
+            ? tr(`Доступ: ${EXPOSURE[kind].label}`, `Access: ${EXPOSURE[kind].label}`)
+            : '',
+        bypass
+          ? tr(
+              'В ufw доступ к порту ограничен, но Docker публикует его в обход ufw, и правило не действует. Закрыть может правило iptables.',
+              'ufw limits this port, but Docker publishes it past ufw, so the rule has no effect. An iptables rule can close it.',
+            )
+          : '',
+        p.inner && p.inner !== p.port
+          ? tr(`Порт внутри контейнера: ${p.inner}`, `Port inside the container: ${p.inner}`)
+          : '',
         p.pid ? `PID ${p.pid}${p.unit ? ` · ${p.unit}` : ''}` : '',
         names.length ? `${tr('Домены', 'Domains')}: ${names.join(', ')}` : '',
       ]
@@ -124,14 +202,14 @@ export default function PortsScreen() {
     );
   };
 
-  const row = ({ p, kind, names }: (typeof rows)[number]) => {
+  const row = (r: (typeof rows)[number]) => {
+    const { p, kind, names, bypass } = r;
     const e = EXPOSURE[kind];
-    const danger =
-      SENSITIVE.has(p.port) && (kind === 'open' || kind === 'docker' || kind === 'allowed');
-    const known = KNOWN_PORTS[p.port];
+    const danger = risky(r);
+    const service = portService(p);
     return (
       <ListRow
-        key={`${p.proto}${p.port}${p.local}`}
+        key={`${p.proto}${p.port}${p.container ?? p.process}`}
         icon={ICON}
         iconColor={
           p.app ? '#AF52DE' : p.container ? '#0A84FF' : names.length ? '#34C759' : '#8E8E93'
@@ -139,16 +217,31 @@ export default function PortsScreen() {
         title={`${p.port} · ${portOwner(p)}`}
         subtitle={
           names.length
-            ? `← ${names.join(', ')}`
-            : [known, p.unit && !p.app ? p.process : ''].filter(Boolean).join(' · ') || undefined
+            ? `← ${some(names)}`
+            : [
+                service !== portOwner(p) ? service : '',
+                p.unit && p.process !== portOwner(p) ? p.process : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || undefined
         }
         right={
-          <Badge
-            label={danger ? tr('опасно открыт', 'risky: open') : e.label}
-            tone={danger ? 'danger' : e.tone}
-          />
+          !known && !inner(r) ? (
+            <ActivityIndicator />
+          ) : (
+            <Badge
+              label={
+                danger
+                  ? tr('опасно открыт', 'risky: open')
+                  : bypass
+                    ? tr('ufw не действует', 'ufw has no effect')
+                    : e.label
+              }
+              tone={danger || bypass ? 'danger' : e.tone}
+            />
+          )
         }
-        onPress={() => menu(p, names)}
+        onPress={() => menu(r)}
       />
     );
   };
@@ -156,13 +249,8 @@ export default function PortsScreen() {
   return (
     <Screen refreshing={q.loading && !!q.data} onRefresh={refresh}>
       <Stack.Screen options={{ title: tr('Карта портов', 'Port map') }} />
-      <ThemedText type="small" themeColor="textSecondary" style={styles.lead}>
-        {tr(
-          'Что слушает каждый порт, какие домены на него ведут и можно ли достучаться снаружи. Нажмите на порт — туннель, домен, проект или файрвол.',
-          'What listens on each port, which domains lead to it, and whether it can be reached from outside. Tap a port for a tunnel, a domain, the project or the firewall.',
-        )}
-      </ThemedText>
       <ErrorText error={q.error} />
+      {q.loading && !q.data && <ScreenSkeleton sections={[4, 5]} />}
       {outside.length > 0 && (
         <ListSection
           header={tr(
@@ -170,12 +258,17 @@ export default function PortsScreen() {
             `Listening outside · ${outside.length}`,
           )}
           footer={
-            fwData?.active
+            !known || ufw
               ? undefined
-              : tr(
-                  'Файрвол не включён: всё, что слушает не только 127.0.0.1, доступно из интернета.',
-                  'The firewall is off: whatever listens beyond 127.0.0.1 is reachable from the internet.',
-                )
+              : other.data
+                ? tr(
+                    `Доступ ограничивает ${other.data.kind}, приложение его не меняет.`,
+                    `Access is limited by ${other.data.kind}; the app does not change it.`,
+                  )
+                : tr(
+                    'Файрвол на сервере не включён: эти порты доступны из интернета, если их не закрывает провайдер.',
+                    'The firewall is off: these ports are reachable from the internet unless the provider closes them.',
+                  )
           }>
           {outside.map(row)}
         </ListSection>
@@ -184,24 +277,22 @@ export default function PortsScreen() {
         <ListSection
           header={tr(`Только на сервере · ${inside.length}`, `Server only · ${inside.length}`)}
           footer={tr(
-            'Слушают 127.0.0.1: снаружи их не видно. Открыть можно через туннель или домен.',
-            'Listen on 127.0.0.1: invisible from outside. Open them through a tunnel or a domain.',
+            'Из интернета не видны. Открыть можно через туннель или домен.',
+            'Not visible from the internet. Open them through a tunnel or a domain.',
           )}>
           {inside.map(row)}
         </ListSection>
       )}
       {udp.length > 0 && <ListSection header={`UDP · ${udp.length}`}>{udp.map(row)}</ListSection>}
       {q.data && !ports.length && (
-        <View style={styles.lead}>
-          <ThemedText themeColor="textSecondary">
-            {tr('Ничего не слушает порты.', 'Nothing listens on ports.')}
-          </ThemedText>
-        </View>
+        <ListSection>
+          <ListRow
+            icon={ICON}
+            iconColor="#8E8E93"
+            title={tr('Ничего не слушает порты', 'Nothing listens on ports')}
+          />
+        </ListSection>
       )}
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  lead: { paddingHorizontal: Spacing.three },
-});

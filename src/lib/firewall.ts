@@ -14,29 +14,41 @@ export type Firewall = {
 export const KNOWN_PORTS: Record<number, string> = {
   21: 'FTP',
   22: 'SSH',
+  23: 'Telnet',
   25: 'SMTP',
   53: 'DNS',
   80: 'HTTP',
   110: 'POP3',
   143: 'IMAP',
+  323: 'chrony',
   443: 'HTTPS',
+  445: 'SMB',
   465: 'SMTPS',
   587: 'SMTP',
   993: 'IMAPS',
   995: 'POP3S',
   1194: 'OpenVPN',
   1433: 'MS SQL',
+  2019: 'Caddy API',
+  2049: 'NFS',
   2375: 'Docker API',
   2376: 'Docker API',
+  2379: 'etcd',
   3000: tr('веб-приложение', 'web app'),
   3306: 'MySQL',
   3389: 'RDP',
+  3478: 'TURN/STUN',
+  4789: 'VXLAN',
+  5353: 'mDNS',
   5432: 'PostgreSQL',
   5672: 'RabbitMQ',
+  5984: 'CouchDB',
   6379: 'Redis',
   8080: 'HTTP',
   8443: 'HTTPS',
   9000: tr('веб-приложение', 'web app'),
+  8472: 'VXLAN',
+  9042: 'Cassandra',
   9090: 'Prometheus',
   9200: 'Elasticsearch',
   11211: 'Memcached',
@@ -45,13 +57,25 @@ export const KNOWN_PORTS: Record<number, string> = {
 };
 
 /** Services that should rarely face the internet. */
-export const SENSITIVE = new Set([2375, 2376, 3306, 5432, 6379, 9200, 11211, 27017, 1433, 5672]);
+export const SENSITIVE = new Set([
+  23, 445, 1433, 2049, 2375, 2376, 2379, 3306, 5432, 5672, 5984, 6379, 9042, 9200, 11211, 27017,
+]);
 
 export const isAny = (from: string) => /^Anywhere/i.test(from) || from === '';
 export const isLocal = (addr: string) =>
   addr.startsWith('127.') || addr === '::1' || addr === 'localhost';
 export const isPublic = (addr: string) =>
   addr === '0.0.0.0' || addr === '::' || addr === '*' || addr === '[::]';
+
+/** Addresses of inner networks (Docker bridges, VPN, the provider's LAN): not the internet. */
+export const isPrivate = (addr: string) => {
+  const a = addr.toLowerCase().replace(/^::ffff:/, '');
+  return (
+    /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(
+      a,
+    ) || /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(a)
+  );
+};
 
 export type Action = 'allow' | 'deny' | 'reject' | 'limit';
 
@@ -162,12 +186,15 @@ export type Exposure =
   | 'docker'
   /** Listens on localhost only. */
   | 'local'
+  /** Listens on addresses of inner networks only. */
+  | 'private'
   /** nftables/iptables rules exist; whether they let this port in isn't known. */
   | 'filtered';
 
 /** Whether a listening port can be reached from outside, and why. */
 export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?: RuleGroup } {
   if (isLocal(p.address)) return { kind: 'local' };
+  if (isPrivate(p.address)) return { kind: 'private' };
   if (/docker-proxy/.test(p.process)) return { kind: 'docker' };
   if (!fw || fw.backend !== 'ufw' || !fw.active) return { kind: 'open' };
   const matching = groupRules(fw.rules).filter((g) => {
@@ -200,7 +227,12 @@ export function uniquePorts(ports: Port[]): Port[] {
     const key = `${proto}|${p.port}|${isLocal(p.address) ? 'local' : 'net'}`;
     const prev = map.get(key);
     // Prefer the most exposed address and a known process name.
-    if (!prev || (isPublic(p.address) && !isPublic(prev.address)) || (!prev.process && p.process)) {
+    if (
+      !prev ||
+      (isPublic(p.address) && !isPublic(prev.address)) ||
+      (isPrivate(prev.address) && !isPrivate(p.address)) ||
+      (!prev.process && p.process)
+    ) {
       map.set(key, { ...p, proto, process: p.process || prev?.process || '' });
     }
   }
@@ -258,6 +290,7 @@ function firewalldAllows(open: string, port: number, proto: string) {
 /** Exposure under firewalld (its zone's ports and services); hand-made rules can't be read. */
 export function otherExposure(p: Port, other: OtherFirewall): Exposure {
   if (isLocal(p.address)) return 'local';
+  if (isPrivate(p.address)) return 'private';
   if (/docker-proxy/.test(p.process)) return 'docker';
   if (other.kind !== 'firewalld') return 'filtered';
   return firewalldAllows(other.open ?? '', p.port, p.proto) ? 'allowed' : 'blocked';

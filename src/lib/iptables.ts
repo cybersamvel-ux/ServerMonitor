@@ -12,6 +12,7 @@ import { logged } from './action-log';
 import { runShell, shq } from './agent';
 import { atBootCommand } from './blocked';
 import { validIp } from './fail2ban';
+import type { Exposure } from './firewall';
 import { tr } from './i18n';
 import { inSubnet } from './ip';
 import { verifyLogin } from './security';
@@ -105,6 +106,38 @@ export function checkLockout(rules: OwnRule[], conn: string, port: number) {
         'The rule covers the address the app is connected from.',
       ),
     );
+}
+
+/** Prints the app's own rules, one per line. */
+export const OWN_RULES_COMMAND = `cat ${DIR}/rules 2>/dev/null; echo __RULES_OK__`;
+export const parseOwnRules = (stdout: string) =>
+  stdout
+    .replace(/\r/g, '')
+    .split('\n')
+    .map(parseOwnRule)
+    .filter((r): r is OwnRule => !!r);
+
+/**
+ * The app's own rules stand before ufw and work for Docker's ports too: what is left of the
+ * verdict `base` with them.
+ */
+export function withOwnRules(
+  base: Exposure,
+  p: { proto: string; port: number },
+  rules: OwnRule[],
+): Exposure {
+  if (base === 'local' || base === 'private') return base;
+  const proto = p.proto.replace(/6$/, '');
+  let some = false;
+  for (const r of rules) {
+    if (r.proto !== 'all' && r.proto !== proto) continue;
+    const [a, b = a] = r.port.split(':').map(Number);
+    if (r.port && (p.port < a || p.port > b)) continue;
+    if (r.from) some ||= r.action === 'allow';
+    else if (r.action === 'deny') return some ? 'restricted' : 'blocked';
+    else return base === 'docker' || base === 'open' ? base : 'allowed';
+  }
+  return some && base === 'blocked' ? 'restricted' : base;
 }
 
 /** Applies the list ($1 = its folder). Also run at boot. */

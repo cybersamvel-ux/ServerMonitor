@@ -37,6 +37,7 @@ import {
   type RuleGroup,
 } from '@/lib/firewall';
 import { pl, tr } from '@/lib/i18n';
+import { OWN_RULES_COMMAND, parseOwnRules, withOwnRules } from '@/lib/iptables';
 import { usePrivacy } from '@/lib/privacy';
 import { updateServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
@@ -75,9 +76,16 @@ export default function FirewallScreen() {
   const [source, setSource] = useState<'any' | 'ip'>('any');
   const [fromIp, setFromIp] = useState('');
 
+  const ownQ = useShellQuery(
+    id,
+    linux && server?.host !== 'demo' ? OWN_RULES_COMMAND : null,
+    (r) => parseOwnRules(r.stdout),
+    { root: true },
+  );
   const refreshAll = () => {
     ports.refresh();
     fw.refresh();
+    ownQ.refresh();
   };
 
   const offerReboot = useFirewallReboot(id, refreshAll);
@@ -97,11 +105,10 @@ export default function FirewallScreen() {
   const local = list.filter((p) => isLocal(p.address));
   const sshPorts = new Set([22, ...list.filter((p) => /sshd/.test(p.process)).map((p) => p.port)]);
   const groups = f ? groupRules(f.rules) : [];
-  const exposed = external.map((p) =>
-    other
-      ? { p, kind: otherExposure(p, other), rule: undefined }
-      : { p, ...exposure(p, f ?? null) },
-  );
+  const exposed = external.map((p) => {
+    const x = other ? { kind: otherExposure(p, other), rule: undefined } : exposure(p, f ?? null);
+    return { p, ...x, kind: withOwnRules(x.kind, p, ownQ.data ?? []) };
+  });
   const otherName =
     other?.kind === 'firewalld'
       ? `firewalld${other.zone ? ` (${tr('зона', 'zone')} ${other.zone})` : ''}`
@@ -759,6 +766,7 @@ const EXPOSURE: Record<
   restricted: { label: tr('только с IP', 'specific IPs'), tone: 'success' },
   blocked: { label: tr('закрыт', 'closed'), tone: 'success' },
   local: { label: tr('локально', 'local'), tone: 'muted' },
+  private: { label: tr('внутренняя сеть', 'inner network'), tone: 'muted' },
 };
 
 function PortRow({
