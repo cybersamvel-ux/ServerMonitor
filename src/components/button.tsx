@@ -1,4 +1,10 @@
-import { ActivityIndicator, Pressable, StyleSheet, type PressableProps } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  useColorScheme,
+  type PressableProps,
+} from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -12,12 +18,9 @@ type Props = Omit<PressableProps, 'children' | 'style'> & {
 
 export function Button({ title, variant = 'primary', loading, disabled, ...rest }: Props) {
   const theme = useTheme();
-  const bg =
-    variant === 'primary'
-      ? theme.accent
-      : variant === 'danger'
-        ? theme.danger
-        : theme.backgroundElement;
+  // A grey fill, not the card's colour: the button stands on cards too.
+  const grey = useColorScheme() === 'dark' ? 'rgba(118,118,128,0.32)' : 'rgba(118,118,128,0.16)';
+  const bg = variant === 'primary' ? theme.accent : variant === 'danger' ? theme.danger : grey;
   const fg = variant === 'secondary' ? theme.text : '#ffffff';
   return (
     <Pressable

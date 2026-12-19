@@ -67,30 +67,38 @@ export function AchatPromo({ onConnect }: { onConnect: () => void }) {
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
               {tr(
-                'Присылает алерты, показывает состояние серверов и перезапускает то, что упало. Настраивается за минуту.',
-                'Sends alerts, shows how the servers are and restarts what went down. Set up in a minute.',
+                'Присылает алерты и перезапускает то, что упало',
+                'Sends alerts and restarts what went down',
               )}
             </ThemedText>
           </View>
         </View>
-        <Button title={tr('Подключить A-chat', 'Connect A-chat')} onPress={onConnect} />
-        <Button
-          title={tr('Скачать A-chat', 'Get A-chat')}
-          variant="secondary"
-          onPress={() => Linking.openURL(ACHAT_INSTALL).catch(() => {})}
-        />
+        <View style={styles.promoButtons}>
+          <View style={styles.main}>
+            <Button title={tr('Подключить', 'Connect')} onPress={onConnect} />
+          </View>
+          <View style={styles.flex}>
+            <Button
+              title={tr('Скачать', 'Get')}
+              accessibilityLabel={tr('Скачать A-chat', 'Get A-chat')}
+              variant="secondary"
+              onPress={() => Linking.openURL(ACHAT_INSTALL).catch(() => {})}
+            />
+          </View>
+        </View>
       </View>
     </ListSection>
   );
 }
 
 const styles = StyleSheet.create({
-  promo: { padding: Spacing.three, gap: Spacing.two },
+  promo: { padding: Spacing.three, gap: Spacing.three },
+  promoButtons: { flexDirection: 'row', gap: Spacing.two },
+  main: { flex: 2 },
   promoHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.three,
-    marginBottom: Spacing.one,
+    gap: 12,
   },
   promoIcon: {
     width: 48,

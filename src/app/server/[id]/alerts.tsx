@@ -467,7 +467,7 @@ export default function AlertsScreen() {
                   : tr('приходят на этот телефон', 'delivered to this phone')}
               </ThemedText>
             </View>
-            <Switch value={!muted} onValueChange={(on) => toggleMute(!on)} />
+            <Switch style={styles.switch} value={!muted} onValueChange={(on) => toggleMute(!on)} />
           </View>
         </View>
 
@@ -1491,7 +1491,7 @@ function ToggleRow({
             />
           </Pressable>
         )}
-        {onToggle && <Switch value={!!on} onValueChange={onToggle} />}
+        {onToggle && <Switch style={styles.switch} value={!!on} onValueChange={onToggle} />}
         {!onToggle && onPress && (
           <SymbolView
             name={
@@ -1632,7 +1632,7 @@ function ContainerToggle({
             </ThemedText>
           ) : null}
         </View>
-        <Switch value={on} onValueChange={(v) => onChange(v)} />
+        <Switch style={styles.switch} value={on} onValueChange={(v) => onChange(v)} />
       </View>
       {on && withThreshold && rule && (
         <ThresholdEditor
@@ -1654,6 +1654,7 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '600' },
   loader: { marginTop: 16 },
   card: { borderRadius: 16, padding: 16, gap: 12 },
+  switch: { alignSelf: 'center' },
   cardRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   cardTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
   bigIcon: {

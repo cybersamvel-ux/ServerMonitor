@@ -1,10 +1,12 @@
 import { router, useFocusEffect, type Href } from 'expo-router';
+import { SymbolView } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Switch } from 'react-native';
 
 import { AchatPromo, CHANNEL_KINDS, kindOf } from '@/components/channel-kinds';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { showMaintenanceSheet } from '@/components/maintenance';
+import { usePhoneNotifyRows } from '@/components/phone-notify-rows';
 import { Screen } from '@/components/screen';
 import { ServerPicker } from '@/components/server-scope';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
@@ -27,11 +29,9 @@ import { pl, tr } from '@/lib/i18n';
 import { onNetworkChange } from '@/lib/network-watch';
 import { NOTIFY_MIN_AGENT, setRules } from '@/lib/notify-extras';
 import { isMuted, ordered, useServers } from '@/lib/servers';
-import type { SettingsPage } from '@/lib/settings-pages';
 
 const serversWord = (n: number) =>
   `${n} ${pl(n, 'сервер', 'сервера', 'серверов', 'server', 'servers')}`;
-const toSettings = (page: SettingsPage) => router.push(`/settings/${page}` as Href);
 const BELL = { ios: 'bell.fill', android: 'notifications', web: 'notifications' } as const;
 const BELL_OFF = {
   ios: 'bell.slash.fill',
@@ -50,7 +50,9 @@ export default function AllAlertsScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [muting, setMuting] = useState(false);
+  const [adding, setAdding] = useState(false);
   const { refresh } = fleet;
+  const phoneRows = usePhoneNotifyRows();
 
   // Back from a server or the rules: what was changed there shows up.
   const first = useRef(true);
@@ -180,7 +182,11 @@ export default function AllAlertsScreen() {
   return (
     <Screen refreshing={fleet.loading} onRefresh={refresh}>
       <ListSection
-        header={tr('Сейчас', 'Now')}
+        header={
+          firing.length
+            ? tr(`Проблемы · ${firing.length}`, `Problems · ${firing.length}`)
+            : tr('Сейчас', 'Now')
+        }
         footer={
           silent.length
             ? tr(`Не ответили: ${silent.join('; ')}`, `No answer: ${silent.join('; ')}`)
@@ -224,7 +230,7 @@ export default function AllAlertsScreen() {
       <ErrorText error={error} />
 
       {global.loaded && !hasAchat && <AchatPromo onConnect={() => bot('achat')} />}
-      {(global.channels.length > 0 || left > 0) && (
+      {global.loaded && (
         <ListSection
           header={tr('Боты и каналы', 'Bots and channels')}
           footer={
@@ -233,7 +239,10 @@ export default function AllAlertsScreen() {
                   `Ещё не убрано с серверов: ${left}. Повторю, когда они ответят.`,
                   `Not yet removed from servers: ${left}. It is repeated once they answer.`,
                 )
-              : undefined
+              : tr(
+                  'Для всех или выбранных серверов. Свой бот одного сервера добавляется на его экране «Алерты».',
+                  "For all or chosen servers. A bot of one server is added on that server's Alerts screen.",
+                )
           }>
           {global.channels.map((c) => {
             const targets = targetsOf(c, all);
@@ -256,6 +265,7 @@ export default function AllAlertsScreen() {
                     <ActivityIndicator />
                   ) : (
                     <Switch
+                      style={{ alignSelf: 'center' }}
                       value={c.form.enabled}
                       disabled={!!busy}
                       onValueChange={(on) => void toggle(c.id, on)}
@@ -266,36 +276,55 @@ export default function AllAlertsScreen() {
               />
             );
           })}
+          <ListRow
+            key="add"
+            icon={{ ios: 'plus', android: 'add', web: 'add' }}
+            iconColor={theme.accent}
+            title={
+              hasAchat
+                ? tr('Добавить бота или канал', 'Add a bot or channel')
+                : tr('Другой бот или канал', 'Another bot or channel')
+            }
+            subtitle={
+              adding
+                ? undefined
+                : `${hasAchat ? 'A-chat, ' : ''}${tr('Telegram, ntfy, почта, вебхук', 'Telegram, ntfy, email, webhook')}`
+            }
+            right={
+              <SymbolView
+                name={
+                  adding
+                    ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+                    : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+                }
+                size={14}
+                weight="semibold"
+                tintColor={theme.border}
+              />
+            }
+            onPress={() => setAdding(!adding)}
+          />
+          {adding &&
+            CHANNEL_KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
+              <ListRow
+                key={k.kind}
+                icon={k.icon}
+                iconColor={k.color}
+                title={KIND_LABEL[k.kind]}
+                subtitle={k.hint}
+                chevron
+                onPress={() => bot(k.kind)}
+              />
+            ))}
         </ListSection>
       )}
-      <ListSection
-        header={tr('Добавить бота или канал', 'Add a bot or channel')}
-        footer={tr(
-          'Работает сразу для всех или выбранных серверов. Свой бот для одного сервера добавляется на его экране «Алерты».',
-          "Works for all or chosen servers at once. A bot for one server only is added on that server's Alerts screen.",
-        )}>
-        {CHANNEL_KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
-          <ListRow
-            key={k.kind}
-            icon={k.icon}
-            iconColor={k.color}
-            title={KIND_LABEL[k.kind]}
-            subtitle={k.hint}
-            chevron
-            onPress={() => bot(k.kind)}
-          />
-        ))}
-      </ListSection>
 
-      <ListSection header={tr('Сразу на многих серверах', 'On many servers at once')}>
+      <ListSection header={tr('Управление', 'Manage')}>
         <ListRow
           icon={{ ios: 'slider.horizontal.3', android: 'tune', web: 'tune' }}
           iconColor="#FF9500"
           title={tr('Правила алертов', 'Alert rules')}
-          subtitle={tr(
-            'Процессор, диск, контейнеры, сервисы, безопасность',
-            'CPU, disk, containers, services, security',
-          )}
+          subtitle={tr('Сразу на многих серверах', 'On many servers at once')}
           chevron
           onPress={() => router.push('/alerts-rules')}
         />
@@ -303,12 +332,8 @@ export default function AllAlertsScreen() {
           icon={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }}
           iconColor="#5856D6"
           title={tr('Тишина', 'Mute')}
-          subtitle={
-            mutingText ??
-            (muted
-              ? tr(`сейчас молчат: ${muted}`, `muted now: ${muted}`)
-              : tr('выбрать серверы и время', 'choose servers and time'))
-          }
+          subtitle={mutingText ?? tr('Выбрать серверы и время', 'Choose servers and time')}
+          value={mutingText || !muted ? undefined : serversWord(muted)}
           right={mutingText ? <ActivityIndicator /> : undefined}
           chevron
           onPress={busy ? undefined : () => setMuting(true)}
@@ -318,10 +343,12 @@ export default function AllAlertsScreen() {
             icon={{ ios: 'dot.radiowaves.left.and.right', android: 'sensors', web: 'sensors' }}
             iconColor={watched === servers.length ? '#34C759' : '#8E8E93'}
             title={tr('Доступность снаружи', 'External availability')}
-            subtitle={tr(
-              `под присмотром ${watched} из ${servers.length}`,
-              `watched: ${watched} of ${servers.length}`,
-            )}
+            subtitle={tr('Серверы следят друг за другом', 'Servers watch each other')}
+            value={
+              fleet.waiting
+                ? undefined
+                : tr(`${watched} из ${servers.length}`, `${watched} of ${servers.length}`)
+            }
             right={busy === 'watch' ? <ActivityIndicator /> : undefined}
             chevron={watched < servers.length}
             onPress={
@@ -333,7 +360,7 @@ export default function AllAlertsScreen() {
         )}
       </ListSection>
 
-      <ListSection header={tr('Серверы', 'Servers')}>
+      <ListSection header={tr('Правила по серверам', 'Rules by server')}>
         {rowsOf.map(({ server: s, data, error: e }) => {
           const on = data?.rules.filter((r) => r.enabled).length ?? 0;
           const quiet = isMuted(s, now);
@@ -346,9 +373,18 @@ export default function AllAlertsScreen() {
               }
               title={s.name}
               subtitle={
+                data?.firing.length
+                  ? tr(`проблемы: ${data.firing.length}`, `problems: ${data.firing.length}`)
+                  : quiet
+                    ? tr('тишина', 'muted')
+                    : data
+                      ? undefined
+                      : (e ?? tr('загрузка…', 'loading…'))
+              }
+              value={
                 data
-                  ? `${on} ${pl(on, 'правило', 'правила', 'правил', 'rule', 'rules')}${quiet ? tr(' · тишина', ' · muted') : ''}`
-                  : (e ?? tr('загрузка…', 'loading…'))
+                  ? `${on} ${pl(on, 'правило', 'правила', 'правил', 'rule', 'rules')}`
+                  : undefined
               }
               chevron
               onPress={() => router.push(`/server/${s.id}/alerts` as Href)}
@@ -357,29 +393,7 @@ export default function AllAlertsScreen() {
         })}
       </ListSection>
 
-      <ListSection header={tr('Этот телефон', 'This phone')}>
-        <ListRow
-          icon={{ ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' }}
-          iconColor={theme.danger}
-          title={tr('Фоновая проверка и тест', 'Background check and test')}
-          chevron
-          onPress={() => toSettings('notifications')}
-        />
-        <ListRow
-          icon={{ ios: 'moon.zzz.fill', android: 'bedtime', web: 'bedtime' }}
-          iconColor="#5856D6"
-          title={tr('Тихие часы', 'Quiet hours')}
-          chevron
-          onPress={() => toSettings('quiet')}
-        />
-        <ListRow
-          icon={{ ios: 'repeat', android: 'repeat', web: 'repeat' }}
-          iconColor="#FF9500"
-          title={tr('Напоминания и сводка', 'Reminders and digest')}
-          chevron
-          onPress={() => toSettings('reminders')}
-        />
-      </ListSection>
+      <ListSection header={tr('Этот телефон', 'This phone')}>{phoneRows}</ListSection>
 
       <ServerPicker
         visible={muting}

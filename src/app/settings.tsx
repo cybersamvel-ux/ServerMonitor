@@ -1,14 +1,14 @@
 import Constants from 'expo-constants';
-import { router, useFocusEffect, type Href } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import type { SymbolViewProps } from 'expo-symbols';
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
 import { ListRow, ListSection } from '@/components/grouped-list';
+import { usePhoneNotifyRows } from '@/components/phone-notify-rows';
 import { Screen } from '@/components/screen';
 import { SearchResults } from '@/components/search-results';
 import { Input } from '@/components/ui';
-import { loadAlertSettings } from '@/lib/background';
 import { useDeviceKey } from '@/lib/device-key';
 import { getLanguageSetting, tr } from '@/lib/i18n';
 import { useSettings } from '@/lib/settings';
@@ -30,15 +30,7 @@ export default function SettingsScreen() {
     openConnectionCount,
     openConnectionCount,
   );
-  const [background, setBackground] = useState<boolean | null>(null);
-  // Changed on its own page: read again on the way back.
-  useFocusEffect(
-    useCallback(() => {
-      loadAlertSettings().then((s) => setBackground(s.background));
-    }, []),
-  );
-
-  const { quietHours: quiet, digest, repeatMin } = settings;
+  const phoneRows = usePhoneNotifyRows();
   const language = getLanguageSetting();
   const mobile = Platform.OS !== 'web';
 
@@ -81,38 +73,7 @@ export default function SettingsScreen() {
               chevron
               onPress={() => router.push('/alerts')}
             />
-            {page(
-              'notifications',
-              { ios: 'bell.badge.fill', android: 'notifications', web: 'notifications' },
-              '#FF3B30',
-              background == null ? undefined : background ? on() : off(),
-            )}
-            {page(
-              'quiet',
-              { ios: 'moon.fill', android: 'bedtime', web: 'bedtime' },
-              '#5856D6',
-              quiet.enabled ? `${quiet.start}–${quiet.end}` : off(),
-            )}
-            {page(
-              'reminders',
-              { ios: 'repeat', android: 'repeat', web: 'repeat' },
-              '#FF9500',
-              repeatMin
-                ? repeatMin === 60
-                  ? tr('1 час', '1 hour')
-                  : tr(`${repeatMin} мин`, `${repeatMin} min`)
-                : off(),
-            )}
-            {page(
-              'digest',
-              { ios: 'doc.text.fill', android: 'summarize', web: 'summarize' },
-              '#30B0C7',
-              digest.every === 'off'
-                ? off()
-                : digest.every === 'day'
-                  ? tr('Каждый день', 'Daily')
-                  : tr('Раз в неделю', 'Weekly'),
-            )}
+            {phoneRows}
           </ListSection>
 
           <ListSection header={tr('Вид', 'Display')}>
