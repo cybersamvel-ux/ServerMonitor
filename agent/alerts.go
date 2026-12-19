@@ -343,6 +343,23 @@ func appendEvents(existing, add []Event) []Event {
 	return append(keep, all[cut:]...)
 }
 
+// clearEvents empties the log but for the problems still going on: they would vanish from
+// the app and the bots, and the daemon, which reads its state here, would report them anew.
+func clearEvents() error {
+	all, err := loadEvents()
+	if err != nil {
+		return err
+	}
+	last := lastStates(all)
+	keep := []Event{}
+	for _, e := range all {
+		if l := last[ruleKey(e.RuleID, e.Subject)]; e.State == "firing" && l.ID == e.ID {
+			keep = append(keep, e)
+		}
+	}
+	return saveEvents(keep)
+}
+
 func saveEvents(ev []Event) error {
 	if err := ensureStateDir(); err != nil {
 		return err
@@ -1029,7 +1046,7 @@ func cmdAlerts(sub string, args []string) (any, error) {
 		return empty{}, nil
 	case "events":
 		if len(args) == 1 && args[0] == "clear" {
-			if _, err := withStateLock(func() (struct{}, error) { return struct{}{}, saveEvents([]Event{}) }); err != nil {
+			if _, err := withStateLock(func() (struct{}, error) { return struct{}{}, clearEvents() }); err != nil {
 				return nil, permErr(err, eventsPath())
 			}
 			return empty{}, nil
