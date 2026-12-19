@@ -46,6 +46,30 @@ export const canRollback = (pm: UpdPm | null) => pm === 'apt' || pm === 'dnf' ||
 /** Safe mode (pre-check, /etc backup, SSH check after) exists: every Unix manager. */
 export const hasSafeMode = (pm: UpdPm | null) => !!pm && pm !== 'winupdate';
 
+/** Why the manager itself skips a package that has a newer version. */
+export type PkgWait = 'held' | 'phased' | 'kept';
+export const WAIT_TEXT: Record<PkgWait, string> = {
+  held: tr('заморожен: версия не меняется', 'on hold: the version stays'),
+  phased: tr(
+    'выходит постепенно: до этого сервера ещё не дошло',
+    'rolled out in stages: not this server’s turn yet',
+  ),
+  kept: tr(
+    'отложено: нужно удалить или поменять другие пакеты',
+    'kept back: other packages would have to be removed or changed',
+  ),
+};
+
+/** A chosen package can be updated alone (Arch and Alpine update as a whole). */
+export const canPick = (pm: UpdPm | null) =>
+  pm === 'apt' || pm === 'dnf' || pm === 'yum' || pm === 'zypper' || pm === 'pkg';
+
+/** Services a restart of which drops more than themselves: they wait for a reboot. */
+const REBOOT_ONLY =
+  /^(dbus(-broker)?|systemd-.*|init|getty@.*|serial-getty@.*|user@.*|user-runtime-dir@.*|gdm3?|sddm|lightdm|docker|containerd|podman|libvirtd|NetworkManager|networking|networkd-dispatcher|wpa_supplicant|ModemManager|polkit|unattended-upgrades|k3s.*|kubelet|wg-quick@.*|openvpn.*|tailscaled|cloudflared)$/;
+export const restartableNow = (service: string) =>
+  !REBOOT_ONLY.test(service.replace(/\.service$/, ''));
+
 export type Pkg = {
   name: string;
   /** apt: suites ("jammy-updates,jammy-security"); dnf: repo; zypper: repo / "patch". */
@@ -56,6 +80,8 @@ export type Pkg = {
   security: boolean;
   /** Advisory severity: Critical, Important, Moderate, Low. */
   severity?: string;
+  /** Set when «update all» would leave it as it is. */
+  wait?: PkgWait;
   /** A zypper patch rather than a package (counted for «security», not for «all»). */
   patch?: boolean;
 };
@@ -78,6 +104,10 @@ export type UpdatesInfo = {
   osVersion: string;
   /** What can snapshot the root filesystem before updates. */
   fsSnap: FsSnapKind | null;
+  /** Services still running old library versions (needrestart). */
+  stale: string[];
+  /** The server installs security updates by itself; lastAt: its last run. Null: unknown. */
+  auto: { on: boolean; lastAt: number | null } | null;
   /** FreeBSD base system: installed kernel and userland versions. */
   freebsd?: { kernel: string; user: string; canUpdate: boolean };
 };
@@ -122,6 +152,35 @@ const BACKUPS = '/var/backups/servermonitor';
 /** pacman: the last `checkupdates` result (it syncs into a temp db, not the system one). */
 const PACMAN_CACHE = `${DIR}/pacman-updates`;
 
+/** "1" when apt installs security updates by itself, with the time of its last run. */
+const APT_AUTO = [
+  "uu=$(apt-config dump 2>/dev/null | awk -F'\"' '/^APT::Periodic::Unattended-Upgrade /{u=$2} /^APT::Periodic::Enable /{e=$2} END{print (u+0>0 || u ~ /always|[0-9][smhd]/) && e!=\"0\" ? 1 : 0}')",
+  'dpkg-query -W -f=\'${Status}\' unattended-upgrades 2>/dev/null | grep -q "ok installed" || uu=0',
+  'echo "auto=$uu $(mt /var/lib/apt/periodic/unattended-upgrades-stamp)"',
+].join('\n  ');
+const DNF_AUTO =
+  'a=0; for t in dnf-automatic.timer dnf-automatic-install.timer dnf5-automatic.timer; do [ "$(systemctl is-enabled $t 2>/dev/null)" = enabled ] && a=1; done; echo "auto=$a"';
+
+/**
+ * What `apt-get upgrade` would really do with the listed packages: "U name" for each it
+ * installs, "H name" on hold, "L name" deferred by phasing; "sim=1" when the answer is good.
+ */
+const APT_SIM = [
+  'apt-mark showhold 2>/dev/null | sed "s/^/H /"',
+  'if s=$(apt-get -s upgrade --with-new-pkgs 2>/dev/null); then',
+  '  echo sim=1',
+  '  printf "%s\\n" "$s" | awk \'/^Inst /{print "U " $2} /^[^ ]/{l = /deferred due to phasing/} l && /^ /{for(i=1;i<=NF;i++) print "L " $i}\'',
+  'fi',
+].join('\n  ');
+
+/** Services on old libraries and a pending kernel. `-b -r l` only lists, nothing restarts. */
+const STALE = [
+  'if command -v needrestart >/dev/null 2>&1; then',
+  '  T=; command -v timeout >/dev/null 2>&1 && T="timeout 25"',
+  '  $T needrestart -b -r l 2>/dev/null </dev/null | sed -n "s/^NEEDRESTART-SVC: */V /p; s/^NEEDRESTART-KSTA: *3.*/reboot=1/p"',
+  'fi',
+].join('\n');
+
 /** awk: trims a zypper table cell. */
 const AWK_TRIM = 'function t(s){gsub(/^[ \\t]+|[ \\t]+$/,"",s);return s}';
 
@@ -135,10 +194,13 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     test: 'command -v apt-get >/dev/null 2>&1',
     body: [
       'echo pm=apt',
-      `newest /var/lib/apt/periodic/update-success-stamp /var/cache/apt/pkgcache.bin ${CHECKED}`,
+      // Not pkgcache.bin: apt rebuilds it on every install, lists as old as they were.
+      `if [ -e /var/lib/apt/periodic/update-success-stamp ]; then newest /var/lib/apt/periodic/update-success-stamp ${CHECKED}; else newest /var/lib/apt/lists/partial ${CHECKED}; fi`,
       // Fresh images (containers, minimal installs) ship with no lists: nothing is known yet.
       'nev /var/lib/apt/lists/*_Packages*',
-      "apt list --upgradable 2>/dev/null | grep -v '^Listing' | sed 's/^/P /'",
+      "up=$(apt list --upgradable 2>/dev/null | grep -v '^Listing' | grep / | sed 's/^/P /')",
+      `if [ -n "$up" ]; then printf "%s\\n" "$up"; ${APT_SIM}; fi`,
+      APT_AUTO,
     ],
   },
   dnf: {
@@ -146,10 +208,11 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     body: [
       'echo pm=dnf',
       `newest ${CHECKED}`,
-      'cu=$(dnf -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'); [ -n "$cu" ] && printf "%s\\n" "$cu"',
+      'cu=$(dnf -q check-update 2>/dev/null | awk \'/^Obsoleting/ {exit} NF==3 && $1 ~ /\\./ {print "P " $0}\'); [ -n "$cu" ] && printf "%s\\n" "$cu"',
       // Installed versions, for "old → new".
       '[ -z "$cu" ] || rpm -q --qf "I %{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n" $(printf "%s\\n" "$cu" | awk \'{print $2}\') 2>/dev/null | grep "^I "',
       'dnf -q updateinfo list --security 2>/dev/null | awk \'NF>=3 {print "S " $2 " " $3}\'',
+      DNF_AUTO,
     ],
   },
   yum: {
@@ -157,7 +220,7 @@ const LIST_BRANCH: Record<Exclude<UpdPm, 'winupdate'>, { test: string; body: str
     body: [
       'echo pm=yum',
       `newest ${CHECKED}`,
-      'cu=$(yum -q check-update 2>/dev/null | awk \'NF==3 && $1 ~ /\\./ {print "P " $0}\'); [ -n "$cu" ] && printf "%s\\n" "$cu"',
+      'cu=$(yum -q check-update 2>/dev/null | awk \'/^Obsoleting/ {exit} NF==3 && $1 ~ /\\./ {print "P " $0}\'); [ -n "$cu" ] && printf "%s\\n" "$cu"',
       // Installed versions, for "old → new".
       '[ -z "$cu" ] || rpm -q --qf "I %{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n" $(printf "%s\\n" "$cu" | awk \'{print $2}\') 2>/dev/null | grep "^I "',
       'yum -q updateinfo list security 2>/dev/null | awk \'NF>=3 && $2 ~ /\\// {print "S " $2 " " $3}\'',
@@ -246,6 +309,7 @@ function unixListCommand(first?: string) {
     '[ -f /var/run/reboot-required.pkgs ] && sort -u /var/run/reboot-required.pkgs | sed "s/^/R /"',
     chain,
     'fi',
+    STALE,
     `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`,
     'if [ -n "$b" ]; then echo "backup=$(mt "$b/kind" || mt "$b") $(cat "$b/kind" 2>/dev/null)$([ -f "$b/rolled-back" ] && echo " rb")"; [ -f "$b/fs-snapshot" ] && echo "backup_fs=$(cat "$b/fs-snapshot")"; fi',
     'echo __UPDATES_OK__',
@@ -438,7 +502,7 @@ function Alive {
   $p = ([string](Get-Content $pf -Raw)).Trim()
   return [bool]($p -and (Get-Process -Id $p -ErrorAction SilentlyContinue))
 }
-if (Test-Path $ef) { 'exit=' + ([string](Get-Content $ef -Raw)).Trim() }
+if (Test-Path $ef) { 'exit=' + ([string](Get-Content $ef -Raw)).Trim(); 'end=' + (Unix (Get-Item $ef).LastWriteTime) }
 elseif (Alive) { 'running=1' }
 else {
   Start-Sleep 1
@@ -478,6 +542,12 @@ export function parseUpdates(stdout: string): UpdatesInfo {
   const packages: Pkg[] = [];
   const advisories: { severity: string; nevra: string }[] = [];
   const audit = new Set<string>();
+  const stale: string[] = [];
+  let auto: UpdatesInfo['auto'] = null;
+  let simulated = false;
+  const will = new Set<string>();
+  const held = new Set<string>();
+  const phased = new Set<string>();
   const installed = new Map<string, string>();
 
   for (const raw of stdout.split('\n')) {
@@ -496,7 +566,15 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     } else if (line.startsWith('lists_at=')) listsAt = Number(line.slice(9)) * 1000 || null;
     else if (line === 'never=1') never = true;
     else if (line === 'reboot=1') reboot = true;
-    else if (line.startsWith('fbsd=')) {
+    else if (line === 'sim=1') simulated = true;
+    else if (line.startsWith('U ')) will.add(line.slice(2).trim());
+    else if (line.startsWith('H ')) held.add(line.slice(2).trim());
+    else if (line.startsWith('L ')) phased.add(line.slice(2).trim());
+    else if (line.startsWith('V ')) stale.push(line.slice(2).trim());
+    else if (line.startsWith('auto=')) {
+      const [on, at] = line.slice(5).trim().split(/\s+/);
+      auto = { on: on === '1', lastAt: Number(at) * 1000 || null };
+    } else if (line.startsWith('fbsd=')) {
       const [k = '', u = ''] = line.slice(5).trim().split(/\s+/);
       if (k) freebsd = { kernel: k, user: u || k, canUpdate: /-RELEASE/.test(u || k) };
     } else if (line.startsWith('backup=')) {
@@ -592,7 +670,18 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     for (const p of packages)
       if (audit.has(p.name) || audit.has(`${p.name}-${p.from}`)) p.security = true;
   }
-  packages.sort((a, b) => Number(b.security) - Number(a.security) || a.name.localeCompare(b.name));
+  if (simulated) {
+    for (const p of packages) {
+      const has = (s: Set<string>) => s.has(p.name) || s.has(`${p.name}:${p.arch}`);
+      if (!has(will)) p.wait = has(held) ? 'held' : has(phased) ? 'phased' : 'kept';
+    }
+  }
+  packages.sort(
+    (a, b) =>
+      Number(!!a.wait) - Number(!!b.wait) ||
+      Number(b.security) - Number(a.security) ||
+      a.name.localeCompare(b.name),
+  );
   return {
     pm,
     os,
@@ -606,22 +695,31 @@ export function parseUpdates(stdout: string): UpdatesInfo {
     osId,
     osVersion,
     fsSnap,
+    stale: [...new Set(stale)].sort(),
+    auto,
     freebsd,
   };
 }
 
 /** Packages «update all» touches (zypper patches only count for security). */
 export const upgradable = (info: UpdatesInfo | null | undefined) =>
-  (info?.packages ?? []).filter((p) => !p.patch);
+  (info?.packages ?? []).filter((p) => !p.patch && !p.wait);
+/** Security updates «security only» installs. */
+export const securityUpdates = (info: UpdatesInfo | null | undefined) =>
+  hasSecurityChannel(info?.pm ?? null)
+    ? (info?.packages ?? []).filter((p) => p.security && !p.wait)
+    : [];
 
 // ---------- background jobs ----------
 
-export type JobKind = 'refresh' | 'upgrade-security' | 'upgrade-all' | 'rollback' | 'base-update';
+export type JobKind =
+  'refresh' | 'upgrade-security' | 'upgrade-all' | 'upgrade-packages' | 'rollback' | 'base-update';
 
 export const JOB_LABEL: Record<JobKind, string> = {
   refresh: tr('Проверка обновлений', 'Update check'),
   'upgrade-security': tr('Установка обновлений безопасности', 'Install security updates'),
   'upgrade-all': tr('Обновление всех пакетов', 'Upgrade all packages'),
+  'upgrade-packages': tr('Обновление выбранных пакетов', 'Upgrade chosen packages'),
   rollback: tr('Откат последнего обновления', 'Roll back last update'),
   'base-update': tr('Обновление базовой системы FreeBSD', 'FreeBSD base system update'),
 };
@@ -631,15 +729,32 @@ export const JOB_ACTIVITY: Record<string, string> = {
   refresh: tr('Проверяет обновления…', 'Checking for updates…'),
   'upgrade-security': tr('Ставит обновления безопасности…', 'Installing security updates…'),
   'upgrade-all': tr('Обновляет пакеты…', 'Upgrading packages…'),
+  'upgrade-packages': tr('Обновляет пакеты…', 'Upgrading packages…'),
   rollback: tr('Откатывает обновление…', 'Rolling back the update…'),
   'base-update': tr('Обновляет базовую систему…', 'Updating the base system…'),
 };
 
 const APT_ENV = [
-  'export DEBIAN_FRONTEND=noninteractive',
+  // English messages: the script looks for «Could not get lock» below.
+  'export DEBIAN_FRONTEND=noninteractive LC_ALL=C',
   // Ubuntu's needrestart: only list services, never restart them by itself.
   'export NEEDRESTART_MODE=l',
   'APT="apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"',
+  // The lists have a lock of their own that DPkg::Lock::Timeout doesn't wait for: while the
+  // daily check runs, a plain `apt-get update` fails at once.
+  'apt_update() {',
+  '  n=0; while :; do',
+  `    r=0; $APT update 2>${DIR}/apt.err || r=$?`,
+  `    if [ $r -ne 0 ] && [ $n -lt 60 ] && grep -q 'get lock .*/lists/lock' ${DIR}/apt.err; then`,
+  tr(
+    '      [ $n -gt 0 ] || echo "списки пакетов занял другой процесс apt — жду…"',
+    '      [ $n -gt 0 ] || echo "another apt process holds the package lists — waiting…"',
+  ),
+  '      n=$((n + 1)); sleep 5; continue',
+  '    fi',
+  `    cat ${DIR}/apt.err; rm -f ${DIR}/apt.err; return $r`,
+  '  done',
+  '}',
 ].join('\n');
 
 /** zypper: wait for the lock; 103 = zypper updated itself (run again); 100–103 are fine. */
@@ -728,7 +843,8 @@ function snapshot(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind) {
     `mkdir -p ${BACKUPS}; chmod 700 ${BACKUPS}`,
     `b=${BACKUPS}/$(date +%Y%m%d-%H%M%S)`,
     'mkdir -p "$b"',
-    'tar -czf "$b/etc.tar.gz" -C / etc 2>/dev/null || [ -s "$b/etc.tar.gz" ]',
+    // A half-made copy must not pass for the latest one.
+    'tar -czf "$b/etc.tar.gz" -C / etc 2>/dev/null || [ -s "$b/etc.tar.gz" ] || { rm -rf "$b"; exit 1; }',
     `${PKG_LIST[pm]} > "$b/packages.txt" 2>/dev/null || true`,
     pm === 'dnf' || pm === 'yum'
       ? `${pm} -q history list 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1; exit}' > "$b/dnf-history-id" || true`
@@ -906,7 +1022,31 @@ const NO_SECURITY = tr(
 const DPKG_FINISH =
   'if [ -n "$(dpkg --audit 2>/dev/null)" ]; then i=0; until dpkg --configure -a; do i=$((i + 1)); [ $i -lt 60 ] || exit 1; sleep 5; done; fi';
 
-function upgradeSteps(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind): string {
+/** Package names as the managers write them: nothing the shell or an option could take. */
+const PKG_NAME = /^[A-Za-z0-9_][\w.+:@~-]*$/;
+
+function upgradeSteps(
+  pm: Exclude<UpdPm, 'winupdate'>,
+  kind: JobKind,
+  packages: string[] = [],
+): string {
+  if (kind === 'upgrade-packages') {
+    const pk = packages.join(' ');
+    switch (pm) {
+      case 'apt':
+        return ['apt_update', DPKG_FINISH, `$APT install --only-upgrade --no-remove ${pk}`].join(
+          '\n',
+        );
+      case 'dnf':
+        return `dnf -y upgrade ${pk}`;
+      case 'yum':
+        return `yum -y update ${pk}`;
+      case 'zypper':
+        return ['zyp refresh', `zyp update --auto-agree-with-licenses ${pk}`].join('\n');
+      default:
+        return ['pkg update', `pkg upgrade -y ${pk}`].join('\n');
+    }
+  }
   const all = kind === 'upgrade-all';
   switch (pm) {
     case 'dnf':
@@ -956,14 +1096,16 @@ function upgradeSteps(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind): string {
       ].join('\n');
     default:
       return all
-        ? ['$APT update', DPKG_FINISH, '$APT upgrade --with-new-pkgs'].join('\n')
+        ? ['apt_update', DPKG_FINISH, '$APT upgrade --with-new-pkgs'].join('\n')
         : [
-            '$APT update',
+            'apt_update',
             DPKG_FINISH,
-            "pk=$(apt list --upgradable 2>/dev/null | grep -- '-security' | cut -d/ -f1 | tr '\\n' ' ')",
+            // Packages on hold stay out: naming one makes apt refuse the whole list.
+            "hd=$(apt-mark showhold 2>/dev/null | tr '\\n' ' ')",
+            'pk=$(apt list --upgradable 2>/dev/null | awk -v hd=" $hd" -v na="$(dpkg --print-architecture)" \'{split($1, a, "/"); n = a[1] ($3 == na || $3 == "all" ? "" : ":" $3)} a[2] ~ /-security/ && !index(hd, " " n " ") {printf "%s ", n}\')',
             NO_SECURITY,
             tr('echo "Пакеты: $pk"', 'echo "Packages: $pk"'),
-            '$APT install --only-upgrade $pk',
+            '$APT install --only-upgrade --no-remove $pk',
           ].join('\n');
   }
 }
@@ -971,7 +1113,7 @@ function upgradeSteps(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind): string {
 function refreshSteps(pm: Exclude<UpdPm, 'winupdate'>) {
   switch (pm) {
     case 'apt':
-      return '$APT update';
+      return 'apt_update';
     case 'dnf':
       return 'dnf -y makecache --refresh';
     case 'yum':
@@ -994,6 +1136,59 @@ function refreshSteps(pm: Exclude<UpdPm, 'winupdate'>) {
   }
 }
 
+/** apt: $changed = "name:arch=old-version" of what differs from the copy in "$b". */
+const APT_CHANGED =
+  "changed=$(dpkg-query -W -f='${Package}:${Architecture}=${Version}\\n' | awk -F= 'NR==FNR {old[$1]=$2; next} ($1 in old) && old[$1] != $2 {print $1 \"=\" old[$1]}' \"$b/packages.txt\" - | tr '\\n' ' ')";
+
+/** apt: which of the old versions the repositories still have ("B") and which not ("M"). */
+export const ROLLBACK_PLAN = [
+  'export LC_ALL=C',
+  `b=$(ls -1d ${BACKUPS}/2* 2>/dev/null | sort | tail -1)`,
+  '[ -f "$b/packages.txt" ] || { echo __PLAN__; exit 0; }',
+  APT_CHANGED,
+  'for p in $changed; do if apt-cache show "$p" 2>/dev/null | grep -q "^Package:"; then echo "B $p"; else echo "M $p"; fi; done',
+  'echo __PLAN__',
+].join('\n');
+
+export type RollbackPlan = { back: string[]; gone: string[] };
+
+export function parseRollbackPlan(stdout: string): RollbackPlan {
+  if (!stdout.includes('__PLAN__'))
+    throw new Error(
+      tr('Не удалось проверить резервную копию', 'Could not check the backup on the server'),
+    );
+  const of = (mark: string) =>
+    stdout
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith(mark))
+      .map((l) => l.slice(2).split(/[:=]/)[0]);
+  return { back: of('B '), gone: of('M ') };
+}
+
+export async function rollbackPlan(server: Server) {
+  return parseRollbackPlan((await runShell(server, ROLLBACK_PLAN, { root: true })).stdout);
+}
+
+/** apt: freezes a package at its version, or lets it update again. */
+export function setHold(server: Server, name: string, hold: boolean) {
+  if (!PKG_NAME.test(name)) throw new Error(tr('Некорректное имя пакета', 'Invalid package name'));
+  return logged(
+    server,
+    hold
+      ? tr(`Пакет ${name} заморожен`, `${name} on hold`)
+      : tr(`Пакет ${name} разморожен`, `${name} off hold`),
+    async () => {
+      const r = await runShell(
+        server,
+        `e=$(apt-mark ${hold ? 'hold' : 'unhold'} ${name} 2>&1) && echo __OK__ || printf '%s\\n' "$e"`,
+        { root: true },
+      );
+      if (!r.stdout.includes('__OK__'))
+        throw new Error(r.stdout.trim() || tr('Не получилось', 'Didn’t work'));
+    },
+  );
+}
+
 function rollbackSteps(pm: Exclude<UpdPm, 'winupdate'>) {
   if (pm === 'dnf' || pm === 'yum') {
     return [
@@ -1006,27 +1201,40 @@ function rollbackSteps(pm: Exclude<UpdPm, 'winupdate'>) {
     ].join('\n');
   }
   return [
-    "dpkg-query -W -f='${Package}:${Architecture}=${Version}\\n' > /tmp/sm-now.txt",
-    "changed=$(awk -F= 'NR==FNR {old[$1]=$2; next} ($1 in old) && old[$1] != $2 {print $1 \"=\" old[$1]}' \"$b/packages.txt\" /tmp/sm-now.txt | tr '\\n' ' ')",
-    'rm -f /tmp/sm-now.txt',
+    APT_CHANGED,
     tr(
       'if [ -z "$changed" ]; then echo "Версии пакетов не менялись — откатывать нечего"; exit 0; fi',
       'if [ -z "$changed" ]; then echo "Package versions have not changed — nothing to roll back"; exit 0; fi',
     ),
-    tr('echo "Возвращаю: $changed"', 'echo "Restoring: $changed"'),
-    'if ! $APT install --allow-downgrades $changed; then',
+    // Only what the repositories still have: one missing version makes apt refuse them all.
+    'have=; fail=; for p in $changed; do if apt-cache show "$p" 2>/dev/null | grep -q "^Package:"; then have="$have $p"; else fail="$fail $p"; fi; done',
     tr(
-      '  echo "не все старые версии есть в репозитории — пробую по одному"',
-      '  echo "not all old versions are in the repository — trying one by one"',
+      'if [ -z "$have" ]; then echo "прежних версий уже нет в репозитории"; echo "__ROLLBACK_PARTIAL__$fail"; exit 1; fi',
+      'if [ -z "$have" ]; then echo "the old versions are no longer in the repository"; echo "__ROLLBACK_PARTIAL__$fail"; exit 1; fi',
     ),
-    '  fail=""',
-    '  for p in $changed; do $APT install --allow-downgrades "$p" >/dev/null 2>&1 || fail="$fail $p"; done',
-    '  [ -n "$fail" ] && echo "__ROLLBACK_PARTIAL__$fail"',
+    tr('echo "Возвращаю:$have"', 'echo "Restoring:$have"'),
+    'if ! $APT install --allow-downgrades --no-remove $have; then',
+    tr(
+      '  echo "вместе не вышло — пробую по одному"',
+      '  echo "not all at once — trying one by one"',
+    ),
+    '  back=0',
+    '  for p in $have; do if $APT install --allow-downgrades --no-remove "$p" >/dev/null 2>&1; then back=$((back + 1)); else fail="$fail $p"; fi; done',
+    tr(
+      '  if [ $back -eq 0 ]; then echo "ни один пакет вернуть не удалось"; echo "__ROLLBACK_PARTIAL__$fail"; exit 1; fi',
+      '  if [ $back -eq 0 ]; then echo "none of the packages could be rolled back"; echo "__ROLLBACK_PARTIAL__$fail"; exit 1; fi',
+    ),
     'fi',
+    'if [ -n "$fail" ]; then echo "__ROLLBACK_PARTIAL__$fail"; fi',
   ].join('\n');
 }
 
-function jobScript(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind, safe: boolean) {
+export function jobScript(
+  pm: Exclude<UpdPm, 'winupdate'>,
+  kind: JobKind,
+  safe: boolean,
+  packages?: string[],
+) {
   const env = pmEnv(pm);
   if (kind === 'refresh')
     return [env, waitForPm(pm), 'set -e', refreshSteps(pm), `touch ${CHECKED}`].join('\n');
@@ -1046,12 +1254,13 @@ function jobScript(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind, safe: boolean
       rollbackSteps(pm),
       ')',
       'rc=$?',
-      'touch "$b/rolled-back"',
+      // Failed: the copy stays on offer, the cause may be gone by the next try.
+      '[ $rc -ne 0 ] || touch "$b/rolled-back"',
       POSTCHECK,
       'exit $rc',
     ].join('\n');
   }
-  if (!safe) return [env, waitForPm(pm), 'set -e', upgradeSteps(pm, kind)].join('\n');
+  if (!safe) return [env, waitForPm(pm), 'set -e', upgradeSteps(pm, kind, packages)].join('\n');
   return [
     env,
     // Not `( … ) || …`: set -e is ignored inside a subshell on the left of ||.
@@ -1074,7 +1283,7 @@ function jobScript(pm: Exclude<UpdPm, 'winupdate'>, kind: JobKind, safe: boolean
     tr(') || echo "снимок файловой системы не сделан"', ') || echo "filesystem snapshot not made"'),
     tr('echo "== Обновление"', 'echo "== Update"'),
     '( set -e',
-    upgradeSteps(pm, kind),
+    upgradeSteps(pm, kind, packages),
     ')',
     'rc=$?',
     POSTCHECK,
@@ -1106,10 +1315,10 @@ async function startJobRaw(
   server: Server,
   pm: UpdPm,
   kind: JobKind,
-  opts: { safe?: boolean } = {},
+  opts: { safe?: boolean; packages?: string[] } = {},
 ) {
   if (pm === 'winupdate') {
-    if (kind === 'rollback' || kind === 'base-update')
+    if (kind === 'rollback' || kind === 'base-update' || kind === 'upgrade-packages')
       throw new Error(tr('Недоступно для Windows Update', 'Not available for Windows Update'));
     await writeWinFile(server, 'job.ps1.new', winJobScript(kind));
     const r = await runShell(server, psCommand(winStartScript(kind)), { root: true });
@@ -1137,7 +1346,18 @@ async function startJobRaw(
     );
   if (kind === 'base-update' && pm !== 'pkg')
     throw new Error(tr('Только для FreeBSD', 'FreeBSD only'));
-  const script = jobScript(pm, kind, opts.safe ?? true);
+  if (kind === 'upgrade-packages') {
+    if (!canPick(pm))
+      throw new Error(
+        tr(
+          `${PM_NAME[pm]} обновляет систему только целиком`,
+          `${PM_NAME[pm]} only updates the system as a whole`,
+        ),
+      );
+    if (!opts.packages?.length || !opts.packages.every((x) => PKG_NAME.test(x)))
+      throw new Error(tr('Некорректное имя пакета', 'Invalid package name'));
+  }
+  const script = jobScript(pm, kind, opts.safe ?? true, opts.packages);
   const command = [
     'set -e',
     `d=${DIR}`,
@@ -1170,6 +1390,8 @@ async function startJobRaw(
 export type JobStatus = {
   kind: JobKind;
   startedAt: number;
+  /** When it finished, if known. */
+  endedAt?: number;
   running: boolean;
   /** Exit code when finished; null while running; -1 if the job vanished. */
   exit: number | null;
@@ -1178,16 +1400,21 @@ export type JobStatus = {
   /** Safe mode refused to start: the reason. */
   preflight?: string;
   sshRestored: boolean;
+  /** Repositories that didn't answer: apt only warns and goes on with old lists. */
+  repoErrors?: string[];
   /** Rollback: packages whose old version wasn't available. */
   partial?: string[];
 };
 
 export const STATUS_COMMAND = [
+  MTIME_FN,
   `d=${DIR}`,
   '[ -f "$d/job.kind" ] || { echo __NOJOB__; exit 0; }',
   'echo "kind=$(cat "$d/job.kind")"',
   'echo "start=$(cat "$d/job.start" 2>/dev/null)"',
   'if [ -f "$d/job.exit" ]; then echo "exit=$(cat "$d/job.exit")"; elif [ -f "$d/job.pid" ] && kill -0 "$(cat "$d/job.pid")" 2>/dev/null; then echo running=1; else sleep 1; if [ -f "$d/job.exit" ]; then echo "exit=$(cat "$d/job.exit")"; elif [ -f "$d/job.pid" ] || [ $(( $(date +%s) - $(cat "$d/job.start" 2>/dev/null || echo 0) )) -gt 15 ]; then echo exit=lost; else echo running=1; fi; fi',
+  '[ -f "$d/job.exit" ] && echo "end=$(mt "$d/job.exit")"',
+  'sed -n "s/^Err:[0-9]* */repo_err=/p" "$d/job.log" 2>/dev/null | sort -u | head -3',
   RUN_DIR,
   `{ ${REBOOT_FAST} || { [ -f "$d/job.exit" ] && grep -q ' 1$' "$M/${JOB_DONE_NAME}" 2>/dev/null; }; } && echo reboot=1`,
   'grep -hE "^(__PREFLIGHT__|__SSH_RESTORED__|__ROLLBACK_PARTIAL__)" "$d/job.log" 2>/dev/null',
@@ -1208,10 +1435,12 @@ export function parseStatus(stdout: string): JobStatus | null {
   const kind = get('kind') as JobKind | undefined;
   if (!kind || !(kind in JOB_LABEL)) return null;
   const exitRaw = get('exit');
+  const repoErrors = [...head.matchAll(/^repo_err=(.+)$/gm)].map((m) => m[1].trim());
   const partial = head.match(/^__ROLLBACK_PARTIAL__(.*)$/m)?.[1];
   return {
     kind,
     startedAt: Number(get('start')) * 1000 || 0,
+    endedAt: Number(get('end')) * 1000 || undefined,
     running: get('running') === '1',
     exit: exitRaw == null ? null : exitRaw === 'lost' ? -1 : Number(exitRaw),
     log: stdout
@@ -1225,6 +1454,7 @@ export function parseStatus(stdout: string): JobStatus | null {
     reboot: get('reboot') === '1',
     preflight: head.match(/^__PREFLIGHT__ (.*)$/m)?.[1]?.trim(),
     sshRestored: /^__SSH_RESTORED__/m.test(head),
+    repoErrors: repoErrors.length ? repoErrors : undefined,
     partial: partial ? partial.trim().split(/\s+/) : undefined,
   };
 }
@@ -1275,6 +1505,13 @@ export async function ensureAccess(server: Server): Promise<string | null> {
   try {
     await verifyLogin(server);
     return null;
+  } catch {
+    // The phone's network may have blinked: only a second failure in a row counts.
+    await sleep(4000);
+  }
+  try {
+    await verifyLogin(server);
+    return null;
   } catch (first) {
     if (isWindows(platformOf(server))) {
       throw new Error(
@@ -1284,9 +1521,13 @@ export async function ensureAccess(server: Server): Promise<string | null> {
         ),
       );
     }
-    await runShell(server, [LATEST, RESTORE_SSH].join('\n'), { root: true }).catch(() => {});
+    const fix = await runShell(server, [LATEST, RESTORE_SSH].join('\n'), { root: true }).catch(
+      () => null,
+    );
     try {
       await verifyLogin(server);
+      // Nothing had to be restored: the first tries failed for another reason.
+      if (!fix?.stdout.includes('__SSH_RESTORED__')) return null;
       return tr(
         'После обновления не удавалось войти по SSH — настройки SSH восстановлены из резервной копии, вход снова работает.',
         'SSH login failed after the update — SSH settings were restored from the backup and login works again.',
@@ -1359,10 +1600,7 @@ export async function upgradeMany(
         if (await startJob(server, pm, 'refresh')) await waitForJob(server, 20 * 60_000);
         info = await fetchInfo();
       }
-      const n =
-        kind === 'upgrade-all'
-          ? upgradable(info).length
-          : info.packages.filter((p) => p.security).length;
+      const n = kind === 'upgrade-all' ? upgradable(info).length : securityUpdates(info).length;
       if (!n)
         return push({
           server,
@@ -1572,8 +1810,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- journalled entry points ----------
 
-export function startJob(server: Server, pm: UpdPm, kind: JobKind, opts: { safe?: boolean } = {}) {
-  return logged(server, JOB_LABEL[kind], () => startJobRaw(server, pm, kind, opts));
+export function startJob(
+  server: Server,
+  pm: UpdPm,
+  kind: JobKind,
+  opts: { safe?: boolean; packages?: string[] } = {},
+) {
+  const title =
+    kind === 'upgrade-packages' && opts.packages?.length
+      ? tr(`Обновление ${opts.packages.join(', ')}`, `Upgrade ${opts.packages.join(', ')}`)
+      : JOB_LABEL[kind];
+  return logged(server, title, () => startJobRaw(server, pm, kind, opts));
 }
 
 export function rebootAndWait(

@@ -1,7 +1,7 @@
 import { activityDone, activityProgress } from '@/lib/live-activity';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -17,37 +17,49 @@ import {
   View,
 } from 'react-native';
 
+import { Button } from '@/components/button';
+import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
+import { RowActions, type RowAction } from '@/components/row-actions';
 import { Screen } from '@/components/screen';
 import { useServerReboot } from '@/components/server-reboot';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { pl, tr } from '@/lib/i18n';
 import { supports, unsupportedText } from '@/lib/capabilities';
 import { osSupport, osSupportFor, supportText } from '@/lib/os-eol';
 import { usePlatformReady } from '@/lib/platform-ready';
+import { usePrivacy } from '@/lib/privacy';
+import { useBusyState } from '@/lib/refresh-tracker';
+import { isSshService, serviceAction, shortService } from '@/lib/services';
 import { refreshServer } from '@/lib/monitor';
 import { getServer, useServer } from '@/lib/servers';
 import { updateSettings, useSettings } from '@/lib/settings';
 import { useShellQuery } from '@/lib/shell-query';
 import {
   JOB_LABEL,
+  WAIT_TEXT,
+  canPick,
   canRollback,
   ensureAccess,
   fsRollbackHint,
   fsSnapName,
   hasSafeMode,
-  hasSecurityChannel,
   jobStatus,
   listCommand,
   parseUpdates,
   removeLvmSnapshot,
+  restartableNow,
+  rollbackPlan,
+  securityUpdates,
+  setHold,
   startJob,
   upgradable,
   type JobKind,
   type JobStatus,
   type Pkg,
+  type UpdPm,
 } from '@/lib/updates';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
@@ -63,6 +75,25 @@ function ago(ms: number) {
   const d = Math.round(h / 24);
   return `${d} ${pl(d, 'день', 'дня', 'дней', 'day', 'days')} ${tr('назад', 'ago')}`;
 }
+
+/** apt tells the same package of two architectures apart as "libc6:i386". */
+const aptName = (p: Pkg, pm: UpdPm | null) =>
+  pm === 'apt' && p.arch && p.arch !== 'all' ? `${p.name}:${p.arch}` : p.name;
+
+function lasted(ms: number) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 90 ? `${s} ${tr('с', 's')}` : `${Math.round(s / 60)} ${tr('мин', 'min')}`;
+}
+
+/** «a, b, c и ещё 4» */
+function names(list: string[], max = 6) {
+  const rest = list.length - max;
+  return (
+    list.slice(0, max).join(', ') + (rest > 0 ? tr(` и ещё ${rest}`, ` and ${rest} more`) : '')
+  );
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A status call that hangs (socket died while the app slept) counts as failed. */
 function statusWithTimeout(serverId: string, ms: number) {
@@ -157,7 +188,12 @@ function useJob(serverId: string, onFinished: (st: JobStatus) => void) {
     setPolling(true);
     setRun((n) => n + 1);
   }, []);
-  return { job, watch };
+  /** Looks once more: something else (a bulk update) may have started a job meanwhile. */
+  const check = useCallback(() => {
+    setPolling(true);
+    setRun((n) => n + 1);
+  }, []);
+  return { job, watch, check };
 }
 
 export default function UpdatesScreen() {
@@ -172,6 +208,9 @@ export default function UpdatesScreen() {
   const { safeUpdates: safe } = useSettings();
   const [showAll, setShowAll] = useState(false);
   const [showLog, setShowLog] = useState(false);
+  const [opened, setOpened] = useState<string | null>(null);
+  const [working, setWorking] = useBusyState<string | null>(null, 'updates.working');
+  const privacy = usePrivacy();
   const [access, setAccess] = useState<{ state: 'checking' | 'ok' | 'error'; text: string } | null>(
     null,
   );
@@ -208,7 +247,19 @@ export default function UpdatesScreen() {
     },
     [id, refresh],
   );
-  const { job, watch } = useJob(id, onFinished);
+  const { job, watch, check } = useJob(id, onFinished);
+  // Back from another screen: a bulk update or the security screen may have changed things.
+  const left = useRef<'security' | 'other' | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (left.current) check();
+      if (left.current === 'security') refresh();
+      left.current = null;
+      return () => {
+        left.current ??= 'other';
+      };
+    }, [check, refresh]),
+  );
   const { rebooting, reboot: confirmReboot } = useServerReboot(id, refresh);
 
   const info = q.data;
@@ -216,7 +267,8 @@ export default function UpdatesScreen() {
   const pkgs = info?.packages ?? [];
   // zypper security patches count for «security» only.
   const all = upgradable(info);
-  const security = hasSecurityChannel(pm) ? pkgs.filter((p) => p.security) : [];
+  const security = securityUpdates(info);
+  const waiting = pkgs.filter((p) => p.wait);
   const win = pm === 'winupdate';
   const safeOn = safe && hasSafeMode(pm);
   const unit = (n: number) =>
@@ -225,16 +277,23 @@ export default function UpdatesScreen() {
       : pl(n, 'пакет', 'пакета', 'пакетов', 'package', 'packages');
   const now = q.updatedAt ?? 0;
   const running = !!job?.running;
-  // A finished job stays on screen for half an hour.
-  const recentJob = job && (running || job.seenAt - job.startedAt < 30 * 60_000) ? job : null;
+  // A finished job stays on screen for half an hour after its end, a failed one for a day.
+  // A check that went well has nothing to add to the list itself.
+  const recentJob =
+    job &&
+    (running ||
+      (job.seenAt - (job.endedAt ?? job.startedAt) < (job.exit === 0 ? 30 : 24 * 60) * 60_000 &&
+        (job.kind !== 'refresh' || job.exit !== 0 || !!job.repoErrors)))
+      ? job
+      : null;
   const reboot = !!info?.reboot || !!job?.reboot;
 
-  const start = async (kind: JobKind) => {
+  const start = async (kind: JobKind, packages?: string[]) => {
     const s = getServer(id);
     if (!s || !info?.pm) return;
     const jobSafe = safeOn;
     try {
-      const ok = await startJob(s, info.pm, kind, { safe: jobSafe });
+      const ok = await startJob(s, info.pm, kind, { safe: jobSafe, packages });
       if (!ok)
         Alert.alert(
           tr('Уже идёт', 'Already running'),
@@ -250,14 +309,14 @@ export default function UpdatesScreen() {
       setShowLog(kind !== 'refresh');
       watch();
     } catch (e) {
-      Alert.alert(
-        tr('Не запустилось', 'Did not start'),
-        e instanceof Error ? e.message : String(e),
-      );
+      Alert.alert(tr('Не запустилось', 'Did not start'), privacy.text(errorText(e)));
     }
   };
 
-  const confirmUpgrade = (kind: 'upgrade-security' | 'upgrade-all') => {
+  const confirmUpgrade = (
+    kind: 'upgrade-security' | 'upgrade-all' | 'upgrade-packages',
+    pkg?: string,
+  ) => {
     const n = kind === 'upgrade-all' ? all.length : security.length;
     const patches = pm === 'zypper' && kind === 'upgrade-security';
     Alert.alert(
@@ -265,16 +324,23 @@ export default function UpdatesScreen() {
         ? win
           ? tr('Установить все обновления?', 'Install all updates?')
           : tr('Обновить все пакеты?', 'Upgrade all packages?')
-        : tr('Установить обновления безопасности?', 'Install security updates?'),
+        : pkg
+          ? tr(`Обновить ${pkg.split(':')[0]}?`, `Update ${pkg.split(':')[0]}?`)
+          : tr('Установить обновления безопасности?', 'Install security updates?'),
       [
-        patches
+        pkg
           ? tr(
-              `Будет установлено ${n} ${pl(n, 'исправление', 'исправления', 'исправлений', 'patch', 'patches')} безопасности (zypper patch).`,
-              `${n} security ${pl(n, 'patch', 'patch', 'patches', 'patch', 'patches')} will be installed (zypper patch).`,
+              'Вместе с ним обновятся пакеты, без новых версий которых он не работает.',
+              'Packages it cannot work without in their new versions are updated with it.',
             )
-          : win
-            ? tr(`Будет установлено: ${n} ${unit(n)}.`, `${n} ${unit(n)} will be installed.`)
-            : tr(`Будет обновлено ${n} ${unit(n)}.`, `${n} ${unit(n)} will be updated.`),
+          : patches
+            ? tr(
+                `Будет установлено ${n} ${pl(n, 'исправление', 'исправления', 'исправлений', 'patch', 'patches')} безопасности (zypper patch).`,
+                `${n} security ${pl(n, 'patch', 'patch', 'patches', 'patch', 'patches')} will be installed (zypper patch).`,
+              )
+            : win
+              ? tr(`Будет установлено: ${n} ${unit(n)}.`, `${n} ${unit(n)} will be installed.`)
+              : tr(`Будет обновлено ${n} ${unit(n)}.`, `${n} ${unit(n)} will be updated.`),
         win
           ? tr(
               'Установка идёт на сервере в фоне (задача планировщика от имени SYSTEM): её не прервёт ни обрыв связи, ни закрытие приложения. Это может занять больше часа.',
@@ -319,42 +385,91 @@ export default function UpdatesScreen() {
         .join('\n\n'),
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        { text: tr('Обновить', 'Update'), onPress: () => start(kind) },
+        { text: tr('Обновить', 'Update'), onPress: () => start(kind, pkg ? [pkg] : undefined) },
       ],
     );
   };
 
   const fsHint = info?.backup?.fs ? fsRollbackHint(info.backup.fs) : null;
-  const confirmRollback = () =>
+  const snapshotToo = fsHint
+    ? tr(
+        `\n\nЕсть и снимок файловой системы — он вернёт всё целиком. ${fsHint.text}\n${fsHint.cmd}`,
+        `\n\nThere is also a filesystem snapshot — it restores everything. ${fsHint.text}\n${fsHint.cmd}`,
+      )
+    : '';
+  const copySnapshot = fsHint
+    ? [
+        {
+          text: tr('Скопировать команду снимка', 'Copy snapshot command'),
+          onPress: () => {
+            Clipboard.setStringAsync(fsHint.cmd).catch(() => {});
+          },
+        },
+      ]
+    : [];
+  const confirmRollback = async () => {
+    const s = getServer(id);
+    if (!s) return;
+    let text = tr(
+      `${pm} вернёт пакеты к состоянию до обновления (${pm} history rollback).`,
+      `${pm} will return packages to their pre-update state (${pm} history rollback).`,
+    );
+    if (pm === 'apt') {
+      // Ubuntu and Debian drop old versions quickly: say beforehand what can come back.
+      setWorking('rollback');
+      let plan;
+      try {
+        plan = await rollbackPlan(s);
+      } catch (e) {
+        notify(tr('Не удалось проверить', 'Could not check'), privacy.text(errorText(e)));
+        return;
+      } finally {
+        setWorking(null);
+      }
+      if (!plan.back.length) {
+        const gone = plan.gone.length > 0;
+        Alert.alert(
+          gone
+            ? tr('Вернуть пакеты нельзя', 'Packages can’t be rolled back')
+            : tr('Откатывать нечего', 'Nothing to roll back'),
+          gone
+            ? tr(
+                `Прежних версий уже нет в репозитории: ${names(plan.gone)}. Копия /etc лежит на сервере в /var/backups/servermonitor.`,
+                `The previous versions are no longer in the repository: ${names(plan.gone)}. The /etc backup is on the server in /var/backups/servermonitor.`,
+              ) + snapshotToo
+            : tr(
+                'Версии пакетов те же, что в резервной копии.',
+                'Package versions are the same as in the backup.',
+              ),
+          [{ text: tr('Закрыть', 'Close'), style: 'cancel' }, ...(gone ? copySnapshot : [])],
+        );
+        return;
+      }
+      text = [
+        tr(
+          `Вернутся к прежним версиям: ${names(plan.back)}.`,
+          `Back to the previous versions: ${names(plan.back)}.`,
+        ),
+        plan.gone.length
+          ? tr(
+              `Останутся новыми, старых версий уже нет в репозитории: ${names(plan.gone)}.`,
+              `Stay new, the old versions are no longer in the repository: ${names(plan.gone)}.`,
+            )
+          : '',
+        tr(
+          'Добавленные при обновлении пакеты (например, новое ядро) не удаляются. Копия /etc остаётся на сервере в /var/backups/servermonitor.',
+          'Packages the update added (such as a new kernel) are not removed. The /etc backup stays on the server in /var/backups/servermonitor.',
+        ),
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    }
     Alert.alert(
       tr('Откатить последнее обновление?', 'Roll back the last update?'),
-      (pm === 'dnf' || pm === 'yum'
-        ? tr(
-            `${pm} вернёт пакеты к состоянию до обновления (${pm} history rollback).`,
-            `${pm} will return packages to their pre-update state (${pm} history rollback).`,
-          )
-        : tr(
-            'Обновлённые пакеты вернутся к версиям из резервной копии — если старые версии ещё есть в репозитории. Новые пакеты (например, новое ядро) останутся. Копия /etc остаётся на сервере в /var/backups/servermonitor.',
-            'Updated packages return to the versions in the backup, if the old versions are still in the repository. New packages (such as a new kernel) stay. The /etc backup stays on the server in /var/backups/servermonitor.',
-          )) +
-        (fsHint
-          ? tr(
-              `\n\nЕсть и снимок файловой системы — он вернёт всё целиком. ${fsHint.text}\n${fsHint.cmd}`,
-              `\n\nThere is also a filesystem snapshot — it restores everything. ${fsHint.text}\n${fsHint.cmd}`,
-            )
-          : ''),
+      text + snapshotToo,
       [
         { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        ...(fsHint
-          ? [
-              {
-                text: tr('Скопировать команду снимка', 'Copy snapshot command'),
-                onPress: () => {
-                  Clipboard.setStringAsync(fsHint.cmd).catch(() => {});
-                },
-              },
-            ]
-          : []),
+        ...copySnapshot,
         {
           text: tr('Откатить пакеты', 'Roll back packages'),
           style: 'destructive',
@@ -362,6 +477,76 @@ export default function UpdatesScreen() {
         },
       ],
     );
+  };
+
+  const hold = async (pkg: Pkg, on: boolean) => {
+    const s = getServer(id);
+    if (!s) return;
+    if (
+      on &&
+      !(await confirmAction(
+        tr(`Заморозить ${pkg.name}?`, `Put ${pkg.name} on hold?`),
+        tr(
+          'Пакет останется на текущей версии: его не тронут ни приложение, ни автообновления. Исправления безопасности он тоже не получит, пока вы его не разморозите.',
+          'The package stays at its current version: neither the app nor automatic updates touch it. It gets no security fixes either until you release it.',
+        ),
+        tr('Заморозить', 'Hold'),
+        false,
+      ))
+    )
+      return;
+    setWorking(pkg.name);
+    try {
+      await setHold(s, aptName(pkg, pm), on);
+      setOpened(null);
+      refresh();
+    } catch (e) {
+      notify(tr('Не получилось', 'Didn’t work'), privacy.text(errorText(e)));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const stale = (info?.stale ?? []).map(shortService);
+  // SSH last: were it to fail, the others are done by then.
+  const staleNow = stale
+    .filter(restartableNow)
+    .sort((a, b) => Number(isSshService(a)) - Number(isSshService(b)));
+  const staleLater = stale.filter((x) => !restartableNow(x));
+  const restartStale = async () => {
+    const s = getServer(id);
+    if (!s || !staleNow.length) return;
+    if (
+      !(await confirmAction(
+        tr('Перезапустить службы?', 'Restart the services?'),
+        tr(
+          `${names(staleNow, 12)}.\n\nКаждая будет недоступна несколько секунд. Если в настройках nginx, Apache или SSH есть ошибка, приложение их не тронет.`,
+          `${names(staleNow, 12)}.\n\nEach one is unavailable for a few seconds. If the nginx, Apache or SSH configuration has an error, the app leaves it alone.`,
+        ),
+        tr('Перезапустить', 'Restart'),
+        false,
+      ))
+    )
+      return;
+    const failed: string[] = [];
+    for (const name of staleNow) {
+      setWorking(`svc:${name}`);
+      try {
+        await serviceAction(s, name, 'restart');
+      } catch (e) {
+        failed.push(`${name}: ${errorText(e)}`);
+      }
+    }
+    setWorking(null);
+    refresh();
+    if (failed.length)
+      notify(
+        tr('Не все службы перезапустились', 'Some services did not restart'),
+        privacy.text(failed.join('\n\n')),
+      );
+    else if (Platform.OS !== 'web')
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  };
 
   const dropLvm = () => {
     const s = getServer(id);
@@ -381,7 +566,9 @@ export default function UpdatesScreen() {
           onPress: () =>
             removeLvmSnapshot(s, ref)
               .then(() => q.refresh())
-              .catch((e: Error) => Alert.alert(tr('Не удалось', 'Failed'), e.message)),
+              .catch((e: Error) =>
+                Alert.alert(tr('Не удалось', 'Failed'), privacy.text(e.message)),
+              ),
         },
       ],
     );
@@ -431,7 +618,7 @@ export default function UpdatesScreen() {
   const support =
     osSupportFor(platform) ?? (info ? osSupport(info.osId, info.osVersion, now) : null);
 
-  const busy = running || !!rebooting;
+  const busy = running || !!rebooting || !!working;
   const shown = showAll ? pkgs : pkgs.slice(0, PREVIEW);
   const count = all.length || security.length;
   const statusColor = !info
@@ -451,15 +638,28 @@ export default function UpdatesScreen() {
       </Screen>
     );
 
+  const snap = info?.fsSnap ? fsSnapName(info.fsSnap) : '';
+  const backup =
+    info?.backup && !info.backup.rolledBack && (canRollback(pm) || !!info.backup.fs)
+      ? info.backup
+      : null;
+  const checking = running && job?.kind === 'refresh';
+  const both = security.length > 0 && security.length < count;
+
   return (
-    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+    <Screen
+      refreshing={q.loading && !!q.data}
+      onRefresh={() => {
+        refresh();
+        check();
+      }}>
       {/* Summary */}
       <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
         <View style={styles.head}>
           <View style={[styles.icon, { backgroundColor: statusColor }]}>
             <SymbolView
               name={
-                info && !count && !info.neverChecked
+                info?.pm && !count && !info.neverChecked
                   ? { ios: 'checkmark', android: 'check', web: 'check' }
                   : { ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }
               }
@@ -470,12 +670,16 @@ export default function UpdatesScreen() {
           <View style={styles.flex}>
             <ThemedText style={styles.title}>
               {!info
-                ? tr('Проверяю…', 'Checking…')
-                : count
-                  ? `${count} ${pl(count, 'обновление', 'обновления', 'обновлений', 'update', 'updates')}`
-                  : info.neverChecked
-                    ? tr('Ещё не проверялось', 'Not checked yet')
-                    : tr('Всё обновлено', 'Up to date')}
+                ? q.error
+                  ? tr('Не удалось проверить', 'Could not check')
+                  : tr('Смотрю, что можно обновить…', 'Looking for updates…')
+                : !info.pm
+                  ? tr('Обновления недоступны', 'Updates not available')
+                  : count
+                    ? `${count} ${pl(count, 'обновление', 'обновления', 'обновлений', 'update', 'updates')}`
+                    : info.neverChecked
+                      ? tr('Ещё не проверялось', 'Not checked yet')
+                      : tr('Всё обновлено', 'Up to date')}
             </ThemedText>
             <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={2}>
               {info
@@ -483,29 +687,21 @@ export default function UpdatesScreen() {
                     security.length
                       ? tr(`${security.length} безопасности`, `${security.length} security`)
                       : '',
-                    info.os,
-                    info.listsAt
-                      ? tr(`списки ${ago(now - info.listsAt)}`, `lists ${ago(now - info.listsAt)}`)
+                    waiting.length
+                      ? tr(`${waiting.length} отложено`, `${waiting.length} deferred`)
                       : '',
+                    info.listsAt
+                      ? tr(
+                          `проверено ${ago(now - info.listsAt)}`,
+                          `checked ${ago(now - info.listsAt)}`,
+                        )
+                      : info.os,
                   ]
                     .filter(Boolean)
                     .join(' · ')
                 : (server?.name ?? '')}
             </ThemedText>
           </View>
-          {info?.pm && (
-            <Pressable
-              disabled={busy}
-              onPress={() => start('refresh')}
-              hitSlop={8}
-              style={({ pressed }) => ({ opacity: busy ? 0.35 : pressed ? 0.5 : 1 })}>
-              <SymbolView
-                name={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
-                size={20}
-                tintColor={theme.accent}
-              />
-            </Pressable>
-          )}
         </View>
 
         {info && !info.pm && (
@@ -517,187 +713,41 @@ export default function UpdatesScreen() {
           </ThemedText>
         )}
 
-        {info?.neverChecked && !count && (
-          <Button
-            primary
-            disabled={busy}
-            title={tr('Проверить обновления', 'Check for updates')}
-            onPress={() => start('refresh')}
-          />
-        )}
-
-        {info?.pm && count > 0 && (
+        {info?.pm && (
           <View style={styles.actions}>
-            {security.length > 0 && (
+            {both && (
               <Button
-                primary
                 disabled={busy}
-                title={tr(`Безопасность (${security.length})`, `Security (${security.length})`)}
+                title={tr(
+                  `Только безопасность (${security.length})`,
+                  `Security only (${security.length})`,
+                )}
                 onPress={() => confirmUpgrade('upgrade-security')}
               />
             )}
-            {all.length > 0 && (
+            {count > 0 && (
               <Button
-                primary={!security.length}
+                variant={both ? 'secondary' : 'primary'}
                 disabled={busy}
-                title={tr(`Обновить всё (${all.length})`, `Update all (${all.length})`)}
-                onPress={() => confirmUpgrade('upgrade-all')}
+                title={tr(`Обновить всё (${count})`, `Update all (${count})`)}
+                onPress={() => confirmUpgrade(all.length ? 'upgrade-all' : 'upgrade-security')}
               />
             )}
-          </View>
-        )}
-
-        {support && (
-          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
-            <SymbolView
-              name={
-                support.state === 'ok'
-                  ? { ios: 'calendar', android: 'event', web: 'event' }
-                  : { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
-              }
-              size={20}
-              tintColor={
-                support.state === 'ended'
-                  ? theme.danger
-                  : support.state === 'soon'
-                    ? theme.warning
-                    : theme.textSecondary
-              }
-            />
-            <View style={styles.flex}>
-              <ThemedText style={styles.safeTitle}>{support.name}</ThemedText>
-              <ThemedText
-                style={[
-                  styles.small,
-                  {
-                    color:
-                      support.state === 'ended'
-                        ? theme.danger
-                        : support.state === 'soon'
-                          ? theme.warning
-                          : theme.textSecondary,
-                  },
-                ]}>
-                {[
-                  supportText(support),
-                  support.state === 'soon'
-                    ? tr(`осталось ${support.daysLeft} дн.`, `${support.daysLeft} days left`)
-                    : '',
-                  support.note ?? '',
-                  support.state !== 'ok' && support.next
-                    ? tr(`переходите на ${support.next}`, `upgrade to ${support.next}`)
-                    : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </ThemedText>
-            </View>
-          </View>
-        )}
-
-        {info?.freebsd && pm === 'pkg' && (
-          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
-            <SymbolView
-              name={{ ios: 'cpu', android: 'memory', web: 'memory' }}
-              size={20}
-              tintColor={theme.textSecondary}
-            />
-            <View style={styles.flex}>
-              <ThemedText style={styles.safeTitle}>
-                {tr('Базовая система FreeBSD', 'FreeBSD base system')}
-              </ThemedText>
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {info.freebsd.kernel === info.freebsd.user
-                  ? info.freebsd.kernel
-                  : tr(
-                      `ядро ${info.freebsd.kernel}, система ${info.freebsd.user}`,
-                      `kernel ${info.freebsd.kernel}, userland ${info.freebsd.user}`,
-                    )}
-                {info.freebsd.canUpdate
-                  ? tr(' · обновляется через freebsd-update', ' · updated with freebsd-update')
-                  : tr(
-                      ' · не RELEASE: freebsd-update не поддерживает',
-                      ' · not a RELEASE: freebsd-update doesn’t support it',
-                    )}
-              </ThemedText>
-            </View>
-            {info.freebsd.canUpdate && (
-              <Pressable disabled={busy} onPress={confirmBase} hitSlop={8}>
-                <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>
-                  {tr('Обновить', 'Update')}
-                </ThemedText>
-              </Pressable>
-            )}
-          </View>
-        )}
-
-        {info?.pm && hasSafeMode(pm) && (
-          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
-            <SymbolView
-              name={{
-                ios: 'checkmark.shield.fill',
-                android: 'verified_user',
-                web: 'verified_user',
-              }}
-              size={20}
-              tintColor={safe ? theme.success : theme.textSecondary}
-            />
-            <View style={styles.flex}>
-              <ThemedText style={styles.safeTitle}>
-                {tr('Безопасный режим', 'Safe mode')}
-              </ThemedText>
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {(() => {
-                  const snap = info.fsSnap ? fsSnapName(info.fsSnap) : '';
-                  const back = canRollback(pm);
-                  return tr(
-                    `проверка до, копия /etc и версий${snap ? `, снимок ${snap}` : ''}, контроль SSH после${back ? ', откат' : ''}`,
-                    `pre-check, /etc and version backup${snap ? `, ${snap} snapshot` : ''}, SSH check after${back ? ', rollback' : ''}`,
-                  );
-                })()}
-              </ThemedText>
-            </View>
-            <Switch value={safe} onValueChange={(v) => updateSettings({ safeUpdates: v })} />
-          </View>
-        )}
-
-        {info?.backup && !info.backup.rolledBack && (canRollback(pm) || !!info.backup.fs) && (
-          <View style={[styles.safeRow, { borderTopColor: theme.border }]}>
-            <SymbolView
-              name={{
-                ios: 'arrow.uturn.backward.circle',
-                android: 'undo',
-                web: 'undo',
-              }}
-              size={20}
-              tintColor={theme.accent}
-            />
-            <View style={styles.flex}>
-              <ThemedText style={styles.safeTitle}>{tr('Резервная копия', 'Backup')}</ThemedText>
-              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                {`${tr('перед обновлением', 'before update')} ${ago(now - info.backup.at)}${info.backup.fs ? ` · ${tr('снимок', 'snapshot')} ${info.backup.fs.kind === 'snapper' ? `snapper ${tr('№', '#')}${info.backup.fs.ref}` : fsSnapName(info.backup.fs.kind)}` : ''}`}
-              </ThemedText>
-              {info.backup.fs?.kind === 'lvm' && (
-                <Pressable onPress={dropLvm} hitSlop={6}>
-                  <ThemedText style={[styles.small, { color: theme.accent }]}>
-                    {tr('Удалить LVM-снимок', 'Delete LVM snapshot')}
-                  </ThemedText>
-                </Pressable>
-              )}
-            </View>
-            <Pressable
+            <Button
+              variant={info.neverChecked && !count ? 'primary' : 'secondary'}
               disabled={busy}
-              onPress={canRollback(pm) ? confirmRollback : showFsHint}
-              hitSlop={8}>
-              <ThemedText style={[styles.link, { color: theme.accent, opacity: busy ? 0.4 : 1 }]}>
-                {canRollback(pm) ? tr('Откатить', 'Roll back') : tr('Как откатить', 'How to undo')}
-              </ThemedText>
-            </Pressable>
+              title={
+                checking
+                  ? tr('Проверяю…', 'Checking…')
+                  : tr('Проверить обновления', 'Check for updates')
+              }
+              onPress={() => start('refresh')}
+            />
           </View>
         )}
       </View>
 
-      <ErrorText error={q.error} />
+      <ErrorText error={q.error && privacy.text(q.error.message)} />
       {q.loading && !q.data && <ScreenSkeleton card={110} sections={[6]} />}
 
       {/* Reboot */}
@@ -720,7 +770,7 @@ export default function UpdatesScreen() {
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]} numberOfLines={3}>
                 {rebooting ??
                   (info?.rebootPkgs.length
-                    ? `${tr('Ждут перезагрузки:', 'Waiting for reboot:')} ${info.rebootPkgs.slice(0, 4).join(', ')}${info.rebootPkgs.length > 4 ? tr(` и ещё ${info.rebootPkgs.length - 4}`, ` and ${info.rebootPkgs.length - 4} more`) : ''}`
+                    ? `${tr('Ждут перезагрузки:', 'Waiting for reboot:')} ${names(info.rebootPkgs, 4)}`
                     : tr(
                         'Новое ядро или библиотеки начнут работать после перезагрузки',
                         'The new kernel or libraries take effect after a reboot',
@@ -733,8 +783,8 @@ export default function UpdatesScreen() {
             <Button
               title={tr('Перезагрузить сервер', 'Reboot server')}
               disabled={busy}
-              onPress={confirmReboot}
-              danger
+              onPress={() => void confirmReboot()}
+              variant="danger"
             />
           )}
         </View>
@@ -749,12 +799,24 @@ export default function UpdatesScreen() {
             ) : (
               <SymbolView
                 name={
-                  recentJob.exit === 0
-                    ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
-                    : { ios: 'xmark.octagon.fill', android: 'error', web: 'error' }
+                  recentJob.exit !== 0
+                    ? { ios: 'xmark.octagon.fill', android: 'error', web: 'error' }
+                    : recentJob.repoErrors
+                      ? { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+                      : {
+                          ios: 'checkmark.circle.fill',
+                          android: 'check_circle',
+                          web: 'check_circle',
+                        }
                 }
                 size={24}
-                tintColor={recentJob.exit === 0 ? theme.success : theme.danger}
+                tintColor={
+                  recentJob.exit !== 0
+                    ? theme.danger
+                    : recentJob.repoErrors
+                      ? theme.warning
+                      : theme.success
+                }
               />
             )}
             <View style={styles.flex}>
@@ -762,29 +824,41 @@ export default function UpdatesScreen() {
               <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
                 {recentJob.running
                   ? tr(
-                      `идёт ${Math.max(0, Math.round((recentJob.seenAt - recentJob.startedAt) / 1000))} с · можно закрыть приложение`,
-                      `running ${Math.max(0, Math.round((recentJob.seenAt - recentJob.startedAt) / 1000))} s · you can close the app`,
+                      `идёт ${lasted(recentJob.seenAt - recentJob.startedAt)} · приложение можно закрыть`,
+                      `running for ${lasted(recentJob.seenAt - recentJob.startedAt)} · you can close the app`,
                     )
                   : recentJob.preflight
                     ? tr(`не начато: ${recentJob.preflight}`, `not started: ${recentJob.preflight}`)
                     : recentJob.exit === 0
-                      ? tr('готово', 'done')
+                      ? recentJob.endedAt
+                        ? tr(
+                            `готово ${ago(recentJob.seenAt - recentJob.endedAt)} · заняло ${lasted(recentJob.endedAt - recentJob.startedAt)}`,
+                            `done ${ago(recentJob.seenAt - recentJob.endedAt)} · took ${lasted(recentJob.endedAt - recentJob.startedAt)}`,
+                          )
+                        : tr('готово', 'done')
                       : recentJob.exit === -1
                         ? tr(
-                            'процесс пропал (сервер перезагружался?)',
-                            'the process vanished (did the server reboot?)',
+                            'прервалось: сервер перезагрузили или процесс остановили',
+                            'interrupted: the server was rebooted or the process was stopped',
                           )
-                        : tr(`ошибка, код ${recentJob.exit}`, `error, code ${recentJob.exit}`)}
+                        : tr(
+                            `не получилось, причина в конце журнала (код ${recentJob.exit})`,
+                            `failed, the reason is at the end of the log (code ${recentJob.exit})`,
+                          )}
               </ThemedText>
             </View>
-            {!!recentJob.log.trim() && (
-              <Pressable onPress={() => setShowLog((v) => !v)} hitSlop={8}>
-                <ThemedText style={[styles.link, { color: theme.accent }]}>
-                  {showLog ? tr('Скрыть', 'Hide') : tr('Лог', 'Log')}
-                </ThemedText>
-              </Pressable>
+            {!!recentJob.log.trim() && (recentJob.running || recentJob.exit === 0) && (
+              <TextLink
+                title={showLog ? tr('Скрыть', 'Hide') : tr('Журнал', 'Log')}
+                onPress={() => setShowLog((v) => !v)}
+              />
             )}
           </View>
+          {!recentJob.running && !!recentJob.repoErrors && (
+            <ThemedText style={[styles.sub, { color: theme.warning }]}>
+              {`${tr('Не ответили репозитории, их обновлений в списке может не быть:', 'Repositories that did not respond, their updates may be missing from the list:')}\n${privacy.text(recentJob.repoErrors.join('\n'))}`}
+            </ThemedText>
+          )}
           {!recentJob.running && recentJob.sshRestored && (
             <ThemedText style={[styles.sub, { color: theme.warning }]}>
               {tr(
@@ -795,7 +869,7 @@ export default function UpdatesScreen() {
           )}
           {!recentJob.running && !!recentJob.partial?.length && (
             <ThemedText style={[styles.sub, { color: theme.warning }]}>
-              {`${tr('Старых версий нет в репозитории, эти пакеты остались новыми:', 'Old versions are not in the repository; these packages stayed new:')} ${recentJob.partial.map((p) => p.split(':')[0]).join(', ')}`}
+              {`${tr('Эти пакеты вернуть не удалось, они остались новыми:', 'These packages could not be rolled back and stayed new:')} ${recentJob.partial.map((p) => p.split(':')[0]).join(', ')}`}
             </ThemedText>
           )}
           {access && (
@@ -819,48 +893,281 @@ export default function UpdatesScreen() {
                   styles.flex,
                   { color: access.state === 'error' ? theme.danger : theme.textSecondary },
                 ]}>
-                {access.text}
+                {privacy.text(access.text)}
               </ThemedText>
             </View>
           )}
           {(showLog || (!recentJob.running && recentJob.exit !== 0)) && !!recentJob.log.trim() && (
-            <LogBox text={recentJob.log.trim()} />
+            <LogBox text={privacy.text(recentJob.log.trim())} />
           )}
         </View>
+      )}
+
+      {/* Services on old libraries */}
+      {stale.length > 0 && !reboot && !running && (
+        <ListSection
+          header={tr('Работают на старых версиях', 'Running old versions')}
+          footer={[
+            tr(
+              'Библиотеки обновлены, но эти службы запущены раньше и ещё держат старые.',
+              'The libraries are updated, but these services started earlier and still use the old ones.',
+            ),
+            staleLater.length
+              ? tr(
+                  `Подхватят новые после перезагрузки сервера: ${names(staleLater)}.`,
+                  `Pick up the new ones after a server reboot: ${names(staleLater)}.`,
+                )
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}>
+          {staleNow.length > 0 ? (
+            <ListRow
+              key="restart"
+              icon={{ ios: 'arrow.triangle.2.circlepath', android: 'sync', web: 'sync' }}
+              iconColor="#FF9500"
+              title={`${tr('Перезапустить', 'Restart')} ${staleNow.length} ${pl(staleNow.length, 'службу', 'службы', 'служб', 'service', 'services')}`}
+              titleColor={busy ? undefined : theme.accent}
+              subtitle={
+                working?.startsWith('svc:')
+                  ? tr(`перезапускаю ${working.slice(4)}…`, `restarting ${working.slice(4)}…`)
+                  : names(staleNow)
+              }
+              onPress={busy ? undefined : () => void restartStale()}
+              right={working?.startsWith('svc:') ? <ActivityIndicator /> : undefined}
+            />
+          ) : (
+            <ListRow
+              key="reboot"
+              icon={{ ios: 'arrow.clockwise', android: 'restart_alt', web: 'restart_alt' }}
+              iconColor="#FF9500"
+              title={tr('Перезагрузить сервер', 'Reboot server')}
+              titleColor={busy ? undefined : theme.danger}
+              subtitle={tr('когда будет удобно, это не срочно', 'when it suits you, no hurry')}
+              onPress={busy ? undefined : () => void confirmReboot()}
+            />
+          )}
+        </ListSection>
       )}
 
       {/* Packages */}
       {pkgs.length > 0 && (
-        <View style={styles.group}>
-          <ThemedText style={[styles.groupTitle, { color: theme.textSecondary }]}>
-            {tr('ПАКЕТЫ', 'PACKAGES')}
-          </ThemedText>
-          <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>
-            {shown.map((p, i) => (
-              <PkgRow key={`${p.name}.${p.arch}`} pkg={p} first={i === 0} />
-            ))}
-            {pkgs.length > PREVIEW && (
-              <Pressable
-                onPress={() => setShowAll((v) => !v)}
-                style={[styles.more, { borderTopColor: theme.border }]}>
-                <ThemedText style={[styles.link, { color: theme.accent }]}>
-                  {showAll
-                    ? tr('Свернуть', 'Show less')
-                    : tr(`Показать все ${pkgs.length}`, `Show all ${pkgs.length}`)}
-                </ThemedText>
-              </Pressable>
-            )}
-          </View>
-        </View>
+        <ListSection
+          plain
+          header={win ? tr('Обновления', 'Updates') : tr('Пакеты', 'Packages')}
+          footer={
+            waiting.length
+              ? tr(
+                  '«Обновить всё» отложенные пакеты не тронет: так решает сам менеджер пакетов.',
+                  '“Update all” leaves deferred packages alone: the package manager decides so.',
+                )
+              : undefined
+          }>
+          {shown.map((p) => {
+            const key = `${p.name}.${p.arch}`;
+            return (
+              <PkgRow
+                key={key}
+                pkg={p}
+                pm={pm}
+                open={opened === key}
+                onPress={() => setOpened((v) => (v === key ? null : key))}
+                onUpdate={(name) => confirmUpgrade('upgrade-packages', name)}
+                onHold={(on) => void hold(p, on)}
+                disabled={busy}
+                working={working === p.name}
+              />
+            );
+          })}
+          {pkgs.length > PREVIEW && (
+            <Pressable key="more" onPress={() => setShowAll((v) => !v)} style={styles.more}>
+              <ThemedText style={[styles.link, { color: theme.accent }]}>
+                {showAll
+                  ? tr('Свернуть', 'Show less')
+                  : tr(`Показать все ${pkgs.length}`, `Show all ${pkgs.length}`)}
+              </ThemedText>
+            </Pressable>
+          )}
+        </ListSection>
       )}
 
-      {info && (
-        <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
-          {tr(
-            `${win ? 'Сборка' : 'Ядро'} ${info.kernel}. Список берётся из последней проверки на сервере — кнопка ↻ обновит его.`,
-            `${win ? 'Build' : 'Kernel'} ${info.kernel}. The list comes from the last check on the server — tap ↻ to refresh it.`,
+      {/* How updates are made */}
+      {info?.pm && (hasSafeMode(pm) || !!info.auto || !!backup) && (
+        <ListSection header={tr('Как обновляется', 'How it updates')}>
+          {hasSafeMode(pm) && (
+            <ListRow
+              key="safe"
+              icon={{
+                ios: 'checkmark.shield.fill',
+                android: 'verified_user',
+                web: 'verified_user',
+              }}
+              iconColor={safe ? '#34C759' : '#8E8E93'}
+              title={tr('Безопасный режим', 'Safe mode')}
+              subtitle={
+                safe
+                  ? tr(
+                      `проверит место и SSH, сохранит /etc и версии пакетов${snap ? `, сделает снимок ${snap}` : ''}, потом проверит вход`,
+                      `checks disk space and SSH, saves /etc and package versions${snap ? `, makes a ${snap} snapshot` : ''}, then checks the login`,
+                    )
+                  : tr(
+                      'выключен: без проверок, копии и отката',
+                      'off: no checks, backup or rollback',
+                    )
+              }
+              right={
+                <Switch
+                  style={styles.switch}
+                  value={safe}
+                  onValueChange={(v) => updateSettings({ safeUpdates: v })}
+                />
+              }
+            />
           )}
-        </ThemedText>
+          {info.auto && (
+            <ListRow
+              key="auto"
+              icon={{ ios: 'clock.arrow.circlepath', android: 'autorenew', web: 'autorenew' }}
+              iconColor={info.auto.on ? '#34C759' : '#FF9500'}
+              title={tr('Автообновления', 'Automatic updates')}
+              subtitle={
+                info.auto.on
+                  ? tr(
+                      'сервер сам ставит исправления безопасности',
+                      'the server installs security fixes by itself',
+                    ) +
+                    (info.auto.lastAt
+                      ? tr(
+                          `, последний раз проверял ${ago(now - info.auto.lastAt)}`,
+                          `, last looked ${ago(now - info.auto.lastAt)}`,
+                        )
+                      : '')
+                  : tr(
+                      'выключены, включить можно на экране «Безопасность»',
+                      'off, turn them on in Security',
+                    )
+              }
+              chevron={!info.auto.on}
+              onPress={
+                info.auto.on
+                  ? undefined
+                  : () => {
+                      left.current = 'security';
+                      router.push(`/server/${id}/security` as Href);
+                    }
+              }
+            />
+          )}
+          {backup && (
+            <ListRow
+              key="backup"
+              icon={{ ios: 'arrow.uturn.backward', android: 'undo', web: 'undo' }}
+              iconColor="#007AFF"
+              title={tr('Резервная копия', 'Backup')}
+              subtitle={`${tr('перед обновлением', 'before the update')} ${ago(now - backup.at)}${backup.fs ? ` · ${tr('снимок', 'snapshot')} ${backup.fs.kind === 'snapper' ? `snapper ${tr('№', '#')}${backup.fs.ref}` : fsSnapName(backup.fs.kind)}` : ''}`}
+              extra={
+                backup.fs?.kind === 'lvm' ? (
+                  <RowActions
+                    disabled={busy}
+                    actions={[
+                      {
+                        icon: { ios: 'trash', android: 'delete', web: 'delete' },
+                        label: tr('Удалить LVM-снимок', 'Delete LVM snapshot'),
+                        danger: true,
+                        onPress: dropLvm,
+                      },
+                    ]}
+                  />
+                ) : undefined
+              }
+              right={
+                working === 'rollback' ? (
+                  <ActivityIndicator />
+                ) : canRollback(pm) ? (
+                  <TextLink
+                    title={tr('Откатить', 'Roll back')}
+                    disabled={busy}
+                    onPress={() => void confirmRollback()}
+                  />
+                ) : (
+                  <TextLink
+                    title={tr('Как откатить', 'How to undo')}
+                    disabled={busy}
+                    onPress={showFsHint}
+                  />
+                )
+              }
+            />
+          )}
+        </ListSection>
+      )}
+
+      {/* System */}
+      {(support || info) && (
+        <ListSection header={tr('Система', 'System')}>
+          <ListRow
+            key="os"
+            icon={
+              !support || support.state === 'ok'
+                ? { ios: 'calendar', android: 'event', web: 'event' }
+                : { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+            }
+            iconColor={
+              support?.state === 'ended'
+                ? theme.danger
+                : support?.state === 'soon'
+                  ? theme.warning
+                  : '#8E8E93'
+            }
+            title={support?.name ?? info?.os ?? ''}
+            subtitle={[
+              support ? supportText(support) : '',
+              support?.state === 'soon'
+                ? tr(`осталось ${support.daysLeft} дн.`, `${support.daysLeft} days left`)
+                : '',
+              support?.note ?? '',
+              support && support.state !== 'ok' && support.next
+                ? tr(`переходите на ${support.next}`, `upgrade to ${support.next}`)
+                : '',
+              info?.kernel
+                ? `${win ? tr('сборка', 'build') : tr('ядро', 'kernel')} ${info.kernel}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          />
+          {info?.freebsd && pm === 'pkg' && (
+            <ListRow
+              key="fbsd"
+              icon={{ ios: 'cpu', android: 'memory', web: 'memory' }}
+              iconColor="#8E8E93"
+              title={tr('Базовая система FreeBSD', 'FreeBSD base system')}
+              subtitle={
+                (info.freebsd.kernel === info.freebsd.user
+                  ? info.freebsd.kernel
+                  : tr(
+                      `ядро ${info.freebsd.kernel}, система ${info.freebsd.user}`,
+                      `kernel ${info.freebsd.kernel}, userland ${info.freebsd.user}`,
+                    )) +
+                (info.freebsd.canUpdate
+                  ? tr(' · обновляется через freebsd-update', ' · updated with freebsd-update')
+                  : tr(
+                      ' · не RELEASE: freebsd-update не поддерживает',
+                      ' · not a RELEASE: freebsd-update doesn’t support it',
+                    ))
+              }
+              right={
+                info.freebsd.canUpdate ? (
+                  <TextLink
+                    title={tr('Обновить', 'Update')}
+                    disabled={busy}
+                    onPress={confirmBase}
+                  />
+                ) : undefined
+              }
+            />
+          )}
+        </ListSection>
       )}
     </Screen>
   );
@@ -892,65 +1199,102 @@ function LogBox({ text }: { text: string }) {
   );
 }
 
-function PkgRow({ pkg, first }: { pkg: Pkg; first: boolean }) {
-  const theme = useTheme();
-  return (
-    <View style={[styles.row, !first && styles.rowLine, { borderTopColor: theme.border }]}>
-      <View style={styles.flex}>
-        <View style={styles.nameRow}>
-          <ThemedText
-            style={[styles.pkgName, styles.shrink]}
-            numberOfLines={pkg.source === 'Windows Update' ? 2 : 1}>
-            {pkg.name}
-          </ThemedText>
-          {pkg.security && (
-            <View style={[styles.badge, { backgroundColor: `${theme.warning}26` }]}>
-              <ThemedText style={[styles.badgeText, { color: theme.warning }]}>
-                {pkg.severity
-                  ? `${tr('безопасность', 'security')} · ${pkg.severity}`
-                  : tr('безопасность', 'security')}
-              </ThemedText>
-            </View>
-          )}
-        </View>
-        <ThemedText
-          style={[styles.small, { color: theme.textSecondary, fontFamily: MONO }]}
-          numberOfLines={1}>
-          {pkg.from ? `${pkg.from} → ${pkg.version}` : pkg.version}
-        </ThemedText>
-      </View>
-    </View>
-  );
-}
-
-function Button({
+/** A tappable word at the right of a row. */
+function TextLink({
   title,
   onPress,
   disabled,
-  primary,
-  danger,
 }: {
   title: string;
   onPress: () => void;
   disabled?: boolean;
-  primary?: boolean;
-  danger?: boolean;
 }) {
   const theme = useTheme();
-  const bg = danger ? theme.danger : primary ? theme.accent : theme.backgroundSelected;
   return (
-    <Pressable
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.button,
-        { backgroundColor: bg, opacity: disabled ? 0.4 : pressed ? 0.8 : 1 },
-      ]}>
-      <ThemedText
-        style={[styles.buttonText, { color: primary || danger ? '#fff' : theme.accent }]}
-        numberOfLines={1}>
+    <Pressable disabled={disabled} onPress={onPress} hitSlop={10} accessibilityRole="button">
+      <ThemedText style={[styles.link, { color: theme.accent, opacity: disabled ? 0.4 : 1 }]}>
         {title}
       </ThemedText>
+    </Pressable>
+  );
+}
+
+/** A package; unfolds into «update only this» and «hold» where the manager can do it. */
+function PkgRow({
+  pkg,
+  pm,
+  open,
+  onPress: toggle,
+  onUpdate,
+  onHold,
+  disabled,
+  working,
+}: {
+  pkg: Pkg;
+  pm: UpdPm | null;
+  open: boolean;
+  onPress: () => void;
+  onUpdate: (name: string) => void;
+  onHold: (on: boolean) => void;
+  disabled: boolean;
+  working: boolean;
+}) {
+  const theme = useTheme();
+  const held = pkg.wait === 'held';
+  const actions: RowAction[] = [];
+  if (canPick(pm) && !pkg.patch && !held)
+    actions.push({
+      icon: { ios: 'arrow.down.circle', android: 'download', web: 'download' },
+      label:
+        pkg.wait === 'phased'
+          ? tr('Обновить сейчас', 'Update now')
+          : tr('Обновить только его', 'Update only this'),
+      onPress: () => onUpdate(aptName(pkg, pm)),
+    });
+  if (pm === 'apt')
+    actions.push({
+      icon: held
+        ? { ios: 'lock.open', android: 'lock_open', web: 'lock_open' }
+        : { ios: 'lock', android: 'lock', web: 'lock' },
+      label: held ? tr('Разморозить', 'Release') : tr('Заморозить', 'Hold'),
+      onPress: () => onHold(!held),
+    });
+  const onPress = actions.length ? toggle : undefined;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityState={onPress ? { expanded: open } : undefined}
+      style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+      <View style={styles.nameRow}>
+        <ThemedText
+          style={[styles.pkgName, styles.shrink]}
+          numberOfLines={open ? undefined : pkg.source === 'Windows Update' ? 2 : 1}>
+          {pkg.name}
+        </ThemedText>
+        {pkg.security && (
+          <View style={[styles.badge, { backgroundColor: `${theme.warning}26` }]}>
+            <ThemedText style={[styles.badgeText, { color: theme.warning }]}>
+              {pkg.severity
+                ? `${tr('безопасность', 'security')} · ${pkg.severity}`
+                : tr('безопасность', 'security')}
+            </ThemedText>
+          </View>
+        )}
+        <View style={styles.spacer} />
+        {working ? <ActivityIndicator size="small" /> : onPress && <FoldIcon open={open} />}
+      </View>
+      <ThemedText
+        style={[styles.small, { color: theme.textSecondary, fontFamily: MONO }]}
+        numberOfLines={open ? undefined : 1}>
+        {pkg.from ? `${pkg.from} → ${pkg.version}` : pkg.version}
+      </ThemedText>
+      {pkg.wait && (
+        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+          {WAIT_TEXT[pkg.wait]}
+        </ThemedText>
+      )}
+      {open && <RowActions actions={actions} disabled={disabled} />}
     </Pressable>
   );
 }
@@ -958,7 +1302,6 @@ function Button({
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   shrink: { flexShrink: 1 },
-  loader: { marginTop: 24 },
   card: { borderRadius: 16, padding: 16, gap: 12 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
@@ -967,40 +1310,18 @@ const styles = StyleSheet.create({
   sub: { fontSize: 13, lineHeight: 18 },
   small: { fontSize: 12, lineHeight: 16 },
   link: { fontSize: 15, lineHeight: 20, fontWeight: '500' },
-  // Side by side while both fit, one under the other on a narrow screen.
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  button: {
-    flexGrow: 1,
-    flexBasis: 160,
-    minHeight: 44,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600', textAlign: 'center' },
   log: { height: 220, borderRadius: 10 },
   logContent: { padding: 10 },
-  safeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  safeTitle: { fontSize: 15, lineHeight: 20, fontWeight: '500' },
   accessRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   logText: { fontFamily: MONO, fontSize: 11, lineHeight: 15 },
-  group: { gap: 6 },
-  groupTitle: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
-  list: { borderRadius: 16, overflow: 'hidden' },
-  row: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 10, minHeight: 52 },
-  rowLine: { borderTopWidth: StyleSheet.hairlineWidth },
+  actions: { gap: 8 },
+  switch: { alignSelf: 'center' },
+  spacer: { flexGrow: 1 },
+  row: { paddingHorizontal: 16, paddingVertical: 10, gap: 2, minHeight: 52 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   pkgName: { fontSize: 15, lineHeight: 20, fontWeight: '500' },
   badge: { paddingHorizontal: 6, height: 18, borderRadius: 9, justifyContent: 'center' },
   badgeText: { fontSize: 10.5, lineHeight: 13, fontWeight: '600' },
-  more: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 12, alignItems: 'center' },
+  more: { paddingVertical: 12, alignItems: 'center' },
   footer: { textAlign: 'center', paddingHorizontal: 16 },
 });

@@ -20,7 +20,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  jobScript,
   LIST_COMMAND,
+  parseRollbackPlan,
+  restartableNow,
+  securityUpdates,
   parseRebootPreflight,
   parseStatus,
   parseUpdates,
@@ -393,9 +397,11 @@ describe('parseUpdates — FreeBSD pkg (real awk over documented pkg version / a
   });
 
   test('CURRENT branch cannot use freebsd-update; empty fbsd= is ignored', () => {
-    expect(
-      parseUpdates('pm=pkg\nfbsd=15.0-CURRENT 15.0-CURRENT\n__UPDATES_OK__').freebsd,
-    ).toEqual({ kernel: '15.0-CURRENT', user: '15.0-CURRENT', canUpdate: false });
+    expect(parseUpdates('pm=pkg\nfbsd=15.0-CURRENT 15.0-CURRENT\n__UPDATES_OK__').freebsd).toEqual({
+      kernel: '15.0-CURRENT',
+      user: '15.0-CURRENT',
+      canUpdate: false,
+    });
     expect(parseUpdates('pm=pkg\nfbsd= \n__UPDATES_OK__').freebsd).toBeUndefined();
   });
 
@@ -446,7 +452,9 @@ describe('parseUpdates — Windows Update (hand-written from WIN_LIST)', () => {
 
   test('never searched yet', () => {
     const r = parseUpdates(
-      crlf('os=Windows Server 2019 Standard\nosid=windows 10.0.17763\npm=winupdate\nnever=1\n__UPDATES_OK__\n'),
+      crlf(
+        'os=Windows Server 2019 Standard\nosid=windows 10.0.17763\npm=winupdate\nnever=1\n__UPDATES_OK__\n',
+      ),
     );
     expect(r.neverChecked).toBe(true);
     expect(r.packages).toEqual([]);
@@ -463,6 +471,8 @@ describe('parseUpdates — edge cases', () => {
 
   test('only the marker: empty info', () => {
     expect(parseUpdates('__UPDATES_OK__')).toEqual({
+      auto: null,
+      stale: [],
       pm: null,
       os: '',
       kernel: '',
@@ -562,7 +572,9 @@ describe('parseStatus (real STATUS_COMMAND output from debian:12)', () => {
   });
 
   test('running job', () => {
-    const st = parseStatus('kind=refresh\nstart=1797580000\nrunning=1\n__LOG__\nHit:1 http://deb.debian.org/debian bookworm InRelease\n');
+    const st = parseStatus(
+      'kind=refresh\nstart=1797580000\nrunning=1\n__LOG__\nHit:1 http://deb.debian.org/debian bookworm InRelease\n',
+    );
     expect(st).toMatchObject({ kind: 'refresh', running: true, exit: null, reboot: false });
     expect(st?.log).toBe('Hit:1 http://deb.debian.org/debian bookworm InRelease\n');
   });
@@ -616,10 +628,7 @@ describe('parseStatus (real STATUS_COMMAND output from debian:12)', () => {
         '',
       ].join('\n'),
     );
-    expect(st?.partial).toEqual([
-      'zlib1g:amd64=1:1.2.13.dfsg-1',
-      'libssl3:amd64=3.0.15-1~deb12u1',
-    ]);
+    expect(st?.partial).toEqual(['zlib1g:amd64=1:1.2.13.dfsg-1', 'libssl3:amd64=3.0.15-1~deb12u1']);
     expect(st?.sshRestored).toBe(true);
     expect(st?.log).toBe(
       [
@@ -669,13 +678,90 @@ describe('parseRebootPreflight', () => {
       'The package manager (dpkg) is running',
     ]);
     // Windows joins with -join '|' and no leading separator.
-    expect(parseRebootPreflight('__RB__Updates are being installed — a reboot will interrupt it')).toEqual([
-      'Updates are being installed — a reboot will interrupt it',
-    ]);
+    expect(
+      parseRebootPreflight('__RB__Updates are being installed — a reboot will interrupt it'),
+    ).toEqual(['Updates are being installed — a reboot will interrupt it']);
   });
 
   test('throws without the marker', () => {
     expect(() => parseRebootPreflight('')).toThrow(/before rebooting|перед перезагрузкой/);
     expect(() => parseRebootPreflight('sh: 1: sshd: not found\n')).toThrow();
+  });
+});
+
+describe('what the manager itself puts off', () => {
+  // The shape apt 2.8 gives: `apt list`, `apt-mark showhold`, `apt-get -s upgrade`.
+  const LIST = [
+    'pm=apt',
+    'P curl/noble-updates,noble-security 8.5.0-2ubuntu10.17 amd64 [upgradable from: 8.5.0-2ubuntu10.16]',
+    'P nginx/noble-security 1.24.0-2ubuntu7.6 amd64 [upgradable from: 1.24.0-2ubuntu7.5]',
+    'P mutter/noble-updates 46.2-1ubuntu0.24.04.13 amd64 [upgradable from: 46.2-1ubuntu0.24.04.12]',
+    'P libc6/noble-updates 2.39-0ubuntu8.14 i386 [upgradable from: 2.39-0ubuntu8.13]',
+    'P docker-ce/noble 5:29.1.0-1 amd64 [upgradable from: 5:28.0.0-1]',
+    'H nginx',
+  ];
+  const ANSWER = ['sim=1', 'U curl', 'U libc6:i386', 'L mutter'];
+
+  test('held, phased and kept packages count neither for «all» nor for «security»', () => {
+    const r = parseUpdates([...LIST, ...ANSWER, '__UPDATES_OK__'].join('\n'));
+    expect(Object.fromEntries(r.packages.map((p) => [p.name, p.wait]))).toEqual({
+      curl: undefined,
+      libc6: undefined,
+      nginx: 'held',
+      mutter: 'phased',
+      'docker-ce': 'kept',
+    });
+    expect(upgradable(r).map((p) => p.name)).toEqual(['curl', 'libc6']);
+    expect(securityUpdates(r).map((p) => p.name)).toEqual(['curl']);
+  });
+
+  test('without an answer from apt nothing is marked', () => {
+    const r = parseUpdates([...LIST, '__UPDATES_OK__'].join('\n'));
+    expect(upgradable(r)).toHaveLength(5);
+  });
+
+  test('automatic updates and services on old libraries', () => {
+    const r = parseUpdates(
+      'auto=1 1797650924\nV ssh.service\nV cron.service\nV ssh.service\n__UPDATES_OK__',
+    );
+    expect(r.auto).toEqual({ on: true, lastAt: 1797650924000 });
+    expect(r.stale).toEqual(['cron.service', 'ssh.service']);
+    expect(parseUpdates('auto=0 \n__UPDATES_OK__').auto).toEqual({ on: false, lastAt: null });
+  });
+
+  test('services that only a reboot renews', () => {
+    expect(['ssh.service', 'nginx.service', 'cron', 'rsyslog.service'].every(restartableNow)).toBe(
+      true,
+    );
+    expect(
+      ['dbus.service', 'systemd-logind.service', 'getty@tty1.service', 'docker.service'].some(
+        restartableNow,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('jobs', () => {
+  test('the end time and the repositories that failed', () => {
+    const st = parseStatus(
+      'kind=refresh\nstart=1797580000\nexit=0\nend=1797583700\nrepo_err=https://ppa.example.com noble InRelease\n__LOG__\nErr:5 x\n',
+    );
+    expect(st?.endedAt).toBe(1797583700000);
+    expect(st?.repoErrors).toEqual(['https://ppa.example.com noble InRelease']);
+  });
+
+  test('a chosen package never removes others', () => {
+    expect(jobScript('apt', 'upgrade-packages', true, ['curl'])).toContain(
+      '$APT install --only-upgrade --no-remove curl',
+    );
+  });
+
+  test('rollback plan', () => {
+    expect(parseRollbackPlan('B curl:amd64=8.5.0-2\nM perl:amd64=1:5.38.2-3\n__PLAN__\n')).toEqual({
+      back: ['curl'],
+      gone: ['perl'],
+    });
+    expect(parseRollbackPlan('__PLAN__')).toEqual({ back: [], gone: [] });
+    expect(() => parseRollbackPlan('')).toThrow();
   });
 });
