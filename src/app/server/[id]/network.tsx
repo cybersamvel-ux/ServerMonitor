@@ -1,7 +1,17 @@
+import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Switch,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { Button } from '@/components/button';
 import { Fail2banCard } from '@/components/fail2ban-card';
@@ -11,7 +21,7 @@ import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { PanelNotice } from '@/components/panel-notice';
 import { ScreenSkeleton, SkeletonSection } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
@@ -29,7 +39,7 @@ import {
   groupRules,
   isAny,
   isLocal,
-  parseTo,
+  isPrivate,
   uniquePorts,
   type Exposure,
   type Firewall,
@@ -39,8 +49,24 @@ import {
 import { pl, tr } from '@/lib/i18n';
 import { OWN_RULES_COMMAND, parseOwnRules, withOwnRules } from '@/lib/iptables';
 import { usePrivacy } from '@/lib/privacy';
-import { updateServer, useServer } from '@/lib/servers';
+import { useBusyState } from '@/lib/refresh-tracker';
+import { updateServer, useServer, type Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import {
+  changeUfw,
+  denyByDefault,
+  disableUfw,
+  enableUfw,
+  normalizePorts,
+  parseUfw,
+  planAdd,
+  planClose,
+  planOpen,
+  planRemove,
+  UFW_COMMAND,
+  validSource,
+  type Step,
+} from '@/lib/ufw';
 import { isLinuxish, isWindows, useServerPlatform } from '@/lib/platform';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
@@ -63,8 +89,20 @@ export default function FirewallScreen() {
   // The firewall part (ufw, fail2ban) is Linux only; elsewhere: the listening ports.
   const linux = isLinuxish(platform);
   const ports = useAgentQuery<Port[]>(id, ['ports'], { root: true });
-  const fw = useAgentQuery<Firewall>(id, ['firewall', 'status'], { root: true });
-  const { run, busy } = useAgentAction(id);
+  const demo = server?.host === 'demo';
+  const demoFw = useAgentQuery<Firewall>(demo ? id : undefined, ['firewall', 'status']);
+  const realFw = useShellQuery(
+    demo ? undefined : id,
+    linux ? UFW_COMMAND : null,
+    (r) => {
+      if (r.exitCode) throw new Error(r.stderr.trim() || 'ufw');
+      return parseUfw(r.stdout);
+    },
+    { root: true },
+  );
+  const fw = demo ? demoFw : realFw;
+  const { run: runDemo } = useAgentAction(demo ? id : undefined);
+  const [busy, setBusy] = useBusyState<string | null>(null, 'firewall.busy');
   const [showLocal, setShowLocal] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [allRules, setAllRules] = useState(false);
@@ -78,7 +116,7 @@ export default function FirewallScreen() {
 
   const ownQ = useShellQuery(
     id,
-    linux && server?.host !== 'demo' ? OWN_RULES_COMMAND : null,
+    linux && !demo ? OWN_RULES_COMMAND : null,
     (r) => parseOwnRules(r.stdout),
     { root: true },
   );
@@ -95,19 +133,37 @@ export default function FirewallScreen() {
   // firewalld or hand-written nftables/iptables rules: ufw isn't what filters here.
   const otherQ = useShellQuery(
     id,
-    linux && f && !(ufw && f.active) && server?.host !== 'demo' ? OTHER_FW_COMMAND : null,
+    linux && f && !(ufw && f.active) && !demo ? OTHER_FW_COMMAND : null,
     (r) => parseOtherFirewall(r.stdout),
     { root: true },
   );
-  const other = otherQ.data ?? null;
+  const other = ufw && f.active ? null : (otherQ.data ?? null);
   const list = uniquePorts(ports.data ?? []);
-  const external = list.filter((p) => !isLocal(p.address));
-  const local = list.filter((p) => isLocal(p.address));
-  const sshPorts = new Set([22, ...list.filter((p) => /sshd/.test(p.process)).map((p) => p.port)]);
+  const inside = (p: Port) => isLocal(p.address) || isPrivate(p.address);
+  const external = list.filter((p) => !inside(p));
+  const local = list.filter(inside);
+  // Until the firewall is known nothing is called open.
+  const known = !linux || (!!f && ((ufw && f.active) || demo || !!otherQ.updatedAt));
+  const unsure = !known && !!(fw.error ?? otherQ.error);
+  const sshPorts = new Set([
+    22,
+    ...(server ? [server.port] : []),
+    ...list.filter((p) => /sshd/.test(p.process)).map((p) => p.port),
+  ]);
   const groups = f ? groupRules(f.rules) : [];
   const exposed = external.map((p) => {
     const x = other ? { kind: otherExposure(p, other), rule: undefined } : exposure(p, f ?? null);
-    return { p, ...x, kind: withOwnRules(x.kind, p, ownQ.data ?? []) };
+    const kind = withOwnRules(x.kind, p, ownQ.data ?? []);
+    // ufw limits the port, Docker publishes it all the same.
+    const past = kind === 'docker' && !other && exposure({ ...p, process: '' }, f ?? null);
+    return {
+      p,
+      ...x,
+      kind,
+      /** The app's own iptables rule decided, not ufw. */
+      own: kind !== x.kind,
+      bypass: !!past && !!past.rule && (past.kind === 'blocked' || past.kind === 'restricted'),
+    };
   });
   const otherName =
     other?.kind === 'firewalld'
@@ -117,87 +173,166 @@ export default function FirewallScreen() {
 
   // ---------- actions ----------
 
-  const toggleFirewall = async (on: boolean) => {
-    // What listens now and has no rule: it stops opening from outside.
-    const closing = f
-      ? external.filter(
-          (p) => !sshPorts.has(p.port) && exposure(p, { ...f, active: true }).kind === 'blocked',
-        )
-      : [];
-    const done = await run(['firewall', on ? 'enable' : 'disable'], {
-      confirm: on
-        ? [
-            tr('Включить файрвол?', 'Turn on firewall?'),
-            tr(
-              `Порт SSH останется открытым.${closing.length ? `\n\nЗакроются из интернета: ${closing.map((p) => p.port).join(', ')}. Если они нужны, сначала добавьте для них правила.` : ' То, что работает сейчас, останется доступным.'}`,
-              `The SSH port stays open.${closing.length ? `\n\nThese close to the internet: ${closing.map((p) => p.port).join(', ')}. If you need them, add rules for them first.` : ' What works now stays reachable.'}`,
-            ),
-          ]
-        : [
-            tr('Выключить файрвол?', 'Turn off firewall?'),
-            tr(
-              'Все слушающие порты станут доступны из интернета.',
-              'All listening ports will be reachable from the internet.',
-            ),
-          ],
-      onDone: refreshAll,
-    });
-    if (!done) return;
-    if (on) await offerReboot();
+  /** Runs the change; `demoArgs` is what the demo server does instead. */
+  const act = async (
+    label: string,
+    work: (s: Server) => Promise<unknown>,
+    demoArgs: string[][],
+  ) => {
+    if (!server || busy) return false;
+    if (demo) {
+      for (const a of demoArgs) if (!(await runDemo(a))) return false;
+      refreshAll();
+      return true;
+    }
+    setBusy(label);
+    try {
+      await work(server);
+      if (Platform.OS !== 'web')
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return true;
+    } catch (e) {
+      if (Platform.OS !== 'web')
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      refreshAll();
+      setBusy(null);
+    }
+  };
+
+  /** What listens now and would stop opening with everything but the rules denied. */
+  const closingText = () => {
+    if (!f) return '';
+    const after = { ...f, active: true, defaultIncoming: 'deny' };
+    const nums = (ps: Port[]) => [...new Set(ps.map((p) => p.port))].join(', ');
+    const shut = external.filter(
+      (p) => !sshPorts.has(p.port) && exposure(p, after).kind === 'blocked',
+    );
+    const inner = local.filter(
+      (p) =>
+        isPrivate(p.address) &&
+        !/docker-proxy/.test(p.process) &&
+        exposure({ ...p, address: '0.0.0.0' }, after).kind === 'blocked',
+    );
+    return [
+      shut.length
+        ? tr(
+            `Закроются из интернета: ${nums(shut)}. Если они нужны, сначала добавьте для них правила.`,
+            `These close to the internet: ${nums(shut)}. If you need them, add rules for them first.`,
+          )
+        : tr('То, что работает сейчас, останется доступным.', 'What works now stays reachable.'),
+      inner.length
+        ? tr(
+            `Контейнеры и внутренняя сеть потеряют доступ к портам: ${nums(inner)}.`,
+            `Containers and the inner network lose access to ports: ${nums(inner)}.`,
+          )
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  };
+
+  const toggleFirewall = async (turnOn: boolean) => {
+    const yes = await confirmAction(
+      turnOn
+        ? tr('Включить файрвол?', 'Turn on firewall?')
+        : tr('Выключить файрвол?', 'Turn off firewall?'),
+      turnOn
+        ? `${tr('Порт SSH останется открытым.', 'The SSH port stays open.')}\n\n${closingText()}`
+        : tr(
+            'Все слушающие порты станут доступны из интернета.',
+            'All listening ports will be reachable from the internet.',
+          ),
+      turnOn ? tr('Включить', 'Turn on') : tr('Выключить', 'Turn off'),
+    );
+    if (!yes) return;
+    const done = await act('toggle', (s) => (turnOn ? enableUfw(s, platform) : disableUfw(s)), [
+      ['firewall', turnOn ? 'enable' : 'disable'],
+    ]);
+    if (!done || demo) return;
+    if (turnOn) await offerReboot();
     else updateServer(id, { rebootAdvised: undefined });
   };
 
-  const addRule = (
-    action: 'allow' | 'deny',
-    port: string,
-    p: 'tcp' | 'udp' | 'any',
-    from?: string,
-  ) => {
-    const spec = p === 'any' ? port : `${port}/${p}`;
-    return run(['firewall', action, spec, ...(from ? ['--from', from] : [])], {
-      onDone: refreshAll,
-    });
+  const closeByDefault = async () => {
+    const yes = await confirmAction(
+      tr('Закрыть всё, кроме правил?', 'Close everything but the rules?'),
+      `${tr('Порт SSH останется открытым.', 'The SSH port stays open.')}\n\n${closingText()}`,
+      tr('Закрыть', 'Close'),
+    );
+    if (yes) await act('default', denyByDefault, []);
   };
+
+  const change = (label: string, plan: (fw: Firewall) => Step[], demoArgs: string[][]) =>
+    act(label, (s) => changeUfw(s, plan), demoArgs);
+
+  const openPort = async (p: Port) => {
+    if (
+      SENSITIVE.has(p.port) &&
+      !(await confirmAction(
+        tr('Открыть всему интернету?', 'Open to the whole internet?'),
+        tr(
+          `${KNOWN_PORTS[p.port] ?? p.port} обычно держат закрытым: такие порты постоянно перебирают. Безопаснее разрешить доступ только со своего IP через «Добавить правило».`,
+          `${KNOWN_PORTS[p.port] ?? p.port} is usually kept closed: such ports are attacked all the time. It is safer to allow only your IP with “Add rule”.`,
+        ),
+        tr('Открыть', 'Open'),
+      ))
+    )
+      return;
+    await change('port', (now) => planOpen(now, p.port, p.proto as 'tcp'), [
+      ['firewall', 'allow', `${p.port}/${p.proto}`],
+    ]);
+  };
+  const closePort = (p: Port) =>
+    change('port', (now) => planClose(now, p.port, p.proto as 'tcp'), [
+      ['firewall', 'deny', `${p.port}/${p.proto}`],
+    ]);
 
   const deleteGroup = async (g: RuleGroup) => {
-    const { port, service } = describeTo(g.to);
-    const t = parseTo(g.to);
-    const isSsh = !!t?.ranges.some(([a, b]) => [...sshPorts].some((s) => s >= a && s <= b));
-    const lockout = isSsh && g.action !== 'deny' && f?.active;
-    const ok = await new Promise<boolean>((resolve) =>
-      Alert.alert(
-        lockout
-          ? tr('Удалить правило для SSH?', 'Delete the SSH rule?')
-          : tr('Удалить правило?', 'Delete rule?'),
-        lockout
-          ? tr(
-              'Если других правил для SSH нет, вы потеряете доступ к серверу, и приложение не сможет подключиться.',
-              'If there are no other SSH rules, you’ll lose access to the server and the app won’t be able to connect.',
-            )
-          : `${ACTION_LABEL[g.action]} ${port}${service ? ` (${service})` : ''} ${isAny(g.from) ? tr('отовсюду', 'from anywhere') : `${tr('с', 'from')} ${privacy.host(g.from)}`}`,
-        [
-          { text: tr('Отмена', 'Cancel'), style: 'cancel', onPress: () => resolve(false) },
-          { text: tr('Удалить', 'Delete'), style: 'destructive', onPress: () => resolve(true) },
-        ],
-      ),
+    const { port, service, dest } = describeTo(g.to);
+    const ok = await confirmAction(
+      tr('Удалить правило?', 'Delete rule?'),
+      [
+        `${ACTION_LABEL[g.action]} ${port}${service ? ` (${service})` : ''} ${isAny(g.from) ? tr('отовсюду', 'from anywhere') : `${tr('с', 'from')} ${privacy.host(g.from)}`}`,
+        dest ? `${tr('на адрес', 'to')} ${privacy.host(dest)}` : '',
+        g.comment,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      tr('Удалить', 'Delete'),
+      true,
     );
     if (!ok) return;
-    // Higher numbers first: deleting a rule renumbers the ones after it.
-    for (const num of [...g.nums].sort((a, b) => b - a)) {
-      if (!(await run(['firewall', 'delete', String(num)]))) break;
-    }
-    refreshAll();
+    await change(
+      'delete',
+      (now) => planRemove(now, g),
+      [...g.nums].sort((a, b) => b - a).map((n) => ['firewall', 'delete', String(n)]),
+    );
   };
 
-  const portActions = (p: Port, kind: Exposure) => {
+  const portActions = ({ p, kind, own, bypass }: (typeof exposed)[number]) => {
     const name = `${p.port}/${p.proto}${KNOWN_PORTS[p.port] ? ` (${KNOWN_PORTS[p.port]})` : ''}`;
-    if (kind === 'docker') {
+    if (kind === 'docker' || own) {
       Alert.alert(
         `${tr('Порт', 'Port')} ${name}`,
-        tr(
-          `Этот порт публикует Docker, и он обходит правила ufw. Закрыть его может правило iptables. Или укажите в docker-compose "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
-          `Docker publishes this port, bypassing the ufw rules. An iptables rule can close it. Or use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
-        ),
+        own
+          ? tr(
+              'Доступ к порту решает ваше правило iptables: оно проверяется раньше ufw.',
+              'Your iptables rule decides about this port: it is checked before ufw.',
+            )
+          : `${
+              bypass
+                ? tr(
+                    'В ufw этот порт ограничен, но правило не действует. ',
+                    'ufw limits this port, but the rule has no effect. ',
+                  )
+                : ''
+            }${tr(
+              `Порт публикует Docker, и он обходит правила ufw. Закрыть его может правило iptables. Или укажите в docker-compose "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
+              `Docker publishes the port, bypassing the ufw rules. An iptables rule can close it. Or use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
+            )}`,
         [
           { text: tr('Отмена', 'Cancel'), style: 'cancel' },
           {
@@ -227,12 +362,13 @@ export default function FirewallScreen() {
       );
       return;
     }
-    if (!f?.active) {
+    if (!known || unsure || !f) return;
+    if (!f.active) {
       Alert.alert(
         `${tr('Порт', 'Port')} ${name}`,
         tr(
-          'Файрвол выключен, поэтому порт открыт всем. Включите файрвол, чтобы закрыть его.',
-          'The firewall is off, so the port is open to everyone. Turn on the firewall to close it.',
+          'Файрвол не включён, поэтому порт открыт всем. Включите файрвол, чтобы закрыть его.',
+          'The firewall is not on, so the port is open to everyone. Turn it on to close the port.',
         ),
       );
       return;
@@ -242,14 +378,14 @@ export default function FirewallScreen() {
     if (kind !== 'allowed') {
       buttons.push({
         text: tr('Открыть для всех', 'Open to Everyone'),
-        onPress: () => addRule('allow', String(p.port), p.proto as 'tcp'),
+        onPress: () => void openPort(p),
       });
     }
     if (kind !== 'blocked' && !isSsh) {
       buttons.push({
         text: tr('Закрыть', 'Close'),
         style: 'destructive',
-        onPress: () => addRule('deny', String(p.port), p.proto as 'tcp'),
+        onPress: () => void closePort(p),
       });
     }
     buttons.push({ text: tr('Отмена', 'Cancel'), style: 'cancel' });
@@ -270,30 +406,21 @@ export default function FirewallScreen() {
   // ---------- form ----------
 
   const pr = PRESETS.find((x) => x.key === preset)!;
-  const port = preset === 'custom' ? customPort.trim() : pr.port;
-  const portValid = (() => {
-    const m = port.match(/^(\d{1,5})(?::(\d{1,5}))?$/);
-    if (!m) return false;
-    const a = Number(m[1]);
-    const b = m[2] ? Number(m[2]) : a;
-    return a >= 1 && b <= 65535 && a <= b;
-  })();
-  const ipValid =
-    source === 'any' ||
-    /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$|^[0-9a-f:]+(\/\d{1,3})?$/i.test(fromIp.trim());
-  const canAdd = portValid && ipValid && !busy;
+  const port = preset === 'custom' ? normalizePorts(customPort) : pr.port;
+  const from = source === 'ip' ? fromIp.trim() : undefined;
+  const canAdd = !!port && (from == null || validSource(from)) && !busy;
   const submit = async (action: 'allow' | 'deny') => {
-    if (action === 'deny' && sshPorts.has(Number(port)) && source === 'any') {
-      Alert.alert(
-        tr('Нельзя', 'Not allowed'),
-        tr(
-          'Запрет порта SSH отрежет доступ к серверу.',
-          'Denying the SSH port would cut off access to the server.',
-        ),
-      );
-      return;
-    }
-    if (await addRule(action, port, proto, source === 'ip' ? fromIp.trim() : undefined)) {
+    if (!port) return;
+    if (
+      await change(action, (now) => planAdd(now, { action, port, proto, from }), [
+        [
+          'firewall',
+          action,
+          proto === 'any' ? port : `${port}/${proto}`,
+          ...(from ? ['--from', from] : []),
+        ],
+      ])
+    ) {
       setCustomPort('');
       setFromIp('');
     }
@@ -388,6 +515,7 @@ export default function FirewallScreen() {
                       : tr('ufw · правила не действуют', 'ufw · rules not in effect')}
               </ThemedText>
             </View>
+            {busy === 'toggle' && <ActivityIndicator />}
             {ufw && !other && (
               <Switch
                 style={styles.switch}
@@ -406,27 +534,36 @@ export default function FirewallScreen() {
         </View>
       )}
 
-      {linux &&
-        f &&
-        !ufw &&
-        !other &&
-        !!otherQ.updatedAt &&
-        ports.data &&
-        server &&
-        server.host !== 'demo' && (
-          <FirewallInstall
-            server={server}
-            ports={external}
-            sshPorts={sshPorts}
-            onDone={refreshAll}
+      {linux && f && !ufw && !other && !!otherQ.updatedAt && ports.data && server && !demo && (
+        <FirewallInstall
+          server={server}
+          ports={[...external, ...local.filter((p) => isPrivate(p.address))]}
+          sshPorts={sshPorts}
+          onDone={refreshAll}
+        />
+      )}
+
+      {ufw && f && !other && !demo && /allow/i.test(f.defaultIncoming) && (
+        <ListSection
+          footer={tr(
+            'Сейчас файрвол пропускает всё, для чего нет запрета.',
+            'The firewall now lets in everything that isn’t denied.',
+          )}>
+          <ListRow
+            icon={{ ios: 'lock.shield.fill', android: 'shield_lock', web: 'shield_lock' }}
+            iconColor="#FF9500"
+            title={tr('Закрыть всё, кроме правил', 'Close everything but the rules')}
+            onPress={busy ? undefined : () => void closeByDefault()}
+            right={busy === 'default' ? <ActivityIndicator /> : undefined}
           />
-        )}
+        </ListSection>
+      )}
 
       <FirewallRebootNotice serverId={id} onDone={refreshAll} />
 
-      {linux && server && server.host !== 'demo' && <Fail2banCard server={server} />}
+      {linux && server && !demo && <Fail2banCard server={server} />}
 
-      {linux && server && server.host !== 'demo' && (
+      {linux && server && !demo && (
         <ListSection>
           <ListRow
             icon={{ ios: 'line.3.horizontal.decrease', android: 'filter_list', web: 'filter_list' }}
@@ -488,7 +625,7 @@ export default function FirewallScreen() {
                   <TextInput
                     value={customPort}
                     onChangeText={setCustomPort}
-                    placeholder={tr('8080 или диапазон 6000:6010', '8080 or range 6000:6010')}
+                    placeholder={tr('8080, несколько или 6000-6010', '8080, several or 6000-6010')}
                     placeholderTextColor={theme.textSecondary}
                     keyboardType="numbers-and-punctuation"
                     style={[
@@ -539,7 +676,7 @@ export default function FirewallScreen() {
                     <Button
                       title={tr('Разрешить', 'Allow')}
                       disabled={!canAdd}
-                      loading={busy?.startsWith('firewall allow')}
+                      loading={busy === 'allow'}
                       onPress={() => submit('allow')}
                     />
                   </View>
@@ -548,7 +685,7 @@ export default function FirewallScreen() {
                       title={tr('Запретить', 'Deny')}
                       variant="secondary"
                       disabled={!canAdd}
-                      loading={busy?.startsWith('firewall deny')}
+                      loading={busy === 'deny'}
                       onPress={() => submit('deny')}
                     />
                   </View>
@@ -570,15 +707,17 @@ export default function FirewallScreen() {
                   'Порты, которые слушают не только localhost. Закрыт ли порт снаружи, решает файрвол системы.',
                   'Ports that listen beyond localhost. Whether they’re reachable depends on the system firewall.',
                 )
-              : openCount
-                ? `${openCount} ${pl(openCount, 'порт открыт', 'порта открыты', 'портов открыто', 'port is', 'ports are')} ${tr(
-                    'без защиты файрвола. Нажмите на порт, чтобы открыть или закрыть его.',
-                    'open without firewall protection. Tap a port to open or close it.',
-                  )}`
-                : tr(
-                    'Нажмите на порт, чтобы открыть или закрыть его.',
-                    'Tap a port to open or close it.',
-                  )
+              : !known
+                ? undefined
+                : openCount
+                  ? `${openCount} ${pl(openCount, 'порт открыт', 'порта открыты', 'портов открыто', 'port is', 'ports are')} ${tr(
+                      'без защиты файрвола. Нажмите на порт, чтобы открыть или закрыть его.',
+                      'open without firewall protection. Tap a port to open or close it.',
+                    )}`
+                  : tr(
+                      'Нажмите на порт, чтобы открыть или закрыть его.',
+                      'Tap a port to open or close it.',
+                    )
           }
           plain>
           {exposed.length === 0 ? (
@@ -588,24 +727,29 @@ export default function FirewallScreen() {
               </ThemedText>
             </View>
           ) : (
-            exposed.map(({ p, kind, rule }) => (
-              <PortRow
-                key={`${p.proto}-${p.port}`}
-                p={p}
-                kind={kind}
-                ruleFrom={rule && !isAny(rule.from) ? privacy.host(rule.from) : undefined}
-                address={privacy.host(p.address)}
-                onPress={linux ? () => portActions(p, kind) : undefined}
-                noFirewall={!linux}
-              />
-            ))
+            exposed.map((x) => {
+              const { p, kind, rule, bypass } = x;
+              return (
+                <PortRow
+                  key={`${p.proto}-${p.port}`}
+                  p={p}
+                  kind={kind}
+                  ruleFrom={rule && !isAny(rule.from) ? privacy.host(rule.from) : undefined}
+                  address={privacy.host(p.address)}
+                  onPress={linux && known && !busy ? () => portActions(x) : undefined}
+                  noFirewall={!linux || unsure}
+                  pending={!known && !unsure}
+                  bypass={bypass}
+                />
+              );
+            })
           )}
           {local.length > 0 && (
             <Pressable
               onPress={() => setShowLocal((v) => !v)}
               style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
               <ThemedText style={[styles.flex, styles.sub, { color: theme.textSecondary }]}>
-                {tr('Только локально', 'Local only')}: {local.length}{' '}
+                {tr('Только внутри сервера', 'Inside the server only')}: {local.length}{' '}
                 {pl(local.length, 'порт', 'порта', 'портов', 'port', 'ports')}
               </ThemedText>
               <SymbolView
@@ -624,7 +768,7 @@ export default function FirewallScreen() {
               <PortRow
                 key={`l-${p.proto}-${p.port}`}
                 p={p}
-                kind="local"
+                kind={isLocal(p.address) ? 'local' : 'private'}
                 address={privacy.host(p.address)}
               />
             ))}
@@ -636,12 +780,17 @@ export default function FirewallScreen() {
         <ListSection
           header={tr('Правила', 'Rules')}
           footer={
-            groups.length
+            !f.active && groups.length
               ? tr(
-                  'Правила проверяются сверху вниз, срабатывает первое подходящее. Нажмите, чтобы удалить.',
-                  'Rules are checked top to bottom; the first match applies. Tap to delete.',
+                  'Начнут действовать, когда файрвол включён. Нажмите, чтобы удалить.',
+                  'They take effect once the firewall is on. Tap to delete.',
                 )
-              : undefined
+              : groups.length
+                ? tr(
+                    'Правила проверяются сверху вниз, срабатывает первое подходящее. Нажмите, чтобы удалить.',
+                    'Rules are checked top to bottom; the first match applies. Tap to delete.',
+                  )
+                : undefined
           }
           plain>
           {groups.length === 0 ? (
@@ -652,7 +801,7 @@ export default function FirewallScreen() {
             </View>
           ) : (
             groups.slice(0, allRules ? undefined : RULES_SHOWN).map((g) => {
-              const { port, service } = describeTo(g.to);
+              const { port, service, dest } = describeTo(g.to);
               const color =
                 g.action === 'allow'
                   ? theme.success
@@ -681,15 +830,21 @@ export default function FirewallScreen() {
                     <ThemedText
                       style={[styles.sub, { color: theme.textSecondary }]}
                       numberOfLines={1}>
-                      {g.outgoing ? tr('исходящие · ', 'outgoing · ') : ''}
+                      {g.outgoing
+                        ? tr('исходящие · ', 'outgoing · ')
+                        : g.routed
+                          ? tr('транзит · ', 'routed · ')
+                          : ''}
                       {isAny(g.from)
                         ? tr('отовсюду', 'from anywhere')
                         : `${tr('с', 'from')} ${privacy.host(g.from)}`}
+                      {dest ? ` · ${tr('на', 'to')} ${privacy.host(dest)}` : ''}
                       {g.v4 && g.v6
                         ? tr(' · IPv4 и IPv6', ' · IPv4 and IPv6')
                         : g.v6
                           ? tr(' · только IPv6', ' · IPv6 only')
                           : ''}
+                      {g.comment ? ` · ${g.comment}` : ''}
                     </ThemedText>
                   </View>
                 </Pressable>
@@ -776,6 +931,8 @@ function PortRow({
   ruleFrom,
   onPress,
   noFirewall,
+  pending,
+  bypass,
 }: {
   p: Port;
   kind: Exposure;
@@ -784,14 +941,23 @@ function PortRow({
   onPress?: () => void;
   /** Firewall state unknown (not Linux): say "listens" rather than "open to all". */
   noFirewall?: boolean;
+  /** The firewall isn't read yet. */
+  pending?: boolean;
+  /** Docker goes past the ufw rule for this port. */
+  bypass?: boolean;
 }) {
   const theme = useTheme();
   const e =
     noFirewall && kind === 'open'
       ? { label: tr('слушает снаружи', 'listens externally'), tone: 'warning' as const }
-      : EXPOSURE[kind];
+      : bypass
+        ? { label: tr('ufw не действует', 'ufw has no effect'), tone: 'danger' as const }
+        : EXPOSURE[kind];
   const sensitive =
-    SENSITIVE.has(p.port) && (kind === 'open' || kind === 'docker' || kind === 'allowed');
+    !pending &&
+    !noFirewall &&
+    SENSITIVE.has(p.port) &&
+    (kind === 'open' || kind === 'docker' || kind === 'allowed');
   const tone = sensitive ? 'danger' : e.tone;
   const color =
     tone === 'danger'
@@ -827,17 +993,21 @@ function PortRow({
             ? tr('не стоит держать открытым в интернет', 'shouldn’t be open to the internet')
             : [
                 service && p.process ? p.process : null,
-                kind === 'local' ? address : null,
+                kind === 'local' || kind === 'private' ? address : null,
                 ruleFrom ? `${tr('с', 'from')} ${ruleFrom}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ') || (p.process ? '' : tr('процесс неизвестен', 'unknown process'))}
         </ThemedText>
       </View>
-      <View style={[styles.statusPill, { backgroundColor: `${color}1F` }]}>
-        <View style={[styles.dot, { backgroundColor: color }]} />
-        <ThemedText style={[styles.statusText, { color }]}>{e.label}</ThemedText>
-      </View>
+      {pending ? (
+        <ActivityIndicator />
+      ) : (
+        <View style={[styles.statusPill, { backgroundColor: `${color}1F` }]}>
+          <View style={[styles.dot, { backgroundColor: color }]} />
+          <ThemedText style={[styles.statusText, { color }]}>{e.label}</ThemedText>
+        </View>
+      )}
     </Pressable>
   );
 }

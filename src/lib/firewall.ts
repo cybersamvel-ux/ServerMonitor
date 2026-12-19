@@ -1,8 +1,18 @@
 /** Understanding ufw rules and listening ports for the firewall screen. */
 import { tr } from './i18n';
+import { inSubnet } from './ip';
 
 export type Port = { proto: string; address: string; port: number; process: string; pid: number };
-export type FwRule = { num: number; to: string; action: string; from: string; v6: boolean };
+export type FwRule = {
+  num: number;
+  to: string;
+  action: string;
+  from: string;
+  v6: boolean;
+  comment?: string;
+  /** How "ufw show added" prints it (while ufw is off). */
+  spec?: string;
+};
 export type Firewall = {
   backend: 'ufw' | 'none';
   active: boolean;
@@ -90,6 +100,8 @@ export function ruleAction(r: FwRule): Action {
         : 'deny';
 }
 export const isOutgoing = (r: FwRule) => /\bOUT\b/i.test(r.action);
+/** Neither outgoing nor about traffic passing through the server (FWD). */
+export const isIncoming = (r: FwRule) => !/\b(OUT|FWD)\b/i.test(r.action);
 
 export const ACTION_LABEL: Record<Action, string> = {
   allow: tr('разрешить', 'allow'),
@@ -123,16 +135,43 @@ export const UFW_PROFILES: Record<string, string> = {
   'Apache Secure': '443/tcp',
 };
 
-/** parseTo for matching: also app profiles and "80/tcp on eth0" (any interface counts). */
-function targetPorts(to: string) {
-  const t = to.trim().replace(/\s+\(v6\)$/, '');
-  return parseTo(UFW_PROFILES[t] ?? t.replace(/\s+on\s+\S+$/, ''));
-}
+const squeeze = (s: string) => s.replace(/\s+/g, ' ').trim();
 
+/** Interfaces behind which there is no internet. */
+const INNER_IFACE =
+  /^(lo|docker|br-|veth|virbr|lxc|lxd|incus|wg|tun|tap|tailscale|zt|cni|flannel|cali)/;
+
+/**
+ * parseTo for matching: also app profiles, "Anywhere" (all ports), "80/tcp on eth0" and
+ * "10.0.0.1 22/tcp" (one of the server's addresses).
+ */
+export function targetPorts(to: string) {
+  let t = squeeze(to.replace(/\(v6\)/g, ''));
+  const iface = t.match(/ on (\S+)$/)?.[1];
+  if (iface) t = t.slice(0, t.lastIndexOf(' on '));
+  const m = t.match(
+    /^((?:\d+\.){3}\d+(?:\/\d+)?|[0-9a-f]*:[0-9a-f]*:[0-9a-f:]*(?:\/\d+)?)(?: (.+))?$/i,
+  );
+  const dest = m?.[1];
+  if (m) t = m[2] ?? 'Anywhere';
+  const all = t.match(/^Anywhere(?:\/(tcp|udp))?$/i);
+  const p = all
+    ? { ranges: [[1, 65535]] as [number, number][], proto: all[1]?.toLowerCase() }
+    : parseTo(UFW_PROFILES[t] ?? t);
+  return p && { ...p, iface, dest, inner: !!iface && INNER_IFACE.test(iface) };
+}
 /** Human label for a rule target: "22/tcp · SSH", "6000–6010/udp". */
-export function describeTo(to: string) {
+export function describeTo(to: string): { port: string; service?: string; dest?: string } {
+  const addr = to.match(/^((?:\d+\.){3}\d+\S*|[0-9a-f]*:[0-9a-f]*:\S*)(?: (.+))?$/i);
+  if (addr) return { ...describeTo(addr[2] ?? 'Anywhere'), dest: addr[1] };
+  const where = to.match(/ on (\S+)$/);
+  if (where) {
+    const d = describeTo(to.slice(0, where.index));
+    return { ...d, port: `${d.port} · ${where[1]}` };
+  }
+  if (/^Anywhere$/i.test(to)) return { port: tr('все порты', 'all ports'), service: undefined };
   const p = parseTo(to);
-  if (!p) return { port: to, service: undefined as string | undefined };
+  if (!p) return { port: to, service: undefined };
   const port = p.ranges.map(([a, b]) => (a === b ? String(a) : `${a}–${b}`)).join(', ');
   const single = p.ranges.length === 1 && p.ranges[0][0] === p.ranges[0][1] ? p.ranges[0][0] : 0;
   return { port: `${port}${p.proto ? `/${p.proto}` : ''}`, service: KNOWN_PORTS[single] };
@@ -145,6 +184,11 @@ export type RuleGroup = {
   from: string;
   action: Action;
   outgoing: boolean;
+  /** Traffic passing through the server ("ufw route"). */
+  routed: boolean;
+  /** As ufw prints it: "ALLOW IN". */
+  rawAction: string;
+  comment?: string;
   nums: number[];
   v4: boolean;
   v6: boolean;
@@ -161,6 +205,9 @@ export function groupRules(rules: FwRule[]): RuleGroup[] {
       from,
       action: ruleAction(r),
       outgoing: isOutgoing(r),
+      routed: !isIncoming(r) && !isOutgoing(r),
+      rawAction: r.action,
+      comment: r.comment,
       nums: [],
       v4: false,
       v6: false,
@@ -198,10 +245,11 @@ export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?:
   if (/docker-proxy/.test(p.process)) return { kind: 'docker' };
   if (!fw || fw.backend !== 'ufw' || !fw.active) return { kind: 'open' };
   const matching = groupRules(fw.rules).filter((g) => {
-    if (g.outgoing) return false;
+    if (g.outgoing || g.routed) return false;
     const t = targetPorts(g.to);
     if (!t) return false;
     if (t.proto && t.proto !== p.proto.replace(/6$/, '')) return false;
+    if (t.dest && !isPublic(p.address) && t.dest !== p.address) return false;
     return t.ranges.some(([a, b]) => p.port >= a && p.port <= b);
   });
   // ufw applies the first matching rule for each source: a rule for some addresses
@@ -209,7 +257,10 @@ export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?:
   let some: RuleGroup | undefined;
   for (const g of matching) {
     const blocks = g.action === 'deny' || g.action === 'reject';
-    if (isAny(g.from))
+    const t = targetPorts(g.to)!;
+    // Only through Docker, a VPN, or to an inner address: not a rule for the internet.
+    const part = t.inner || (!!t.dest && isPublic(p.address));
+    if (isAny(g.from) && !part)
       return blocks
         ? { kind: some ? 'restricted' : 'blocked', rule: some ?? g }
         : { kind: 'allowed', rule: g };
@@ -217,6 +268,27 @@ export function exposure(p: Port, fw: Firewall | null): { kind: Exposure; rule?:
   }
   if (/allow/i.test(fw.defaultIncoming)) return { kind: 'open' };
   return some ? { kind: 'restricted', rule: some } : { kind: 'blocked' };
+}
+
+/** Would a TCP connection from `ip` to the port get in? Empty `ip`: from anywhere. */
+export function admits(fw: Firewall, ip: string, port: number): boolean {
+  if (!ip) {
+    const { kind } = exposure({ proto: 'tcp', port, address: '0.0.0.0', process: '', pid: 0 }, fw);
+    return kind === 'open' || kind === 'allowed';
+  }
+  if (!fw.active) return true;
+  const v6 = ip.includes(':');
+  for (const r of fw.rules) {
+    if (r.v6 !== v6 || !isIncoming(r)) continue;
+    const t = targetPorts(r.to);
+    if (!t || t.proto === 'udp' || !t.ranges.some(([a, b]) => port >= a && port <= b)) continue;
+    // The server has several addresses and interfaces: count on neither.
+    if (t.dest || (t.inner && !isPrivate(ip))) continue;
+    if (!isAny(r.from) && !inSubnet(ip, r.from.split(' ')[0])) continue;
+    const a = ruleAction(r);
+    return a === 'allow' || a === 'limit';
+  }
+  return /allow/i.test(fw.defaultIncoming);
 }
 
 /** One row per port: IPv4 and IPv6 listeners of the same port merge. */

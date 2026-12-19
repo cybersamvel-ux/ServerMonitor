@@ -31,3 +31,14 @@ export function inSubnet(ip: string, net: string): boolean {
 }
 
 export const inAnySubnet = (ip: string, nets: string[]) => nets.some((n) => inSubnet(ip, n));
+
+/** "203.0.113.5", "203.0.113.0/24", "2001:db8::/32". */
+export function isIpOrNet(s: string): boolean {
+  const [base, prefix, more] = s.split('/');
+  const b = bits(base);
+  return (
+    !!b &&
+    more == null &&
+    (prefix == null || (/^\d{1,3}$/.test(prefix) && Number(prefix) <= b.length))
+  );
+}
