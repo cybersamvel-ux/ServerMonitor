@@ -1,11 +1,13 @@
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { useState } from 'react';
 import { Linking, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/button';
-import { ListSection } from '@/components/grouped-list';
+import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
-import { ACHAT_INSTALL, type ChannelKind } from '@/lib/channels';
+import { useTheme } from '@/hooks/use-theme';
+import { ACHAT_INSTALL, KIND_LABEL, type ChannelKind } from '@/lib/channels';
 import { tr } from '@/lib/i18n';
 
 export const CHANNEL_KINDS: {
@@ -47,6 +49,42 @@ export const CHANNEL_KINDS: {
 ];
 export const kindOf = (k: ChannelKind) =>
   CHANNEL_KINDS.find((x) => x.kind === k) ?? CHANNEL_KINDS[0];
+
+/** One row that unfolds into the kinds of channels to add (for a ListSection). */
+export function useAddChannelRows(hasAchat: boolean, onPick: (kind: ChannelKind) => void) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  // Without A-chat its own card invites to connect it.
+  const kinds = CHANNEL_KINDS.filter((k) => hasAchat || k.kind !== 'achat');
+  return [
+    <ListRow
+      key="add"
+      icon={{ ios: 'plus', android: 'add', web: 'add' }}
+      iconColor={theme.accent}
+      title={
+        hasAchat
+          ? tr('Добавить бота или канал', 'Add a bot or channel')
+          : tr('Другой бот или канал', 'Another bot or channel')
+      }
+      subtitle={open ? undefined : kinds.map((k) => KIND_LABEL[k.kind]).join(', ')}
+      right={<FoldIcon open={open} />}
+      onPress={() => setOpen(!open)}
+    />,
+    ...(open
+      ? kinds.map((k) => (
+          <ListRow
+            key={k.kind}
+            icon={k.icon}
+            iconColor={k.color}
+            title={KIND_LABEL[k.kind]}
+            subtitle={k.hint}
+            chevron
+            onPress={() => onPick(k.kind)}
+          />
+        ))
+      : []),
+  ];
+}
 
 /** The invitation to connect A-chat, shown until a bot of it is there. */
 export function AchatPromo({ onConnect }: { onConnect: () => void }) {

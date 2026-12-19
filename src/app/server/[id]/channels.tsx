@@ -2,7 +2,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Switch } from 'react-native';
 
-import { AchatPromo, CHANNEL_KINDS, kindOf } from '@/components/channel-kinds';
+import { AchatPromo, kindOf, useAddChannelRows } from '@/components/channel-kinds';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { ScreenSkeleton } from '@/components/skeleton';
@@ -161,12 +161,20 @@ export default function ChannelsScreen() {
   const status = (c: Channel) => {
     if (c.state?.error) return tr(`Ошибка: ${c.state.error}`, `Error: ${c.state.error}`);
     return [
-      c.level === 'critical' ? tr('только важные', 'critical only') : '',
+      c.level === 'critical'
+        ? tr('только важные', 'critical only')
+        : tr('все алерты', 'all alerts'),
       botSummary(formOf(c.kind, c)),
     ]
       .filter(Boolean)
       .join(' · ');
   };
+
+  const list = q.data?.channels;
+  const own = (list ?? []).filter((c) => !global.channels.some((g) => g.id === c.id));
+  const hasAchat =
+    own.some((c) => c.kind === 'achat') || shared.some((c) => c.form.kind === 'achat');
+  const addRows = useAddChannelRows(hasAchat, edit);
 
   if (version.data && !ok)
     return (
@@ -187,10 +195,6 @@ export default function ChannelsScreen() {
       </Screen>
     );
 
-  const list = q.data?.channels;
-  const own = (list ?? []).filter((c) => !global.channels.some((g) => g.id === c.id));
-  const hasAchat =
-    own.some((c) => c.kind === 'achat') || shared.some((c) => c.form.kind === 'achat');
   return (
     <Screen refreshing={q.loading && !!list} onRefresh={refresh}>
       <ErrorText error={version.error ?? q.error} />
@@ -200,8 +204,8 @@ export default function ChannelsScreen() {
         <ListSection
           header={tr('Общие боты и каналы', 'Shared bots and channels')}
           footer={tr(
-            'Настроены сразу для многих серверов в «Алерты и боты» на главном экране. Здесь можно выключить их только для этого сервера или оставить важное.',
-            'Set up for many servers in “Alerts and bots” on the home screen. Here they can be switched off, or limited to critical alerts, for this server only.',
+            'Переключатель и уровень здесь действуют только на этот сервер. Сам бот настраивается в «Алерты и боты».',
+            'The switch and the level here apply to this server only. The bot itself is set up in “Alerts and bots”.',
           )}>
           {shared.map((c) => {
             const o = c.overrides[id];
@@ -219,7 +223,9 @@ export default function ChannelsScreen() {
                 title={c.form.name || KIND_LABEL[c.form.kind]}
                 subtitle={[
                   !c.form.enabled && tr('выключен для всех', 'off for all'),
-                  level === 'critical' && tr('только важные', 'critical only'),
+                  level === 'critical'
+                    ? tr('только важные', 'critical only')
+                    : tr('все алерты', 'all alerts'),
                   botSummary(c.form),
                   p?.error && tr(`не отправлено: ${p.error}`, `not sent: ${p.error}`),
                 ]
@@ -230,6 +236,7 @@ export default function ChannelsScreen() {
                     <ActivityIndicator />
                   ) : (
                     <Switch
+                      style={{ alignSelf: 'center' }}
                       value={c.form.enabled && o?.enabled !== false}
                       disabled={!!busy || !c.form.enabled}
                       onValueChange={(on) => void override(c, { enabled: on })}
@@ -242,12 +249,12 @@ export default function ChannelsScreen() {
           })}
         </ListSection>
       )}
-      {own.length > 0 && (
+      {list && (
         <ListSection
           header={tr('Только у этого сервера', 'This server only')}
           footer={tr(
-            'Не дошло — сервер повторяет до часа. Тишина действует и на каналы, тихие часы — только на телефон.',
-            "If one doesn't get through, the server retries for up to an hour. Mute applies to channels too, quiet hours only to the phone.",
+            'Сообщения отправляет сам сервер, телефон может быть выключен. Токены и пароли хранятся только на нём.',
+            'The server sends the messages itself, the phone may be off. Tokens and passwords are kept only there.',
           )}>
           {own.map((c) => (
             <ListRow
@@ -261,6 +268,7 @@ export default function ChannelsScreen() {
                   <ActivityIndicator />
                 ) : (
                   <Switch
+                    style={{ alignSelf: 'center' }}
                     value={c.enabled}
                     disabled={!!busy}
                     onValueChange={(on) => void act(c, (s) => setChannelEnabled(s, c, on))}
@@ -270,30 +278,7 @@ export default function ChannelsScreen() {
               onPress={busy ? undefined : () => menu(c)}
             />
           ))}
-        </ListSection>
-      )}
-      {list && (
-        <ListSection
-          header={
-            hasAchat
-              ? tr('Добавить для этого сервера', 'Add for this server')
-              : tr('Другие каналы', 'Other channels')
-          }
-          footer={tr(
-            'Сообщения отправляет сам сервер, телефон может быть выключен. Токены и пароли хранятся только на сервере.',
-            'The server sends the messages itself, the phone may be off. Tokens and passwords are kept only on the server.',
-          )}>
-          {CHANNEL_KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
-            <ListRow
-              key={k.kind}
-              icon={k.icon}
-              iconColor={k.color}
-              title={KIND_LABEL[k.kind]}
-              subtitle={k.hint}
-              chevron
-              onPress={() => edit(k.kind)}
-            />
-          ))}
+          {addRows}
         </ListSection>
       )}
     </Screen>

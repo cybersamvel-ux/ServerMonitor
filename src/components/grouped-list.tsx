@@ -178,6 +178,23 @@ export function ListRow({
   );
 }
 
+/** At the right of a row that unfolds more rows under it. */
+export function FoldIcon({ open }: { open: boolean }) {
+  const theme = useTheme();
+  return (
+    <SymbolView
+      name={
+        open
+          ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
+          : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
+      }
+      size={14}
+      weight="semibold"
+      tintColor={theme.border}
+    />
+  );
+}
+
 /** Plain "label — value" row without an icon. */
 export function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (

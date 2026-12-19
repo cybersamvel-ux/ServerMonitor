@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
-import { ListRow, ListSection } from '@/components/grouped-list';
+import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
 import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { botStatus, botUnhook, isBotKind, type BotStatus } from '@/lib/channels';
@@ -18,7 +18,7 @@ import {
 import { tr } from '@/lib/i18n';
 import { useServers } from '@/lib/servers';
 
-type Job = 'check' | 'restart' | 'unhook' | 'delete';
+type Job = 'check' | 'restart' | 'unhook';
 type Health = { ok: boolean; text: string };
 
 /** How the bot is doing on one server: what was sent there, and what the agent says. */
@@ -39,7 +39,7 @@ function healthOf(
   return { ok: true, text: tr('работает', 'working') };
 }
 
-/** State of a saved shared bot on every server; restart, webhook, deletion. */
+/** State of a saved shared bot on every server; restart, webhook. */
 export function BotManage({ id }: { id: string }) {
   const theme = useTheme();
   const { servers: all } = useServers();
@@ -47,12 +47,19 @@ export function BotManage({ id }: { id: string }) {
   const [busy, setBusy] = useState<Job | null>(null);
   const [states, setStates] = useState<Record<string, PerServer<BotStatus>>>({});
   const [error, setError] = useState<unknown>(null);
+  const [showAll, setShowAll] = useState(false);
   const channel = global.channels.find((c) => c.id === id);
   if (!channel) return null;
   const targets = targetsOf(channel, all);
   const isBot = isBotKind(channel.form.kind);
   const commands = isBot && channel.form.bot !== 'off';
   const answers = Object.values(states);
+  const health = targets.map((server) => ({
+    server,
+    h: healthOf(pushedTo(global.pushed, id, server.id), states[server.id], commands),
+  }));
+  const bad = health.filter((x) => !x.h.ok);
+  const good = health.length - bad.length;
   const name = answers.find((r) => r.data?.bot)?.data?.bot;
   const hooked = answers.find((r) => r.data?.webhook)?.server;
 
@@ -92,22 +99,6 @@ export function BotManage({ id }: { id: string }) {
     await botUnhook(hooked, id);
     await check();
   };
-  const remove = async () => {
-    const yes = await confirmAction(
-      tr('Удалить?', 'Delete?'),
-      tr(
-        'Алерты перестанут туда приходить со всех серверов, токен удалится с телефона и серверов. Сам бот в мессенджере останется.',
-        'Alerts from all servers stop going there; the token is removed from the phone and the servers. The bot itself stays in the messenger.',
-      ),
-      tr('Удалить', 'Delete'),
-    );
-    if (!yes) return;
-    await run('delete', async () => {
-      await deleteGlobalChannel(id);
-      router.back();
-    });
-  };
-
   const right = (job: Job) => (busy === job ? <ActivityIndicator /> : undefined);
   return (
     <>
@@ -117,18 +108,37 @@ export function BotManage({ id }: { id: string }) {
           'Сообщения отправляют и читают сами серверы: телефон может быть выключен.',
           'The servers themselves send and read messages: the phone may be off.',
         )}>
-        {targets.map((s) => {
-          const h = healthOf(pushedTo(global.pushed, id, s.id), states[s.id], commands);
-          return (
-            <ListRow
-              key={s.id}
-              icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
-              iconColor={h.ok ? '#34C759' : '#FF9500'}
-              title={s.name}
-              subtitle={h.text}
-            />
-          );
-        })}
+        <ListRow
+          key="summary"
+          icon={
+            bad.length
+              ? { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
+              : { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
+          }
+          iconColor={bad.length ? '#FF9500' : '#34C759'}
+          title={
+            bad.length
+              ? tr(`Есть проблемы: ${bad.length}`, `Problems: ${bad.length}`)
+              : answers.length
+                ? tr('Работает', 'Working')
+                : tr('Настроен', 'Set up')
+          }
+          subtitle={tr(
+            `в порядке ${health.length - bad.length} из ${health.length}`,
+            `${health.length - bad.length} of ${health.length} fine`,
+          )}
+          right={good ? <FoldIcon open={showAll} /> : undefined}
+          onPress={good ? () => setShowAll(!showAll) : undefined}
+        />
+        {(showAll ? health : bad).map(({ server: s, h }) => (
+          <ListRow
+            key={s.id}
+            icon={{ ios: 'server.rack', android: 'dns', web: 'dns' }}
+            iconColor={h.ok ? '#34C759' : '#FF9500'}
+            title={s.name}
+            subtitle={h.text}
+          />
+        ))}
         {isBot && (
           <ListRow
             icon={{ ios: 'stethoscope', android: 'troubleshoot', web: 'troubleshoot' }}
@@ -163,16 +173,51 @@ export function BotManage({ id }: { id: string }) {
             onPress={busy ? undefined : () => void run('unhook', unhook)}
           />
         )}
+      </ListSection>
+      <ErrorText error={error} />
+    </>
+  );
+}
+
+/** Deletes a shared bot; stands last on its screen. */
+export function BotDelete({ id }: { id: string }) {
+  const theme = useTheme();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const remove = async () => {
+    const yes = await confirmAction(
+      tr('Удалить?', 'Delete?'),
+      tr(
+        'Алерты перестанут туда приходить со всех серверов, токен удалится с телефона и серверов. Сам бот в мессенджере останется.',
+        'Alerts from all servers stop going there; the token is removed from the phone and the servers. The bot itself stays in the messenger.',
+      ),
+      tr('Удалить', 'Delete'),
+    );
+    if (!yes) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteGlobalChannel(id);
+      router.back();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <ErrorText error={error} />
+      <ListSection>
         <ListRow
           icon={{ ios: 'trash.fill', android: 'delete', web: 'delete' }}
           iconColor={theme.danger}
           title={tr('Удалить', 'Delete')}
           titleColor={theme.danger}
-          right={right('delete')}
+          right={busy ? <ActivityIndicator /> : undefined}
           onPress={busy ? undefined : () => void remove()}
         />
       </ListSection>
-      <ErrorText error={error} />
     </>
   );
 }

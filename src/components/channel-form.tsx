@@ -3,7 +3,7 @@ import { AppState, Linking, StyleSheet, Switch, View } from 'react-native';
 
 import { BotPeople } from '@/components/bot-people';
 import { Button } from '@/components/button';
-import { ListRow, ListSection } from '@/components/grouped-list';
+import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { Chip, ErrorText, Field, Input, notify } from '@/components/ui';
@@ -35,6 +35,8 @@ function chatLabel(c: BotChat) {
     ? tr(`${name} (канал)`, `${name} (channel)`)
     : tr(`${name} (группа)`, `${name} (group)`);
 }
+
+const DEFAULT_URL = { telegram: 'https://api.telegram.org', ntfy: 'https://ntfy.sh' };
 
 const DIGEST_TIMES = ['08:00', '09:00', '12:00', '20:00'];
 const DIGEST_DAYS = [
@@ -80,7 +82,30 @@ export function ChannelForm({
   const achat = kind === 'achat';
   const set = (patch: Partial<Form>) => setF((x) => ({ ...x, ...patch }));
   const problem = formProblem(f, saved);
+  // A new channel opens with what connects it; the rest shows up once that is filled in.
+  const [existing] = useState(() => !formProblem(initial, saved));
+  const [ready, setReady] = useState(existing);
+  if (!ready && !problem) setReady(true);
+  const [more, setMore] = useState(
+    () =>
+      !!(initial.thread || initial.secret || saved?.hasSecret) ||
+      ((kind === 'telegram' || kind === 'ntfy') &&
+        !!initial.url &&
+        initial.url !== DEFAULT_URL[kind]),
+  );
+  const isBot = isBotKind(kind);
+  const hasToken = !!f.token.trim() || !!saved?.hasToken;
   const kept = tr('сохранён на сервере', 'saved on the server');
+
+  const moreHint = [
+    tr('Название', 'Name'),
+    isBot && tr('тема группы', 'group topic'),
+    kind === 'telegram' && tr('свой Bot API', 'own Bot API'),
+    kind === 'ntfy' && tr('свой сервер, токен', 'own server, token'),
+    kind === 'webhook' && tr('подпись', 'signing'),
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   const save = async () => {
     if (busy) return;
@@ -186,109 +211,76 @@ export function ChannelForm({
                   onPress={() => open(BOT_MAKER[kind].url)}
                 />
               )}
-              <Field
-                label={tr('Чат', 'Chat')}
-                hint={tr(
-                  'Найдётся сам: напишите боту или добавьте его в группу или канал.',
-                  'Found for you: write to the bot, or add it to a group or channel.',
-                )}>
-                <Input
-                  value={f.chat}
-                  onChangeText={(chat) => set({ chat })}
-                  placeholder={achat ? '-7000000099' : '-1001234567890'}
-                  keyboardType="numbers-and-punctuation"
-                />
-              </Field>
-              <Button
-                title={tr('Найти чат', 'Find chat')}
-                variant={f.chat.trim() ? 'secondary' : 'primary'}
-                loading={busy === 'chats'}
-                disabled={!!busy || (!f.token.trim() && !saved?.hasToken)}
-                onPress={() => void findChats()}
-              />
-              {places.length > 0 && (
-                <Field label={tr('Куда писать?', 'Where to write?')}>
-                  <View style={styles.links}>
-                    {places.slice(0, 20).map((c) => {
-                      const thread = c.thread ? String(c.thread) : '';
-                      return (
-                        <Chip
-                          key={`${c.id}/${thread}`}
-                          label={chatLabel(c)}
-                          active={f.chat === c.id && f.thread === thread}
-                          onPress={() =>
-                            set({
-                              chat: c.id,
-                              thread,
-                              // A name typed by hand stays.
-                              name:
-                                !f.name || chats.some((o) => chatName(o) === f.name)
-                                  ? chatName(c)
-                                  : f.name,
-                            })
-                          }
-                        />
-                      );
-                    })}
-                  </View>
-                </Field>
+              {hasToken && (
+                <>
+                  <Field
+                    label={tr('Чат', 'Chat')}
+                    hint={tr(
+                      'Найдётся сам: напишите боту или добавьте его в группу или канал.',
+                      'Found for you: write to the bot, or add it to a group or channel.',
+                    )}>
+                    <Input
+                      value={f.chat}
+                      onChangeText={(chat) => set({ chat })}
+                      placeholder={achat ? '-7000000099' : '-1001234567890'}
+                      keyboardType="numbers-and-punctuation"
+                    />
+                  </Field>
+                  <Button
+                    title={tr('Найти чат', 'Find chat')}
+                    variant={f.chat.trim() ? 'secondary' : 'primary'}
+                    loading={busy === 'chats'}
+                    disabled={!!busy}
+                    onPress={() => void findChats()}
+                  />
+                  {places.length > 0 && (
+                    <Field label={tr('Куда писать?', 'Where to write?')}>
+                      <View style={styles.links}>
+                        {places.slice(0, 20).map((c) => {
+                          const thread = c.thread ? String(c.thread) : '';
+                          return (
+                            <Chip
+                              key={`${c.id}/${thread}`}
+                              label={chatLabel(c)}
+                              active={f.chat === c.id && f.thread === thread}
+                              onPress={() =>
+                                set({
+                                  chat: c.id,
+                                  thread,
+                                  // A name typed by hand stays.
+                                  name:
+                                    !f.name || chats.some((o) => chatName(o) === f.name)
+                                      ? chatName(c)
+                                      : f.name,
+                                })
+                              }
+                            />
+                          );
+                        })}
+                      </View>
+                    </Field>
+                  )}
+                  {bot && (
+                    <View style={styles.links}>
+                      <Chip
+                        label={tr('Написать боту', 'Write to the bot')}
+                        tone="accent"
+                        onPress={() => visit(botLink(kind, bot, 'chat'))}
+                      />
+                      <Chip
+                        label={tr('Добавить в группу', 'Add to a group')}
+                        tone="accent"
+                        onPress={() => visit(botLink(kind, bot, 'group'))}
+                      />
+                      <Chip
+                        label={tr('Добавить в канал', 'Add to a channel')}
+                        tone="accent"
+                        onPress={() => visit(botLink(kind, bot, 'channel'))}
+                      />
+                    </View>
+                  )}
+                </>
               )}
-              {bot && (
-                <View style={styles.links}>
-                  <Chip
-                    label={tr('Написать боту', 'Write to the bot')}
-                    tone="accent"
-                    onPress={() => visit(botLink(kind, bot, 'chat'))}
-                  />
-                  <Chip
-                    label={tr('Добавить в группу', 'Add to a group')}
-                    tone="accent"
-                    onPress={() => visit(botLink(kind, bot, 'group'))}
-                  />
-                  <Chip
-                    label={tr('Добавить в канал', 'Add to a channel')}
-                    tone="accent"
-                    onPress={() => visit(botLink(kind, bot, 'channel'))}
-                  />
-                </View>
-              )}
-              <Field
-                label={tr('Тема группы (необязательно)', 'Group topic (optional)')}
-                hint={
-                  achat
-                    ? tr(
-                        'Подставится сама, если выбрать тему в «Найти чат».',
-                        'Filled in when you pick a topic in “Find chat”.',
-                      )
-                    : tr(
-                        'Номер темы, если в группе включены темы.',
-                        'The topic number, if the group uses topics.',
-                      )
-                }>
-                <Input
-                  value={f.thread}
-                  onChangeText={(thread) => set({ thread })}
-                  keyboardType="number-pad"
-                />
-              </Field>
-            </>
-          )}
-
-          {kind === 'telegram' && (
-            <>
-              <Field
-                label={tr('Свой Bot API (необязательно)', 'Own Bot API (optional)')}
-                hint={tr(
-                  'Если api.telegram.org с сервера недоступен: адрес своего Bot API или прокси.',
-                  "If the server can't reach api.telegram.org: your own Bot API or a proxy.",
-                )}>
-                <Input
-                  value={f.url}
-                  onChangeText={(url) => set({ url })}
-                  placeholder="https://api.telegram.org"
-                  keyboardType="url"
-                />
-              </Field>
             </>
           )}
 
@@ -304,23 +296,6 @@ export function ChannelForm({
                   value={f.topic}
                   onChangeText={(topic) => set({ topic })}
                   placeholder="servers-k3v9x2q7"
-                />
-              </Field>
-              <Field label={tr('Сервер', 'Server')}>
-                <Input
-                  value={f.url}
-                  onChangeText={(url) => set({ url })}
-                  placeholder="https://ntfy.sh"
-                  keyboardType="url"
-                />
-              </Field>
-              <Field label={tr('Токен доступа (необязательно)', 'Access token (optional)')}>
-                <Input
-                  value={f.token}
-                  onChangeText={(token) => set({ token })}
-                  placeholder={saved?.hasToken ? kept : 'tk_…'}
-                  secureTextEntry
-                  textContentType="none"
                 />
               </Field>
             </>
@@ -417,140 +392,230 @@ export function ChannelForm({
                   keyboardType="url"
                 />
               </Field>
-              <Field
-                label={tr('Секрет для подписи (необязательно)', 'Signing secret (optional)')}
-                hint={tr(
-                  'Заголовок X-ServerMonitor-Signature: HMAC-SHA256 тела запроса.',
-                  'The X-ServerMonitor-Signature header: HMAC-SHA256 of the request body.',
-                )}>
-                <Input
-                  value={f.secret}
-                  onChangeText={(secret) => set({ secret })}
-                  placeholder={saved?.hasSecret ? kept : ''}
-                  secureTextEntry
-                  textContentType="none"
-                />
-              </Field>
             </>
           )}
-
-          <Field label={tr('Название (необязательно)', 'Name (optional)')}>
-            <Input
-              value={f.name}
-              onChangeText={(name) => set({ name })}
-              placeholder={KIND_LABEL[kind]}
-              autoCapitalize="sentences"
-            />
-          </Field>
         </View>
       </ListSection>
 
-      <ListSection
-        header={tr('Какие алерты присылать', 'Which alerts to send')}
-        footer={tr(
-          'Важные: диск, память, не отвечает сервер, сайт, сервис или контейнер, сбой диска.',
-          'Critical: disk, memory, a server, site, service or container that is down, a failing disk.',
-        )}>
-        <View style={styles.form}>
-          <SegmentedControl
-            value={f.level}
-            onChange={(level) => set({ level })}
-            options={[
-              { value: 'all', label: tr('Все алерты', 'All alerts') },
-              { value: 'critical', label: tr('Только важные', 'Critical only') },
-            ]}
-          />
-        </View>
-      </ListSection>
-
-      {isBotKind(kind) && (
+      {ready && (
         <>
           <ListSection
-            header={tr('Команды в чате', 'Commands in the chat')}
-            footer={
-              f.bot === 'off'
-                ? tr('Бот только присылает алерты.', 'The bot only sends alerts.')
-                : f.bot === 'read'
-                  ? tr(
-                      'Состояние, проблемы, контейнеры, сервисы, сайты, трафик, сводка, тишина. Изменить на сервере ничего нельзя.',
-                      'Status, problems, containers, services, sites, traffic, digest, mute. Nothing on the server can be changed.',
-                    )
-                  : tr(
-                      'Всё то же плюс логи, перезапуск контейнеров и сервисов и перезагрузка сервера — с подтверждением в чате.',
-                      'The same plus logs, restarting containers and services and rebooting the server, confirmed in the chat.',
-                    )
-            }>
+            header={tr('Какие алерты присылать', 'Which alerts to send')}
+            footer={tr(
+              'Важные: диск, память, не отвечает сервер, сайт, сервис или контейнер, сбой диска.',
+              'Critical: disk, memory, a server, site, service or container that is down, a failing disk.',
+            )}>
             <View style={styles.form}>
               <SegmentedControl
-                value={f.bot}
-                onChange={(b) => set({ bot: b })}
+                value={f.level}
+                onChange={(level) => set({ level })}
                 options={[
-                  { value: 'off', label: tr('Выключены', 'Off') },
-                  { value: 'read', label: tr('Смотреть', 'View') },
-                  { value: 'control', label: tr('Управлять', 'Control') },
+                  { value: 'all', label: tr('Все алерты', 'All alerts') },
+                  { value: 'critical', label: tr('Только важные', 'Critical only') },
                 ]}
               />
             </View>
           </ListSection>
-          {f.bot !== 'off' && (
-            <BotPeople
-              members={f.members}
-              onChange={(members) => set({ members })}
-              control={f.bot === 'control'}
-              chat={f.chat}
-              chats={chats}
-              servers={servers}
-              searching={busy === 'chats'}
-              canSearch={!busy && (!!f.token.trim() || !!saved?.hasToken)}
-              onSearch={() => void findChats()}
-            />
+
+          {isBotKind(kind) && (
+            <>
+              <ListSection
+                header={tr('Команды в чате', 'Commands in the chat')}
+                footer={
+                  f.bot === 'off'
+                    ? tr('Бот только присылает алерты.', 'The bot only sends alerts.')
+                    : f.bot === 'read'
+                      ? tr(
+                          'Состояние, проблемы, контейнеры, сервисы, сайты, трафик, сводка, тишина. Изменить на сервере ничего нельзя.',
+                          'Status, problems, containers, services, sites, traffic, digest, mute. Nothing on the server can be changed.',
+                        )
+                      : tr(
+                          'Всё то же плюс логи, перезапуск контейнеров и сервисов и перезагрузка сервера — с подтверждением в чате.',
+                          'The same plus logs, restarting containers and services and rebooting the server, confirmed in the chat.',
+                        )
+                }>
+                <View style={styles.form}>
+                  <SegmentedControl
+                    value={f.bot}
+                    onChange={(b) => set({ bot: b })}
+                    options={[
+                      { value: 'off', label: tr('Выключены', 'Off') },
+                      { value: 'read', label: tr('Смотреть', 'View') },
+                      { value: 'control', label: tr('Управлять', 'Control') },
+                    ]}
+                  />
+                </View>
+              </ListSection>
+              {f.bot !== 'off' && (
+                <BotPeople
+                  members={f.members}
+                  onChange={(members) => set({ members })}
+                  control={f.bot === 'control'}
+                  chat={f.chat}
+                  chats={chats}
+                  servers={servers}
+                  searching={busy === 'chats'}
+                  canSearch={!busy && (!!f.token.trim() || !!saved?.hasToken)}
+                  onSearch={() => void findChats()}
+                />
+              )}
+            </>
           )}
+
+          <ListSection
+            header={tr('Сводка', 'Digest')}
+            footer={tr(
+              'Сколько было алертов, что не решено, нагрузка, диск, контейнеры, трафик.',
+              'How many alerts there were, what is unresolved, load, disk, containers, traffic.',
+            )}>
+            <View style={styles.form}>
+              <SegmentedControl
+                value={f.digest.every}
+                onChange={(every) => set({ digest: { ...f.digest, every } })}
+                options={[
+                  { value: 'off', label: tr('Нет', 'Off') },
+                  { value: 'day', label: tr('Каждый день', 'Daily') },
+                  { value: 'week', label: tr('Раз в неделю', 'Weekly') },
+                ]}
+              />
+              {f.digest.every !== 'off' && (
+                <SegmentedControl
+                  value={f.digest.at}
+                  onChange={(at) => set({ digest: { ...f.digest, at } })}
+                  options={DIGEST_TIMES.map((t) => ({ value: t, label: t }))}
+                />
+              )}
+              {f.digest.every === 'week' && (
+                <SegmentedControl
+                  value={f.digest.weekday}
+                  onChange={(weekday) => set({ digest: { ...f.digest, weekday } })}
+                  options={DIGEST_DAYS}
+                />
+              )}
+            </View>
+          </ListSection>
+
+          {children}
         </>
       )}
 
-      <ListSection
-        header={tr('Сводка', 'Digest')}
-        footer={tr(
-          'Сколько было алертов, что не решено, нагрузка, диск, контейнеры, трафик.',
-          'How many alerts there were, what is unresolved, load, disk, containers, traffic.',
-        )}>
-        <View style={styles.form}>
-          <SegmentedControl
-            value={f.digest.every}
-            onChange={(every) => set({ digest: { ...f.digest, every } })}
-            options={[
-              { value: 'off', label: tr('Нет', 'Off') },
-              { value: 'day', label: tr('Каждый день', 'Daily') },
-              { value: 'week', label: tr('Раз в неделю', 'Weekly') },
-            ]}
+      {/* Telegram's own Bot API may be needed before any chat can be found. */}
+      {(ready || (isBot && hasToken)) && (
+        <ListSection
+          footer={more ? tr('Заполнять необязательно.', 'All of this is optional.') : undefined}>
+          <ListRow
+            key="more"
+            icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
+            iconColor="#8E8E93"
+            title={tr('Дополнительно', 'More settings')}
+            subtitle={more ? undefined : moreHint}
+            right={<FoldIcon open={more} />}
+            onPress={() => setMore(!more)}
           />
-          {f.digest.every !== 'off' && (
-            <SegmentedControl
-              value={f.digest.at}
-              onChange={(at) => set({ digest: { ...f.digest, at } })}
-              options={DIGEST_TIMES.map((t) => ({ value: t, label: t }))}
-            />
+          {more && (
+            <View key="fields" style={styles.form}>
+              <Field label={tr('Название', 'Name')}>
+                <Input
+                  value={f.name}
+                  onChangeText={(name) => set({ name })}
+                  placeholder={KIND_LABEL[kind]}
+                  autoCapitalize="sentences"
+                />
+              </Field>
+              {isBot && (
+                <Field
+                  label={tr('Тема группы', 'Group topic')}
+                  hint={
+                    achat
+                      ? tr(
+                          'Подставится сама, если выбрать тему в «Найти чат».',
+                          'Filled in when you pick a topic in “Find chat”.',
+                        )
+                      : tr(
+                          'Номер темы, если в группе включены темы.',
+                          'The topic number, if the group uses topics.',
+                        )
+                  }>
+                  <Input
+                    value={f.thread}
+                    onChangeText={(thread) => set({ thread })}
+                    keyboardType="number-pad"
+                  />
+                </Field>
+              )}
+              {kind === 'telegram' && (
+                <Field
+                  label={tr('Свой Bot API', 'Own Bot API')}
+                  hint={tr(
+                    'Если api.telegram.org с сервера недоступен: адрес своего Bot API или прокси.',
+                    "If the server can't reach api.telegram.org: your own Bot API or a proxy.",
+                  )}>
+                  <Input
+                    value={f.url}
+                    onChangeText={(url) => set({ url })}
+                    placeholder="https://api.telegram.org"
+                    keyboardType="url"
+                  />
+                </Field>
+              )}
+              {kind === 'ntfy' && (
+                <>
+                  <Field label={tr('Сервер', 'Server')}>
+                    <Input
+                      value={f.url}
+                      onChangeText={(url) => set({ url })}
+                      placeholder="https://ntfy.sh"
+                      keyboardType="url"
+                    />
+                  </Field>
+                  <Field label={tr('Токен доступа', 'Access token')}>
+                    <Input
+                      value={f.token}
+                      onChangeText={(token) => set({ token })}
+                      placeholder={saved?.hasToken ? kept : 'tk_…'}
+                      secureTextEntry
+                      textContentType="none"
+                    />
+                  </Field>
+                </>
+              )}
+              {kind === 'webhook' && (
+                <Field
+                  label={tr('Секрет для подписи', 'Signing secret')}
+                  hint={tr(
+                    'Заголовок X-ServerMonitor-Signature: HMAC-SHA256 тела запроса.',
+                    'The X-ServerMonitor-Signature header: HMAC-SHA256 of the request body.',
+                  )}>
+                  <Input
+                    value={f.secret}
+                    onChangeText={(secret) => set({ secret })}
+                    placeholder={saved?.hasSecret ? kept : ''}
+                    secureTextEntry
+                    textContentType="none"
+                  />
+                </Field>
+              )}
+            </View>
           )}
-          {f.digest.every === 'week' && (
-            <SegmentedControl
-              value={f.digest.weekday}
-              onChange={(weekday) => set({ digest: { ...f.digest, weekday } })}
-              options={DIGEST_DAYS}
-            />
-          )}
-        </View>
-      </ListSection>
+        </ListSection>
+      )}
 
-      {children}
-
-      <ListSection>
-        <ListRow
-          icon={{ ios: 'power', android: 'power_settings_new', web: 'power_settings_new' }}
-          iconColor={f.enabled ? '#34C759' : '#8E8E93'}
-          title={f.enabled ? tr('Включён', 'On') : tr('Выключен', 'Off')}
-          right={<Switch value={f.enabled} onValueChange={(enabled) => set({ enabled })} />}
-        />
-      </ListSection>
+      {existing && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'power', android: 'power_settings_new', web: 'power_settings_new' }}
+            iconColor={f.enabled ? '#34C759' : '#8E8E93'}
+            title={f.enabled ? tr('Включён', 'On') : tr('Выключен', 'Off')}
+            right={
+              <Switch
+                style={{ alignSelf: 'center' }}
+                value={f.enabled}
+                onValueChange={(enabled) => set({ enabled })}
+              />
+            }
+          />
+        </ListSection>
+      )}
 
       <ErrorText error={error} />
       {problem && (

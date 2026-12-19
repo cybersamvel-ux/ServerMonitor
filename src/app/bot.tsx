@@ -1,7 +1,7 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 
-import { BotManage } from '@/components/bot-manage';
+import { BotDelete, BotManage } from '@/components/bot-manage';
 import { ChannelForm } from '@/components/channel-form';
 import { BulkResults, type BulkRow } from '@/components/panel-bulk';
 import { Screen } from '@/components/screen';
@@ -139,6 +139,7 @@ function Editor({ id, form, scopeIds }: { id?: string; form: Form; scopeIds: str
         />
       </ChannelForm>
       {rows.length > 0 && <BulkResults rows={rows} />}
+      {id && <BotDelete id={id} />}
     </>
   );
 }

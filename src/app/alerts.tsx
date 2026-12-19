@@ -1,9 +1,8 @@
 import { router, useFocusEffect, type Href } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Switch } from 'react-native';
 
-import { AchatPromo, CHANNEL_KINDS, kindOf } from '@/components/channel-kinds';
+import { AchatPromo, kindOf, useAddChannelRows } from '@/components/channel-kinds';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { showMaintenanceSheet } from '@/components/maintenance';
 import { usePhoneNotifyRows } from '@/components/phone-notify-rows';
@@ -50,7 +49,6 @@ export default function AllAlertsScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [muting, setMuting] = useState(false);
-  const [adding, setAdding] = useState(false);
   const { refresh } = fleet;
   const phoneRows = usePhoneNotifyRows();
 
@@ -157,6 +155,7 @@ export default function AllAlertsScreen() {
   const bot = (kind: ChannelKind, id?: string) =>
     router.push({ pathname: '/bot', params: { kind, ...(id ? { id } : {}) } });
   const hasAchat = global.channels.some((c) => c.form.kind === 'achat');
+  const addRows = useAddChannelRows(hasAchat, bot);
   const left = pendingRemovals(global);
   const mutingText = busy?.startsWith('mute:') ? busy.slice(5) : null;
 
@@ -276,46 +275,7 @@ export default function AllAlertsScreen() {
               />
             );
           })}
-          <ListRow
-            key="add"
-            icon={{ ios: 'plus', android: 'add', web: 'add' }}
-            iconColor={theme.accent}
-            title={
-              hasAchat
-                ? tr('Добавить бота или канал', 'Add a bot or channel')
-                : tr('Другой бот или канал', 'Another bot or channel')
-            }
-            subtitle={
-              adding
-                ? undefined
-                : `${hasAchat ? 'A-chat, ' : ''}${tr('Telegram, ntfy, почта, вебхук', 'Telegram, ntfy, email, webhook')}`
-            }
-            right={
-              <SymbolView
-                name={
-                  adding
-                    ? { ios: 'chevron.up', android: 'expand_less', web: 'expand_less' }
-                    : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
-                }
-                size={14}
-                weight="semibold"
-                tintColor={theme.border}
-              />
-            }
-            onPress={() => setAdding(!adding)}
-          />
-          {adding &&
-            CHANNEL_KINDS.filter((k) => hasAchat || k.kind !== 'achat').map((k) => (
-              <ListRow
-                key={k.kind}
-                icon={k.icon}
-                iconColor={k.color}
-                title={KIND_LABEL[k.kind]}
-                subtitle={k.hint}
-                chevron
-                onPress={() => bot(k.kind)}
-              />
-            ))}
+          {addRows}
         </ListSection>
       )}
 
