@@ -104,7 +104,7 @@ describe('parseUsers', () => {
 
   test('marker only: no users, no sudo group, no escalation', () => {
     const r = parseUsers('me=deploy\n__USERS_OK__\n', NOW);
-    expect(r).toEqual({ me: 'deploy', sudoGroup: null, escalation: null, users: [] });
+    expect(r).toMatchObject({ me: 'deploy', sudoGroup: null, escalation: null, users: [] });
   });
 
   test('odd: no lastlog, FreeBSD expiry in the future, sudoers path outside the allowed set ignored', () => {

@@ -6,7 +6,12 @@
  */
 import { logged } from './action-log';
 import { base64Encode, runShell, shq } from './agent';
-import { parseKeyLine } from './authorized-keys';
+import {
+  parseAuthorizedKeys,
+  parseKeyLine,
+  revokeKeyCommand,
+  type AuthorizedKey,
+} from './authorized-keys';
 import type { Server } from './servers';
 import { tr } from './i18n';
 
@@ -19,9 +24,22 @@ export const USERS_COMMAND = String.raw`export LC_ALL=C
 echo "me=${'$'}{SUDO_USER:-${'$'}{DOAS_USER:-$(id -un)}}"
 if command -v sudo >/dev/null 2>&1; then echo esc=sudo; elif command -v doas >/dev/null 2>&1; then echo esc=doas; fi
 for g in sudo wheel admin; do { getent group "$g" 2>/dev/null || grep "^$g:" /etc/group 2>/dev/null; } | grep -q . && echo "sgroup=$g"; done
+{ getent group docker 2>/dev/null || grep '^docker:' /etc/group 2>/dev/null; } | grep -q . && echo dockergroup=1
+# Who sshd lets in: a new user outside AllowUsers could never log in.
+D=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)
+"$D" -T 2>/dev/null | grep -iE '^(allowusers|allowgroups|denyusers|denygroups|passwordauthentication) ' | sed 's/^/sshd /'
 if command -v lastlog >/dev/null 2>&1 || command -v lastlog2 >/dev/null 2>&1 || command -v lastlogin >/dev/null 2>&1; then echo lastlog=1; fi
 NOUSERMOD=; command -v usermod >/dev/null 2>&1 || command -v pw >/dev/null 2>&1 || NOUSERMOD=1
 min=$(awk '/^UID_MIN/{print $2}' /etc/login.defs 2>/dev/null); [ -n "$min" ] || min=1000
+# Programs running as people: deleting the account stops them. Containers count users on their
+# own, so UID 1000 inside one is not the server's first user.
+if [ "$(uname)" = Linux ]; then
+  ps -eo pid=,uid=,comm= 2>/dev/null | awk -v min="$min" '$2 >= min && $2 < 60000' | while read -r p pu c; do
+    grep -Eq 'docker|containerd|kubepods|libpod|lxc|crio' "/proc/$p/cgroup" 2>/dev/null && continue
+    [ "$(readlink "/proc/$p/ns/pid" 2>/dev/null)" = "$(readlink /proc/self/ns/pid 2>/dev/null)" ] || continue
+    echo "$pu $c"
+  done
+else ps -axo jid=,uid=,comm= 2>/dev/null | awk '$1 == 0 { $1 = ""; print }'; fi | awk '$1 ~ /^[0-9]+$/ && $1 > 0 { u = $1; $1 = ""; sub(/^ /, ""); c[u "\t" $0]++ } END { for (k in c) print "P\t" k "\t" c[k] }'
 # sudoers files that name users directly (cloud-init puts its user in sudoers.d this way).
 SF=$(ls /etc/sudoers /usr/local/etc/sudoers /etc/sudoers.d/* /usr/local/etc/sudoers.d/* 2>/dev/null)
 { getent passwd 2>/dev/null || cat /etc/passwd; } | awk -F: -v min="$min" '$3==0 || ($3>=min && $3<60000)' | while IFS=: read -r u x uid gid gecos home shell; do
@@ -32,7 +50,7 @@ SF=$(ls /etc/sudoers /usr/local/etc/sudoers /etc/sudoers.d/* /usr/local/etc/sudo
     x=$(awk -F: -v u="$u" '$1 == u { s = "P"; e = ($7 == "" || $7 == "0" ? "never" : $7); if ($2 == "") s = "NP"; else if ($2 ~ /^\*LOCKED\*/) { s = "L"; e = 1 } else if ($2 ~ /^\*/) s = "L"; print s " " e; exit }' /etc/master.passwd)
   fi
   st=${'$'}{x%% *}; ex=${'$'}{x#* }; [ -n "$x" ] || { st=?; ex=; }
-  keys=0; [ -r "$home/.ssh/authorized_keys" ] && keys=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$home/.ssh/authorized_keys" 2>/dev/null)
+  keys=0; [ -r "$home/.ssh/authorized_keys" ] && keys=$(grep -cE '^[^#]*(ssh-|ecdsa-|sk-)[a-z0-9@.-]+[[:space:]]+AAAA' "$home/.ssh/authorized_keys" 2>/dev/null)
   grp=$(id -nG "$u" 2>/dev/null | tr ' ' ',')
   if command -v lastlog >/dev/null 2>&1; then last=$(lastlog -u "$u" 2>/dev/null | awk 'NR==2 && !/Never logged in|\*\*/{ $1=""; print }' | sed 's/^ *//')
   elif command -v lastlog2 >/dev/null 2>&1; then last=$(lastlog2 -u "$u" 2>/dev/null | awk 'NR==2 && !/Never logged in|\*\*/{ $1=""; print }' | sed 's/^ *//')
@@ -63,6 +81,12 @@ export type ServerUser = {
   lastLoginKnown: boolean;
   /** sudoers files with a rule for this user by name (not through a group). */
   sudoFiles: string[];
+  /** In the docker group: can become root through a container, no sudo needed. */
+  docker: boolean;
+  /** Programs running as this user, without login shells and session helpers. */
+  programs: string[];
+  /** sshd refuses this user (AllowUsers, DenyUsers…). */
+  sshDenied: boolean;
 };
 
 export type UsersInfo = {
@@ -70,8 +94,56 @@ export type UsersInfo = {
   sudoGroup: string | null;
   /** How admins become root here: sudo or doas. */
   escalation: 'sudo' | 'doas' | null;
+  dockerGroup: boolean;
+  sshd: SshdAccess;
   users: ServerUser[];
 };
+
+export type SshdAccess = {
+  allowUsers: string[];
+  allowGroups: string[];
+  denyUsers: string[];
+  denyGroups: string[];
+  /** null: sshd didn't say. */
+  passwords: boolean | null;
+};
+
+/** sshd patterns: `*`, `?`, and user@host, where the host part depends on the client. */
+function matches(patterns: string[], names: string[]) {
+  return patterns.some((p) => {
+    const re = new RegExp(
+      `^${p
+        .replace(/@.*$/, '')
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*/g, '.*')
+        .replace(/\?/g, '.')}$`,
+    );
+    return names.some((n) => re.test(n));
+  });
+}
+
+/** Would sshd refuse a user with these groups, whatever the key or password? */
+export function sshRefuses(a: SshdAccess, name: string, groups: string[]) {
+  return (
+    matches(
+      // deny user@host blocks only that host
+      a.denyUsers.filter((p) => !p.includes('@')),
+      [name],
+    ) ||
+    (a.allowUsers.length > 0 && !matches(a.allowUsers, [name])) ||
+    matches(a.denyGroups, groups) ||
+    (a.allowGroups.length > 0 && !matches(a.allowGroups, groups))
+  );
+}
+
+/** Part of any login, not something the user runs. */
+const SESSION =
+  /^(-?(ba|z|da|a|fi|k|c|tc)?sh|sshd.*|sftp-server|systemd|\(?sd-pam\)?|dbus-.*|login|su|sudo|gpg-agent|ssh-agent|tmux.*|screen|ps|awk)$/i;
+
+const DB_PROGRAM =
+  /^(postgres|postmaster|mysqld|mariadbd|mongod|redis-server|valkey-server|clickhouse|influxd|memcached)/i;
+/** A database running as this user: its account is not to be deleted or killed. */
+export const databaseOf = (u: ServerUser) => u.programs.find((x) => DB_PROGRAM.test(x)) ?? null;
 
 const NOLOGIN = /(nologin|\/false)$/;
 const SUDOERS_FILE = /^\/(usr\/local\/)?etc\/sudoers(\.d\/[A-Za-z0-9._-]+)?$/;
@@ -102,6 +174,28 @@ export function parseUsers(stdout: string, now = Date.now()): UsersInfo {
   const esc = stdout.match(/^esc=(\w+)/m)?.[1];
   const escalation = esc === 'sudo' || esc === 'doas' ? esc : null;
   const lastLoginKnown = /^lastlog=1/m.test(stdout);
+  const access: SshdAccess = {
+    allowUsers: [],
+    allowGroups: [],
+    denyUsers: [],
+    denyGroups: [],
+    passwords: null,
+  };
+  for (const [, key, value] of stdout.matchAll(/^sshd (\w+) (.+?)\r?$/gm)) {
+    const list = value.split(/\s+/).filter(Boolean);
+    const k = key.toLowerCase();
+    if (k === 'allowusers') access.allowUsers.push(...list);
+    else if (k === 'allowgroups') access.allowGroups.push(...list);
+    else if (k === 'denyusers') access.denyUsers.push(...list);
+    else if (k === 'denygroups') access.denyGroups.push(...list);
+    else if (k === 'passwordauthentication') access.passwords = value.trim() === 'yes';
+  }
+  const programs = new Map<number, string[]>();
+  for (const [, uid, comm] of stdout.matchAll(/^P\t(\d+)\t(.+?)\t\d+\r?$/gm)) {
+    const c = comm.split('/').pop()!.trim();
+    if (!c || SESSION.test(c)) continue;
+    programs.set(Number(uid), [...(programs.get(Number(uid)) ?? []), c].sort());
+  }
   const users: ServerUser[] = [];
   for (const raw of stdout.split('\n')) {
     const line = raw.replace(/\r$/, '');
@@ -129,10 +223,20 @@ export function parseUsers(stdout: string, now = Date.now()): UsersInfo {
       fullName: (gecos ?? '').trim(),
       isMe: name === me,
       lastLoginKnown,
+      docker: g.includes('docker'),
+      programs: programs.get(Number(uid)) ?? [],
+      sshDenied: sshRefuses(access, name, g),
     });
   }
   users.sort((a, b) => Number(b.isMe) - Number(a.isMe) || a.uid - b.uid);
-  return { me, sudoGroup, escalation, users };
+  return {
+    me,
+    sudoGroup,
+    escalation,
+    dockerGroup: /^dockergroup=1/m.test(stdout),
+    sshd: access,
+    users,
+  };
 }
 
 /**
@@ -198,6 +302,16 @@ const HELPERS = [
   'setpw() { if command -v pw >/dev/null 2>&1; then printf \'%s\\n\' "$2" | pw usermod "$1" -h 0; else printf \'%s:%s\\n\' "$1" "$2" | chpasswd; fi; }',
   'SUDOD=/etc/sudoers.d; if [ -d /usr/local/etc/sudoers.d ]; then SUDOD=/usr/local/etc/sudoers.d; fi',
   'DOASC=/etc/doas.conf; if [ -f /usr/local/etc/doas.conf ]; then DOASC=/usr/local/etc/doas.conf; fi',
+  // Stops a user's processes: killu SIGNAL user [program]. Never those of containers: they
+  // often run with UID 1000 of their own, which is the server's first user from outside.
+  'killu() { if [ "$(uname)" != Linux ]; then pkill "-$1" -j none -u "$2" ${3:+-x "$3"} 2>/dev/null; return 0; fi',
+  '  kid=$(id -u "$2" 2>/dev/null); [ -n "$kid" ] && [ "$kid" -gt 0 ] || return 0; kns=$(readlink /proc/self/ns/pid)',
+  '  for d in /proc/[0-9]*; do',
+  '    [ "$(awk \'/^Uid:/ { print $2; exit }\' "$d/status" 2>/dev/null)" = "$kid" ] || continue',
+  '    if [ -n "$3" ] && [ "$(cat "$d/comm" 2>/dev/null)" != "$3" ]; then continue; fi',
+  '    if grep -Eq \'docker|containerd|kubepods|libpod|lxc|crio\' "$d/cgroup" 2>/dev/null; then continue; fi',
+  '    [ "$(readlink "$d/ns/pid" 2>/dev/null)" = "$kns" ] || continue',
+  '    kill "-$1" "${d#/proc/}" 2>/dev/null; done; return 0; }',
   // Our per-user lines in doas.conf end with this marker.
   'undoas() { if [ -f "$DOASC" ] && grep -q "# servermonitor:$1\\$" "$DOASC"; then grep -v "# servermonitor:$1\\$" "$DOASC" > "$DOASC.sm-tmp"; cat "$DOASC.sm-tmp" > "$DOASC"; rm -f "$DOASC.sm-tmp"; fi; rm -f "/etc/doas.d/90-servermonitor-$1.conf" "$SUDOD/90-servermonitor-$1"; }',
 ].join('\n');
@@ -253,6 +367,7 @@ function nopasswdRule(info: UsersInfo, name: string) {
 export type NewUser = {
   name: string;
   sudo: boolean;
+  docker?: boolean;
   /** authorized_keys lines. */
   keys: string[];
   password?: string;
@@ -312,6 +427,7 @@ export function addUser(server: Server, info: UsersInfo, u: NewUser) {
     lines.push(`addtogroup ${n} ${info.sudoGroup}`, grantGroupRule(info));
     if (!u.password && u.nopasswd !== false) lines.push(nopasswdRule(info, u.name));
   }
+  if (u.docker) lines.push(`addtogroup ${n} docker`);
   return logged(
     server,
     tr(
@@ -338,15 +454,50 @@ function guard(info: UsersInfo, u: ServerUser, what: string) {
   if (u.uid === 0) throw new Error(tr(`root ${what} нельзя`, `Can’t ${what} root`));
 }
 
+/** Logs in by key only: sudo has no password to check. */
+export const needsNopasswd = (u: ServerUser) => u.passwordState !== 'P' && NAME_RE.test(u.name);
+
+export function setDocker(server: Server, u: ServerUser, on: boolean) {
+  const n = shq(u.name);
+  return logged(
+    server,
+    `${u.name}: ${on ? tr('доступ к Docker выдан', 'Docker access granted') : tr('доступ к Docker убран', 'Docker access removed')}`,
+    () =>
+      sh(
+        server,
+        `set -e\n${on ? 'addtogroup' : 'delfromgroup'} ${n} docker`,
+        tr('Не получилось', 'That didn’t work'),
+      ),
+  );
+}
+
+/** Killing a database can damage its data. */
+function guardDatabase(u: ServerUser) {
+  const db = databaseOf(u);
+  if (db)
+    throw new Error(
+      tr(
+        `Под ${u.name} работает база данных (${db}). Сначала остановите её или перенесите под другого пользователя`,
+        `A database (${db}) runs as ${u.name}. Stop it or move it to another user first`,
+      ),
+    );
+}
+
 export function setSudo(server: Server, info: UsersInfo, u: ServerUser, on: boolean) {
   if (!on) guard(info, u, tr('забрать sudo', 'remove sudo from'));
-  if (!info.sudoGroup)
+  if (on && !info.sudoGroup)
     throw new Error(
       tr('На сервере нет группы sudo или wheel', 'The server has no sudo or wheel group'),
     );
   const n = shq(u.name);
   const script = on
-    ? ['set -e', `addtogroup ${n} ${info.sudoGroup}`, grantGroupRule(info)].join('\n')
+    ? [
+        'set -e',
+        `addtogroup ${n} ${info.sudoGroup}`,
+        grantGroupRule(info),
+        // sudo asks for the user's own password: without one it would never let them through.
+        ...(needsNopasswd(u) ? [nopasswdRule(info, u.name)] : []),
+      ].join('\n')
     : [
         'set -e',
         ...u.groups
@@ -367,8 +518,16 @@ export function setSudo(server: Server, info: UsersInfo, u: ServerUser, on: bool
  * shadow-utils, `pw lock` on FreeBSD, a locked password on BusyBox
  * (OpenSSH there runs without PAM and refuses locked accounts). Unblock reverts.
  */
-export function setBlocked(server: Server, info: UsersInfo, u: ServerUser, blocked: boolean) {
+export function setBlocked(
+  server: Server,
+  info: UsersInfo,
+  u: ServerUser,
+  blocked: boolean,
+  /** Also stop the programs running as this user, not only the open sessions. */
+  stopPrograms = false,
+) {
   if (blocked) guard(info, u, tr('заблокировать', 'block'));
+  if (blocked && stopPrograms) guardDatabase(u);
   const n = shq(u.name);
   const script = blocked
     ? [
@@ -376,7 +535,9 @@ export function setBlocked(server: Server, info: UsersInfo, u: ServerUser, block
         `if command -v pw >/dev/null 2>&1; then pw lock ${n} 2>/dev/null || true`,
         `elif command -v usermod >/dev/null 2>&1; then usermod -e 1 ${n}`,
         `else passwd -l ${n} >/dev/null; fi`,
-        `pkill -KILL -u ${n} 2>/dev/null || true`,
+        stopPrograms
+          ? `killu KILL ${n}`
+          : `for c in sshd sshd-session sftp-server; do killu KILL ${n} "$c"; done`,
       ].join('\n')
     : [
         'set -e',
@@ -416,7 +577,7 @@ export function addUserKey(server: Server, u: ServerUser, key: string) {
         'install -d -m 700 "$H/.ssh"',
         'f="$H/.ssh/authorized_keys"',
         'if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi',
-        `printf '%s\\n' ${shq(key.trim())} >> "$f"`,
+        `grep -qF -- ${shq(` ${parseKeyLine(key)!.blob}`)} "$f" 2>/dev/null || printf '%s\\n' ${shq(key.trim())} >> "$f"`,
         'chmod 600 "$f"',
         `chown -R ${n}:"$(id -gn ${n})" "$H/.ssh"`,
         'if command -v restorecon >/dev/null 2>&1; then restorecon -R "$H/.ssh" || true; fi',
@@ -426,8 +587,79 @@ export function addUserKey(server: Server, u: ServerUser, key: string) {
   );
 }
 
+export type UserDetail = { keys: AuthorizedKey[]; homeBytes: number | null };
+
+/** The user's keys and how much their folder takes. */
+export function userDetailCommand(name: string) {
+  return [
+    HELPERS,
+    `H=$(homeof ${shq(name)})`,
+    'echo __KEYS__; cat "$H/.ssh/authorized_keys" 2>/dev/null; echo',
+    'T=; command -v timeout >/dev/null 2>&1 && T="timeout 8"',
+    'S=$($T du -skx "$H" 2>/dev/null) && echo "size=${S%%[!0-9]*}"',
+    'echo __DETAIL_OK__',
+  ].join('\n');
+}
+
+export function parseUserDetail(stdout: string): UserDetail {
+  if (!stdout.includes('__DETAIL_OK__'))
+    throw new Error(tr('Сервер не ответил', 'The server did not answer'));
+  const size = stdout.match(/^size=(\d+)/m);
+  return {
+    keys: parseAuthorizedKeys(stdout.split('__KEYS__')[1]?.replace(/\r/g, '') ?? ''),
+    homeBytes: size ? Number(size[1]) * 1024 : null,
+  };
+}
+
+export function removeUserKey(server: Server, u: ServerUser, key: AuthorizedKey) {
+  if (u.isMe)
+    throw new Error(
+      tr(
+        'Свои ключи отзывают на экране «SSH-ключи»: там видно, каким входит приложение',
+        'Revoke your own keys on the SSH keys screen: it shows which one the app uses',
+      ),
+    );
+  return logged(
+    server,
+    tr(`${u.name}: SSH-ключ отозван`, `${u.name}: SSH key revoked`),
+    () =>
+      sh(
+        server,
+        [
+          `HOME=$(homeof ${shq(u.name)}); [ -n "$HOME" ] || exit 1`,
+          revokeKeyCommand(key.blob),
+        ].join('\n'),
+        tr('Ключ не отозван', 'Key not revoked'),
+      ),
+    key.comment || key.fingerprint,
+  );
+}
+
+/**
+ * Stops the script before anything is touched when the home folder isn't simply this
+ * user's own: outside /home, shared, a mount, with a database or a container's data in it.
+ */
+function homeGuard(n: string) {
+  const no = (ru: string, en: string) =>
+    `{ echo "${tr(`Папка не удалена: ${ru}. Пользователь остался, его можно удалить без папки`, `The folder was not deleted: ${en}. The user is still there and can be deleted without it`)}" >&2; exit 1; }`;
+  return [
+    `H=$(homeof ${n}); H=${'$'}{H%/}`,
+    'if [ -e "$H" ]; then',
+    `  case "$H" in *..*) false;; /home/?*|/usr/home/?*|/export/home/?*) true;; *) false;; esac || ${no('она не в /home', 'it is not under /home')}`,
+    `  [ ! -L "$H" ] || ${no('это ссылка', 'it is a link')}`,
+    `  ! awk -F: -v u=${n} -v h="$H" '$1 != u && ($6 == h || index($6, h "/") == 1) { f = 1 } END { exit !f }' /etc/passwd || ${no('ей пользуется другой пользователь', 'another user has it as home')}`,
+    `  ! { mount 2>/dev/null | awk -v h="$H" '{ for (i = 1; i <= NF; i++) if ($i == h || index($i, h "/") == 1) f = 1 } END { exit !f }'; } || ${no('в ней подключён диск', 'a disk is mounted in it')}`,
+    `  [ -z "$(find "$H" -maxdepth 6 \\( -name PG_VERSION -o -name ibdata1 -o -name WiredTiger -o -name dump.rdb -o -name appendonlydir \\) 2>/dev/null | head -n 1)" ] || ${no('в ней данные базы', 'it has database files in it')}`,
+    '  if command -v docker >/dev/null 2>&1; then',
+    `    ! { docker ps -aq 2>/dev/null | xargs docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' 2>/dev/null | awk -v h="$H" '$0 == h || index($0, h "/") == 1 { f = 1 } END { exit !f }'; } || ${no('её используют контейнеры Docker', 'Docker containers use it')}`,
+    '  fi',
+    'fi',
+  ].join('\n');
+}
+
 export function deleteUser(server: Server, info: UsersInfo, u: ServerUser, removeHome: boolean) {
   guard(info, u, tr('удалить', 'delete'));
+  guardDatabase(u);
   const n = shq(u.name);
   const title = tr(
     `Пользователь ${u.name} удалён${removeHome ? ' с папкой' : ''}`,
@@ -437,7 +669,12 @@ export function deleteUser(server: Server, info: UsersInfo, u: ServerUser, remov
     sh(
       server,
       [
-        `pkill -KILL -u ${n} 2>/dev/null; sleep 1`,
+        ...(removeHome ? [homeGuard(n)] : []),
+        // Programs get a chance to finish writing before they are killed.
+        `killu TERM ${n}; sleep 2; killu KILL ${n}; sleep 1`,
+        // Their cron jobs would go to the next user with this name.
+        `command -v crontab >/dev/null 2>&1 && crontab -u ${n} -r 2>/dev/null`,
+        `command -v loginctl >/dev/null 2>&1 && loginctl disable-linger ${n} 2>/dev/null`,
         `undoas ${n}`,
         'set -e',
         // Otherwise a future user with the same name would inherit these rights.
