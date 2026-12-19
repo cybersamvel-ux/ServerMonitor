@@ -320,3 +320,12 @@ test('uninstall: data goes only after the packages are gone', () => {
   expect(s).not.toMatch(/rm -rf .*\/etc\/mysql/);
   expect(uninstallScript('STOP', 'START', 'mysql', false)).not.toContain('rm -rf');
 });
+
+// Was a bug (fixed): dash drops a here-document given to a group whose inside reads /dev/null,
+// so MySQL got no commands and "created" nothing.
+test('SQL goes through a pipe, not a here-document', () => {
+  const my = db('mysql', 'host', 'mariadb');
+  const s =
+    createDbScript(my, 'shop', 'Passw0rd12') + restoreScript(my, 'x.sql.gz', 'a', 'b', false);
+  expect(s).not.toContain('<<');
+});

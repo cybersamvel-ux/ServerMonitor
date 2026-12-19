@@ -392,8 +392,11 @@ export function dumpSource(
 
 export const validNewDb = (s: string) => /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/.test(s);
 
-/** An SQL script for `inDb`'s stdin. */
-const sqlIn = (cmd: string, sql: string) => `${cmd} <<'SMSQL'\n${sql}\nSMSQL`;
+/**
+ * An SQL script for `inDb`'s stdin. Not a here-document: dash loses it when the command
+ * inside reads /dev/null before.
+ */
+const sqlIn = (cmd: string, sql: string) => `printf '%s\\n' ${shq(sql)} | ${cmd}`;
 
 /**
  * Puts a dump into a new database, or over an existing one (`into` is there already). The
@@ -446,7 +449,7 @@ union all select format('create database %I template template0', '${into}') wher
   } else if (db.kind === 'mysql') {
     create = [
       from
-        ? `CS=$(${sqlIn(my, `SELECT CONCAT('CHARACTER SET ', default_character_set_name, ' COLLATE ', default_collation_name) FROM information_schema.schemata WHERE schema_name='${from}';`)}\n)`
+        ? `CS=$(${sqlIn(my, `SELECT CONCAT('CHARACTER SET ', default_character_set_name, ' COLLATE ', default_collation_name) FROM information_schema.schemata WHERE schema_name='${from}';`)})`
         : 'CS="CHARACTER SET utf8mb4"',
       `echo "CREATE DATABASE \\\`${into}\\\` $CS;" | ${my}`,
     ].join('\n');
@@ -491,7 +494,7 @@ union all select format('create database %I template template0', '${into}') wher
           say('Восстанавливаю', 'Restoring'),
           `if { ${load('"$S"')}; } 2>&1; then exit 0; fi`,
           // Only the one made a moment ago.
-          `${drop.replace(/(<<'SMSQL')/, '>/dev/null 2>&1 $1')}`,
+          `${drop} >/dev/null 2>&1`,
           `echo "${tr('Новая база убрана, остальные не тронуты', 'The new database is removed, the others are untouched')}"`,
           'exit 1',
         ]),
@@ -530,21 +533,15 @@ export function createDbScript(db: Db, name: string, password: string) {
     );
   if (db.kind === 'postgres') {
     const psql = inDb(db, 'psql -wAtX -q -v ON_ERROR_STOP=1 -U "$U" -d postgres');
-    return `${sqlIn(`{ ${psql}`, `create role "${name}" login password '${password}';`)}
-} 2>&1 || exit 1
-${sqlIn(`{ ${psql}`, `create database "${name}" owner "${name}";`)}
-} 2>&1 || { ${sqlIn(psql, `drop role "${name}";`)}
-exit 1; }
+    return `{ ${sqlIn(psql, `create role "${name}" login password '${password}';`)}; } 2>&1 || exit 1
+{ ${sqlIn(psql, `create database "${name}" owner "${name}";`)}; } 2>&1 || { ${sqlIn(psql, `drop role "${name}";`)}; exit 1; }
 echo __OK__`;
   }
   const my = inDb(db, '$B $A -NB');
   // In Docker other containers connect from their own addresses.
   const who = `'${name}'@'${db.where === 'docker' ? '%' : 'localhost'}'`;
-  return `${sqlIn(`{ ${my}`, `CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4;`)}
-} 2>&1 || exit 1
-${sqlIn(`{ ${my}`, `CREATE USER ${who} IDENTIFIED BY '${password}';\nGRANT ALL PRIVILEGES ON \`${name.replace(/_/g, '\\_')}\`.* TO ${who};`)}
-} 2>&1 || { ${sqlIn(my, `DROP DATABASE \`${name}\`;`)}
-exit 1; }
+  return `{ ${sqlIn(my, `CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4;`)}; } 2>&1 || exit 1
+{ ${sqlIn(my, `CREATE USER ${who} IDENTIFIED BY '${password}';\nGRANT ALL PRIVILEGES ON \`${name.replace(/_/g, '\\_')}\`.* TO ${who};`)}; } 2>&1 || { ${sqlIn(my, `DROP DATABASE \`${name}\`;`)}; exit 1; }
 echo __OK__`;
 }
 
