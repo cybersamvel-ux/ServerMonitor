@@ -383,6 +383,8 @@ export type QueryState<T> = {
   loading: boolean;
   /** When data last arrived (ms), including quiet polls. */
   updatedAt: number | null;
+  /** `data` answers earlier arguments, the new ones are still being asked. */
+  stale?: boolean;
   refresh: () => void;
 };
 
@@ -400,6 +402,7 @@ export function useAgentQuery<T>(
     error: Error | null;
     loading: boolean;
     updatedAt: number | null;
+    key?: string;
   }>({
     data: null,
     error: null,
@@ -431,7 +434,8 @@ export function useAgentQuery<T>(
       runAgent<T>(s, key.split('\u0000'), { root })
         .then(
           (data) =>
-            !cancelled && setState({ data, error: null, loading: false, updatedAt: Date.now() }),
+            !cancelled &&
+            setState({ data, error: null, loading: false, updatedAt: Date.now(), key }),
           (error: Error) => {
             // Closed by the app (background, network change): not the server's fault,
             // keep what is shown and fetch again in a moment.
@@ -466,7 +470,7 @@ export function useAgentQuery<T>(
   // The phone's network changed: whatever was in flight died with the old connection.
   useEffect(() => (serverId ? onNetworkChange(refresh) : undefined), [serverId, refresh]);
 
-  return { ...state, refresh };
+  return { ...state, stale: state.data != null && state.key !== key, refresh };
 }
 
 // ---------- demo ----------

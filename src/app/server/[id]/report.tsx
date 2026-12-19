@@ -1,94 +1,95 @@
-import { useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
-import { Share, StyleSheet, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 
-import { ListRow, ListSection } from '@/components/grouped-list';
-import { LineChart } from '@/components/line-chart';
+import { Button } from '@/components/button';
+import { FoldIcon, ListRow, ListSection } from '@/components/grouped-list';
+import { HeaderActions } from '@/components/header-actions';
+import { ReportChart } from '@/components/report-chart';
+import { ReportShare } from '@/components/report-share';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
-import { HeaderActions } from '@/components/header-actions';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
-import { ScreenSkeleton } from '@/components/skeleton';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import type { AlertEvent } from '@/lib/alerts';
+import { HISTORY_MIN_AGENT, PERIODS, uptimeColor, when, type History } from '@/lib/history';
+import { tr } from '@/lib/i18n';
 import {
-  HISTORY_MIN_AGENT,
-  PERIODS,
-  coverage,
-  duration,
-  eventCounts,
-  eventsTruncated,
-  reportText,
-  uptimeColor,
-  when,
-  type History,
-} from '@/lib/history';
-import { formatBytes } from '@/lib/metrics';
+  buildReport,
+  downtimeText,
+  outageText,
+  reportCharts,
+  reportRange,
+  times,
+  uptimeText,
+} from '@/lib/report';
 import { useServer } from '@/lib/servers';
-import { isEn, pl, tr } from '@/lib/i18n';
 
 type PeriodKey = (typeof PERIODS)[number]['key'];
 
-/** Long history: charts for a day / week / month and a report of the period. */
+/** Downtime rows before «show all». */
+const FEW = 4;
+
+/** Long history: charts for a day / week / month and a report of the period to send. */
 export default function ReportScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const server = useServer(id);
   const [period, setPeriod] = useState<PeriodKey>('168');
+  const [sharing, setSharing] = useState(false);
+  const [allOutages, setAllOutages] = useState(false);
   const p = PERIODS.find((x) => x.key === period) ?? PERIODS[1];
   const version = useAgentQuery<AgentVersion>(id, ['version']);
   const ok = agentAtLeast(version.data?.version, HISTORY_MIN_AGENT);
   const q = useAgentQuery<History>(ok ? id : undefined, ['history', String(p.hours)]);
   const ev = useAgentQuery<AlertEvent[]>(ok ? id : undefined, ['alerts', 'events']);
-  const h = q.data;
-  const s = h?.summary;
-  const pts = h?.points ?? [];
-  const fromMs = h ? (h.now - p.hours * 3600) * 1000 : 0;
-  const events = h ? eventCounts(ev.data ?? [], fromMs) : [];
-  const eventsPartial = !!h && eventsTruncated(ev.data ?? [], fromMs);
-  const cover = h && s ? coverage(s, h.now, p.hours) : 0;
-
-  const share = () => {
-    if (!s || !server) return;
-    Share.share({ message: reportText(server.name, p.title, s, events, eventsPartial) });
-  };
-
-  const chart = (title: string, values: number[], color: string, right: string, full = true) => (
-    <View style={styles.chart}>
-      <View style={styles.chartHead}>
-        <ThemedText style={styles.chartTitle}>{title}</ThemedText>
-        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{right}</ThemedText>
-      </View>
-      <LineChart
-        values={values}
-        slots={Math.max(2, values.length)}
-        height={60}
-        color={color}
-        fullScale={full}
-      />
-    </View>
+  // Another period was chosen: the old one's numbers must not pass for it.
+  const h = q.stale ? null : q.data;
+  const events = ev.data;
+  const name = server?.name ?? '';
+  const clearedAt = server?.eventsClearedAt;
+  const report = useMemo(
+    () =>
+      h?.summary.from
+        ? buildReport({ name, hours: p.hours, title: p.title, history: h, events, clearedAt })
+        : null,
+    [h, name, p, events, clearedAt],
   );
+  // Sent only once the alerts are known too, or the server has failed to give them.
+  const ready = !!report && (!!events || !!ev.error);
+  const error = version.error ?? q.error;
 
   return (
-    <Screen refreshing={q.loading && !!h} onRefresh={q.refresh}>
+    <Screen
+      refreshing={q.loading && !!h}
+      onRefresh={() => {
+        if (!ok) return version.refresh();
+        q.refresh();
+        ev.refresh();
+      }}>
       <HeaderActions
-        actions={[
-          ...(s?.from
+        actions={
+          report
             ? [
                 {
-                  icon: { ios: 'square.and.arrow.up', android: 'share' } as const,
+                  icon: { ios: 'square.and.arrow.up', android: 'share' },
                   label: tr('Поделиться отчётом', 'Share report'),
-                  onPress: share,
+                  disabled: !ready,
+                  onPress: () => setSharing(true),
                 },
               ]
-            : []),
-        ]}
+            : []
+        }
       />
       <SegmentedControl
         value={period}
-        onChange={setPeriod}
+        onChange={(x) => {
+          setPeriod(x);
+          setAllOutages(false);
+        }}
         options={PERIODS.map((x) => ({ value: x.key, label: x.label }))}
       />
       {version.data && !ok && (
@@ -99,10 +100,10 @@ export default function ReportScreen() {
           )}
         />
       )}
-      <ErrorText error={q.error} />
-      {ok && q.loading && !h && <ScreenSkeleton card={160} sections={[4]} />}
+      <ErrorText error={error} />
+      {!h && !error && (!version.data || ok) && <ScreenSkeleton card={90} sections={[4]} />}
 
-      {h && s && !s.from && (
+      {h && !report && (
         <ListSection
           footer={tr(
             'Агент записывает точку раз в 5 минут и хранит 31 день. Первые данные появятся через несколько минут.',
@@ -111,153 +112,136 @@ export default function ReportScreen() {
           <ListRow
             icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
             iconColor="#8E8E93"
-            title={tr('Истории пока нет', 'No history yet')}
+            title={tr('Истории за этот период нет', 'No history for this period')}
           />
         </ListSection>
       )}
 
-      {h && s && !!s.from && (
+      {report && (
         <>
-          {cover < 0.95 && (
+          <View style={[styles.card, styles.top, { backgroundColor: theme.backgroundElement }]}>
+            <View style={styles.topRow}>
+              <ThemedText
+                style={[styles.big, { color: uptimeColor(report.summary.uptimePct) }]}
+                numberOfLines={1}>
+                {uptimeText(report.summary)}
+              </ThemedText>
+              <View style={styles.flex}>
+                <ThemedText style={styles.topTitle}>{tr('Доступность', 'Availability')}</ThemedText>
+                <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                  {downtimeText(report.summary)}
+                </ThemedText>
+              </View>
+            </View>
             <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {tr(
-                `Данные с ${when(s.from)} — агент начал собирать историю позже начала периода.`,
-                `Data since ${when(s.from)} — the agent started collecting history after the period began.`,
-              )}
+              {reportRange(report)}
+              {report.partial
+                ? tr(
+                    '. Более ранних данных нет: агент начал собирать историю позже.',
+                    '. There is no earlier data: the agent started collecting later.',
+                  )
+                : ''}
             </ThemedText>
-          )}
-
-          <ListSection header={tr('Доступность', 'Availability')}>
-            <ListRow
-              icon={{ ios: 'checkmark.seal.fill', android: 'verified', web: 'verified' }}
-              iconColor={uptimeColor(s.uptimePct)}
-              title={`${s.uptimePct.toFixed(2).replace('.', isEn ? '.' : ',')}%`}
-              subtitle={
-                s.downtimes.length
-                  ? tr(
-                      `простоев: ${s.downtimes.length}, всего ${duration(
-                        s.downtimes.reduce((a, d) => a + d.to - d.from, 0),
-                      )}`,
-                      `downtime events: ${s.downtimes.length}, total ${duration(
-                        s.downtimes.reduce((a, d) => a + d.to - d.from, 0),
-                      )}`,
-                    )
-                  : tr('без простоев', 'no downtime')
-              }
-            />
-            {s.downtimes.slice(-5).map((d) => (
-              <ListRow
-                key={d.from}
-                icon={{ ios: 'bolt.slash.fill', android: 'power_off', web: 'power_off' }}
-                iconColor="#FF3B30"
-                title={when(d.from)}
-                subtitle={tr(
-                  `нет данных ${duration(d.to - d.from)} — сервер или агент были выключены`,
-                  `no data for ${duration(d.to - d.from)} — the server or agent was off`,
-                )}
-              />
-            ))}
-            {(s.boots ?? []).map((b) => (
-              <ListRow
-                key={`b${b}`}
-                icon={{
-                  ios: 'arrow.clockwise.circle.fill',
-                  android: 'restart_alt',
-                  web: 'restart_alt',
-                }}
-                iconColor="#FF9500"
-                title={tr('Перезагрузка', 'Reboot')}
-                subtitle={when(b)}
-              />
-            ))}
-          </ListSection>
-
-          <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-            {chart(
-              'CPU',
-              pts.map((x) => x[1]),
-              '#0A84FF',
-              tr(
-                `ср. ${s.cpuAvg}% · пик ${s.cpuPeak.v}%`,
-                `avg ${s.cpuAvg}% · peak ${s.cpuPeak.v}%`,
-              ),
-            )}
-            {chart(
-              tr('Память', 'Memory'),
-              pts.map((x) => x[3]),
-              '#AF52DE',
-              tr(
-                `ср. ${s.memAvg}% · пик ${s.memPeak.v}%`,
-                `avg ${s.memAvg}% · peak ${s.memPeak.v}%`,
-              ),
-            )}
-            {chart(
-              tr('Нагрузка', 'Load'),
-              pts.map((x) => x[5]),
-              '#FF9500',
-              tr(`пик ${s.loadPeak.v}`, `peak ${s.loadPeak.v}`),
-              false,
-            )}
-            {chart(
-              tr('Диск /', 'Disk /'),
-              pts.map((x) => x[4]),
-              '#34C759',
-              `${s.diskFrom}% → ${s.diskTo}%`,
-            )}
-            {chart(
-              tr('Трафик ↓', 'Traffic ↓'),
-              pts.map((x) => x[6]),
-              '#30B0C7',
-              `${formatBytes(s.rxBytes)} · ↑ ${formatBytes(s.txBytes)}`,
-              false,
-            )}
           </View>
 
-          <ListSection header={tr('Пики', 'Peaks')}>
-            <ListRow
-              icon={{ ios: 'cpu', android: 'memory', web: 'memory' }}
-              iconColor="#0A84FF"
-              title={`CPU ${s.cpuPeak.v}%`}
-              subtitle={when(s.cpuPeak.ts)}
-            />
-            <ListRow
-              icon={{ ios: 'memorychip.fill', android: 'memory', web: 'memory' }}
-              iconColor="#AF52DE"
-              title={`${tr('Память', 'Memory')} ${s.memPeak.v}%`}
-              subtitle={when(s.memPeak.ts)}
-            />
-            <ListRow
-              icon={{ ios: 'gauge.with.dots.needle.67percent', android: 'speed', web: 'speed' }}
-              iconColor="#FF9500"
-              title={`${tr('Нагрузка', 'Load')} ${s.loadPeak.v}`}
-              subtitle={when(s.loadPeak.ts)}
-            />
-          </ListSection>
+          <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+            {reportCharts(report).map((c) => (
+              <ReportChart key={c.key} report={report} chart={c} />
+            ))}
+          </View>
+          <ThemedText style={[styles.small, styles.hint, { color: theme.textSecondary }]}>
+            {tr(
+              'Бледная линия у CPU показывает короткие пики.',
+              'The pale CPU line shows short spikes.',
+            )}
+            {report.summary.downtimes.length > 0
+              ? tr(' Красным отмечено время без данных.', ' Red marks the time without data.')
+              : ''}
+          </ThemedText>
+
+          {report.outages.length > 0 && (
+            <ListSection
+              header={tr('Простои и перезагрузки', 'Downtime and reboots')}
+              footer={
+                report.summary.downtimes.length
+                  ? tr(
+                      'Данных нет, когда выключен сервер или агент.',
+                      'There is no data while the server or the agent is off.',
+                    )
+                  : undefined
+              }>
+              {report.outages.slice(0, allOutages ? undefined : FEW).map((o) => (
+                <ListRow
+                  key={`${o.from}-${o.to ?? ''}`}
+                  icon={
+                    o.boot
+                      ? {
+                          ios: 'arrow.clockwise.circle.fill',
+                          android: 'restart_alt',
+                          web: 'restart_alt',
+                        }
+                      : { ios: 'bolt.slash.fill', android: 'power_off', web: 'power_off' }
+                  }
+                  iconColor={o.boot ? '#FF9500' : '#FF3B30'}
+                  title={outageText(o)}
+                  subtitle={when(o.from)}
+                />
+              ))}
+              {report.outages.length > FEW && (
+                <ListRow
+                  key="all"
+                  icon={{ ios: 'ellipsis', android: 'more_horiz', web: 'more_horiz' }}
+                  iconColor="#8E8E93"
+                  title={
+                    allOutages
+                      ? tr('Свернуть', 'Show fewer')
+                      : tr(
+                          `Показать все: ${report.outages.length}`,
+                          `Show all: ${report.outages.length}`,
+                        )
+                  }
+                  right={<FoldIcon open={allOutages} />}
+                  onPress={() => setAllOutages((x) => !x)}
+                />
+              )}
+            </ListSection>
+          )}
 
           <ListSection
-            header={tr('События', 'Events')}
-            footer={
-              eventsPartial
-                ? tr(
-                    'Агент хранит последние 200 событий — за этот период их было больше, показаны не все.',
-                    'The agent keeps the last 200 events — there were more in this period, not all are shown.',
-                  )
-                : undefined
-            }>
-            {events.length ? (
-              events
+            header={
+              report.alerts.total
+                ? `${tr('Алерты', 'Alerts')} · ${report.alerts.total}`
+                : tr('Алерты', 'Alerts')
+            }
+            footer={report.alerts.counts ? report.alerts.note : undefined}>
+            {!report.alerts.counts ? (
+              <ListRow
+                key="none"
+                icon={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
+                iconColor="#8E8E93"
+                title={
+                  ev.error
+                    ? tr('Не загрузились, нажмите для повтора', 'Not loaded, tap to retry')
+                    : tr('Загружаю…', 'Loading…')
+                }
+                subtitle={ev.error?.message}
+                onPress={ev.error ? ev.refresh : undefined}
+              />
+            ) : report.alerts.counts.length ? (
+              report.alerts.counts
                 .slice(0, 8)
-                .map(([name, n]) => (
+                .map(([title, n]) => (
                   <ListRow
-                    key={name}
+                    key={title}
                     icon={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
                     iconColor="#FF3B30"
-                    title={name}
-                    subtitle={`${n} ${pl(n, 'раз', 'раз', 'раз', 'time', 'times')}`}
+                    title={title}
+                    subtitle={times(n)}
                   />
                 ))
             ) : (
               <ListRow
+                key="none"
                 icon={{
                   ios: 'checkmark.circle.fill',
                   android: 'check_circle',
@@ -267,7 +251,22 @@ export default function ReportScreen() {
                 title={tr('Алертов не было', 'No alerts')}
               />
             )}
+            <ListRow
+              key="history"
+              icon={{ ios: 'list.bullet', android: 'list', web: 'list' }}
+              iconColor="#8E8E93"
+              title={tr('Вся история алертов', 'Full alert history')}
+              onPress={() => router.push(`/server/${id}/history`)}
+              chevron
+            />
           </ListSection>
+
+          <Button
+            title={tr('Отправить отчёт', 'Send the report')}
+            disabled={!ready}
+            onPress={() => setSharing(true)}
+          />
+          <ReportShare report={report} visible={sharing} onClose={() => setSharing(false)} />
         </>
       )}
     </Screen>
@@ -275,15 +274,12 @@ export default function ReportScreen() {
 }
 
 const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
-  small: { fontSize: 12, lineHeight: 16 },
-  card: { borderRadius: 16, padding: 14, gap: 16 },
-  chart: { gap: 6 },
-  chartHead: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    gap: 8,
-  },
-  chartTitle: { fontSize: 15, fontWeight: '600' },
+  flex: { flex: 1 },
+  small: { fontSize: 13, lineHeight: 18 },
+  hint: { paddingHorizontal: 16 },
+  card: { borderRadius: 16, padding: 14, gap: 20 },
+  top: { gap: 8 },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  big: { fontSize: 32, lineHeight: 40, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  topTitle: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
 });

@@ -3,8 +3,7 @@
  * report (peaks, downtime, traffic, events) and availability.
  */
 import type { AlertEvent } from './alerts';
-import { formatBytes } from './metrics';
-import { isEn, locale, pl, tr } from './i18n';
+import { isEn, locale, tr } from './i18n';
 
 export const HISTORY_MIN_AGENT = '0.3.1';
 
@@ -67,12 +66,6 @@ export function duration(sec: number) {
   return tr(`${Math.round(h / 24)} дн.`, `${Math.round(h / 24)} d`);
 }
 
-/** How much of the requested period the agent has data for (new agents start empty). */
-export function coverage(s: HistSummary, now: number, hours: number) {
-  if (!s.from) return 0;
-  return Math.min(1, (now - s.from) / (hours * 3600));
-}
-
 export function uptimeColor(pct: number) {
   return pct >= 99.9 ? '#34C759' : pct >= 99 ? '#FF9500' : '#FF3B30';
 }
@@ -106,56 +99,4 @@ export function eventCounts(events: AlertEvent[], fromMs: number) {
     if (e.ts >= fromMs && e.state !== 'resolved')
       m.set(eventRuleName(e), (m.get(eventRuleName(e)) ?? 0) + 1);
   return [...m.entries()].sort((a, b) => b[1] - a[1]);
-}
-
-/** Plain-text report to share (messenger, e-mail). */
-export function reportText(
-  name: string,
-  periodTitle: string,
-  s: HistSummary,
-  events: [string, number][],
-  eventsPartial = false,
-) {
-  const lines = [
-    tr(`${name} — отчёт ${periodTitle}`, `${name} — ${periodTitle} report`),
-    tr(`с ${when(s.from)} по ${when(s.to)}`, `${when(s.from)} – ${when(s.to)}`),
-    '',
-  ];
-  lines.push(
-    tr(
-      `Доступность: ${s.uptimePct.toFixed(2).replace('.', ',')}%`,
-      `Availability: ${s.uptimePct.toFixed(2)}%`,
-    ),
-  );
-  if (s.downtimes.length)
-    lines.push(
-      `${tr('Простои', 'Downtime')}: ${s.downtimes
-        .map((d) => `${when(d.from)} — ${duration(d.to - d.from)}`)
-        .join('; ')}`,
-    );
-  lines.push(
-    tr(
-      `CPU: в среднем ${s.cpuAvg}%, пик ${s.cpuPeak.v}% (${when(s.cpuPeak.ts)})`,
-      `CPU: avg ${s.cpuAvg}%, peak ${s.cpuPeak.v}% (${when(s.cpuPeak.ts)})`,
-    ),
-    tr(
-      `Память: в среднем ${s.memAvg}%, пик ${s.memPeak.v}%`,
-      `Memory: avg ${s.memAvg}%, peak ${s.memPeak.v}%`,
-    ),
-    tr(
-      `Нагрузка: пик ${s.loadPeak.v} (${when(s.loadPeak.ts)})`,
-      `Load: peak ${s.loadPeak.v} (${when(s.loadPeak.ts)})`,
-    ),
-    `${tr('Диск', 'Disk')} /: ${s.diskFrom}% → ${s.diskTo}%`,
-    `${tr('Трафик', 'Traffic')}: ↓ ${formatBytes(s.rxBytes)}, ↑ ${formatBytes(s.txBytes)}`,
-  );
-  const total = events.reduce((a, [, n]) => a + n, 0);
-  lines.push(
-    total
-      ? `${tr('Алерты', 'Alerts')}: ${eventsPartial ? tr('не меньше ', 'at least ') : ''}${total} ${pl(total, 'раз', 'раза', 'раз', 'time', 'times')} — ${events
-          .map(([r, n]) => `${r} ×${n}`)
-          .join(', ')}`
-      : tr('Алертов не было', 'No alerts'),
-  );
-  return lines.join('\n');
 }
