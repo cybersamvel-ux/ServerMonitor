@@ -40,8 +40,9 @@ export const LogRow = memo(function LogRow({
   entry: LogEntry;
   needle: string;
   open: boolean;
-  onPress: () => void;
-  onCopy: () => void;
+  /** Both get the entry: the same function for every row keeps rows from redrawing. */
+  onPress: (e: LogEntry) => void;
+  onCopy: (e: LogEntry) => void;
   mask: (s: string) => string;
   fontSize: number;
 }) {
@@ -63,8 +64,8 @@ export const LogRow = memo(function LogRow({
 
   return (
     <Pressable
-      onPress={onPress}
-      onLongPress={onCopy}
+      onPress={() => onPress(entry)}
+      onLongPress={() => onCopy(entry)}
       style={({ pressed }) => [
         styles.row,
         { backgroundColor: pressed ? theme.backgroundSelected : tint },
@@ -119,7 +120,7 @@ export const LogRow = memo(function LogRow({
         )}
         {open && (
           <View style={styles.rowActions}>
-            <Pressable onPress={onCopy} hitSlop={6}>
+            <Pressable onPress={() => onCopy(entry)} hitSlop={6}>
               <ThemedText style={[styles.link, { color: theme.accent }]}>
                 {tr('Скопировать', 'Copy')}
               </ThemedText>

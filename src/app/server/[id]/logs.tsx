@@ -5,12 +5,11 @@ import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { SymbolView } from 'expo-symbols';
-import { useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,7 +18,7 @@ import {
 } from 'react-native';
 
 import { SegmentedControl } from '@/components/segmented-control';
-import { LogRow } from '@/components/log-row';
+import { LogList } from '@/components/log-list';
 import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
@@ -30,7 +29,7 @@ import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { describeContainer } from '@/lib/docker-format';
 import { locale, pl, tr } from '@/lib/i18n';
 import { parseLogs, type LogEntry } from '@/lib/log-parse';
-import { usePrivacy } from '@/lib/privacy';
+import { maskText, usePrivacy } from '@/lib/privacy';
 import { useServer } from '@/lib/servers';
 
 type Range = { key: string; label: string; tail: number; since?: string };
@@ -60,15 +59,14 @@ export default function LogsScreen() {
   const privacy = usePrivacy();
   const version = useAgentQuery<AgentVersion>(id, ['version']);
   // --timestamps / --since appeared in agent 0.2.2.
-  const modern = agentAtLeast(version.data?.version, '0.2.2');
+  // Taken for granted until the answer comes, so the logs don't wait for it.
+  const modern = !version.data || agentAtLeast(version.data.version, '0.2.2');
 
   const [rangeKey, setRangeKey] = useState('500');
   const [live, setLive] = useState(false);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState<LevelFilter>('all');
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [size, setSize] = useState(1);
-  const [scrolledUp, setScrolledUp] = useState(false);
   const ps = useAgentQuery<{ name: string; state: string; status: string; crashed?: boolean }[]>(
     id,
     ['docker', 'ps'],
@@ -93,11 +91,12 @@ export default function LogsScreen() {
     args.push('--timestamps');
     if (range.since) args.push('--since', range.since);
   }
-  const q = useAgentQuery<{ logs: string }>(version.data || version.error ? id : undefined, args, {
+  const q = useAgentQuery<{ logs: string }>(id, args, {
     pollMs: live ? LIVE_MS : 0,
   });
 
-  const entries = q.data ? parseLogs(q.data.logs) : [];
+  const raw = q.data?.logs;
+  const entries = useMemo(() => (raw != null ? parseLogs(raw) : []), [raw]);
 
   // How many lines the last refresh brought (compared with the previous one).
   const [seen, setSeen] = useState<{ at: number | null; last?: string; fresh: number }>({
@@ -118,22 +117,17 @@ export default function LogsScreen() {
   const errors = entries.filter((e) => e.level === 'error').length;
   const warns = entries.filter((e) => e.level === 'warn').length;
   const needle = query.trim().toLowerCase();
-  const shown = entries.filter(
-    (e) =>
-      (level === 'all' || e.level === level) && (!needle || e.raw.toLowerCase().includes(needle)),
+  const shown = useMemo(
+    () =>
+      level === 'all' && !needle
+        ? entries
+        : entries.filter(
+            (e) =>
+              (level === 'all' || e.level === level) &&
+              (!needle || e.raw.toLowerCase().includes(needle)),
+          ),
+    [entries, level, needle],
   );
-  // Newest at the bottom, like a terminal: the list follows new lines
-  // while the user is at the bottom, and stays put if they scrolled up.
-  const listRef = useRef<FlatList<LogEntry>>(null);
-  const atBottom = useRef(true);
-
-  const toggle = (entryId: number) =>
-    setExpanded((s) => {
-      const next = new Set(s);
-      if (next.has(entryId)) next.delete(entryId);
-      else next.add(entryId);
-      return next;
-    });
 
   const exportLogs = () => {
     if (!entries.length) return;
@@ -194,10 +188,17 @@ export default function LogsScreen() {
     }
   };
 
-  const copy = async (list: LogEntry[]) => {
-    await Clipboard.setStringAsync(privacy.text(list.map((e) => e.raw).join('\n')));
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-  };
+  // Steady functions: rows are redrawn only when their line changes.
+  const hidden = privacy.hidden;
+  const mask = useCallback((s: string) => (hidden ? maskText(s) : s), [hidden]);
+  const copy = useCallback(
+    async (list: LogEntry[]) => {
+      await Clipboard.setStringAsync(mask(list.map((e) => e.raw).join('\n')));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    },
+    [mask],
+  );
+  const copyOne = useCallback((e: LogEntry) => void copy([e]), [copy]);
 
   return (
     <View
@@ -317,80 +318,33 @@ export default function LogsScreen() {
           <ScreenSkeleton sections={[10]} icon={false} />
         </View>
       ) : (
-        <FlatList
-          ref={listRef}
-          data={shown}
-          onContentSizeChange={() => {
-            if (atBottom.current) listRef.current?.scrollToEnd({ animated: false });
-          }}
-          onScroll={(e) => {
-            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            const bottom = contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
-            atBottom.current = bottom;
-            if (bottom === scrolledUp) setScrolledUp(!bottom);
-          }}
-          scrollEventThrottle={100}
-          keyExtractor={(e) => String(e.id)}
-          renderItem={({ item }) => (
-            <LogRow
-              entry={item}
-              needle={needle}
-              open={expanded.has(item.id)}
-              onPress={() => toggle(item.id)}
-              onCopy={() => copy([item])}
-              mask={privacy.text}
-              fontSize={SIZES[size]}
-            />
-          )}
-          initialNumToRender={30}
-          maxToRenderPerBatch={30}
-          windowSize={11}
-          keyboardDismissMode="on-drag"
-          contentContainerStyle={styles.list}
-          ListEmptyComponent={
-            <View style={styles.empty}>
-              <ThemedText style={[styles.emptyText, { color: theme.textSecondary }]}>
-                {entries.length
-                  ? tr(
-                      'Ничего не найдено. Измените поиск или фильтр.',
-                      'Nothing found. Change the search or filter.',
-                    )
-                  : range.since
-                    ? tr(
-                        `За ${range.label} контейнер ничего не писал.`,
-                        `The container logged nothing in the last ${range.label}.`,
-                      )
-                    : tr('Логов нет.', 'No logs.')}
-              </ThemedText>
-            </View>
+        <LogList
+          // Another choice starts again at the newest line.
+          key={`${range.key}|${level}|${needle}`}
+          entries={shown}
+          needle={needle}
+          fontSize={SIZES[size]}
+          mask={mask}
+          onCopy={copyOne}
+          jumpLabel={
+            live && seen.fresh > 0
+              ? `${seen.fresh} ${pl(seen.fresh, 'новая', 'новые', 'новых', 'new', 'new')}`
+              : undefined
+          }
+          empty={
+            entries.length
+              ? tr(
+                  'Ничего не найдено. Измените поиск или фильтр.',
+                  'Nothing found. Change the search or filter.',
+                )
+              : range.since
+                ? tr(
+                    `За ${range.label} контейнер ничего не писал.`,
+                    `The container logged nothing in the last ${range.label}.`,
+                  )
+                : tr('Логов нет.', 'No logs.')
           }
         />
-      )}
-
-      {/* Jump to the newest lines */}
-      {scrolledUp && shown.length > 0 && (
-        <Pressable
-          onPress={() => {
-            atBottom.current = true;
-            setScrolledUp(false);
-            listRef.current?.scrollToEnd({ animated: true });
-          }}
-          style={[
-            styles.jump,
-            { backgroundColor: theme.text, bottom: Math.max(insets.bottom, 12) + 70 },
-          ]}>
-          <SymbolView
-            name={{ ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }}
-            size={13}
-            weight="bold"
-            tintColor={theme.background}
-          />
-          <ThemedText style={[styles.jumpText, { color: theme.background }]}>
-            {live && seen.fresh > 0
-              ? `${seen.fresh} ${pl(seen.fresh, 'новая', 'новые', 'новых', 'new', 'new')}`
-              : tr('В конец', 'To bottom')}
-          </ThemedText>
-        </Pressable>
       )}
 
       {q.data && (
@@ -502,23 +456,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sizeA: { fontWeight: '600' },
-  jump: {
-    position: 'absolute',
-    alignSelf: 'center',
-    bottom: 96,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    height: 34,
-    borderRadius: 17,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 4,
-  },
-  jumpText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
   liveBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -567,9 +504,6 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '600' },
   loader: { marginTop: 32 },
   skeleton: { padding: 16 },
-  list: { paddingVertical: 8 },
-  empty: { padding: 32 },
-  emptyText: { textAlign: 'center', fontSize: 14, lineHeight: 20 },
   status: {
     flexDirection: 'row',
     alignItems: 'center',

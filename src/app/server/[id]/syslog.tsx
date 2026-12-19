@@ -5,11 +5,10 @@ import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,43 +17,41 @@ import {
 } from 'react-native';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 
-import { LogRow } from '@/components/log-row';
+import { LogList } from '@/components/log-list';
 import { SegmentedControl } from '@/components/segmented-control';
 import { HeaderActions } from '@/components/header-actions';
 import { ThemedText } from '@/components/themed-text';
 import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
+import { useJournal } from '@/hooks/use-journal';
 import { useTheme } from '@/hooks/use-theme';
-import { locale, pl, tr } from '@/lib/i18n';
+import { locale, tr } from '@/lib/i18n';
 import { logged } from '@/lib/action-log';
+import type { LogEntry } from '@/lib/log-parse';
 import { runShell } from '@/lib/agent';
 import {
   SOURCES,
   JOURNAL_MAX,
   LOG_STATUS_COMMAND,
   enableLogsCommand,
-  journalCommand,
-  parseJournal,
   parseLogStatus,
-  type JournalEntry,
   type JournalSource,
   type LogKeeping,
 } from '@/lib/journal';
 import { isWindows, useServerPlatform } from '@/lib/platform';
-import { usePrivacy } from '@/lib/privacy';
+import { maskText, usePrivacy } from '@/lib/privacy';
 import { getServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { useBusyState } from '@/lib/refresh-tracker';
 
-const RANGES = [
-  { key: '300', label: tr('300 строк', '300 lines'), lines: 300 },
-  { key: '1000', label: tr('1000 строк', '1000 lines'), lines: 1000 },
-  { key: '15m', label: tr('15 мин', '15 min'), lines: 5000, since: '-15min' },
-  { key: '1h', label: tr('1 час', '1 hour'), lines: 5000, since: '-1h' },
-  { key: '24h', label: tr('24 часа', '24 hours'), lines: 5000, since: '-24h' },
+const RANGES: { key: string; label: string; since?: string; previousBoot?: boolean }[] = [
+  { key: 'last', label: tr('Последние', 'Latest') },
+  { key: '15m', label: tr('15 мин', '15 min'), since: '-15min' },
+  { key: '1h', label: tr('1 час', '1 hour'), since: '-1h' },
+  { key: '24h', label: tr('24 часа', '24 hours'), since: '-24h' },
+  { key: 'boot', label: tr('До перезагрузки', 'Before the reboot'), previousBoot: true },
 ];
 const SIZES = [11, 12.5, 14.5];
-const LIVE_MS = 5000;
 
 type LevelFilter = 'all' | 'error' | 'warn';
 
@@ -67,63 +64,61 @@ export default function SystemLogsScreen() {
 
   // Opened for one unit (a timer's service, a cron run): that unit only.
   const [source, setSource] = useState<JournalSource>(unit ? 'unit' : 'all');
-  const [rangeKey, setRangeKey] = useState('300');
+  const [rangeKey, setRangeKey] = useState('last');
   const [live, setLive] = useState(false);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState<LevelFilter>('all');
   const [size, setSize] = useState(1);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
-  const [scrolledUp, setScrolledUp] = useState(false);
+  /** Text looked for in the whole journal, not only in what is loaded. */
+  const [deep, setDeep] = useState('');
 
   const platform = useServerPlatform(id);
-  const range = RANGES.find((r) => r.key === rangeKey) ?? RANGES[0];
-  const command = journalCommand(
-    { lines: range.lines, since: range.since, source, unit },
-    platform,
-  );
-  const q = useShellQuery(id, command, (r) => parseJournal(r.stdout), {
-    root: true,
-    pollMs: live ? LIVE_MS : 0,
-  });
-  const entries: JournalEntry[] = q.data ?? [];
-  const errors = entries.filter((e) => e.level === 'error').length;
-  const warns = entries.filter((e) => e.level === 'warn').length;
+  const win = isWindows(platform);
+  // Files without systemd have no boots and no levels to ask for.
+  const journald = !win && (!platform || platform.init === 'systemd');
+  const ranges = journald ? RANGES : RANGES.filter((r) => !r.previousBoot && (win || !r.since));
+  const range = ranges.find((r) => r.key === rangeKey) ?? ranges[0];
   const needle = query.trim().toLowerCase();
-  const shown = entries.filter(
-    (e) =>
-      (level === 'all' || e.level === level) && (!needle || e.raw.toLowerCase().includes(needle)),
+  const found = journald && deep === needle ? deep : '';
+  const previousBoot = !!range.previousBoot;
+  const q = useJournal(
+    id,
+    platform,
+    {
+      source,
+      unit,
+      since: range.since,
+      previousBoot,
+      level: journald && level !== 'all' ? level : undefined,
+      search: found || undefined,
+    },
+    live && !previousBoot,
   );
-
-  const listRef = useRef<FlatList<JournalEntry>>(null);
-  const atBottom = useRef(true);
-  // A new load or filter starts at the newest line; Live keeps it there unless scrolled up.
-  const filterKey = `${source}|${rangeKey}|${level}|${needle}`;
-  const lastFilter = useRef(filterKey);
-  useEffect(() => {
-    if (lastFilter.current !== filterKey) {
-      lastFilter.current = filterKey;
-      atBottom.current = true;
-      setScrolledUp(false);
-    }
-    if (!atBottom.current) return;
-    const t = setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 60);
-    return () => clearTimeout(t);
-  }, [filterKey, q.updatedAt]);
+  const entries = q.entries;
+  const shown = useMemo(
+    () =>
+      level === 'all' && !needle
+        ? entries
+        : entries.filter(
+            (e) =>
+              (level === 'all' || e.level === level) &&
+              (!needle || e.raw.toLowerCase().includes(needle)),
+          ),
+    [entries, level, needle],
+  );
   const clock = (t: number | null) =>
     t ? new Date(t).toLocaleTimeString(locale, { hour12: false }) : '';
 
-  const toggle = (entryId: number) =>
-    setExpanded((s) => {
-      const next = new Set(s);
-      if (next.has(entryId)) next.delete(entryId);
-      else next.add(entryId);
-      return next;
-    });
-
-  const copy = async (list: JournalEntry[]) => {
-    await Clipboard.setStringAsync(privacy.text(list.map((e) => e.raw).join('\n')));
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-  };
+  // Steady functions: rows are redrawn only when their line changes.
+  const hidden = privacy.hidden;
+  const mask = useCallback((s: string) => (hidden ? maskText(s) : s), [hidden]);
+  const copyOne = useCallback(
+    (e: LogEntry) => {
+      void Clipboard.setStringAsync(mask(e.raw));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    },
+    [mask],
+  );
 
   const share = async () => {
     try {
@@ -134,7 +129,7 @@ export default function SystemLogsScreen() {
       file.create();
       const head = [
         `# ${tr('Сервер', 'Server')}: ${server?.name ?? ''}`,
-        `# ${tr('Источник', 'Source')}: ${SOURCES.find((s) => s.key === source)?.label}`,
+        `# ${tr('Источник', 'Source')}: ${source === 'unit' ? unit : SOURCES.find((s) => s.key === source)?.label}`,
         `# ${tr('Выгружено', 'Exported')}: ${new Date().toISOString()}`,
         '',
       ];
@@ -191,6 +186,8 @@ export default function SystemLogsScreen() {
             <TextInput
               value={query}
               onChangeText={setQuery}
+              returnKeyType="search"
+              onSubmitEditing={() => setDeep(needle)}
               placeholder={tr('Поиск по логам', 'Search logs')}
               placeholderTextColor={theme.textSecondary}
               autoCapitalize="none"
@@ -230,7 +227,7 @@ export default function SystemLogsScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chips}>
-          {RANGES.map((r) => (
+          {ranges.map((r) => (
             <Pill
               key={r.key}
               small
@@ -246,17 +243,9 @@ export default function SystemLogsScreen() {
             value={level}
             onChange={setLevel}
             options={[
-              { value: 'all', label: `${tr('Все', 'All')} · ${entries.length}` },
-              {
-                value: 'error',
-                label: `${tr('Ошибки', 'Errors')} · ${errors}`,
-                color: errors ? theme.danger : undefined,
-              },
-              {
-                value: 'warn',
-                label: `${tr('Предупр.', 'Warnings')} · ${warns}`,
-                color: warns ? theme.warning : undefined,
-              },
+              { value: 'all', label: tr('Все', 'All') },
+              { value: 'error', label: tr('Ошибки', 'Errors') },
+              { value: 'warn', label: tr('Предупр.', 'Warnings') },
             ]}
           />
         </View>
@@ -264,87 +253,108 @@ export default function SystemLogsScreen() {
 
       <KeepingBanner
         serverId={id}
-        skip={isWindows(platform) || server?.host === 'demo'}
+        // After the log itself: it must not slow it down.
+        skip={!q.ready || win || server?.host === 'demo'}
         onEnabled={q.refresh}
       />
       <ErrorText error={q.error} />
-      {!q.data && !q.error ? (
-        <View style={styles.skeleton}>
-          <ScreenSkeleton sections={[10]} icon={false} />
-        </View>
-      ) : (
-        <FlatList
-          ref={listRef}
-          data={shown}
-          onContentSizeChange={() => {
-            if (atBottom.current) listRef.current?.scrollToEnd({ animated: false });
-          }}
-          onScroll={(e) => {
-            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            const bottom = contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
-            atBottom.current = bottom;
-            if (bottom === scrolledUp) setScrolledUp(!bottom);
-          }}
-          scrollEventThrottle={100}
-          keyExtractor={(e) => String(e.id)}
-          renderItem={({ item }) => (
-            <LogRow
-              entry={item}
-              source={item.source}
-              needle={needle}
-              open={expanded.has(item.id)}
-              onPress={() => toggle(item.id)}
-              onCopy={() => copy([item])}
-              mask={privacy.text}
-              fontSize={SIZES[size]}
-            />
-          )}
-          initialNumToRender={30}
-          maxToRenderPerBatch={30}
-          windowSize={11}
-          keyboardDismissMode="on-drag"
-          contentContainerStyle={styles.list}
-          ListEmptyComponent={
-            <View style={styles.empty}>
-              <ThemedText style={[styles.emptyText, { color: theme.textSecondary }]}>
-                {entries.length
-                  ? tr(
-                      'Ничего не найдено. Измените поиск или фильтр.',
-                      'Nothing found. Change the search or filter.',
-                    )
-                  : range.since
-                    ? tr(`За ${range.label} записей нет.`, `No entries in the last ${range.label}.`)
-                    : tr('Записей нет.', 'No entries.')}
+      {!q.ready ? (
+        !q.error && (
+          <View style={styles.skeleton}>
+            {!!found && (
+              <ThemedText style={[styles.searching, { color: theme.textSecondary }]}>
+                {tr(
+                  'Ищу во всём журнале, это может занять до полуминуты…',
+                  'Searching the whole journal, this can take up to half a minute…',
+                )}
               </ThemedText>
-            </View>
+            )}
+            <ScreenSkeleton sections={[10]} icon={false} />
+          </View>
+        )
+      ) : (
+        <LogList
+          // Another choice starts again at the newest line.
+          key={`${source}|${range.key}|${level}|${needle}`}
+          entries={shown}
+          needle={needle}
+          fontSize={SIZES[size]}
+          mask={mask}
+          onCopy={copyOne}
+          // With a search the matches on the screen run out at once: it must not page on and on.
+          onOlder={needle && !found ? undefined : q.loadOlder}
+          loadingOlder={q.loadingOlder}
+          top={
+            needle && !found && journald ? (
+              <Pressable
+                onPress={() => setDeep(needle)}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.deep,
+                  { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.6 : 1 },
+                ]}>
+                <SymbolView
+                  name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+                  size={14}
+                  tintColor={theme.accent}
+                />
+                <ThemedText style={[styles.deepText, { color: theme.accent }]}>
+                  {tr('Искать во всём журнале', 'Search the whole journal')}
+                </ThemedText>
+              </Pressable>
+            ) : !journald && !q.end && shown.length < entries.length ? (
+              <Pressable
+                onPress={q.loadingOlder ? undefined : q.loadOlder}
+                accessibilityRole="button"
+                style={[styles.deep, { backgroundColor: theme.backgroundElement }]}>
+                <ThemedText style={[styles.deepText, { color: theme.accent }]}>
+                  {tr('Загрузить более старые', 'Load older entries')}
+                </ThemedText>
+              </Pressable>
+            ) : q.end && shown.length > 0 ? (
+              <ThemedText style={[styles.start, { color: theme.textSecondary }]}>
+                {tr('Более старых записей нет', 'No older entries')}
+              </ThemedText>
+            ) : null
+          }
+          empty={
+            needle
+              ? found
+                ? tr('Во всём журнале такого нет.', 'Nothing like that in the whole journal.')
+                : tr(
+                    'Среди загруженных записей такого нет.',
+                    'Nothing like that in the loaded entries.',
+                  )
+              : previousBoot
+                ? tr(
+                    'Журнала прошлого запуска нет: он не сохранился или сервер ещё не перезагружался.',
+                    'There is no log of the previous run: it wasn’t kept, or the server hasn’t been rebooted.',
+                  )
+                : level === 'error'
+                  ? journald
+                    ? tr('Ошибок нет.', 'No errors.')
+                    : tr(
+                        'Среди загруженных записей ошибок нет.',
+                        'No errors in the loaded entries.',
+                      )
+                  : level === 'warn'
+                    ? journald
+                      ? tr('Предупреждений нет.', 'No warnings.')
+                      : tr(
+                          'Среди загруженных записей предупреждений нет.',
+                          'No warnings in the loaded entries.',
+                        )
+                    : range.since
+                      ? tr(
+                          `За ${range.label} записей нет.`,
+                          `No entries in the last ${range.label}.`,
+                        )
+                      : tr('Записей нет.', 'No entries.')
           }
         />
       )}
 
-      {scrolledUp && shown.length > 0 && (
-        <Pressable
-          onPress={() => {
-            atBottom.current = true;
-            setScrolledUp(false);
-            listRef.current?.scrollToEnd({ animated: true });
-          }}
-          style={[
-            styles.jump,
-            { backgroundColor: theme.text, bottom: Math.max(insets.bottom, 12) + 70 },
-          ]}>
-          <SymbolView
-            name={{ ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' }}
-            size={13}
-            weight="bold"
-            tintColor={theme.background}
-          />
-          <ThemedText style={[styles.jumpText, { color: theme.background }]}>
-            {tr('В конец', 'To bottom')}
-          </ThemedText>
-        </Pressable>
-      )}
-
-      {q.data && (
+      {q.ready && (
         <View
           style={[
             styles.status,
@@ -356,11 +366,12 @@ export default function SystemLogsScreen() {
           ]}>
           <Pressable
             onPress={() => setLive((v) => !v)}
+            disabled={previousBoot}
             style={({ pressed }) => [
               styles.liveBtn,
               {
                 backgroundColor: live ? `${theme.success}22` : theme.backgroundSelected,
-                opacity: pressed ? 0.7 : 1,
+                opacity: previousBoot ? 0.4 : pressed ? 0.7 : 1,
               },
             ]}>
             {live ? (
@@ -387,12 +398,10 @@ export default function SystemLogsScreen() {
                 : tr(`загружено в ${clock(q.updatedAt)}`, `loaded at ${clock(q.updatedAt)}`)}
             </ThemedText>
             <ThemedText style={[styles.statusText, { color: theme.textSecondary }]}>
-              {shown.length === entries.length
-                ? `${entries.length} ${pl(entries.length, 'запись', 'записи', 'записей', 'entry', 'entries')}`
-                : tr(
-                    `показано ${shown.length} из ${entries.length}`,
-                    `showing ${shown.length} of ${entries.length}`,
-                  )}
+              {tr('загружено', 'loaded')}: {entries.length}
+              {shown.length !== entries.length
+                ? ` · ${tr('подходит', 'matching')}: ${shown.length}`
+                : ''}
             </ThemedText>
           </View>
           {q.loading ? (
@@ -615,26 +624,19 @@ const styles = StyleSheet.create({
   levels: { marginHorizontal: 16 },
   loader: { marginTop: 32 },
   skeleton: { padding: 16 },
-  list: { paddingVertical: 8 },
-  empty: { padding: 32 },
-  emptyText: { textAlign: 'center', fontSize: 14, lineHeight: 20 },
-  jump: {
-    position: 'absolute',
-    alignSelf: 'center',
-    bottom: 96,
+  searching: { fontSize: 13, lineHeight: 18, marginBottom: 12 },
+  deep: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    height: 34,
-    borderRadius: 17,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 4,
+    justifyContent: 'center',
+    gap: 8,
+    marginHorizontal: 16,
+    marginVertical: 10,
+    minHeight: 44,
+    borderRadius: 12,
   },
-  jumpText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  deepText: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
+  start: { fontSize: 12, lineHeight: 16, textAlign: 'center', paddingVertical: 14 },
   status: {
     flexDirection: 'row',
     alignItems: 'center',

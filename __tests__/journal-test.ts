@@ -6,6 +6,8 @@ import * as path from 'path';
 import {
   enableLogsCommand,
   journalCommand,
+  mergeEntries,
+  parsePage,
   LOG_STATUS_COMMAND,
   parseJournal,
   parseLogStatus,
@@ -19,7 +21,7 @@ const JOURNAL = fs.readFileSync(path.join(__dirname, 'fixtures', 'journal', 'deb
 describe('journalCommand', () => {
   test('systemd: journalctl JSON with a plain-file fallback', () => {
     const c = journalCommand({ lines: 50, source: 'auth', since: '-1h' });
-    expect(c).toContain("journalctl '--no-pager' '-o' 'json' '-n' '50' '--since' '-1h' 'SYSLOG_FACILITY=4' 'SYSLOG_FACILITY=10'");
+    expect(c).toContain("journalctl '--no-pager' '-a' '-r' '-o' 'json' '-n' '50' '--since' '-1h' 'SYSLOG_FACILITY=4' 'SYSLOG_FACILITY=10'");
     expect(c).toContain('--output-fields=PRIORITY,SYSLOG_IDENTIFIER,_SYSTEMD_UNIT,_COMM,MESSAGE');
     expect(c).toContain('echo __PLAIN__');
   });
@@ -242,5 +244,36 @@ describe('LOG_STATUS_COMMAND / parseLogStatus', () => {
       expect(enableLogsCommand(s)).toContain('echo __OK__');
     expect(enableLogsCommand({ kind: 'persistent', usage: '', since: 0 })).toBe('');
     expect(enableLogsCommand({ kind: 'syslog' })).toBe('');
+  });
+});
+
+describe('pages', () => {
+  const line = (us: number, m: string) => JSON.stringify({ __REALTIME_TIMESTAMP: String(us), MESSAGE: m });
+  const T = 1797585446000000;
+
+  test('newest-first output is turned around; an entry on the edge of two pages comes once', () => {
+    const a = parsePage([line(T + 3, 'c'), line(T + 2, 'b')].join('\n'), 2);
+    const b = parsePage([line(T + 2, 'b'), line(T + 1, 'a')].join('\n'), 500);
+    expect(a.end).toBe(false);
+    expect(b.end).toBe(true);
+    expect(a.entries[0].us).toBe(String(T + 2));
+    expect(mergeEntries(b.entries, a.entries).map((e) => e.message)).toEqual(['a', 'b', 'c']);
+  });
+
+  test('the same text at the same moment stays twice, with keys of its own', () => {
+    const { entries } = parsePage([line(T, 'x'), line(T, 'x')].join('\n'), 10);
+    expect(new Set(entries.map((e) => e.key)).size).toBe(2);
+  });
+
+  test('a refusal is an error, not an empty log', () => {
+    expect(() => parsePage('Failed to open journal\n__ERR__\n', 10)).toThrow('Failed to open journal');
+    expect(parsePage('-- No entries --\n', 10).entries).toEqual([]);
+  });
+
+  test('cuts by microseconds; search text is quoted and not a pattern', () => {
+    const c = journalCommand({ lines: 5, source: 'kernel', until: String(T + 7), level: 'warn' });
+    expect(c).toContain("'--until' '@1797585446.000007' '-p' 'warning..warning' '_TRANSPORT=kernel'");
+    const s = journalCommand({ lines: 5, source: 'all', search: "a.b'; reboot" });
+    expect(s).toContain(String.raw`-g 'a\.b'\''; reboot'`);
   });
 });

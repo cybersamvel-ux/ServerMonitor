@@ -4,6 +4,8 @@ export type LogLevel = 'error' | 'warn' | 'info' | 'debug';
 
 export type LogEntry = {
   id: number;
+  /** The same line has the same key in the next load too: rows aren't redrawn or mixed up. */
+  key?: string;
   /** ms since epoch, from docker's --timestamps or the app's own JSON. */
   ts?: number;
   level?: LogLevel;
@@ -151,7 +153,19 @@ export function parseLogs(raw: string): LogEntry[] {
     };
     out.push(entry);
   }
-  return out;
+  return withKeys(out);
+}
+
+/** Gives every entry a key of its own content; repeated lines are told apart by a number. */
+export function withKeys<T extends LogEntry>(list: T[]): T[] {
+  const seen = new Map<string, number>();
+  for (const e of list) {
+    const base = `${e.ts ?? ''}|${e.raw.slice(0, 160)}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    e.key = n ? `${base}|${n}` : base;
+  }
+  return list;
 }
 
 /** Text of an entry for search and export. */

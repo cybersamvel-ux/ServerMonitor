@@ -6,7 +6,7 @@
  */
 import { shq } from './agent';
 import { tr } from './i18n';
-import { parseLogs, stripAnsi, type LogEntry, type LogLevel } from './log-parse';
+import { parseLogs, stripAnsi, withKeys, type LogEntry, type LogLevel } from './log-parse';
 import { psq } from './os-packages';
 import { isWindows, psCommand, type ServerPlatform } from './platform';
 
@@ -20,11 +20,39 @@ export const SOURCES: { key: JournalSource; label: string }[] = [
   { key: 'agent', label: tr('Агент', 'Agent') },
 ];
 
-export type JournalEntry = LogEntry & { source?: string };
+export type JournalEntry = LogEntry & {
+  source?: string;
+  /** journald's own time in microseconds: pages are cut by it. */
+  us?: string;
+};
 
 const FIELDS = 'PRIORITY,SYSLOG_IDENTIFIER,_SYSTEMD_UNIT,_COMM,MESSAGE';
 
-type JournalOpts = { lines: number; since?: string; source: JournalSource; unit?: string };
+export type JournalOpts = {
+  lines: number;
+  since?: string;
+  /** Only entries up to this time (microseconds): an older page. */
+  until?: string;
+  /** Only entries from this time on (microseconds): what is new. */
+  after?: string;
+  /** The run before the last reboot: what came before a crash. */
+  previousBoot?: boolean;
+  source: JournalSource;
+  unit?: string;
+  /** Asked from the journal itself, so errors are found however long ago they were. */
+  level?: 'error' | 'warn';
+  /** Text to find in the whole journal. */
+  search?: string;
+};
+
+/** Service fields that journalctl prints whatever is asked for: two thirds of the traffic. */
+const EXTRA =
+  '__CURSOR|__MONOTONIC_TIMESTAMP|__SEQNUM|__SEQNUM_ID|_BOOT_ID|_MACHINE_ID|_HOSTNAME|_TRANSPORT';
+
+const at = (us: string) => `@${us.slice(0, -6) || '0'}.${us.slice(-6).padStart(6, '0')}`;
+
+/** A found text is data, not a pattern. */
+const literal = (s: string) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 
 /** "-15min" / "-1h" / "-24h" → seconds (0 = no limit). */
 function sinceSeconds(since?: string) {
@@ -116,14 +144,21 @@ function windowsCommand(opts: JournalOpts) {
 export function journalCommand(opts: JournalOpts, p?: ServerPlatform) {
   if (isWindows(p)) return windowsCommand(opts);
   if (p && p.init !== 'systemd') return `echo __PLAIN__\n${plainCommand(opts)}`;
-  const args = ['--no-pager', '-o', 'json', '-n', String(opts.lines)];
-  if (opts.since) args.push('--since', opts.since);
+  // Newest first (-r): with --since or --until alone, -n counts from the wrong end.
+  // -a: texts over 4 KB (stack traces) come too.
+  const args = ['--no-pager', '-a', '-r', '-o', 'json', '-n', String(opts.lines)];
+  if (opts.after) args.push('--since', at(opts.after));
+  else if (opts.since) args.push('--since', opts.since);
+  if (opts.until) args.push('--until', at(opts.until));
+  if (opts.previousBoot) args.push('--boot=-1');
+  if (opts.level) args.push('-p', opts.level === 'error' ? 'err' : 'warning..warning');
   switch (opts.source) {
     case 'auth':
       args.push('SYSLOG_FACILITY=4', 'SYSLOG_FACILITY=10');
       break;
     case 'kernel':
-      args.push('-k');
+      // Not -k: that is the current boot only, and a crash is in the previous one.
+      args.push('_TRANSPORT=kernel');
       break;
     case 'docker':
       args.push('-u', 'docker', '-u', 'containerd');
@@ -136,11 +171,26 @@ export function journalCommand(opts: JournalOpts, p?: ServerPlatform) {
       break;
   }
   const j = args.map(shq).join(' ');
+  const slim = `sed -E 's/"(${EXTRA})":"[^"]*",//g'`;
+  const find = opts.search?.trim();
+  const search = find
+    ? [
+        // A big journal takes a while to read through: what was found by then is shown.
+        'T=; command -v timeout >/dev/null 2>&1 && T="timeout 25"',
+        // Versions built without PCRE2 can't search by themselves.
+        `if [ "$V" -ge 237 ] && journalctl --version | grep -q '+PCRE2'; then $T journalctl ${j} $O -g ${shq(literal(find))} --case-sensitive=false 2>/dev/null | ${slim}`,
+        `else $T journalctl ${j.replace(`'-n' '${opts.lines}'`, "'-n' '30000'")} $O 2>/dev/null | grep -iF -- ${shq(find)} | head -n ${opts.lines} | ${slim}; fi`,
+      ]
+    : opts.previousBoot
+      ? [`journalctl ${j} $O 2>/dev/null | ${slim}`]
+      : [`{ journalctl ${j} $O 2>&1 || echo __ERR__; } | ${slim}`];
   return [
     'if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then',
+    "V=$(journalctl --version 2>/dev/null | sed -n '1s/[^0-9]*\\([0-9]*\\).*/\\1/p'); V=${V:-0}",
     // --output-fields needs systemd 236+; older ones print every field.
-    `journalctl ${j} --output-fields=${FIELDS} 2>/dev/null || journalctl ${j};`,
-    'else echo __PLAIN__;',
+    `O=; [ "$V" -ge 236 ] && O=--output-fields=${FIELDS}`,
+    ...search,
+    'else echo __PLAIN__',
     plainCommand(opts),
     'fi',
   ].join('\n');
@@ -199,7 +249,7 @@ function parseWindows(stdout: string): JournalEntry[] {
       source: o.s || undefined,
     });
   }
-  return out;
+  return withKeys(out);
 }
 
 export function parseJournal(stdout: string): JournalEntry[] {
@@ -229,8 +279,51 @@ export function parseJournal(stdout: string): JournalEntry[] {
       more: lines.length > 1 ? lines.slice(1) : undefined,
       raw: `${Number.isFinite(ts) ? new Date(ts).toISOString() : ''} ${source ?? ''}: ${message}`,
       source,
+      us: text(o.__REALTIME_TIMESTAMP) || undefined,
     });
   }
+  // The journal is read newest first.
+  const first = out[0]?.ts;
+  const last = out[out.length - 1]?.ts;
+  if (first != null && last != null && first > last) out.reverse();
+  return withKeys(out);
+}
+
+export type JournalPage = {
+  entries: JournalEntry[];
+  /** Plain files: no pages by time, a longer tail is asked for instead. */
+  plain: boolean;
+  /** Nothing older to load. */
+  end: boolean;
+};
+
+export function parsePage(stdout: string, lines: number): JournalPage {
+  const plain = stdout.startsWith('__PLAIN__') || stdout.includes('__WIN__');
+  const entries = parseJournal(stdout);
+  // journalctl refused: an empty list would look like "nothing was logged".
+  if (!plain && !entries.length && /^__ERR__/m.test(stdout))
+    throw new Error(
+      stdout
+        .replace(/^__ERR__$/m, '')
+        .trim()
+        .split('\n')
+        .slice(-2)
+        .join('\n') || tr('Не получилось прочитать журнал', 'Couldn’t read the journal'),
+    );
+  return { entries, plain, end: entries.length < (plain ? Math.min(lines / 2, 50) : lines) };
+}
+
+/** Puts pages together; an entry on the edge of two comes once. */
+export function mergeEntries(...pages: JournalEntry[][]): JournalEntry[] {
+  const seen = new Set<string>();
+  const out: JournalEntry[] = [];
+  for (const p of pages)
+    for (const e of p) {
+      const k = e.key ?? String(e.id);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(e);
+    }
   return out;
 }
 
@@ -251,8 +344,9 @@ export const LOG_STATUS_COMMAND = String.raw`export LC_ALL=C
 if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   st=$(cat /etc/systemd/journald.conf /etc/systemd/journald.conf.d/*.conf /usr/lib/systemd/journald.conf.d/*.conf 2>/dev/null | sed -n 's/^[[:space:]]*Storage[[:space:]]*=[[:space:]]*//p' | tail -n 1)
   if [ "$st" = volatile ] || [ "$st" = none ] || { [ "$st" != persistent ] && [ ! -d /var/log/journal ]; }; then echo kind=volatile; else echo kind=persistent; fi
-  echo "usage=$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]?B?' | head -n 1)"
-  echo "since=$(journalctl -q --no-pager -o short-unix 2>/dev/null | head -n 1 | cut -d. -f1)"
+  if [ ! -d /var/log/journal ] || [ "$st" = volatile ]; then
+    echo "since=$(journalctl -q --no-pager -o short-unix 2>/dev/null | head -n 1 | cut -d. -f1)"
+  fi
 elif [ "$(uname -s)" = FreeBSD ]; then
   pgrep -x syslogd >/dev/null 2>&1 && echo kind=syslog || echo "kind=none init=bsdrc"
 else
