@@ -287,26 +287,65 @@ func validBackupTarget(t string) bool {
 	return false
 }
 
-// newestMtime: the file's mtime, or the newest entry one level inside a folder.
+// How deep and how far a backup folder is looked through.
+const (
+	backupDepth   = 3
+	backupEntries = 20000
+)
+
+// newestMtime: the file's mtime, or the newest non-empty file in a folder (its
+// subfolders included). A folder's own mtime says nothing: deleting an old copy
+// moves it too. An empty file is a backup that failed. Copies made of folders alone
+// (rsnapshot's daily.0/host/...) keep the dates of the original files, so there the
+// folder's date is the copy's. 0 = no copies there.
 func newestMtime(p string) (int64, error) {
 	st, err := os.Stat(p)
 	if err != nil {
 		return 0, err
 	}
-	best := st.ModTime().Unix()
 	if !st.IsDir() {
-		return best, nil
+		return st.ModTime().Unix(), nil
 	}
-	entries, err := os.ReadDir(p)
-	if err != nil {
-		return best, nil
-	}
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && info.ModTime().Unix() > best {
-			best = info.ModTime().Unix()
+	var best int64
+	seen := 0
+	level := []string{p}
+	for depth := 0; depth < backupDepth && len(level) > 0; depth++ {
+		var next []string
+		for _, dir := range level {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			if depth == 1 && len(entries) > 0 && onlyFolders(entries) {
+				if info, err := os.Stat(dir); err == nil && info.ModTime().Unix() > best {
+					best = info.ModTime().Unix()
+				}
+			}
+			for _, e := range entries {
+				if seen++; depth > 0 && seen > backupEntries {
+					return best, nil
+				}
+				if e.IsDir() {
+					next = append(next, filepath.Join(dir, e.Name()))
+					continue
+				}
+				if info, err := e.Info(); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.ModTime().Unix() > best {
+					best = info.ModTime().Unix()
+				}
+			}
 		}
+		level = next
 	}
 	return best, nil
+}
+
+func onlyFolders(entries []os.DirEntry) bool {
+	for _, e := range entries {
+		if !e.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // bootTime from /proc/stat ("btime N"), for systemd monotonic timestamps.
@@ -375,6 +414,9 @@ func backupsSnapshot(rules []Rule) map[string]backupState {
 				st.DetailEn = "not found: " + p
 			} else {
 				st.Last = t
+				if t == 0 {
+					st.Detail, st.DetailEn = "в папке нет ни одной копии", "there are no copies in the folder"
+				}
 			}
 		} else if u, ok := strings.CutPrefix(r.Target, "unit:"); ok {
 			t, detail, detailEn := unitLastSuccess(u)

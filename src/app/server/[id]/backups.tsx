@@ -1,100 +1,91 @@
-import { useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import { ALL_ORIENTATIONS } from '@/constants/theme';
-import {
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Pressable,
-  StyleSheet,
-  View,
-} from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { router, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
+import { useState } from 'react';
+import { ActivityIndicator, Platform } from 'react-native';
 
-import { Button } from '@/components/button';
+import {
+  BackupForm,
+  BackupSheet,
+  copiesText,
+  lastCopy,
+  periodText,
+  targetText,
+} from '@/components/backup-sheet';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
-import { SegmentedControl } from '@/components/segmented-control';
-import { ThemedText } from '@/components/themed-text';
-import { ErrorText, Field, Input } from '@/components/ui';
 import { ScreenSkeleton, skeletonRows } from '@/components/skeleton';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { LOGINS_MIN_AGENT } from '@/lib/alerts';
 import {
   addBackup,
   ageText,
-  backupStatus,
+  APP_FOLDERS,
   changeBackup,
+  copiesCommand,
+  copiesProblem,
+  cronPeriod,
   DETECT_COMMAND,
+  isRepository,
   parseCandidates,
+  parseCopies,
   removeBackup,
+  splitCron,
+  startBackup,
+  watchCronJob,
+  type BackupCron,
   type BackupStatus,
   type Candidate,
 } from '@/lib/backups';
 import { tr } from '@/lib/i18n';
-import { isWindowsPath } from '@/lib/os-packages';
 import { isWindows, useServerPlatform } from '@/lib/platform';
+import { usePrivacy } from '@/lib/privacy';
+import { useBusyState } from '@/lib/refresh-tracker';
+import { cronText } from '@/lib/schedule';
 import { getServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { useBusyState } from '@/lib/refresh-tracker';
 
-const PERIODS = [
-  { value: 26, label: tr('сутки', 'Day') },
-  { value: 7 * 24 + 2, label: tr('неделя', 'Week') },
-  { value: 31 * 24, label: tr('месяц', 'Month') },
-];
-
-const periodText = (h: number) =>
-  PERIODS.find((p) => p.value === h)?.label ??
-  (h % 24 ? tr(`${h} ч`, `${h} h`) : tr(`${h / 24} дн.`, `${h / 24} d`));
-
-const targetText = (t: string) =>
-  t.startsWith('unit:')
-    ? tr(`сервис ${t.slice(5)}`, `service ${t.slice(5)}`)
-    : t.replace(/^file:/, '');
+const STATUS = ['backups', 'status'];
+const ICON = { ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' } as const;
+const short = (s: string, n = 90) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const parse = (r: { stdout: string }) => parseCopies(r.stdout);
 
 export default function BackupsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
+  const privacy = usePrivacy();
+  const focused = useIsFocused();
+  const platform = useServerPlatform(id);
+  // Everything here is sh: nothing to look for this way on Windows.
+  const windows = isWindows(platform);
   const version = useAgentQuery<AgentVersion>(id, ['version']);
-  const ok = agentAtLeast(version.data?.version, LOGINS_MIN_AGENT);
-  const [status, setStatus] = useState<{ now: number; backups: BackupStatus[] } | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [loading, setLoading] = useState(false);
+  const ok = !windows && agentAtLeast(version.data?.version, LOGINS_MIN_AGENT);
+  const status = useAgentQuery<{ now: number; backups: BackupStatus[] }>(
+    ok ? id : undefined,
+    STATUS,
+    {
+      root: true,
+      pollMs: focused ? 60_000 : 0,
+    },
+  );
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
   const [adding, setAdding] = useState<Candidate | null>(null);
-  const [hours, setHours] = useState(26);
+  const [opened, setOpened] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const s = getServer(id);
-    if (!s) return;
-    setLoading(true);
-    try {
-      setStatus(await backupStatus(s));
-      setError(null);
-    } catch (e) {
-      setError(e);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
+  const list = status.data?.backups ?? [];
+  const now = status.data?.now ?? Math.floor((version.updatedAt ?? 0) / 1000);
+  const paths = list.filter((b) => b.target.startsWith('file:')).map((b) => targetText(b.target));
+  const copies = useShellQuery(id, paths.length ? copiesCommand(paths, 12) : null, parse, {
+    root: true,
+    pollMs: focused ? 120_000 : 0,
+  });
+  const copiesOf = (b: BackupStatus) =>
+    copies.data?.find((c) => `file:${c.path}` === b.target) ?? undefined;
 
-  useEffect(() => {
-    if (!ok) return;
-    const t = setTimeout(load, 0);
-    return () => clearTimeout(t);
-  }, [ok, load]);
-
-  const list = status?.backups ?? [];
-  const platform = useServerPlatform(id);
-  // The detection is a sh script: nothing to look for this way on Windows.
-  const detect = useShellQuery(
-    id,
-    ok && !isWindows(platform) ? DETECT_COMMAND : '',
-    (r) => r.stdout,
-    { root: true },
-  );
+  const detect = useShellQuery(id, windows ? null : DETECT_COMMAND, (r) => r.stdout, {
+    root: true,
+  });
   const cand = detect.data
     ? parseCandidates(
         detect.data,
@@ -102,64 +93,115 @@ export default function BackupsScreen() {
       )
     : null;
 
+  const refresh = () => {
+    status.refresh();
+    copies.refresh();
+    detect.refresh();
+  };
+  const errorOf = (e: unknown) => privacy.text(e instanceof Error ? e.message : String(e));
+  const done = () => {
+    if (Platform.OS !== 'web')
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    refresh();
+  };
   const act = async (key: string, fn: () => Promise<unknown>) => {
+    if (busy) return false;
     setBusy(key);
     try {
       await fn();
-      await load();
+      done();
+      return true;
     } catch (e) {
-      Alert.alert(
-        tr('Не получилось', 'Something went wrong'),
-        e instanceof Error ? e.message : String(e),
-      );
+      notify(tr('Не получилось', 'Didn’t work'), errorOf(e));
+      return false;
     } finally {
       setBusy(null);
     }
   };
-
-  const open = (b: BackupStatus) => {
-    const s = getServer(id);
-    if (!s) return;
-    Alert.alert(b.name, targetText(b.target), [
-      ...PERIODS.filter((p) => p.value !== b.hours).map((p) => ({
-        text: tr(`Ожидать раз в ${p.label}`, `Expect every ${p.label.toLowerCase()}`),
-        onPress: () => act(b.id, () => changeBackup(s, b.id, { threshold: p.value })),
-      })),
-      {
-        text: b.enabled
-          ? tr('Не присылать уведомления', 'Turn off notifications')
-          : tr('Присылать уведомления', 'Turn on notifications'),
-        onPress: () => act(b.id, () => changeBackup(s, b.id, { enabled: !b.enabled })),
-      },
-      {
-        text: tr('Убрать из списка', 'Remove from list'),
-        style: 'destructive',
-        onPress: () => act(b.id, () => removeBackup(s, b.id)),
-      },
-      { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-    ]);
+  const go = (screen: string, params: Record<string, string> = {}) => {
+    setOpened(null);
+    router.push({
+      pathname: `/server/[id]/${screen}`,
+      params: { id, ...params },
+    } as unknown as Href);
   };
 
-  const save = () => {
+  const needAgent = () =>
+    notify(
+      tr('Нужен агент', 'The agent is needed'),
+      tr(
+        `Следит за бэкапами агент ${LOGINS_MIN_AGENT} или новее. Поставьте или обновите его на экране сервера.`,
+        `Backups are watched by the agent ${LOGINS_MIN_AGENT} or newer. Install or update it on the server screen.`,
+      ),
+    );
+  const add = (c: Candidate) => (ok ? setAdding(c) : needAgent());
+
+  const remove = async (b: BackupStatus) => {
     const s = getServer(id);
-    if (!s || !adding) return;
-    let target = adding.target.trim();
-    if (isWindowsPath(target.replace(/^file:/, ''))) {
-      Alert.alert(
-        tr('Путь Windows пока не поддерживается', 'Windows paths aren’t supported yet'),
+    if (!s || busy) return;
+    if (
+      !(await confirmAction(
+        tr('Больше не следить?', 'Stop watching?'),
         tr(
-          'Агент пока следит только за путями вида /папка. Обновите агент, когда появится поддержка дисков Windows.',
-          'The agent only watches /folder paths for now. Update the agent once Windows drive paths are supported.',
+          `«${b.name}»: уведомлений больше не будет. Сами копии останутся на сервере.`,
+          `“${b.name}”: there will be no more alerts. The copies stay on the server.`,
         ),
-      );
+        tr('Не следить', 'Stop watching'),
+      ))
+    )
+      return;
+    if (await act(b.id, () => removeBackup(s, b.id))) setOpened(null);
+  };
+
+  const run = async (b: BackupStatus) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    if (
+      !(await confirmAction(
+        tr('Сделать бэкап сейчас?', 'Back up now?'),
+        tr(
+          `Запустится служба ${targetText(b.target)}. Ход работы виден в журнале ниже.`,
+          `The service ${targetText(b.target)} starts. Its log below shows the progress.`,
+        ),
+        tr('Запустить', 'Start'),
+        false,
+      ))
+    )
+      return;
+    await act(b.id, () => startBackup(s, targetText(b.target)));
+  };
+
+  const openCron = async (c: BackupCron) => {
+    const s = getServer(id);
+    if (!s || busy) return;
+    const job = c.user ? splitCron(c.line) : null;
+    if (!job || !c.user) {
+      if (c.file) go('edit-file', { path: c.file, root: '1' });
+      else go('schedule');
       return;
     }
-    if (target && !/^(file|unit):/.test(target))
-      target = target.startsWith('/') ? `file:${target}` : `unit:${target}`;
-    if (target.startsWith('unit:') && !target.includes('.')) target += '.service';
-    const c = adding;
-    setAdding(null);
-    act('add', () => addBackup(s, c.name.trim() || targetText(target), target, hours));
+    if (!ok) return needAgent();
+    const user = c.user;
+    const hours = cronPeriod(job.schedule, now) || 26;
+    if (
+      !(await confirmAction(
+        tr('Следить за этой задачей?', 'Watch this job?'),
+        tr(
+          `В конец команды добавится отметка об успехе, ${short(privacy.text(job.command), 120)} останется как есть. Если отметки не будет дольше ${ageText(hours * 3600)}, придёт уведомление.`,
+          `A success mark is added after the command; ${short(privacy.text(job.command), 120)} stays as it is. If there is no mark for over ${ageText(hours * 3600)}, you get an alert.`,
+        ) +
+          (/\|/.test(job.command)
+            ? tr(
+                '\n\nВ команде есть «|»: cron увидит ошибку только последней программы в цепочке. Надёжнее следить ещё и за папкой с копиями.',
+                '\n\nThe command has “|”: cron only sees an error of the last program in the chain. Watch the folder with the copies too.',
+              )
+            : ''),
+        tr('Следить', 'Watch'),
+        false,
+      ))
+    )
+      return;
+    await act(c.line, () => watchCronJob(s, user, c.line, hours));
   };
 
   if (!version.data && version.loading)
@@ -169,68 +211,100 @@ export default function BackupsScreen() {
       </Screen>
     );
 
-  if (!ok)
+  if (windows)
     return (
       <Screen>
-        <ErrorText error={version.error} />
         <ListSection
           footer={tr(
-            `Следить за бэкапами умеет агент версии ${LOGINS_MIN_AGENT} и новее — обновите его на экране сервера.`,
-            `Backup monitoring needs agent ${LOGINS_MIN_AGENT} or newer — update it on the server screen.`,
+            'За бэкапами на Windows приложение пока не следит.',
+            'Backups on Windows are not watched yet.',
           )}>
           <ListRow
-            icon={{ ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' }}
+            icon={ICON}
             iconColor="#8E8E93"
-            title={tr('Нужен новый агент', 'Newer agent required')}
+            title={tr('Недоступно на Windows', 'Not available on Windows')}
           />
         </ListSection>
       </Screen>
     );
 
-  const now = status?.now ?? 0;
+  const sheet = opened ? list.find((b) => b.id === opened) : undefined;
+  const appCopies = cand?.app ?? [];
 
   return (
-    <Screen
-      refreshing={loading && !!status}
-      onRefresh={() => {
-        load();
-        detect.refresh();
-      }}>
-      <ErrorText error={error} />
+    <Screen refreshing={status.loading && !!status.data} onRefresh={refresh}>
+      <ErrorText
+        error={(version.error ?? status.error) && errorOf(version.error ?? status.error)}
+      />
       <ListSection
         header={tr('Под присмотром', 'Watched')}
-        footer={tr(
-          'Агент проверяет каждую минуту, даже когда приложение закрыто, и пришлёт уведомление, если свежего бэкапа нет дольше заданного срока. Папка — по самому новому файлу в ней; сервис — по последнему успешному запуску. Нажмите, чтобы изменить срок.',
-          'The agent checks every minute, even when the app is closed, and notifies you if there’s no fresh backup for longer than the set period. A folder is judged by its newest file; a service by its last successful run. Tap to change the period.',
-        )}>
-        {!status && loading ? (
-          skeletonRows(3)
+        footer={
+          ok
+            ? tr(
+                'Агент проверяет каждую минуту, даже когда приложение закрыто. Нет свежей копии дольше срока: придёт уведомление.',
+                'The agent checks every minute, even when the app is closed. No fresh copy in time: you get an alert.',
+              )
+            : undefined
+        }>
+        {!ok ? (
+          <ListRow
+            icon={ICON}
+            iconColor="#8E8E93"
+            title={tr('Нужен агент', 'The agent is needed')}
+            subtitle={tr(
+              `Следит за бэкапами агент ${LOGINS_MIN_AGENT} или новее. Найденное ниже видно и без него.`,
+              `Backups are watched by the agent ${LOGINS_MIN_AGENT} or newer. What is found below shows without it.`,
+            )}
+          />
+        ) : !status.data ? (
+          status.loading ? (
+            skeletonRows(3)
+          ) : (
+            <ListRow
+              icon={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
+              iconColor="#8E8E93"
+              title={tr('Не загрузилось, повторить', 'Could not load, try again')}
+              onPress={refresh}
+            />
+          )
         ) : list.length ? (
           list.map((b) => {
-            const age = b.last ? now - b.last : null;
+            const c = copiesOf(b);
+            const last = lastCopy(b, c);
+            const age = last ? Math.max(0, now - last) : null;
             const late = age == null || age > b.hours * 3600;
+            const problem = c && !isRepository(b.name, b.target) ? copiesProblem(c) : null;
             return (
               <ListRow
                 key={b.id}
-                icon={{ ios: 'externaldrive.badge.timemachine', android: 'backup', web: 'backup' }}
-                iconColor={!b.enabled ? '#8E8E93' : late ? '#FF3B30' : '#34C759'}
+                icon={ICON}
+                iconColor={
+                  late
+                    ? theme.danger
+                    : problem
+                      ? theme.warning
+                      : b.enabled
+                        ? theme.success
+                        : '#8E8E93'
+                }
                 title={b.name}
-                titleColor={b.enabled && late ? theme.danger : undefined}
+                titleColor={late ? theme.danger : undefined}
                 subtitle={[
                   age == null
-                    ? (b.detail ?? tr('ещё не было успешного', 'no successful run yet'))
+                    ? b.detail
+                      ? privacy.text(b.detail)
+                      : tr('копий ещё не было', 'no copies yet')
                     : tr(`последний ${ageText(age)} назад`, `last ${ageText(age)} ago`),
-                  age != null && b.detail ? b.detail : null,
-                  tr(
-                    `ожидается раз в ${periodText(b.hours)}`,
-                    `expected every ${periodText(b.hours).toLowerCase()}`,
-                  ),
-                  b.enabled ? null : tr('без уведомлений', 'notifications off'),
+                  age != null && b.detail ? privacy.text(b.detail) : null,
+                  problem,
+                  periodText(b.hours),
+                  b.enabled ? null : tr('без уведомлений', 'alerts off'),
                 ]
                   .filter(Boolean)
                   .join(' · ')}
                 right={busy === b.id ? <ActivityIndicator /> : undefined}
-                onPress={() => open(b)}
+                chevron={busy !== b.id}
+                onPress={() => setOpened(b.id)}
               />
             );
           })
@@ -240,148 +314,168 @@ export default function BackupsScreen() {
             iconColor="#8E8E93"
             title={tr('Пока ничего', 'Nothing yet')}
             subtitle={tr(
-              'Добавьте найденное ниже или свою папку',
-              'Add something found below or your own folder',
+              'Выберите из найденного ниже или добавьте своё',
+              'Pick from what is found below or add your own',
             )}
+          />
+        )}
+        {ok && (
+          <ListRow
+            icon={{ ios: 'plus', android: 'add', web: 'add' }}
+            iconColor={theme.accent}
+            title={tr('Добавить вручную', 'Add by hand')}
+            titleColor={theme.accent}
+            onPress={() => setAdding({ target: '', name: '', why: '' })}
           />
         )}
       </ListSection>
 
-      <ListSection
-        header={tr('Найдено на сервере', 'Found on the server')}
-        footer={tr(
-          'Ищу сервисы systemd с backup, restic, borg и т. п. в имени, репозитории restic и Borg, типовые папки бэкапов. Для своего скрипта: пусть он в конце делает touch /var/backups/.done — и следите за этим файлом.',
-          'Looks for systemd services with backup, restic, borg etc. in the name, restic and Borg repositories, and common backup folders. For your own script: have it run touch /var/backups/.done at the end, and watch that file.',
-        )}>
-        {detect.loading && !cand ? (
-          skeletonRows(3)
-        ) : cand && cand.found.length ? (
-          cand.found.map((c) => (
+      {detect.loading && !cand ? (
+        <ListSection header={tr('Найдено на сервере', 'Found on the server')}>
+          {skeletonRows(3)}
+        </ListSection>
+      ) : cand ? (
+        <ListSection
+          header={tr('Найдено на сервере', 'Found on the server')}
+          footer={tr(
+            'Ищу службы и репозитории restic, Borg и похожих программ, а также обычные папки с копиями.',
+            'Looks for services and repositories of restic, Borg and the like, and the usual folders with copies.',
+          )}>
+          {cand.found.length ? (
+            cand.found.map((c) => (
+              <ListRow
+                key={c.target}
+                icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
+                iconColor={theme.accent}
+                title={privacy.text(c.name)}
+                subtitle={[
+                  c.why,
+                  c.copies && copiesText(c.copies),
+                  c.copies?.last &&
+                    tr(
+                      `последний ${ageText(Math.max(0, now - c.copies.last))} назад`,
+                      `last ${ageText(Math.max(0, now - c.copies.last))} ago`,
+                    ),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                onPress={() => add(c)}
+              />
+            ))
+          ) : (
             <ListRow
-              key={c.target}
-              icon={{ ios: 'plus.circle.fill', android: 'add_circle', web: 'add_circle' }}
-              iconColor="#007AFF"
-              title={c.name}
-              subtitle={`${c.why} · ${targetText(c.target)}`}
-              onPress={() => {
-                setHours(26);
-                setAdding(c);
-              }}
+              icon={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
+              iconColor="#8E8E93"
+              title={
+                list.length || appCopies.length
+                  ? tr('Больше ничего не нашлось', 'Nothing else found')
+                  : tr('Бэкапов не нашлось', 'No backups found')
+              }
             />
-          ))
-        ) : (
-          <ListRow
-            icon={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
-            iconColor="#8E8E93"
-            title={tr('Ничего нового не нашлось', 'Nothing new found')}
-          />
-        )}
-        <ListRow
-          icon={{ ios: 'square.and.pencil', android: 'edit', web: 'edit' }}
-          iconColor="#007AFF"
-          title={tr('Добавить вручную', 'Add manually')}
-          subtitle={tr(
-            'Папка, файл-метка или сервис systemd',
-            'A folder, marker file or systemd service',
           )}
-          onPress={() => {
-            setHours(26);
-            setAdding({ target: '', name: '', why: '' });
-          }}
-        />
-      </ListSection>
+        </ListSection>
+      ) : null}
 
       {cand && cand.cron.length > 0 && (
         <ListSection
           header={tr('Бэкапы в cron', 'Backups in cron')}
           footer={tr(
-            'За cron-задачей напрямую не уследить: добавьте в её конец «&& touch /путь/.backup-ok» и следите за этим файлом.',
-            'A cron job can’t be watched directly: append “&& touch /path/.backup-ok” to it and watch that file.',
+            'Нажмите на задачу: приложение допишет в неё отметку об успехе и будет за ней следить. Задачи из системных файлов откроются для правки: допишите в конец «&& touch /путь/отметка» и добавьте этот файл вручную.',
+            'Tap a job: the app adds a success mark to it and watches the mark. Jobs from system files open for editing: append “&& touch /path/mark” and add that file by hand.',
           )}>
-          {cand.cron.map((line, i) => (
-            <ListRow
-              key={i}
-              icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
-              iconColor="#8E8E93"
-              title={line.length > 90 ? `${line.slice(0, 90)}…` : line}
-            />
-          ))}
+          {cand.cron.map((c, i) => {
+            const job = c.user ? splitCron(c.line) : null;
+            return (
+              <ListRow
+                key={`${i}${c.line}`}
+                icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
+                iconColor="#8E8E93"
+                title={short(privacy.text(job ? job.command : c.line))}
+                subtitle={
+                  job && c.user ? `${cronText(job.schedule)} · ${c.user}` : (c.file ?? c.user)
+                }
+                right={busy === c.line ? <ActivityIndicator /> : undefined}
+                chevron={busy !== c.line}
+                onPress={() => void openCron(c)}
+              />
+            );
+          })}
         </ListSection>
       )}
-      <ErrorText error={detect.error} />
 
-      <Modal
-        supportedOrientations={ALL_ORIENTATIONS}
-        visible={!!adding}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setAdding(null)}>
-        <KeyboardAwareScrollView
-          bottomOffset={24}
-          style={{ backgroundColor: theme.background }}
-          contentContainerStyle={styles.sheet}
-          keyboardShouldPersistTaps="handled">
-          <View style={styles.sheetHead}>
-            <Pressable onPress={() => setAdding(null)} hitSlop={10}>
-              <ThemedText style={{ color: theme.accent }}>{tr('Отмена', 'Cancel')}</ThemedText>
-            </Pressable>
-            <ThemedText style={styles.sheetTitle}>{tr('Бэкап', 'Backup')}</ThemedText>
-            <Pressable onPress={save} hitSlop={10} disabled={!adding?.target.trim()}>
-              <ThemedText
-                style={{
-                  color: adding?.target.trim() ? theme.accent : theme.textSecondary,
-                  fontWeight: '600',
-                }}>
-                {tr('Готово', 'Done')}
-              </ThemedText>
-            </Pressable>
-          </View>
-          {adding && (
-            <>
-              <Field label={tr('Название', 'Name')}>
-                <Input
-                  value={adding.name}
-                  onChangeText={(name) => setAdding({ ...adding, name })}
-                  placeholder={tr('Например, База каждую ночь', 'For example, Nightly database')}
-                />
-              </Field>
-              <Field
-                label={tr('Что проверять', 'What to check')}
-                hint={tr(
-                  'Путь к папке или файлу (/backup/db) — смотрю на самый новый файл. Или имя сервиса systemd (restic-backup.service) — смотрю на последний успешный запуск.',
-                  'A folder or file path (/backup/db) — the newest file is checked. Or a systemd service name (restic-backup.service) — its last successful run is checked.',
-                )}>
-                <Input
-                  value={adding.target.replace(/^file:/, '').replace(/^unit:/, '')}
-                  onChangeText={(t) => setAdding({ ...adding, target: t })}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder={tr(
-                    '/backup или restic-backup.service',
-                    '/backup or restic-backup.service',
-                  )}
-                />
-              </Field>
-              <Field label={tr('Как часто должен появляться', 'How often it should appear')}>
-                <SegmentedControl<number> value={hours} options={PERIODS} onChange={setHours} />
-              </Field>
-              <Button
-                title={tr('Следить', 'Watch')}
-                disabled={!adding.target.trim()}
-                onPress={save}
+      {appCopies.length > 0 && (
+        <ListSection
+          header={tr('Сделано в приложении', 'Made in the app')}
+          footer={tr(
+            'Эти копии лежат на том же сервере. Если сервер пропадёт, пропадут и они: скачивайте важное.',
+            'These copies are on the same server. If the server is lost, so are they: download what matters.',
+          )}>
+          {APP_FOLDERS.map((f) => {
+            const c = appCopies.find((x) => x.path === f.path);
+            return c ? (
+              <ListRow
+                key={f.path}
+                icon={{ ios: 'archivebox', android: 'inventory_2', web: 'inventory_2' }}
+                iconColor="#8E8E93"
+                title={f.title}
+                subtitle={[
+                  copiesText(c),
+                  c.last &&
+                    tr(
+                      `последний ${ageText(Math.max(0, now - c.last))} назад`,
+                      `last ${ageText(Math.max(0, now - c.last))} ago`,
+                    ),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                chevron
+                onPress={() => go(f.screen)}
               />
-            </>
-          )}
-        </KeyboardAwareScrollView>
-      </Modal>
+            ) : null;
+          })}
+        </ListSection>
+      )}
+      <ErrorText error={detect.error && errorOf(detect.error)} />
+
+      {sheet && (
+        <BackupSheet
+          serverId={id}
+          backup={sheet}
+          copies={copiesOf(sheet)}
+          now={now}
+          busy={busy === sheet.id}
+          onHours={(h) => {
+            const s = getServer(id);
+            if (s) void act(sheet.id, () => changeBackup(s, sheet.id, { threshold: h }));
+          }}
+          onNotify={() => {
+            const s = getServer(id);
+            if (s) void act(sheet.id, () => changeBackup(s, sheet.id, { enabled: !sheet.enabled }));
+          }}
+          onRun={() => void run(sheet)}
+          onFolder={() => {
+            const path = targetText(sheet.target);
+            const single = copiesOf(sheet)?.single;
+            go('files', { path: (single && path.replace(/\/[^/]+$/, '')) || path, root: '1' });
+          }}
+          onRemove={() => void remove(sheet)}
+          onClose={() => setOpened(null)}
+        />
+      )}
+      {adding && (
+        <BackupForm
+          candidate={adding}
+          now={now}
+          onClose={() => setAdding(null)}
+          onSave={async (name, target, hours) => {
+            const s = getServer(id);
+            if (!s) return;
+            await addBackup(s, name, target, hours);
+            setAdding(null);
+            done();
+          }}
+        />
+      )}
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  loader: { marginTop: 40 },
-  inner: { padding: 16 },
-  sheet: { padding: 16, gap: 16 },
-  sheetHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  sheetTitle: { fontWeight: '600', fontSize: 17 },
-});
