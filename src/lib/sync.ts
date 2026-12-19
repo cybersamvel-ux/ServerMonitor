@@ -207,7 +207,7 @@ function readRemote(): Envelope | null {
 
 /** Device-local fields: never sent, never overwritten by another device. */
 function shareable(s: Server): Server {
-  const { hostKeyMismatch: _m, poweredOffAt: _p, mutedUntil: _u, ...rest } = s;
+  const { hostKeyMismatch: _m, poweredOffAt: _p, mutedUntil: _u, rebootAdvised: _r, ...rest } = s;
   return rest;
 }
 
@@ -325,6 +325,7 @@ async function applyLocal(doc: Doc) {
         hostKeyMismatch: mine?.hostKeyMismatch,
         poweredOffAt: mine?.poweredOffAt,
         mutedUntil: mine?.mutedUntil,
+        rebootAdvised: mine?.rebootAdvised,
       });
       if (e.secret) await saveSecret(id, e.secret);
     }

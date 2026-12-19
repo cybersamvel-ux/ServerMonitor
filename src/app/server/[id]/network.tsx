@@ -6,6 +6,7 @@ import { Alert, Platform, Pressable, StyleSheet, Switch, TextInput, View } from 
 import { Button } from '@/components/button';
 import { Fail2banCard } from '@/components/fail2ban-card';
 import { FirewallInstall } from '@/components/firewall-install';
+import { FirewallRebootNotice, useFirewallReboot } from '@/components/firewall-reboot';
 import { ListRow, ListSection } from '@/components/grouped-list';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -37,7 +38,7 @@ import {
 } from '@/lib/firewall';
 import { pl, tr } from '@/lib/i18n';
 import { usePrivacy } from '@/lib/privacy';
-import { useServer } from '@/lib/servers';
+import { updateServer, useServer } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
 import { isLinuxish, isWindows, useServerPlatform } from '@/lib/platform';
 
@@ -79,6 +80,8 @@ export default function FirewallScreen() {
     fw.refresh();
   };
 
+  const offerReboot = useFirewallReboot(id, refreshAll);
+
   const f = fw.data;
   const ufw = f?.backend === 'ufw';
   // firewalld or hand-written nftables/iptables rules: ufw isn't what filters here.
@@ -107,14 +110,20 @@ export default function FirewallScreen() {
 
   // ---------- actions ----------
 
-  const toggleFirewall = (on: boolean) =>
-    run(['firewall', on ? 'enable' : 'disable'], {
+  const toggleFirewall = async (on: boolean) => {
+    // What listens now and has no rule: it stops opening from outside.
+    const closing = f
+      ? external.filter(
+          (p) => !sshPorts.has(p.port) && exposure(p, { ...f, active: true }).kind === 'blocked',
+        )
+      : [];
+    const done = await run(['firewall', on ? 'enable' : 'disable'], {
       confirm: on
         ? [
             tr('Включить файрвол?', 'Turn on firewall?'),
             tr(
-              `Порт SSH будет разрешён автоматически. Остальные входящие подключения — только по правилам${groups.length ? '' : ' (их пока нет)'}.`,
-              `The SSH port will be allowed automatically. Other incoming connections — only by rules${groups.length ? '' : ' (there are none yet)'}.`,
+              `Порт SSH останется открытым.${closing.length ? `\n\nЗакроются из интернета: ${closing.map((p) => p.port).join(', ')}. Если они нужны, сначала добавьте для них правила.` : ' То, что работает сейчас, останется доступным.'}`,
+              `The SSH port stays open.${closing.length ? `\n\nThese close to the internet: ${closing.map((p) => p.port).join(', ')}. If you need them, add rules for them first.` : ' What works now stays reachable.'}`,
             ),
           ]
         : [
@@ -126,6 +135,10 @@ export default function FirewallScreen() {
           ],
       onDone: refreshAll,
     });
+    if (!done) return;
+    if (on) await offerReboot();
+    else updateServer(id, { rebootAdvised: undefined });
+  };
 
   const addRule = (
     action: 'allow' | 'deny',
@@ -175,9 +188,20 @@ export default function FirewallScreen() {
       Alert.alert(
         `${tr('Порт', 'Port')} ${name}`,
         tr(
-          `Этот порт публикует Docker, и он обходит правила файрвола. Чтобы закрыть порт, в docker-compose укажите "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
-          `Docker publishes this port, bypassing the firewall rules. To close it, use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
+          `Этот порт публикует Docker, и он обходит правила ufw. Закрыть его может правило iptables. Или укажите в docker-compose "127.0.0.1:${p.port}:…" вместо "${p.port}:…" и пересоздайте контейнер.`,
+          `Docker publishes this port, bypassing the ufw rules. An iptables rule can close it. Or use "127.0.0.1:${p.port}:…" instead of "${p.port}:…" in docker-compose and recreate the container.`,
         ),
+        [
+          { text: tr('Отмена', 'Cancel'), style: 'cancel' },
+          {
+            text: tr('Правило iptables', 'iptables rule'),
+            onPress: () =>
+              router.push({
+                pathname: '/server/[id]/iptables',
+                params: { id, port: String(p.port), proto: p.proto.replace(/6$/, '') },
+              }),
+          },
+        ],
       );
       return;
     }
@@ -359,6 +383,7 @@ export default function FirewallScreen() {
             </View>
             {ufw && !other && (
               <Switch
+                style={styles.switch}
                 value={f.active}
                 disabled={!!busy}
                 onValueChange={(on) => void toggleFirewall(on)}
@@ -390,7 +415,25 @@ export default function FirewallScreen() {
           />
         )}
 
+      <FirewallRebootNotice serverId={id} onDone={refreshAll} />
+
       {linux && server && server.host !== 'demo' && <Fail2banCard server={server} />}
+
+      {linux && server && server.host !== 'demo' && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'line.3.horizontal.decrease', android: 'filter_list', web: 'filter_list' }}
+            iconColor="#FF6482"
+            title="iptables"
+            subtitle={tr(
+              'Все правила сервера, свои правила, порты Docker',
+              'All rules of the server, your own rules, Docker ports',
+            )}
+            onPress={() => router.push(`/server/${id}/iptables`)}
+            chevron
+          />
+        </ListSection>
+      )}
 
       {/* New rule */}
       {ufw && f && (
@@ -812,6 +855,7 @@ function Chip({ label, active, onPress }: { label: string; active: boolean; onPr
 }
 
 const styles = StyleSheet.create({
+  switch: { alignSelf: 'center' },
   formHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   formTitle: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
   plus: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },

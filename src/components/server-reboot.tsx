@@ -51,9 +51,44 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
     }
   };
 
-  const reboot = () => {
+  /** Checks that SSH will come back, then reboots. */
+  const checkAndGo = async () => {
     const s = getServer(serverId);
     if (!s) return;
+    setChecking(true);
+    let problems: string[];
+    try {
+      problems = await rebootPreflight(s);
+    } catch (e) {
+      setChecking(false);
+      Alert.alert(
+        tr('Не удалось проверить', "Couldn't check"),
+        e instanceof Error ? e.message : String(e),
+      );
+      return;
+    }
+    setChecking(false);
+    if (!problems.length) return go();
+    Alert.alert(
+      tr('Перезагрузка опасна', 'Reboot is risky'),
+      `${problems.map((p) => `• ${p}`).join('\n')}\n\n${tr('Лучше сначала исправить это — иначе можно потерять доступ к серверу.', 'Better fix this first, or you may lose access to the server.')}`,
+      [
+        { text: tr('Не перезагружать', "Don't reboot"), style: 'cancel' },
+        {
+          text: tr('Всё равно перезагрузить', 'Reboot anyway'),
+          style: 'destructive',
+          onPress: go,
+        },
+      ],
+    );
+  };
+
+  /** Asks first, unless the user has already agreed. */
+  const reboot = async (agreed = false) => {
+    const s = getServer(serverId);
+    if (!s) return;
+    // Strictly true: as an onPress handler this gets the event.
+    if (agreed === true) return checkAndGo();
     Alert.alert(
       tr(`Перезагрузить ${s.name}?`, `Reboot ${s.name}?`),
       isWindows(platformOf(s))
@@ -70,34 +105,7 @@ export function useServerReboot(serverId: string, onDone?: () => void) {
         {
           text: tr('Перезагрузить', 'Reboot'),
           style: 'destructive',
-          onPress: async () => {
-            setChecking(true);
-            let problems: string[];
-            try {
-              problems = await rebootPreflight(s);
-            } catch (e) {
-              setChecking(false);
-              Alert.alert(
-                tr('Не удалось проверить', "Couldn't check"),
-                e instanceof Error ? e.message : String(e),
-              );
-              return;
-            }
-            setChecking(false);
-            if (!problems.length) return go();
-            Alert.alert(
-              tr('Перезагрузка опасна', 'Reboot is risky'),
-              `${problems.map((p) => `• ${p}`).join('\n')}\n\n${tr('Лучше сначала исправить это — иначе можно потерять доступ к серверу.', 'Better fix this first, or you may lose access to the server.')}`,
-              [
-                { text: tr('Не перезагружать', "Don't reboot"), style: 'cancel' },
-                {
-                  text: tr('Всё равно перезагрузить', 'Reboot anyway'),
-                  style: 'destructive',
-                  onPress: go,
-                },
-              ],
-            );
-          },
+          onPress: () => void checkAndGo(),
         },
       ],
     );
@@ -216,7 +224,7 @@ export function RebootSection({ server }: { server: Server }) {
         subtitle={
           rebooting ?? tr('с проверкой, что SSH поднимется', 'with a check that SSH comes back')
         }
-        onPress={rebooting ? undefined : reboot}
+        onPress={rebooting ? undefined : () => void reboot()}
         right={rebooting ? <ActivityIndicator /> : undefined}
       />
       {scheduled ? (

@@ -1,6 +1,6 @@
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 
 import { Button } from '@/components/button';
 import { ListRow, ListSection } from '@/components/grouped-list';
@@ -194,7 +194,18 @@ export default function BlockedScreen() {
           </ListSection>
         );
       })}
-      <View />
+      {b.platform?.family !== 'windows' && (
+        <ListSection>
+          <ListRow
+            icon={{ ios: 'hand.raised.fill', android: 'back_hand', web: 'back_hand' }}
+            iconColor="#30B0C7"
+            title={tr('Исключения из бана', 'Ban exceptions')}
+            subtitle={tr('Кого fail2ban не заблокирует', 'Who fail2ban never bans')}
+            onPress={() => router.push(`/server/${id}/trusted`)}
+            chevron
+          />
+        </ListSection>
+      )}
     </Screen>
   );
 }

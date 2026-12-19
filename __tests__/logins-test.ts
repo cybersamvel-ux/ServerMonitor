@@ -5,6 +5,7 @@ import {
   loginsCommand,
   LOGINS_COMMAND,
   parseLogins,
+  passwordLoginsText,
   sessionTime,
 } from '@/lib/logins';
 
@@ -255,5 +256,15 @@ describe('sessionTime', () => {
     expect(sessionTime('Dec 18 09:06', '+0000', now)).toBe(Date.UTC(2026, 11, 18, 9, 6));
     expect(sessionTime('Jan 2 11:00', '+0000', now)).toBe(Date.UTC(2027, 0, 2, 11));
     expect(sessionTime('сегодня', '+0000', now)).toBeUndefined();
+  });
+});
+
+describe('passwordLoginsText', () => {
+  const { logins } = parseLogins(DEBIAN_FILE); // bob came twice with a password, root never did
+  const now = 1797584736000 + 3600_000;
+  test('counts password logins, for root alone when asked', () => {
+    expect(passwordLoginsText(logins, false, now)).toMatch(/\b2\b/);
+    expect(passwordLoginsText(logins, true, now)).toBe('');
+    expect(passwordLoginsText([], false, now)).toBe('');
   });
 });

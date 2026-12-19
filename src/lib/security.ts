@@ -12,6 +12,15 @@ import { connectTo } from './ssh/connection-manager';
 import { logged } from './action-log';
 import { tr } from './i18n';
 import { UFW_PROFILES } from './firewall';
+import { MY_ADDRESS_COMMAND, parseMyAddress } from './blocked';
+import {
+  installCommand,
+  parseStatus,
+  setWhitelistCommand,
+  startCommand,
+  statusCommand,
+} from './fail2ban';
+import { ensurePlatform } from './platform';
 
 // ---------- the audit ----------
 
@@ -97,6 +106,8 @@ export type FixKind =
   | 'lock-empty'
   | 'ntp'
   | 'open-network'
+  | 'fail2ban'
+  | 'reboot'
   | 'sudo-review';
 
 /** A user with sudo rights and where they come from. */
@@ -190,8 +201,8 @@ export function parseAudit(stdout: string): Audit {
               'Guessing the root password is bots’ main goal',
             ),
             advice: tr(
-              'Исправление: root сможет входить только по SSH-ключу (PermitRootLogin prohibit-password). Обычные пользователи не затрагиваются.',
-              'Fix: root will only be able to log in with an SSH key (PermitRootLogin prohibit-password). Regular users aren’t affected.',
+              'root сможет входить только по SSH-ключу. Других пользователей это не затронет.',
+              'root will only be able to log in with an SSH key. Other users aren’t affected.',
             ),
             fix: 'root-login',
           }
@@ -244,8 +255,8 @@ export function parseAudit(stdout: string): Audit {
                 'Passwords can be guessed; keys can’t',
               ),
               advice: tr(
-                'Исправление выключит вход по паролю для всех пользователей SSH. Доступно, когда приложение само входит на сервер по ключу. sudo продолжит работать с паролем.',
-                'The fix turns off password login for all SSH users. Available once the app itself logs in with a key. sudo will still work with a password.',
+                'По SSH можно будет войти только по ключу, это касается всех пользователей. Пароль для sudo продолжит работать.',
+                'Only keys will work for SSH, for every user. The sudo password keeps working.',
               ),
               fix: 'password-login',
             }
@@ -341,10 +352,10 @@ export function parseAudit(stdout: string): Audit {
                   'Bots can keep guessing passwords forever',
                 ),
           advice: tr(
-            'fail2ban блокирует IP после нескольких неудачных входов. Настраивается на экране «Порты и файрвол».',
-            'fail2ban bans an IP after several failed logins. Set it up on the Ports & firewall screen.',
+            'fail2ban блокирует адрес на час после 5 неверных паролей. Ваш текущий адрес попадёт в белый список. Установка занимает до минуты.',
+            'fail2ban bans an address for an hour after 5 wrong passwords. Your current address goes to the whitelist. Installing takes up to a minute.',
           ),
-          fix: sshdOk && !pwd ? undefined : 'open-network',
+          fix: sshdOk && !pwd ? undefined : 'fail2ban',
         },
   );
 
@@ -397,12 +408,12 @@ export function parseAudit(stdout: string): Audit {
             advice:
               pm === 'apt'
                 ? tr(
-                    'Исправление установит unattended-upgrades: раз в день он сам ставит только обновления безопасности.',
-                    'The fix installs unattended-upgrades: once a day it installs security updates only.',
+                    'Раз в день сервер будет сам ставить обновления безопасности, остальные не тронет (unattended-upgrades).',
+                    'Once a day the server installs security updates by itself and leaves the rest alone (unattended-upgrades).',
                   )
                 : tr(
-                    'Исправление установит dnf-automatic и включит ежедневную установку только обновлений безопасности.',
-                    'The fix installs dnf-automatic and turns on daily installation of security updates only.',
+                    'Раз в день сервер будет сам ставить обновления безопасности, остальные не тронет (dnf-automatic).',
+                    'Once a day the server installs security updates by itself and leaves the rest alone (dnf-automatic).',
                   ),
             fix: 'auto-updates',
           },
@@ -421,8 +432,8 @@ export function parseAudit(stdout: string): Audit {
             severity: 'critical',
             detail: empty.join(', '),
             advice: tr(
-              'Исправление заблокирует пароль этих пользователей (passwd -l). Их SSH-ключи продолжат работать.',
-              'The fix locks these users’ passwords (passwd -l). Their SSH keys will keep working.',
+              'Войти с пустым паролем станет нельзя. SSH-ключи этих пользователей продолжат работать.',
+              'Logging in with an empty password stops working. These users’ SSH keys keep working.',
             ),
             fix: 'lock-empty',
             users: empty,
@@ -507,6 +518,7 @@ export function parseAudit(stdout: string): Audit {
             'Пока сервер не перезагружен, исправления части уязвимостей не действуют.',
             'Until the server reboots, some security fixes don’t take effect.',
           ),
+          fix: 'reboot',
         }
       : {
           id: 'reboot',
@@ -539,8 +551,8 @@ export function parseAudit(stdout: string): Audit {
                 ? tr('NTP включён, но синхронизации нет', 'NTP is on but not synced')
                 : tr('NTP выключен', 'NTP is off'),
             advice: tr(
-              'Неверное время ломает сертификаты, логи и коды 2FA. Исправление включит NTP (timedatectl set-ntp true).',
-              'A wrong clock breaks certificates, logs and 2FA codes. The fix turns on NTP (timedatectl set-ntp true).',
+              'Из-за неверного времени не работают сертификаты и коды 2FA. Сервер начнёт сверять часы по NTP.',
+              'A wrong clock breaks certificates and 2FA codes. The server starts setting its clock over NTP.',
             ),
             fix: one(raw, 'ntp') === 'yes' ? undefined : 'ntp',
           },
@@ -1064,19 +1076,35 @@ export function fixBlocker(server: Server, check: Check, audit: Audit): string |
     if (server.authType !== 'key') {
       if (check.fix === 'password-login')
         return tr(
-          'Приложение само входит на этот сервер по паролю. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».',
-          'The app itself logs in to this server with a password. Switch to SSH key login first: server screen → “Add SSH key to server”.',
+          'Приложение само входит на этот сервер по паролю. Сначала добавьте на него SSH-ключ: кнопка вверху этого экрана.',
+          'The app itself logs in to this server with a password. Add an SSH key to it first: the button is at the top of this screen.',
         );
       if (server.username === 'root')
         return tr(
-          'Приложение входит под root по паролю. Сначала перейдите на вход по SSH-ключу: экран сервера → «Добавить SSH-ключ на сервер».',
-          'The app logs in as root with a password. Switch to SSH key login first: server screen → “Add SSH key to server”.',
+          'Приложение входит под root по паролю. Сначала добавьте на него SSH-ключ: кнопка вверху этого экрана.',
+          'The app logs in as root with a password. Add an SSH key to it first: the button is at the top of this screen.',
         );
     }
   }
   if (check.fix === 'auto-updates' && !audit.pm)
     return tr('Неизвестный менеджер пакетов.', 'Unknown package manager.');
   return null;
+}
+
+/** Installs or starts fail2ban; the app's own address is whitelisted before it runs. */
+async function turnOnFail2ban(server: Server) {
+  const p = (await ensurePlatform(server)) ?? undefined;
+  const me = parseMyAddress((await runShell(server, MY_ADDRESS_COMMAND)).stdout);
+  const f = parseStatus(await runShell(server, statusCommand(p), { root: true }));
+  const command = f.installed
+    ? [
+        ...(me && !f.whitelist.includes(me) ? [setWhitelistCommand([...f.whitelist, me], p)] : []),
+        startCommand(p),
+      ].join('\n')
+    : installCommand(me ? [me] : [], server.port, p);
+  const r = await runShell(server, command, { root: true });
+  if (r.exitCode !== 0)
+    throw new Error(tail(r) || tr('fail2ban не запустился', 'fail2ban did not start'));
 }
 
 async function applyFixRaw(server: Server, check: Check, audit: Audit) {
@@ -1095,6 +1123,8 @@ async function applyFixRaw(server: Server, check: Check, audit: Audit) {
         { key: audit.kbdKeyword, value: 'no', accept: 'no' },
         { key: 'PermitEmptyPasswords', value: 'no', accept: 'no' },
       ]);
+    case 'fail2ban':
+      return turnOnFail2ban(server);
     case 'auto-updates':
       return runFix(server, audit.pm === 'dnf' ? AUTO_UPDATES_DNF : AUTO_UPDATES_APT);
     case 'lock-empty': {
@@ -1127,12 +1157,17 @@ const FIX_TITLE: Record<string, string> = {
   ),
   'lock-empty': tr('Заблокированы пустые пароли', 'Empty passwords locked'),
   ntp: tr('Включена синхронизация времени', 'Time sync turned on'),
+  fail2ban: tr('Включён fail2ban', 'fail2ban turned on'),
 };
 
 export function applyFix(server: Server, check: Check, audit: Audit) {
   return logged(server, FIX_TITLE[check.fix ?? ''] ?? check.title, () =>
     applyFixRaw(server, check, audit),
   );
+}
+
+export function enableFail2ban(server: Server) {
+  return logged(server, FIX_TITLE.fail2ban, () => turnOnFail2ban(server));
 }
 
 export function resetSshdSettings(server: Server) {

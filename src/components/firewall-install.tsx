@@ -2,6 +2,7 @@ import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
 
+import { useFirewallReboot } from '@/components/firewall-reboot';
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import { runShell } from '@/lib/agent';
@@ -64,6 +65,7 @@ export function FirewallInstall({
   const platform = useServerPlatform(server.id);
   const [busy, setBusy] = useBusyState(false, 'FirewallInstall.busy');
   const [error, setError] = useState<string | null>(null);
+  const offerReboot = useFirewallReboot(server.id, onDone);
 
   // SSH (locked), the usual web ports, and whatever already listens publicly.
   const ssh = [...new Set([server.port, ...sshPorts])];
@@ -135,6 +137,7 @@ export function FirewallInstall({
                 const msg = (r.stderr || r.stdout).trim().split('\n').slice(-3).join('\n');
                 throw new Error(msg || tr(`Код выхода ${r.exitCode}`, `Exit code ${r.exitCode}`));
               }
+              void offerReboot();
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e));
             } finally {

@@ -226,7 +226,10 @@ async function rebootAndWaitRaw(
       const s = getServer(server.id) ?? server;
       try {
         const now = (await runShell(s, bootId)).stdout.trim();
-        if (now && now !== before) return Math.round((Date.now() - started) / 1000);
+        if (now && now !== before) {
+          if (s.rebootAdvised) updateServer(s.id, { rebootAdvised: undefined });
+          return Math.round((Date.now() - started) / 1000);
+        }
       } catch {
         // still down
       }

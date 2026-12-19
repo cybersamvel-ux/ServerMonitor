@@ -139,7 +139,7 @@ describe("parseAudit: debian:12 (real)", () => {
     expect(byId(a.checks, "fail2ban")).toMatchObject({
       status: "bad",
       severity: "warning",
-      fix: "open-network",
+      fix: "fail2ban",
     });
   });
 
@@ -211,7 +211,7 @@ describe("parseAudit: debian:12 (real)", () => {
   });
 
   test("reboot required; no timedatectl data → no ntp check", () => {
-    expect(byId(a.checks, "reboot").status).toBe("bad");
+    expect(byId(a.checks, "reboot")).toMatchObject({ status: "bad", fix: "reboot" });
     expect(a.checks.find((c) => c.id === "ntp")).toBeUndefined();
   });
 

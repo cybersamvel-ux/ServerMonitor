@@ -21,6 +21,8 @@ export type Server = {
   /** The server offered a different host key: the app refuses to connect until the user decides. */
   /** Powered off from the app (ms; in the future = scheduled). Cleared when it answers again. */
   poweredOffAt?: number;
+  /** The firewall was turned on from this phone and the server hasn't been rebooted since. */
+  rebootAdvised?: boolean;
   hostKeyMismatch?: { fingerprint: string; algorithm: string; seenAt: number };
   /** `hostname` reported by the server; maps agent push notifications back to this server. */
   agentHostname?: string;
@@ -73,7 +75,13 @@ export function isMuted(s: Server, now = Date.now()) {
 export type NewServer = Omit<Server, 'id' | 'createdAt' | 'updatedAt'>;
 
 /** Fields that only describe this device's view of a server; editing them isn't an edit to sync. */
-const LOCAL_FIELDS = new Set(['poweredOffAt', 'hostKeyMismatch', 'mutedUntil', 'platform']);
+const LOCAL_FIELDS = new Set([
+  'poweredOffAt',
+  'hostKeyMismatch',
+  'mutedUntil',
+  'platform',
+  'rebootAdvised',
+]);
 
 const STORAGE_KEY = 'servers.v2';
 

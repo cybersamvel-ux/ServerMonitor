@@ -69,18 +69,28 @@ done
 exit $rc
 `;
 
-const UNIT = `[Unit]
-Description=Addresses blocked in ServerMonitor
-After=nftables.service iptables.service netfilter-persistent.service ufw.service firewalld.service
+/** Runs a script at boot, after the firewalls; prints boot=0 when there is no way to. */
+export function atBootCommand(name: string, script: string, description: string) {
+  const unit = `[Unit]
+Description=${description}
+After=nftables.service iptables.service netfilter-persistent.service ufw.service firewalld.service docker.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh ${DIR}/block.sh
+ExecStart=/bin/sh ${script}
 
 [Install]
 WantedBy=multi-user.target
 `;
+  return `if [ -d /run/systemd/system ]; then
+  U=/etc/systemd/system/${name}.service
+  printf '%s' ${shq(unit)} > $U && systemctl daemon-reload && systemctl enable ${name}.service >/dev/null 2>&1 || echo boot=0
+elif [ -d /etc/local.d ] && command -v rc-update >/dev/null 2>&1; then
+  printf '#!/bin/sh\\nsh ${script}\\n' > /etc/local.d/${name}.start && chmod 755 /etc/local.d/${name}.start
+  rc-update add local default >/dev/null 2>&1 || true
+else echo boot=0; fi`;
+}
 
 /** Prints every blocked address, one per line, with who blocks it. */
 const LIST = String.raw`echo "tz=$(date +%z)"
@@ -153,13 +163,11 @@ export function parseBlocked(r: { stdout: string; stderr?: string }): BlockedLis
 
 /** Puts the script in place and has it run at boot; prints boot=0 when there is no way to. */
 const INSTALL = `printf '%s' ${shq(BLOCK_SCRIPT)} > ${DIR}/block.sh`;
-const AT_BOOT = `if [ -d /run/systemd/system ]; then
-  U=/etc/systemd/system/servermonitor-block.service
-  printf '%s' ${shq(UNIT)} > $U && systemctl daemon-reload && systemctl enable servermonitor-block.service >/dev/null 2>&1 || echo boot=0
-elif [ -d /etc/local.d ] && command -v rc-update >/dev/null 2>&1; then
-  printf '#!/bin/sh\\nsh ${DIR}/block.sh\\n' > /etc/local.d/servermonitor-block.start && chmod 755 /etc/local.d/servermonitor-block.start
-  rc-update add local default >/dev/null 2>&1 || true
-else echo boot=0; fi`;
+const AT_BOOT = atBootCommand(
+  'servermonitor-block',
+  `${DIR}/block.sh`,
+  'Addresses blocked in ServerMonitor',
+);
 
 /** Takes one address out of our list. */
 const FORGET = `awk -v ip="$ip" '$1 != ip' ${DIR}/blocked > ${DIR}/blocked.new && cat ${DIR}/blocked.new > ${DIR}/blocked; rm -f ${DIR}/blocked.new`;

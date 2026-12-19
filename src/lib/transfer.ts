@@ -47,7 +47,7 @@ function random(n: number) {
 
 /** Fields that belong to this phone's state, not to the server. */
 function portable(s: Server): Server {
-  const { hostKeyMismatch: _m, poweredOffAt: _p, mutedUntil: _u, ...rest } = s;
+  const { hostKeyMismatch: _m, poweredOffAt: _p, mutedUntil: _u, rebootAdvised: _r, ...rest } = s;
   return rest;
 }
 

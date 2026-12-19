@@ -1,5 +1,6 @@
+import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -35,28 +36,11 @@ import { useServerPlatform } from '@/lib/platform';
 import { usePrivacy } from '@/lib/privacy';
 import type { Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
+import { inAnySubnet } from '@/lib/ip';
+import { onServerChanged } from '@/lib/site-events';
 import { useBusyState } from '@/lib/refresh-tracker';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
-
-function ipv4ToInt(ip: string) {
-  const p = ip.split('.').map(Number);
-  return p.length === 4 ? ((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0 : null;
-}
-
-/** Whether `ip` is in the list (exact, or inside an IPv4 subnet). */
-function covered(ip: string, list: string[]) {
-  return list.some((entry) => {
-    if (entry === ip) return true;
-    const [net, bits] = entry.split('/');
-    if (bits == null) return false;
-    const a = ipv4ToInt(ip);
-    const b = ipv4ToInt(net);
-    if (a == null || b == null) return false;
-    const mask = Number(bits) === 0 ? 0 : (~0 << (32 - Number(bits))) >>> 0;
-    return (a & mask) === (b & mask);
-  });
-}
 
 /** fail2ban on this server: install with a whitelist, on/off, bans, settings. */
 export function Fail2banCard({ server }: { server: Server }) {
@@ -75,6 +59,13 @@ export function Fail2banCard({ server }: { server: Server }) {
   const [input, setInput] = useState('');
   const [showBans, setShowBans] = useState(false);
   const [open, setOpen] = useState(false);
+
+  // Exceptions are changed on their own screen.
+  const refresh = q.refresh;
+  useEffect(
+    () => onServerChanged('trusted', (sid) => sid === server.id && refresh()),
+    [server.id, refresh],
+  );
 
   const f = q.data;
 
@@ -103,53 +94,13 @@ export function Fail2banCard({ server }: { server: Server }) {
     }
   };
 
-  const whitelist = f?.installed ? f.whitelist : extra;
-  const inputValid = validIp(input) && !whitelist.includes(input.trim());
+  const inputValid = validIp(input) && !extra.includes(input.trim());
 
-  const addIp = async () => {
+  const addIp = () => {
     const ip = input.trim();
     if (!validIp(ip)) return;
-    if (f?.installed) {
-      if (await act('whitelist', setWhitelistCommand([...f.whitelist, ip], platform))) setInput('');
-    } else {
-      setExtra((l) => [...l, ip]);
-      setInput('');
-    }
-  };
-
-  const removeIp = (ip: string) => {
-    if (!f?.installed) {
-      setExtra((l) => l.filter((x) => x !== ip));
-      return;
-    }
-    const mine = myIp && covered(myIp, [ip]);
-    Alert.alert(
-      tr('Убрать из белого списка?', 'Remove from whitelist?'),
-      mine
-        ? tr(
-            'Это ваш текущий адрес. После нескольких неверных паролей fail2ban сможет заблокировать и вас.',
-            'This is your current address. After a few wrong passwords, fail2ban could ban you too.',
-          )
-        : tr(
-            `${privacy.host(ip)} снова сможет быть заблокирован.`,
-            `${privacy.host(ip)} can be banned again.`,
-          ),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Убрать', 'Remove'),
-          style: 'destructive',
-          onPress: () =>
-            act(
-              'whitelist',
-              setWhitelistCommand(
-                f.whitelist.filter((x) => x !== ip),
-                platform,
-              ),
-            ),
-        },
-      ],
-    );
+    setExtra((l) => [...l, ip]);
+    setInput('');
   };
 
   const install = () => {
@@ -174,7 +125,7 @@ export function Fail2banCard({ server }: { server: Server }) {
 
   const toggle = (on: boolean) => {
     if (!f?.installed) return;
-    if (on && myIp && !covered(myIp, f.whitelist)) {
+    if (on && myIp && !inAnySubnet(myIp, f.whitelist)) {
       // Never start without the user's own address in the whitelist.
       act(
         'start',
@@ -207,7 +158,7 @@ export function Fail2banCard({ server }: { server: Server }) {
   const bannedNow = f?.installed ? f.jails.reduce((a, j) => a + j.currentlyBanned, 0) : 0;
   const bannedTotal = f?.installed ? f.jails.reduce((a, j) => a + j.totalBanned, 0) : 0;
   const failed = f?.installed ? f.jails.reduce((a, j) => a + j.totalFailed, 0) : 0;
-  const meMissing = !!myIp && f?.installed && !covered(myIp, f.whitelist);
+  const meMissing = !!myIp && f?.installed && !inAnySubnet(myIp, f.whitelist);
 
   const color = !f?.installed ? theme.textSecondary : f.active ? theme.success : theme.warning;
 
@@ -309,6 +260,26 @@ export function Fail2banCard({ server }: { server: Server }) {
           </View>
         )}
 
+        {f?.installed && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push(`/server/${server.id}/trusted`)}
+            style={({ pressed }) => [styles.ipRow, pressed && { opacity: 0.6 }]}>
+            <ThemedText style={[styles.label, styles.flex]}>
+              {tr('Исключения: кого не банить', 'Exceptions: never banned')}
+            </ThemedText>
+            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+              {f.whitelist.length || tr('нет', 'none')}
+            </ThemedText>
+            <SymbolView
+              name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
+              size={12}
+              weight="semibold"
+              tintColor={theme.textSecondary}
+            />
+          </Pressable>
+        )}
+
         {(open || !f?.installed) && (
           <>
             {/* Banned */}
@@ -350,12 +321,12 @@ export function Fail2banCard({ server }: { server: Server }) {
             )}
 
             {/* Whitelist */}
-            {f && (
+            {f && !f.installed && (
               <View style={styles.block}>
                 <ThemedText style={styles.label}>
                   {tr('Белый список — никогда не блокировать', 'Whitelist — never ban')}
                 </ThemedText>
-                {!f.installed && myIp && (
+                {myIp && (
                   <View style={styles.ipRow}>
                     <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(myIp)}</ThemedText>
                     <ThemedText style={[styles.small, { color: theme.success }]}>
@@ -363,15 +334,13 @@ export function Fail2banCard({ server }: { server: Server }) {
                     </ThemedText>
                   </View>
                 )}
-                {whitelist.map((ip) => (
+                {extra.map((ip) => (
                   <View key={ip} style={styles.ipRow}>
                     <ThemedText style={[styles.ip, styles.flex]}>{privacy.host(ip)}</ThemedText>
-                    {myIp && covered(myIp, [ip]) && (
-                      <ThemedText style={[styles.small, { color: theme.success }]}>
-                        {tr('это вы', 'you')}
-                      </ThemedText>
-                    )}
-                    <Pressable disabled={!!busy} hitSlop={8} onPress={() => removeIp(ip)}>
+                    <Pressable
+                      disabled={!!busy}
+                      hitSlop={8}
+                      onPress={() => setExtra((l) => l.filter((x) => x !== ip))}>
                       <SymbolView
                         name={{
                           ios: 'minus.circle.fill',
@@ -384,11 +353,6 @@ export function Fail2banCard({ server }: { server: Server }) {
                     </Pressable>
                   </View>
                 ))}
-                {f.installed && whitelist.length === 0 && (
-                  <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-                    {tr('Пусто', 'Empty')}
-                  </ThemedText>
-                )}
                 <View style={styles.addRow}>
                   <TextInput
                     value={input}

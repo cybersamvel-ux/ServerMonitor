@@ -126,6 +126,11 @@ export default function RootLayout() {
             options={{ title: tr('Заблокированные', 'Blocked') }}
           />
           <Stack.Screen
+            name="server/[id]/trusted"
+            options={{ title: tr('Исключения из бана', 'Ban exceptions') }}
+          />
+          <Stack.Screen name="server/[id]/iptables" options={{ title: 'iptables' }} />
+          <Stack.Screen
             name="server/[id]/processes"
             options={{ title: tr('Процессы', 'Processes') }}
           />

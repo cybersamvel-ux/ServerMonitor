@@ -1,21 +1,24 @@
 import * as Haptics from 'expo-haptics';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import {
-  ActionSheetIOS,
-  ActivityIndicator,
-  Alert,
-  Platform,
-  Pressable,
-  StyleSheet,
-  View,
-} from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 
+import { FirewallRebootNotice } from '@/components/firewall-reboot';
+import { ListRow, ListSection } from '@/components/grouped-list';
+import { KeyLoginSection } from '@/components/key-login-row';
+import { RowActions, type RowAction } from '@/components/row-actions';
 import { Screen } from '@/components/screen';
+import { useServerReboot } from '@/components/server-reboot';
+import { ScreenSkeleton } from '@/components/skeleton';
 import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
-import { Skeleton } from '@/components/skeleton';
+import { confirmAction, ErrorText, notify } from '@/components/ui';
 import { useTheme } from '@/hooks/use-theme';
+import { runShell } from '@/lib/agent';
+import { pl, tr } from '@/lib/i18n';
+import { loginsCommand, parseLogins, passwordLoginsText } from '@/lib/logins';
+import { platformOf } from '@/lib/platform';
+import { useBusyState } from '@/lib/refresh-tracker';
 import {
   AUDIT_COMMAND,
   applyFix,
@@ -24,31 +27,29 @@ import {
   parseAudit,
   removeFromSudo,
   resetSshdSettings,
-  type SudoUser,
-  type Audit,
   type Check,
+  type FixKind,
+  type SudoUser,
 } from '@/lib/security';
-import { getServer, useServer } from '@/lib/servers';
+import { getServer, useServer, type Server } from '@/lib/servers';
 import { useShellQuery } from '@/lib/shell-query';
-import { tr } from '@/lib/i18n';
-import { useBusyState } from '@/lib/refresh-tracker';
 
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 } as const;
 
 const parse = (r: { stdout: string }) => parseAudit(r.stdout);
 
-const CONFIRM: Record<string, { title: string; ok: string }> = {
+const CONFIRM: Partial<Record<FixKind, { title: string; ok: string }>> = {
   'root-login': {
     title: tr('Запретить root вход по паролю?', 'Disable root password login?'),
     ok: tr('Запретить', 'Disable'),
   },
   'password-login': {
     title: tr('Выключить вход по паролю?', 'Turn off password login?'),
-    ok: tr('Выключить', 'Turn Off'),
+    ok: tr('Выключить', 'Turn off'),
   },
   'auto-updates': {
     title: tr('Включить автообновления безопасности?', 'Turn on automatic security updates?'),
-    ok: tr('Включить', 'Turn On'),
+    ok: tr('Включить', 'Turn on'),
   },
   'lock-empty': {
     title: tr('Заблокировать пароли?', 'Lock passwords?'),
@@ -56,14 +57,36 @@ const CONFIRM: Record<string, { title: string; ok: string }> = {
   },
   ntp: {
     title: tr('Включить синхронизацию времени?', 'Turn on time sync?'),
-    ok: tr('Включить', 'Turn On'),
+    ok: tr('Включить', 'Turn on'),
+  },
+  fail2ban: {
+    title: tr('Включить защиту от подбора?', 'Turn on brute-force protection?'),
+    ok: tr('Включить', 'Turn on'),
   },
 };
 
+const BUTTON: Partial<Record<FixKind, string>> = {
+  'root-login': tr('Запретить', 'Disable'),
+  'password-login': tr('Выключить', 'Turn off'),
+  'lock-empty': tr('Заблокировать', 'Lock'),
+  'open-network': tr('Открыть «Порты и файрвол»', 'Open Ports & firewall'),
+  reboot: tr('Перезагрузить', 'Reboot'),
+};
+
 const SSHD_NOTE = tr(
-  'Настройка запишется в /etc/ssh/sshd_config.d/00-servermonitor.conf и будет проверена (sshd -t). Затем приложение войдёт на сервер заново; если не получится — всё вернётся как было. Текущее подключение не прервётся.',
-  'The setting is written to /etc/ssh/sshd_config.d/00-servermonitor.conf and checked (sshd -t). Then the app logs in to the server again; if that fails, everything is rolled back. The current connection won’t drop.',
+  'После изменения приложение войдёт на сервер заново. Если не получится, всё вернётся как было.',
+  'After the change the app logs in to the server again. If that fails, everything is rolled back.',
 );
+
+/** Who still logs in with a password: they would be locked out. Best effort. */
+async function whoUsesPassword(server: Server, rootOnly: boolean) {
+  try {
+    const r = await runShell(server, loginsCommand(platformOf(server)), { root: true });
+    return passwordLoginsText(parseLogins(r.stdout).logins, rootOnly, Date.now());
+  } catch {
+    return '';
+  }
+}
 
 export default function SecurityScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -71,6 +94,21 @@ export default function SecurityScreen() {
   const theme = useTheme();
   const q = useShellQuery(id, AUDIT_COMMAND, parse, { root: true });
   const [busy, setBusy] = useBusyState<string | null>(null, 'busy');
+  const [showOk, setShowOk] = useState(false);
+  const refresh = q.refresh;
+  const { rebooting, reboot } = useServerReboot(id, refresh);
+
+  // Back from the firewall or keys screen: check again what was changed there.
+  const left = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (left.current) refresh();
+      left.current = false;
+      return () => {
+        left.current = true;
+      };
+    }, [refresh]),
+  );
 
   const audit = q.data;
   const score = audit ? auditScore(audit.checks) : null;
@@ -79,461 +117,334 @@ export default function SecurityScreen() {
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   const ok = (audit?.checks ?? []).filter((c) => c.status === 'ok');
   const unknown = (audit?.checks ?? []).filter((c) => c.status === 'unknown');
+  const critical = bad.some((c) => c.severity === 'critical');
 
-  const scoreColor =
-    score == null
-      ? theme.textSecondary
-      : score >= 85
-        ? theme.success
-        : score >= 60
-          ? theme.warning
-          : theme.danger;
-  const scoreText =
-    score == null
-      ? tr('Проверяю…', 'Checking…')
-      : bad.some((c) => c.severity === 'critical')
-        ? tr('Есть серьёзные проблемы', 'Serious problems found')
-        : bad.length
-          ? tr('Есть что улучшить', 'Room for improvement')
-          : tr('Всё в порядке', 'All good');
+  const scoreColor = critical
+    ? theme.danger
+    : bad.some((c) => c.severity === 'warning')
+      ? theme.warning
+      : theme.success;
 
-  const done = () => {
-    if (Platform.OS !== 'web')
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-  };
-
-  const run = async (check: Check, a: Audit) => {
+  const act = async (key: string, work: (s: Server) => Promise<void>) => {
     const s = getServer(id);
     if (!s) return;
-    setBusy(check.id);
+    setBusy(key);
     try {
-      await applyFix(s, check, a);
-      done();
+      await work(s);
+      if (Platform.OS !== 'web')
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e) {
-      Alert.alert(tr('Не исправлено', 'Not fixed'), e instanceof Error ? e.message : String(e));
+      notify(tr('Не получилось', "Didn't work"), e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
-      q.refresh();
+      refresh();
     }
   };
 
-  const fix = (check: Check) => {
+  const fix = async (check: Check) => {
     const s = getServer(id);
     if (!s || !audit || !check.fix) return;
-    if (check.fix === 'open-network') {
-      router.push(`/server/${id}/network`);
-      return;
-    }
-    if (check.fix === 'sudo-review') {
-      reviewSudo(check);
-      return;
-    }
+    if (check.fix === 'open-network') return router.push(`/server/${id}/network`);
+    if (check.fix === 'reboot') return void reboot();
     const blocker = fixBlocker(s, check, audit);
-    if (blocker) {
-      Alert.alert(tr('Пока нельзя', 'Not yet possible'), blocker);
-      return;
-    }
+    if (blocker) return notify(tr('Пока нельзя', 'Not yet possible'), blocker);
     const c = CONFIRM[check.fix];
+    if (!c) return;
     const sshd = check.fix === 'root-login' || check.fix === 'password-login';
-    const extra =
-      check.fix === 'password-login'
-        ? tr(
-            'Все, кто сейчас входит по паролю (например, вы с компьютера), больше не смогут. Сначала добавьте их ключи на экране «SSH-ключи».',
-            'Everyone who logs in with a password now (for example, you from a computer) won’t be able to. Add their keys on the SSH keys screen first.',
-          )
-        : '';
-    Alert.alert(
+    let who = '';
+    if (sshd) {
+      setBusy(check.id);
+      who = await whoUsesPassword(s, check.fix === 'root-login');
+      setBusy(null);
+    }
+    const sure = await confirmAction(
       c.title,
-      [check.advice, extra, sshd ? SSHD_NOTE : ''].filter(Boolean).join('\n\n'),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        ...(check.fix === 'password-login'
-          ? [
-              {
-                text: tr('SSH-ключи', 'SSH Keys'),
-                onPress: () => router.push(`/server/${id}/ssh-keys`),
-              },
-            ]
-          : []),
-        {
-          text: c.ok,
-          style: sshd ? ('destructive' as const) : ('default' as const),
-          onPress: () => run(check, audit),
-        },
-      ],
+      [check.advice, who, sshd ? SSHD_NOTE : ''].filter(Boolean).join('\n\n'),
+      c.ok,
+      sshd,
     );
+    if (sure) await act(check.id, (x) => applyFix(x, check, audit));
   };
 
-  const reviewSudo = (check: Check) => {
-    const others = (check.sudo ?? []).filter((u) => !u.me);
-    const removable = others.filter((u) => u.groups.length);
-    const manual = others.filter((u) => !u.groups.length);
-    const message = [
-      tr(
-        'Выберите, у кого забрать права администратора. Пользователь, его файлы и ключи останутся — он просто перестанет быть администратором.',
-        'Choose whose admin rights to remove. The user, their files and keys stay — they just stop being an admin.',
-      ),
-      manual.length
-        ? `${tr('Вручную (права заданы в файле)', 'By hand (rights set in a file)')}: ${manual.map((u) => `${u.user} — ${u.files.join(', ')}`).join('; ')}.`
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-    if (!removable.length) {
-      Alert.alert(tr('Права sudo', 'sudo rights'), message);
-      return;
-    }
-    const pick = (u: SudoUser) =>
-      Alert.alert(
-        tr(`Убрать ${u.user} из sudo?`, `Remove ${u.user} from sudo?`),
+  const dropSudo = async (check: Check, u: SudoUser) => {
+    const groups = u.groups.join(', ');
+    const sure = await confirmAction(
+      tr(`Забрать права администратора у ${u.user}?`, `Remove admin rights from ${u.user}?`),
+      [
         tr(
-          `${u.user} будет удалён из ${u.groups.length > 1 ? 'групп' : 'группы'} ${u.groups.join(', ')}. Если сейчас под ним кто-то работает, уже открытые сессии сохранят права до выхода.${u.files.length ? `\n\nЕщё права заданы в ${u.files.join(', ')} — этот файл нужно поправить вручную.` : ''}`,
-          `${u.user} will be removed from the ${u.groups.join(', ')} ${u.groups.length > 1 ? 'groups' : 'group'}. If someone is working as this user now, open sessions keep the rights until they log out.${u.files.length ? `\n\nRights are also set in ${u.files.join(', ')} — that file has to be edited by hand.` : ''}`,
+          `${u.user} выйдет из ${u.groups.length > 1 ? 'групп' : 'группы'} ${groups}. Сам пользователь, его файлы и ключи останутся, а открытые сессии сохранят права до выхода.`,
+          `${u.user} leaves the ${groups} ${u.groups.length > 1 ? 'groups' : 'group'}. The user, their files and keys stay; open sessions keep the rights until they log out.`,
         ),
-        [
-          { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-          {
-            text: tr('Убрать', 'Remove'),
-            style: 'destructive',
-            onPress: async () => {
-              const s = getServer(id);
-              if (!s) return;
-              setBusy(check.id);
-              try {
-                await removeFromSudo(s, u);
-                done();
-              } catch (e) {
-                Alert.alert(
-                  tr('Не получилось', 'That didn’t work'),
-                  e instanceof Error ? e.message : String(e),
-                );
-              } finally {
-                setBusy(null);
-                q.refresh();
-              }
-            },
-          },
-        ],
-      );
-    const labels = removable.map(
-      (u) => `${u.user}${u.nopasswd ? tr(' (без пароля)', ' (no password)') : ''}`,
+        u.files.length
+          ? tr(
+              `Права заданы ещё и в ${u.files.join(', ')}: этот файл нужно поправить вручную.`,
+              `Rights are also set in ${u.files.join(', ')}: edit that file by hand.`,
+            )
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      tr('Забрать', 'Remove'),
     );
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title: tr('Права sudo', 'sudo rights'),
-          message,
-          options: [...labels, tr('Отмена', 'Cancel')],
-          cancelButtonIndex: labels.length,
-        },
-        (i) => removable[i] && pick(removable[i]),
-      );
-    } else {
-      Alert.alert(tr('Права sudo', 'sudo rights'), message, [
-        ...removable.map((u, i) => ({ text: labels[i], onPress: () => pick(u) })),
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' as const },
-      ]);
-    }
+    if (sure) await act(check.id, (s) => removeFromSudo(s, u));
   };
 
-  const reset = () =>
-    Alert.alert(
-      tr('Сбросить настройки SSH от приложения?', 'Reset the app’s SSH settings?'),
+  const reset = async () => {
+    const sure = await confirmAction(
+      tr('Вернуть прежние настройки SSH?', 'Restore the previous SSH settings?'),
       tr(
-        'Файл /etc/ssh/sshd_config.d/00-servermonitor.conf будет удалён — sshd снова будет работать по своему основному конфигу (например, вход по паролю может опять включиться).',
-        'The file /etc/ssh/sshd_config.d/00-servermonitor.conf will be deleted — sshd goes back to its main config (for example, password login may turn on again).',
+        'Всё, что приложение поменяло в настройках SSH, отменится. Вход по паролю может снова включиться.',
+        'Everything the app has changed in the SSH settings is undone. Password login may turn on again.',
       ),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Сбросить', 'Reset'),
-          style: 'destructive',
-          onPress: async () => {
-            const s = getServer(id);
-            if (!s) return;
-            setBusy('reset');
-            try {
-              await resetSshdSettings(s);
-              done();
-            } catch (e) {
-              Alert.alert(
-                tr('Не получилось', 'That didn’t work'),
-                e instanceof Error ? e.message : String(e),
-              );
-            } finally {
-              setBusy(null);
-              q.refresh();
-            }
-          },
-        },
-      ],
+      tr('Вернуть', 'Restore'),
     );
+    if (sure) await act('reset', resetSshdSettings);
+  };
+
+  const actionsOf = (c: Check): RowAction[] => {
+    if (c.fix === 'sudo-review')
+      return (c.sudo ?? [])
+        .filter((u) => !u.me && u.groups.length)
+        .map((u) => ({
+          icon: { ios: 'person.badge.minus', android: 'person_remove', web: 'person_remove' },
+          label: tr(`Забрать права у ${u.user}`, `Remove from ${u.user}`),
+          danger: true,
+          onPress: () => void dropSudo(c, u),
+        }));
+    if (!c.fix) return [];
+    return [
+      {
+        icon:
+          c.fix === 'open-network'
+            ? { ios: 'arrow.right', android: 'arrow_forward', web: 'arrow_forward' }
+            : c.fix === 'reboot'
+              ? { ios: 'arrow.clockwise', android: 'restart_alt', web: 'restart_alt' }
+              : { ios: 'checkmark.shield.fill', android: 'verified_user', web: 'verified_user' },
+        label: BUTTON[c.fix] ?? tr('Включить', 'Turn on'),
+        onPress: () => void fix(c),
+      },
+    ];
+  };
 
   return (
-    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
-      <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
-        <View style={styles.head}>
-          <View style={[styles.scoreBox, { borderColor: scoreColor }]}>
-            {score == null ? (
-              <Skeleton width={34} height={22} />
-            ) : (
+    <Screen refreshing={q.loading && !!audit} onRefresh={refresh}>
+      <ErrorText error={q.error} />
+      {!audit && q.loading && <ScreenSkeleton card={90} sections={[4]} />}
+
+      {audit && score != null && (
+        <View style={[styles.card, { backgroundColor: theme.backgroundElement }]}>
+          <View style={styles.head}>
+            <View style={[styles.scoreBox, { borderColor: scoreColor }]}>
               <ThemedText style={[styles.score, { color: scoreColor }]}>{score}</ThemedText>
-            )}
-          </View>
-          <View style={styles.flex}>
-            <ThemedText style={styles.title}>{scoreText}</ThemedText>
-            <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
-              {audit
-                ? bad.length
+            </View>
+            <View style={styles.flex}>
+              <ThemedText style={styles.title}>
+                {critical
+                  ? tr('Сервер легко взломать', 'The server is easy to break into')
+                  : bad.length
+                    ? tr('Есть что улучшить', 'Room for improvement')
+                    : tr('Всё в порядке', 'All good')}
+              </ThemedText>
+              <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
+                {bad.length
                   ? tr(
-                      `${bad.length} из ${bad.length + ok.length} проверок требуют внимания`,
-                      `${bad.length} of ${bad.length + ok.length} checks need attention`,
+                      `${bad.length} ${pl(bad.length, 'проверка не пройдена', 'проверки не пройдены', 'проверок не пройдено', '', '')} из ${bad.length + ok.length}`,
+                      `${bad.length} of ${bad.length + ok.length} checks failed`,
                     )
-                  : tr(`Все ${ok.length} проверок пройдены`, `All ${ok.length} checks passed`)
-                : tr(
-                    `Проверяю ${server?.name ?? 'сервер'}: SSH, файрвол, обновления, учётные записи`,
-                    `Checking ${server?.name ?? 'the server'}: SSH, firewall, updates, accounts`,
-                  )}
-            </ThemedText>
+                  : tr(`Пройдены все проверки: ${ok.length}`, `All ${ok.length} checks passed`)}
+              </ThemedText>
+            </View>
           </View>
         </View>
-        {score != null && (
-          <View style={[styles.track, { backgroundColor: theme.backgroundSelected }]}>
-            <View style={[styles.fill, { width: `${score}%`, backgroundColor: scoreColor }]} />
-          </View>
-        )}
-      </View>
+      )}
 
-      <ErrorText error={q.error} />
+      {server && audit && server.authType !== 'key' && <KeyLoginSection server={server} />}
+      <FirewallRebootNotice serverId={id} onDone={refresh} />
 
       {bad.length > 0 && (
-        <Group title={tr('Требует внимания', 'Needs attention')}>
-          {bad.map((c, i) => (
+        <ListSection header={tr('Стоит исправить', 'Worth fixing')}>
+          {bad.map((c) => (
             <CheckRow
               key={c.id}
               check={c}
-              first={i === 0}
-              busy={busy === c.id}
-              disabled={!!busy}
-              onFix={() => fix(c)}
+              busy={busy === c.id || (c.fix === 'reboot' && !!rebooting)}
+              disabled={!!busy || !!rebooting}
+              detail={(c.fix === 'reboot' && rebooting) || c.detail}
+              actions={actionsOf(c)}
             />
           ))}
-        </Group>
-      )}
-
-      {ok.length > 0 && (
-        <Group title={tr('В порядке', 'OK')}>
-          {ok.map((c, i) => (
-            <CheckRow key={c.id} check={c} first={i === 0} />
-          ))}
-        </Group>
+        </ListSection>
       )}
 
       {unknown.length > 0 && (
-        <Group title={tr('Не удалось проверить', 'Couldn’t check')}>
-          {unknown.map((c, i) => (
-            <CheckRow key={c.id} check={c} first={i === 0} />
+        <ListSection header={tr('Не удалось проверить', "Couldn't check")}>
+          {unknown.map((c) => (
+            <CheckRow key={c.id} check={c} detail={c.detail} />
           ))}
-        </Group>
+        </ListSection>
       )}
 
-      {audit?.ownSshdConf && (
-        <Pressable
-          disabled={!!busy}
-          onPress={reset}
-          style={({ pressed }) => [
-            styles.card,
-            styles.resetRow,
-            { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.7 : 1 },
-          ]}>
-          <View style={styles.flex}>
-            <ThemedText style={[styles.rowTitle, { color: theme.danger }]}>
-              {tr('Сбросить настройки SSH от приложения', 'Reset the app’s SSH settings')}
-            </ThemedText>
-            <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-              {tr(
-                'удалить 00-servermonitor.conf и вернуть основной конфиг sshd',
-                'delete 00-servermonitor.conf and go back to the main sshd config',
-              )}
-            </ThemedText>
-          </View>
-          {busy === 'reset' && <ActivityIndicator />}
-        </Pressable>
+      {ok.length > 0 && (
+        <ListSection
+          header={`${tr('В порядке', 'Passed')} · ${ok.length}`}
+          collapsed={!showOk && bad.length > 0}
+          onHeaderPress={bad.length ? () => setShowOk((x) => !x) : undefined}>
+          {ok.map((c) => (
+            <CheckRow key={c.id} check={c} detail={c.detail} />
+          ))}
+        </ListSection>
       )}
 
-      <Group title={tr('Инструменты', 'Tools')}>
-        <ToolRow
-          first
+      <ListSection header={tr('Ещё', 'More')}>
+        <ListRow
+          key="keys"
+          icon={{ ios: 'key.fill', android: 'key', web: 'key' }}
+          iconColor="#0A84FF"
+          title={tr('SSH-ключи', 'SSH keys')}
+          subtitle={tr('Кто может войти без пароля', 'Who can log in without a password')}
+          onPress={() => router.push(`/server/${id}/ssh-keys`)}
+          chevron
+        />
+        <ListRow
+          key="logins"
+          icon={{ ios: 'person.badge.clock.fill', android: 'history', web: 'history' }}
+          iconColor="#5E5CE6"
+          title={tr('Кто заходил', 'Logins')}
+          subtitle={tr(
+            'Входы, попытки и блокировка адресов',
+            'Logins, attempts, blocking addresses',
+          )}
+          onPress={() => router.push(`/server/${id}/logins`)}
+          chevron
+        />
+        <ListRow
+          key="trusted"
+          icon={{ ios: 'hand.raised.fill', android: 'back_hand', web: 'back_hand' }}
+          iconColor="#30B0C7"
+          title={tr('Исключения из бана', 'Ban exceptions')}
+          subtitle={tr('Адреса, которые нельзя заблокировать', 'Addresses that are never banned')}
+          onPress={() => router.push(`/server/${id}/trusted`)}
+          chevron
+        />
+        <ListRow
+          key="iptables"
+          icon={{ ios: 'line.3.horizontal.decrease', android: 'filter_list', web: 'filter_list' }}
+          iconColor="#FF6482"
+          title="iptables"
+          subtitle={tr(
+            'Все правила сервера, свои правила',
+            'All rules of the server, your own rules',
+          )}
+          onPress={() => router.push(`/server/${id}/iptables`)}
+          chevron
+        />
+        <ListRow
+          key="port"
           icon={{ ios: 'number', android: 'tag', web: 'tag' }}
+          iconColor="#8E8E93"
           title={tr('Порт SSH', 'SSH port')}
-          subtitle={tr(
-            `сейчас ${server?.port ?? 22} — перевести на другой без потери доступа`,
-            `now ${server?.port ?? 22} — move to another without losing access`,
-          )}
+          value={String(server?.port ?? 22)}
           onPress={() => router.push(`/server/${id}/ssh-port`)}
+          chevron
         />
-        <ToolRow
-          icon={{ ios: 'lock.shield', android: 'shield', web: 'shield' }}
+        <ListRow
+          key="2fa"
+          icon={{ ios: 'lock.shield.fill', android: 'shield', web: 'shield' }}
+          iconColor="#34C759"
           title={tr('Двухфакторный вход', 'Two-factor login')}
-          subtitle={tr('пароль + код из аутентификатора', 'password + authenticator code')}
+          subtitle={tr('Пароль и код из аутентификатора', 'Password and an authenticator code')}
           onPress={() => router.push(`/server/${id}/two-factor`)}
+          chevron
         />
-        <ToolRow
-          icon={{ ios: 'list.bullet.rectangle', android: 'list_alt', web: 'list_alt' }}
+        <ListRow
+          key="log"
+          icon={{ ios: 'list.bullet.rectangle.fill', android: 'list_alt', web: 'list_alt' }}
+          iconColor="#FF9500"
           title={tr('Журнал действий', 'Action log')}
-          subtitle={tr(
-            'что делалось на этом сервере с телефона',
-            'what was done on this server from the phone',
-          )}
+          subtitle={tr('Что меняли на сервере с телефона', 'What was changed from the phone')}
           onPress={() => router.push({ pathname: '/action-log', params: { serverId: id } })}
+          chevron
         />
-      </Group>
-
-      {audit && (
-        <ThemedText style={[styles.small, styles.footer, { color: theme.textSecondary }]}>
-          {tr(
-            'Проверка только читает настройки. Сервер меняется лишь по кнопке «Исправить» и после подтверждения.',
-            'The audit only reads settings. The server changes only when you tap Fix and confirm.',
-          )}
-        </ThemedText>
-      )}
+        {audit?.ownSshdConf && (
+          <ListRow
+            key="reset"
+            icon={{ ios: 'arrow.uturn.backward', android: 'undo', web: 'undo' }}
+            iconColor="#FF3B30"
+            title={tr('Вернуть прежние настройки SSH', 'Restore the previous SSH settings')}
+            titleColor={theme.danger}
+            subtitle={tr('Отменит то, что поменяло приложение', 'Undoes what the app has changed')}
+            right={busy === 'reset' ? <ActivityIndicator /> : undefined}
+            onPress={busy ? undefined : () => void reset()}
+          />
+        )}
+      </ListSection>
     </Screen>
   );
 }
 
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
-  const theme = useTheme();
-  return (
-    <View style={styles.group}>
-      <ThemedText style={[styles.groupTitle, { color: theme.textSecondary }]}>
-        {title.toUpperCase()}
-      </ThemedText>
-      <View style={[styles.list, { backgroundColor: theme.backgroundElement }]}>{children}</View>
-    </View>
-  );
-}
-
-function ToolRow({
-  icon,
-  title,
-  subtitle,
-  first,
-  onPress,
-}: {
-  icon: SymbolViewProps['name'];
-  title: string;
-  subtitle?: string;
-  first?: boolean;
-  onPress: () => void;
-}) {
-  const theme = useTheme();
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.row,
-        styles.toolRow,
-        !first && styles.rowLine,
-        { borderTopColor: theme.border },
-        pressed && { backgroundColor: theme.backgroundSelected },
-      ]}>
-      <SymbolView name={icon} size={22} tintColor={theme.accent} style={styles.rowIcon} />
-      <View style={styles.flex}>
-        <ThemedText style={styles.rowTitle}>{title}</ThemedText>
-        {subtitle && (
-          <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{subtitle}</ThemedText>
-        )}
-      </View>
-      <SymbolView
-        name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
-        size={14}
-        tintColor={theme.textSecondary}
-      />
-    </Pressable>
-  );
-}
-
+/** One check; a failed one tells why it matters on a tap and has its fix at hand. */
 function CheckRow({
   check,
-  first,
+  detail,
   busy,
   disabled,
-  onFix,
+  actions = [],
 }: {
   check: Check;
-  first: boolean;
+  detail: string;
   busy?: boolean;
   disabled?: boolean;
-  onFix?: () => void;
+  actions?: RowAction[];
 }) {
   const theme = useTheme();
-  const color =
-    check.status === 'ok'
-      ? theme.success
-      : check.status === 'unknown'
-        ? theme.textSecondary
-        : check.severity === 'critical'
-          ? theme.danger
-          : check.severity === 'warning'
-            ? theme.warning
-            : theme.textSecondary;
-  const icon: SymbolViewProps['name'] =
-    check.status === 'ok'
-      ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
-      : check.status === 'unknown'
-        ? { ios: 'questionmark.circle', android: 'help', web: 'help' }
-        : check.severity === 'critical'
-          ? { ios: 'xmark.octagon.fill', android: 'dangerous', web: 'dangerous' }
-          : check.severity === 'warning'
-            ? { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' }
-            : { ios: 'info.circle.fill', android: 'info', web: 'info' };
   const bad = check.status === 'bad';
-
+  const [open, setOpen] = useState(false);
+  // With nothing to tap, the advice is all there is: shown at once.
+  const advice = bad ? check.advice : undefined;
+  const shown = !!advice && (open || !actions.length);
+  const [icon, color]: [SymbolViewProps['name'], string] =
+    check.status === 'ok'
+      ? [
+          { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' },
+          theme.success,
+        ]
+      : check.status === 'unknown'
+        ? [{ ios: 'questionmark.circle.fill', android: 'help', web: 'help' }, theme.textSecondary]
+        : check.severity === 'critical'
+          ? [{ ios: 'xmark.octagon.fill', android: 'dangerous', web: 'dangerous' }, theme.danger]
+          : check.severity === 'warning'
+            ? [
+                { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' },
+                theme.warning,
+              ]
+            : [{ ios: 'info.circle.fill', android: 'info', web: 'info' }, theme.accent];
   return (
-    <View style={[styles.row, !first && styles.rowLine, { borderTopColor: theme.border }]}>
-      <SymbolView name={icon} size={22} tintColor={color} style={styles.rowIcon} />
+    <Pressable
+      disabled={!advice || !actions.length}
+      onPress={() => setOpen((x) => !x)}
+      accessibilityState={advice ? { expanded: shown } : undefined}
+      style={styles.row}>
+      <View style={styles.icon}>
+        <SymbolView name={icon} size={22} tintColor={color} />
+      </View>
       <View style={styles.flex}>
         <ThemedText style={styles.rowTitle}>{check.title}</ThemedText>
-        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>
-          {check.detail}
-        </ThemedText>
-        {bad && check.advice && (
+        <ThemedText style={[styles.small, { color: theme.textSecondary }]}>{detail}</ThemedText>
+        {shown && (
           <ThemedText style={[styles.small, styles.advice, { color: theme.textSecondary }]}>
-            {check.advice}
+            {advice}
           </ThemedText>
         )}
-        {bad && check.fix && onFix && (
-          <Pressable
-            disabled={disabled}
-            onPress={onFix}
-            style={({ pressed }) => [
-              styles.fixButton,
-              {
-                backgroundColor: theme.accent,
-                opacity: disabled && !busy ? 0.4 : pressed ? 0.8 : 1,
-              },
-            ]}>
-            {busy ? (
-              <ActivityIndicator color="#fff" size="small" />
-            ) : (
-              <ThemedText style={styles.fixText}>
-                {check.fix === 'open-network'
-                  ? tr('Открыть «Порты и файрвол»', 'Open Ports & firewall')
-                  : check.fix === 'sudo-review'
-                    ? tr('Проверить список', 'Review list')
-                    : tr('Исправить', 'Fix')}
-              </ThemedText>
-            )}
-          </Pressable>
-        )}
+        {actions.length > 0 && <RowActions actions={actions} disabled={disabled} />}
       </View>
-    </View>
+      {busy && <ActivityIndicator />}
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  card: { borderRadius: 16, padding: 16, gap: 12 },
+  card: { borderRadius: 16, padding: 16 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   scoreBox: {
     width: 56,
@@ -545,30 +456,9 @@ const styles = StyleSheet.create({
   },
   score: { fontSize: 22, lineHeight: 26, fontWeight: '700', fontVariant: ['tabular-nums'] },
   title: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
-  sub: { fontSize: 13, lineHeight: 18 },
   small: { fontSize: 13, lineHeight: 18 },
-  track: { height: 6, borderRadius: 3, overflow: 'hidden' },
-  fill: { height: 6, borderRadius: 3 },
-  group: { gap: 6 },
-  groupTitle: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
-  list: { borderRadius: 16, overflow: 'hidden' },
   row: { flexDirection: 'row', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
-  rowLine: { borderTopWidth: StyleSheet.hairlineWidth },
-  toolRow: { alignItems: 'center' },
-  rowIcon: { width: 22, height: 22, marginTop: 1 },
-  rowTitle: { fontSize: 16, lineHeight: 21, fontWeight: '500' },
-  advice: { marginTop: 4 },
-  fixButton: {
-    alignSelf: 'flex-start',
-    marginTop: 10,
-    minWidth: 110,
-    height: 34,
-    paddingHorizontal: 14,
-    borderRadius: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fixText: { color: '#fff', fontSize: 14, lineHeight: 18, fontWeight: '600' },
-  resetRow: { flexDirection: 'row', alignItems: 'center' },
-  footer: { textAlign: 'center', paddingHorizontal: 16 },
+  icon: { width: 30, alignItems: 'center', paddingTop: 1 },
+  rowTitle: { fontSize: 17, lineHeight: 22 },
+  advice: { marginTop: 6 },
 });

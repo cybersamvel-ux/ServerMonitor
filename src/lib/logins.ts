@@ -423,3 +423,20 @@ export function agoText(ms: number, now: number) {
   const d = Math.floor(h / 24);
   return `${d} ${pl(d, 'день', 'дня', 'дней', 'day', 'days')} ${back}`;
 }
+
+/** Who still comes in with a password, for the question before turning it off; '' = nobody. */
+export function passwordLoginsText(logins: Login[], rootOnly: boolean, now: number) {
+  const list = logins.filter(
+    (l) =>
+      (l.method === 'password' || l.method.startsWith('keyboard-interactive')) &&
+      (!rootOnly || l.user === 'root'),
+  );
+  if (!list.length) return '';
+  const n = list.reduce((s, l) => s + l.count, 0);
+  const from = new Set(list.map((l) => l.ip)).size;
+  const last = Math.max(...list.map((l) => l.last));
+  return tr(
+    `За неделю по паролю входили ${n} ${pl(n, 'раз', 'раза', 'раз', '', '')} с ${from} ${pl(from, 'адреса', 'адресов', 'адресов', '', '')}${last ? `, последний раз ${agoText(last, now)}` : ''}. Если это вы с компьютера, сначала добавьте его ключ на экране «SSH-ключи».`,
+    `Someone logged in with a password ${n} ${n === 1 ? 'time' : 'times'} this week from ${from} ${from === 1 ? 'address' : 'addresses'}${last ? `, last ${agoText(last, now)}` : ''}. If that is you on a computer, add its key on the SSH keys screen first.`,
+  );
+}
