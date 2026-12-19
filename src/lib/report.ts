@@ -92,8 +92,8 @@ export function buildReport(o: {
   let note: string | undefined;
   if (cleared > start * 1000)
     note = tr(
-      `Историю алертов очистили ${when(cleared / 1000)}, более ранних в отчёте нет.`,
-      `The alert history was cleared on ${when(cleared / 1000)}, earlier ones are not in the report.`,
+      `Алерты до ${when(cleared / 1000)} удалены из истории, в отчёте их нет.`,
+      `Alerts up to ${when(cleared / 1000)} were cleared and are not in the report.`,
     );
   else if (o.events && eventsTruncated(o.events, start * 1000))
     note = tr(

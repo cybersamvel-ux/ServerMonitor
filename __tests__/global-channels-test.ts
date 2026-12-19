@@ -218,6 +218,5 @@ describe('what is wrong now', () => {
     ];
     expect(firingNow(list, null).map((e) => e.ts)).toEqual([4, 3]);
     expect(firingNow(list, new Set(['b'])).map((e) => e.ts)).toEqual([3]);
-    expect(firingNow(list, null, 3).map((e) => e.ts)).toEqual([4]);
   });
 });

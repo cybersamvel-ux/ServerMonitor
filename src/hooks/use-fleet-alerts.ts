@@ -26,7 +26,7 @@ async function ask(s: Server): Promise<FleetAlerts> {
   const { rules } = await runAgent<{ rules: AlertRule[] }>(s, ['alerts', 'get'], { root: true });
   const events = await runAgent<AlertEvent[] | null>(s, ['alerts', 'events']);
   const on = new Set(rules.filter((r) => r.enabled).map((r) => r.id));
-  return { rules, firing: firingNow(events ?? [], on, s.eventsClearedAt) };
+  return { rules, firing: firingNow(events ?? [], on) };
 }
 
 /** Asks again when the app itself closed the connection (background, network change). */

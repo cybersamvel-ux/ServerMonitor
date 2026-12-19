@@ -1,244 +1,231 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 
+import { Button } from '@/components/button';
+import { ListRow, ListSection } from '@/components/grouped-list';
+import { HeaderActions } from '@/components/header-actions';
 import { Screen } from '@/components/screen';
 import { SegmentedControl } from '@/components/segmented-control';
-import { HeaderActions } from '@/components/header-actions';
-import { ThemedText } from '@/components/themed-text';
-import { ErrorText } from '@/components/ui';
 import { ScreenSkeleton } from '@/components/skeleton';
-import { useTheme } from '@/hooks/use-theme';
+import { ThemedText } from '@/components/themed-text';
+import { confirmAction, ErrorText } from '@/components/ui';
 import { useAgentAction } from '@/hooks/use-agent-action';
+import { useTheme } from '@/hooks/use-theme';
 import { agentAtLeast, useAgentQuery, type AgentVersion } from '@/lib/agent';
 import { alertAbout, alertHref } from '@/lib/alert-links';
-import { eventMessage, type AlertEvent } from '@/lib/alerts';
+import type { AlertEvent, AlertRule } from '@/lib/alerts';
+import { tr } from '@/lib/i18n';
+import { byDay, incidentsOf, incidentTexts, incidentTime, type Incident } from '@/lib/incidents';
+import { useNow } from '@/lib/maintenance';
 import { allServers, updateServer, useServer } from '@/lib/servers';
-import { isEn, locale, pl, tr } from '@/lib/i18n';
 
-type Filter = 'all' | 'firing' | 'resolved';
+type Filter = 'all' | 'problems' | 'info';
 
-function dayLabel(ts: number) {
-  const d = new Date(ts);
-  const today = new Date();
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((start(today) - start(d)) / 86_400_000);
-  if (diff === 0) return tr('Сегодня', 'Today');
-  if (diff === 1) return tr('Вчера', 'Yesterday');
-  return d.toLocaleDateString(locale, {
-    day: 'numeric',
-    month: 'long',
-    ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
-  });
-}
+/** Entries shown at first and added by each «show more». */
+const PAGE = 40;
 
-const time = (ts: number) =>
-  new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-
+/** What went wrong on the server: now and before, a problem with its end in one row. */
 export default function AlertHistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const server = useServer(id);
+  const now = useNow();
   const version = useAgentQuery<AgentVersion>(id, ['version']);
-  const q = useAgentQuery<AlertEvent[]>(id, ['alerts', 'events'], { pollMs: 30_000 });
+  const rules = useAgentQuery<{ rules: AlertRule[] }>(id, ['alerts', 'get'], { root: true });
+  const q = useAgentQuery<AlertEvent[] | null>(id, ['alerts', 'events'], { pollMs: 30_000 });
   const { run, busy } = useAgentAction(id);
   const [filter, setFilter] = useState<Filter>('all');
+  const [limit, setLimit] = useState(PAGE);
 
-  const clearedAt = server?.eventsClearedAt ?? 0;
-  const all = (q.data ?? []).filter((e) => e.ts > clearedAt).sort((a, b) => b.ts - a.ts);
-  const shown = all.filter((e) => filter === 'all' || e.state === filter);
-  const firingCount = all.filter((e) => e.state === 'firing').length;
+  const loaded = q.updatedAt != null;
+  const events = q.data;
+  const ruleList = rules.data?.rules;
+  const clearedAt = server?.eventsClearedAt;
+  const all = useMemo(() => {
+    const on = ruleList ? new Set(ruleList.filter((r) => r.enabled).map((r) => r.id)) : null;
+    return incidentsOf(events ?? [], on, clearedAt);
+  }, [events, ruleList, clearedAt]);
+  const active = all.filter((x) => x.kind === 'active');
+  const past = all.filter((x) => x.kind !== 'active');
+  const infos = past.filter((x) => x.kind === 'info').length;
+  const mixed = infos > 0 && infos < all.length;
+  const shown = past.filter(
+    (x) => !mixed || filter === 'all' || (filter === 'info') === (x.kind === 'info'),
+  );
+  const days = byDay(shown.slice(0, limit), now);
 
-  // Group by day, newest first.
-  const days: { label: string; items: AlertEvent[] }[] = [];
-  for (const e of shown) {
-    const label = dayLabel(e.ts);
-    const last = days[days.length - 1];
-    if (last?.label === label) last.items.push(e);
-    else days.push({ label, items: [e] });
-  }
-
-  const open = (e: AlertEvent) => {
-    if (server) router.push(alertHref(server, alertAbout(e), allServers()));
+  const open = (x: Incident) => {
+    if (!server) return;
+    const about = { ...alertAbout(x.event), state: x.kind === 'active' ? 'firing' : 'resolved' };
+    router.push(alertHref(server, about, allServers()));
   };
 
-  const clear = () =>
-    Alert.alert(
+  const clear = async () => {
+    const ok = await confirmAction(
       tr('Очистить историю?', 'Clear history?'),
-      tr(
-        'Все записи о срабатываниях на этом сервере будут удалены.',
-        'All alert records on this server will be deleted.',
-      ),
-      [
-        { text: tr('Отмена', 'Cancel'), style: 'cancel' },
-        {
-          text: tr('Очистить', 'Clear'),
-          style: 'destructive',
-          onPress: async () => {
-            const now = Date.now();
-            // New agents wipe the file; older ones keep it, so hide everything up to now.
-            if (agentAtLeast(version.data?.version, '0.2.2')) {
-              if (!(await run(['alerts', 'events', 'clear']))) return;
-            }
-            updateServer(id, { eventsClearedAt: now });
-            q.refresh();
-          },
-        },
-      ],
+      active.length
+        ? tr(
+            'Удалятся все завершённые записи. То, что ещё не прошло, останется.',
+            'All finished records are deleted. What is still going on stays.',
+          )
+        : tr(
+            'Все записи на этом сервере будут удалены.',
+            'All records on this server are deleted.',
+          ),
+      tr('Очистить', 'Clear'),
     );
+    if (!ok) return;
+    // The server's own time of the newest record: the phone's clock may be ahead, and then
+    // alerts that come next would be hidden too.
+    const newest = Math.max(0, ...(events ?? []).map((e) => e.ts));
+    // Agents before 0.4.4 would drop running problems as well (before 0.2.2 drop nothing):
+    // there the finished ones are only hidden in the app.
+    const min = active.length ? '0.4.4' : '0.2.2';
+    if (agentAtLeast(version.data?.version, min) && !(await run(['alerts', 'events', 'clear'])))
+      return;
+    updateServer(id, { eventsClearedAt: newest });
+    q.refresh();
+  };
+
+  const row = (x: Incident) => {
+    const { title, text } = incidentTexts(x);
+    return (
+      <ListRow
+        key={x.key}
+        {...lookOf(x, theme.danger)}
+        title={title}
+        subtitle={text}
+        extra={
+          <ThemedText style={[styles.time, { color: theme.textSecondary }]}>
+            {incidentTime(x, now)}
+          </ThemedText>
+        }
+        onPress={() => open(x)}
+        chevron
+      />
+    );
+  };
 
   return (
-    <Screen refreshing={q.loading && !!q.data} onRefresh={q.refresh}>
+    <Screen
+      refreshing={q.loading && loaded}
+      onRefresh={() => {
+        q.refresh();
+        rules.refresh();
+      }}>
       <HeaderActions
-        actions={[
-          ...(all.length > 0
+        actions={
+          past.length
             ? [
                 {
-                  icon: { ios: 'trash', android: 'delete' } as const,
+                  icon: { ios: 'trash', android: 'delete' },
                   label: tr('Очистить историю', 'Clear history'),
-                  color: theme.danger,
-                  disabled: !!busy,
-                  onPress: clear,
+                  disabled: !!busy || !version.data,
+                  onPress: () => void clear(),
                 },
               ]
-            : []),
-        ]}
+            : []
+        }
       />
       <ErrorText error={q.error} />
-      {q.loading && !q.data && <ScreenSkeleton sections={[6]} />}
+      {!loaded && !q.error && <ScreenSkeleton sections={[6]} />}
 
-      {q.data && all.length === 0 && (
+      {loaded && all.length === 0 && (
         <View style={styles.empty}>
           <SymbolView
             name={{ ios: 'checkmark.seal', android: 'verified', web: 'verified' }}
             size={44}
             tintColor={theme.textSecondary}
           />
-          <ThemedText style={styles.emptyTitle}>{tr('Срабатываний нет', 'No alerts')}</ThemedText>
-          <ThemedText style={[styles.sub, styles.center, { color: theme.textSecondary }]}>
+          <ThemedText style={styles.emptyTitle}>{tr('Алертов нет', 'No alerts')}</ThemedText>
+          <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
             {tr(
-              'Когда сработает правило — или проблема пройдёт, — запись появится здесь.',
-              'When a rule fires — or the problem clears — a record will appear here.',
+              'Когда что-то случится, запись появится здесь и останется после того, как всё наладится.',
+              'When something happens, a record appears here and stays after it is over.',
             )}
           </ThemedText>
         </View>
       )}
 
-      {all.length > 0 && (
-        <>
-          <SegmentedControl
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'all', label: `${tr('Все', 'All')} · ${all.length}` },
-              { value: 'firing', label: `${tr('Сработало', 'Fired')} · ${firingCount}` },
-              { value: 'resolved', label: tr('Прошло', 'Resolved') },
-            ]}
-          />
-          {days.length === 0 && (
-            <ThemedText style={[styles.sub, styles.center, { color: theme.textSecondary }]}>
-              {tr('Нет записей', 'No records')}
-            </ThemedText>
+      {active.length > 0 && (
+        <ListSection header={tr(`Сейчас · ${active.length}`, `Now · ${active.length}`)}>
+          {active.map(row)}
+        </ListSection>
+      )}
+
+      {mixed && (
+        <SegmentedControl
+          value={filter}
+          onChange={(f) => {
+            setFilter(f);
+            setLimit(PAGE);
+          }}
+          options={[
+            { value: 'all', label: tr('Все', 'All') },
+            { value: 'problems', label: tr('Проблемы', 'Problems') },
+            { value: 'info', label: tr('События', 'Events') },
+          ]}
+        />
+      )}
+      {days.map((d) => (
+        <ListSection key={d.label} header={d.label}>
+          {d.items.map(row)}
+        </ListSection>
+      ))}
+      {shown.length > limit && (
+        <Button
+          title={tr(
+            `Показать ещё (${shown.length - limit})`,
+            `Show more (${shown.length - limit})`,
           )}
-          {days.map((d) => (
-            <View key={d.label} style={styles.group}>
-              <ThemedText style={[styles.groupHeader, { color: theme.textSecondary }]}>
-                {d.label.toUpperCase()} · {d.items.length}{' '}
-                {pl(d.items.length, 'событие', 'события', 'событий', 'event', 'events')}
-              </ThemedText>
-              <View style={[styles.groupBody, { backgroundColor: theme.backgroundElement }]}>
-                {d.items.map((e, i) => {
-                  const firing = e.state === 'firing';
-                  const info = e.state === 'info';
-                  return (
-                    <View key={e.id}>
-                      {i > 0 && (
-                        <View style={[styles.separator, { backgroundColor: theme.border }]} />
-                      )}
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => open(e)}
-                        style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
-                        <SymbolView
-                          name={
-                            info
-                              ? { ios: 'person.badge.key.fill', android: 'key', web: 'key' }
-                              : firing
-                                ? {
-                                    ios: 'exclamationmark.triangle.fill',
-                                    android: 'warning',
-                                    web: 'warning',
-                                  }
-                                : {
-                                    ios: 'checkmark.circle.fill',
-                                    android: 'check_circle',
-                                    web: 'check_circle',
-                                  }
-                          }
-                          size={18}
-                          tintColor={info ? theme.accent : firing ? theme.danger : theme.success}
-                        />
-                        <View style={styles.flex}>
-                          <ThemedText style={styles.title}>{eventMessage(e)}</ThemedText>
-                          <ThemedText
-                            style={[styles.sub, { color: theme.textSecondary }]}
-                            numberOfLines={1}>
-                            {info
-                              ? tr('событие', 'event')
-                              : firing
-                                ? tr('сработало', 'fired')
-                                : tr('прошло', 'resolved')}
-                            {/* Default rules have Russian names; the English message says enough. */}
-                            {e.title
-                              ? ` · ${isEn && e.titleEn ? e.titleEn : e.title}`
-                              : e.ruleName && !(isEn && e.ruleId.startsWith('default-'))
-                                ? ` · ${e.ruleName}`
-                                : ''}
-                          </ThemedText>
-                        </View>
-                        <ThemedText style={[styles.time, { color: theme.textSecondary }]}>
-                          {time(e.ts)}
-                        </ThemedText>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-              </View>
-            </View>
-          ))}
-          <ThemedText style={[styles.footer, { color: theme.textSecondary }]}>
-            {tr(
-              'Агент хранит последние записи на сервере. Список обновляется сам.',
-              'The agent keeps the latest records on the server. The list updates automatically.',
-            )}
-          </ThemedText>
-        </>
+          variant="secondary"
+          onPress={() => setLimit((x) => x + PAGE)}
+        />
+      )}
+      {all.length > 0 && (
+        <ThemedText style={[styles.sub, { color: theme.textSecondary }]}>
+          {tr(
+            'Нажмите на запись, чтобы открыть то, чего она касается. Агент хранит последние 200 событий.',
+            'Tap a record to open what it is about. The agent keeps the last 200 events.',
+          )}
+        </ThemedText>
       )}
     </Screen>
   );
 }
 
+function lookOf(x: Incident, danger: string) {
+  if (x.kind === 'active')
+    return {
+      icon: { ios: 'exclamationmark.triangle.fill', android: 'warning', web: 'warning' },
+      iconColor: danger,
+    } as const;
+  if (x.kind === 'over')
+    return {
+      icon: { ios: 'checkmark', android: 'check', web: 'check' },
+      iconColor: '#34C759',
+    } as const;
+  if (x.kind === 'off')
+    return {
+      icon: { ios: 'bell.slash.fill', android: 'notifications_off', web: 'notifications_off' },
+      iconColor: '#8E8E93',
+    } as const;
+  return alertAbout(x.event).metric === 'login_new'
+    ? ({
+        icon: { ios: 'key.fill', android: 'key', web: 'key' },
+        iconColor: '#0A84FF',
+      } as const)
+    : ({
+        icon: { ios: 'info', android: 'info', web: 'info' },
+        iconColor: '#0A84FF',
+      } as const);
+}
+
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  center: { textAlign: 'center' },
-  loader: { marginTop: 24 },
   empty: { alignItems: 'center', gap: 8, paddingTop: 60, paddingHorizontal: 24 },
   emptyTitle: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
-  group: { gap: 6 },
-  groupHeader: { fontSize: 13, lineHeight: 18, marginLeft: 16 },
-  groupBody: { borderRadius: 12, overflow: 'hidden' },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: 46 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  title: { fontSize: 15, lineHeight: 20 },
-  sub: { fontSize: 13, lineHeight: 18 },
+  sub: { fontSize: 13, lineHeight: 18, textAlign: 'center' },
   time: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
-  footer: { fontSize: 12, lineHeight: 16, textAlign: 'center', marginTop: 4 },
 });

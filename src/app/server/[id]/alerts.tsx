@@ -415,7 +415,7 @@ export default function AlertsScreen() {
   const evs = (events.data ?? []).filter((e) => e.ts > clearedAt).sort((a, b) => b.ts - a.ts);
   // A rule turned off or deleted while firing never resolves (agents before 0.3.6): not firing.
   const savedOn = q.data ? new Set(q.data.rules.filter((r) => r.enabled).map((r) => r.id)) : null;
-  const firing = firingNow(events.data ?? [], savedOn, clearedAt);
+  const firing = firingNow(events.data ?? [], savedOn);
   const daemonDown = !!info.data && !info.data.daemonRunning;
   const statusColor =
     daemonDown || firing.length ? theme.danger : muted ? theme.textSecondary : theme.success;

@@ -30,7 +30,7 @@ export type Server = {
   mutedUntil?: number;
   /** When this phone's SSH key was added to the server and a login with it checked. */
   deviceKeyInstalled?: number;
-  /** History before this moment is hidden (for agents that can't clear it). */
+  /** Finished alerts up to this moment (the server's clock) are cleared: hidden in the app. */
   eventsClearedAt?: number;
   /** Tags (labels, several per server): «прод», «тест», «клиент X». */
   tags?: string[];
