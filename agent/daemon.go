@@ -231,6 +231,7 @@ func (d *daemon) tick() {
 	d.wakeTick(time.Now())
 	d.liveTick(time.Now())
 	d.beatTick(time.Now())
+	trimOwnLog(time.Now())
 	if len(newEvents) == 0 && len(offEvents) == 0 {
 		return
 	}

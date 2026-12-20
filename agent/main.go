@@ -207,7 +207,7 @@ func dispatch(args []string) (any, error) {
 		return cmdGuard(sub, rest[1:])
 	case "logins":
 		if sub == "" {
-			return nil, badArgs("%s", usageText("smagent logins <status|forget>"))
+			return nil, badArgs("%s", usageText("smagent logins <status|forget|mine>"))
 		}
 		return cmdLogins(sub, rest[1:])
 	case "disk":

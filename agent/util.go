@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -298,6 +300,105 @@ func guard(what string) {
 	}
 }
 
+// The same message (by its format) is written at most once per logQuiet: a check
+// failing every 30 seconds, or a channel retrying, shouldn't fill the system log.
+const logQuiet = 10 * time.Minute
+
+var logSeen = struct {
+	sync.Mutex
+	m map[string]*logMark
+}{m: map[string]*logMark{}}
+
+type logMark struct {
+	at    time.Time
+	quiet int
+}
+
 func logf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, time.Now().Format("2006-01-02T15:04:05Z07:00")+" smagent: "+format+"\n", args...)
+	now := time.Now()
+	logSeen.Lock()
+	mk := logSeen.m[format]
+	if mk != nil && now.Sub(mk.at) < logQuiet {
+		mk.quiet++
+		logSeen.Unlock()
+		return
+	}
+	more := 0
+	if mk != nil {
+		more = mk.quiet
+	}
+	if len(logSeen.m) > 500 {
+		for k, v := range logSeen.m {
+			if now.Sub(v.at) >= logQuiet {
+				delete(logSeen.m, k)
+			}
+		}
+	}
+	logSeen.m[format] = &logMark{at: now}
+	logSeen.Unlock()
+	line := fmt.Sprintf(format, args...)
+	if more > 0 {
+		line += fmt.Sprintf(T(" (и ещё %d раз за %d мин)", " (and %d more times in %d min)"), more, int(logQuiet.Minutes()))
+	}
+	fmt.Fprintln(os.Stderr, now.Format("2006-01-02T15:04:05Z07:00")+" smagent: "+line)
+}
+
+// Where the installer sends the agent's output without systemd (OpenRC, FreeBSD
+// rc.d, the nohup fallback). Nothing rotates it there, so the agent keeps it small.
+var ownLogs = []string{"/var/log/smagent.log"}
+
+const (
+	ownLogMax  = 5 << 20 // trimmed above this
+	ownLogKeep = 1 << 20 // to its last part of this size
+)
+
+var ownLogAt time.Time
+
+// trimOwnLog runs once an hour from the daemon.
+func trimOwnLog(now time.Time) {
+	if now.Sub(ownLogAt) < time.Hour {
+		return
+	}
+	ownLogAt = now
+	for _, p := range ownLogs {
+		if err := trimLog(p, ownLogMax, ownLogKeep); err != nil {
+			logf("журнал %s: %v", p, err)
+		}
+	}
+	// A download of a new version left behind when the agent was killed mid-update.
+	if agentBin != "" {
+		old, _ := filepath.Glob(filepath.Join(filepath.Dir(agentBin), ".smagent-new-*"))
+		for _, f := range old {
+			if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > time.Hour {
+				_ = os.Remove(f)
+			}
+		}
+	}
+}
+
+func trimLog(path string, max, keep int64) error {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= max {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tail := make([]byte, keep)
+	n, err := f.ReadAt(tail, fi.Size()-keep)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	tail = tail[:n]
+	// Start at a whole line.
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+		tail = tail[i+1:]
+	}
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	_, err = f.WriteAt(tail, 0)
+	return err
 }

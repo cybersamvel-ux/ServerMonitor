@@ -35,6 +35,8 @@ type loginState struct {
 	Inode  uint64 `json:"inode,omitempty"`
 	// When the state was last updated (unix seconds); a long gap means re-learn.
 	Updated int64 `json:"updated"`
+	// Logins from new addresses waiting for the app to say they are its own.
+	Pending []pendingLogin `json:"pending,omitempty"`
 }
 
 type sshLogin struct {
@@ -380,6 +382,37 @@ func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event,
 	}
 	var out []Event
 	ms := now.UnixMilli()
+	tell := func(l sshLogin) {
+		out = append(out, Event{
+			ID:        newEventID(ms),
+			RuleID:    r.ID,
+			RuleName:  r.Name,
+			State:     "info",
+			Value:     1,
+			TS:        ms,
+			Message:   loginMessage(l, langRU),
+			MessageEn: loginMessage(l, langEN),
+			Subject:   l.User + "@" + l.IP,
+		})
+		ms++
+	}
+	devices := loadLoginDevices()
+	mine := func(ip string) bool {
+		t, ok := devices[ip]
+		return ok && now.Unix()-t <= loginDeviceKeepSec
+	}
+	// Waiting ones: the app said it's itself, or the wait is over.
+	var still []pendingLogin
+	for _, p := range st.Pending {
+		switch {
+		case mine(p.IP):
+		case now.Unix()-p.Seen >= loginWaitSec:
+			tell(p.login())
+		default:
+			still = append(still, p)
+		}
+	}
+	st.Pending = still
 	for _, l := range logins {
 		if l.TS > st.Since {
 			st.Since = l.TS
@@ -390,19 +423,13 @@ func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event,
 		// journal (cut short by the timeout last time, or the agent was busy)
 		// learns those addresses quietly instead of pinging about each one.
 		recent := l.TS == 0 || now.UnixMicro()-l.TS <= loginNewsSec*1e6
-		if !known && !learn && recent && !inExcluded(r, l) && !isLoopback(l.IP) {
-			e := Event{
-				ID:        newEventID(ms),
-				RuleID:    r.ID,
-				RuleName:  r.Name,
-				State:     "info",
-				Value:     1,
-				TS:        ms,
-				Message:   loginMessage(l, langRU),
-				MessageEn: loginMessage(l, langEN),
-				Subject:   l.User + "@" + l.IP,
+		if !known && !learn && recent && !inExcluded(r, l) && !isLoopback(l.IP) && !mine(l.IP) {
+			if len(st.Pending) < 50 {
+				st.Pending = append(st.Pending, pendingLogin{TS: l.TS, User: l.User, IP: l.IP,
+					Method: l.Method, Key: l.Key, Seen: now.Unix()})
+			} else {
+				tell(l)
 			}
-			out = append(out, e)
 		}
 		st.Known[k] = now.Unix()
 	}
@@ -426,12 +453,24 @@ func isLoopback(ip string) bool {
 
 // ---------- commands ----------
 
-// smagent logins status | forget
+// smagent logins status | forget | mine
 func cmdLogins(sub string, args []string) (any, error) {
 	if len(args) != 0 {
 		return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
 	}
 	switch sub {
+	case "mine":
+		// The app, right after it connected: this session's login is the user's own.
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		ip, err := markMine(time.Now())
+		if err != nil {
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), loginDevicesPath(), err)
+		}
+		return struct {
+			IP string `json:"ip"`
+		}{ip}, nil
 	case "status":
 		st := loadLoginState()
 		return struct {

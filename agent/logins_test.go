@@ -26,6 +26,7 @@ func TestParseAccepted(t *testing.T) {
 }
 
 func TestStepLogins(t *testing.T) {
+	stateDir = t.TempDir()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "auth.log")
 	authLogs = []string{log}
@@ -52,7 +53,11 @@ func TestStepLogins(t *testing.T) {
 		"sshd[5]: Accepted password for sam from 203.0.114.8 port 1 ssh2",                          // new!
 		"sshd[6]: Accepted password for sam from 203.0.114.9 port 1 ssh2",                          // same /24, now known
 	)
-	ev, err = stepLogins(&st, r, now.Add(time.Minute), "")
+	// A new address waits a while for the app to say "this is me", then it's told.
+	if ev, err = stepLogins(&st, r, now.Add(time.Minute), ""); err != nil || len(ev) != 0 {
+		t.Fatalf("told before the wait: %+v %v", ev, err)
+	}
+	ev, err = stepLogins(&st, r, now.Add(3*time.Minute), "")
 	if err != nil || len(ev) != 1 {
 		t.Fatalf("events: %+v %v", ev, err)
 	}
@@ -60,7 +65,7 @@ func TestStepLogins(t *testing.T) {
 		t.Fatalf("%+v", ev[0])
 	}
 	// Nothing new: no events, offset kept.
-	if ev, _ = stepLogins(&st, r, now.Add(2*time.Minute), ""); len(ev) != 0 {
+	if ev, _ = stepLogins(&st, r, now.Add(4*time.Minute), ""); len(ev) != 0 {
 		t.Fatalf("repeat: %+v", ev)
 	}
 	// After a long pause only learning happens.
@@ -104,6 +109,10 @@ func TestNoLoginsStillCountsAsLearned(t *testing.T) {
 	f.WriteString("sshd[2]: Accepted password for sam from 203.0.114.8 port 1 ssh2\n")
 	f.Close()
 	ev, _ := stepLogins(&st, r, now.Add(time.Minute), "")
+	if len(ev) != 0 || len(st.Pending) != 1 {
+		t.Fatalf("should wait for the app's word: %+v %+v", ev, st.Pending)
+	}
+	ev, _ = stepLogins(&st, r, now.Add(3*time.Minute), "")
 	if len(ev) != 1 {
 		t.Fatalf("first login on a quiet server not reported: %+v", ev)
 	}
