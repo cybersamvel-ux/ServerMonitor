@@ -38,7 +38,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
 ## Релиз
 
 ```sh
-git tag agent-v0.1.0 && git push --tags
+git tag agent-v0.1.0 && git push origin agent-v0.1.0
 ```
 
 GitHub Actions (`.github/workflows/agent-release.yml`) прогонит тесты, соберёт бинарники для
