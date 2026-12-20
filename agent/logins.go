@@ -50,6 +50,8 @@ const (
 	loginKeepDays  = 180
 	loginLearnDays = 30
 	loginStaleSec  = 3600
+	// A login older than this when read is learned, not reported.
+	loginNewsSec = 600
 )
 
 func loginStatePath() string { return filepath.Join(stateDir, "logins.json") }
@@ -384,7 +386,11 @@ func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event,
 		}
 		k := addrKey(l.IP, subnet)
 		_, known := st.Known[k]
-		if !known && !learn && !inExcluded(r, l) && !isLoopback(l.IP) {
+		// Only a login that just happened is news. A read catching up on older
+		// journal (cut short by the timeout last time, or the agent was busy)
+		// learns those addresses quietly instead of pinging about each one.
+		recent := l.TS == 0 || now.UnixMicro()-l.TS <= loginNewsSec*1e6
+		if !known && !learn && recent && !inExcluded(r, l) && !isLoopback(l.IP) {
 			e := Event{
 				ID:        newEventID(ms),
 				RuleID:    r.ID,
