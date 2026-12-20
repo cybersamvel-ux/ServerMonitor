@@ -6,6 +6,7 @@ package main
 
 import (
 	"html"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -64,7 +65,7 @@ func (s *botSession) channelOf(from int64) *channel {
 			continue // this server isn't shown to them
 		}
 		if strings.HasPrefix(c.Chat, "-") || strings.HasPrefix(c.Chat, "@") {
-			if s.groupAdmin(c, c.Chat, from) {
+			if id, ok := s.chatID(c); ok && s.groupAdmin(c, strconv.FormatInt(id, 10), from) {
 				return c
 			}
 		}

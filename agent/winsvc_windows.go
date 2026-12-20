@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows/svc"
 )
@@ -31,7 +32,13 @@ func (winHandler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 			case svc.Interrogate:
 				st <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
-				st <- svc.Status{State: svc.StopPending}
+				st <- svc.Status{State: svc.StopPending, WaitHint: 20000}
+				// Time to say it is stopping, or removed.
+				stopFromService(c.Cmd == svc.Shutdown)
+				select {
+				case <-done:
+				case <-time.After(20 * time.Second):
+				}
 				return false, 0
 			}
 		}

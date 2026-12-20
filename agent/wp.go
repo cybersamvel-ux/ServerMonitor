@@ -1,8 +1,8 @@
 package main
 
 // WordPress security updates (metric wp_updates, target = site folder).
-// Every 6 hours, in the background, WP-CLI (as the owner of the site files,
-// without loading plugins) lists core, plugin and theme updates. A core minor
+// Every 6 hours, in the background, WP-CLI (as the owner of the site files, never
+// root, without loading plugins) lists core, plugin and theme updates. A core minor
 // release (x.y.Z) counts as a security update; a plugin or theme counts when
 // wpvulnerability.net lists a vulnerability for the installed version.
 
@@ -82,23 +82,7 @@ func wpCLI(path string, args ...string) (string, error) {
 	if php == "" || !fileExists(wpb) {
 		return "", os.ErrNotExist
 	}
-	owner := "root"
-	cfg := filepath.Join(path, "wp-config.php")
-	if !fileExists(cfg) {
-		cfg = filepath.Join(filepath.Dir(path), "wp-config.php")
-	}
-	if out, _, err := runCmd("stat", "-c", "%U", cfg); err == nil && strings.TrimSpace(out) != "" {
-		owner = strings.TrimSpace(out)
-	}
-	base := append([]string{wpb, "--path=" + path, "--skip-plugins", "--skip-themes"}, args...)
-	var out string
-	var err error
-	if owner == "root" || owner == "UNKNOWN" {
-		out, _, err = runCmdTimeout(90*time.Second, php, append(base, "--allow-root")...)
-	} else {
-		out, _, err = runCmdTimeout(90*time.Second, "runuser", append([]string{"-u", owner, "--", "env", "HOME=/tmp", "WP_CLI_CACHE_DIR=/tmp/wp-cli-" + owner, php}, base...)...)
-	}
-	return out, err
+	return runWP(path, 90*time.Second, php, append([]string{wpb, "--path=" + path, "--skip-plugins", "--skip-themes"}, args...)...)
 }
 
 type wpUpdate struct {

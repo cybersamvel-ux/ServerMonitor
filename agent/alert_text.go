@@ -11,6 +11,8 @@ import (
 
 // alertTitles: headlines by metric — firing ru, en; resolved ru, en.
 var alertTitles = map[string][4]string{
+	"agent_changed":       {"Файлы агента изменены", "Agent files changed", "Файлы агента в порядке", "Agent files are fine"},
+	"agent_removed":       {"Агент удалён", "Agent removed", "Агент установлен", "Agent installed"},
 	"cpu":                 {"Высокая нагрузка CPU", "High CPU load", "CPU в норме", "CPU back to normal"},
 	"memory":              {"Заканчивается память", "Memory running out", "Память в норме", "Memory back to normal"},
 	"disk":                {"Диск почти заполнен", "Disk almost full", "Место на диске есть", "Disk space is fine"},

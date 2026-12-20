@@ -54,6 +54,8 @@ func newFakeBot(t *testing.T) *fakeBot {
 			ok("[" + strings.Join(keep, ",") + "]")
 		case "getMe":
 			ok(`{"username":"ops_bot"}`)
+		case "getChat":
+			ok(`{"id":-100}`) // @ops is the group -100
 		case "getChatMember":
 			st := "member"
 			if f.admins[int64(p["user_id"].(float64))] {

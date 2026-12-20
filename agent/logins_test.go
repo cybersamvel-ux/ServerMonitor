@@ -69,3 +69,42 @@ func TestStepLogins(t *testing.T) {
 		t.Fatalf("stale: %+v", ev)
 	}
 }
+
+// A read cut short by the timeout still moves on: the next read starts after the
+// last line it got, not again from the last login weeks ago.
+func TestJournalReadMovesOnWithoutLogins(t *testing.T) {
+	out := "1766000000.000001 vps sshd[1]: Accepted publickey for root from 198.51.100.10 port 1 ssh2\n" +
+		"1766000100.500000 vps sshd[2]: Failed password for root from 203.0.113.5 port 1 ssh2\n" +
+		"1766000200.250000 vps sshd[3]: Failed password for admin from 203.0.113.6 port 1 ssh2\n" +
+		"1766000300.7" // cut off mid-line
+	logins, read := parseJournal(out, 0)
+	if len(logins) != 1 || logins[0].TS != 1766000000000001 {
+		t.Fatalf("%+v", logins)
+	}
+	if read != 1766000300700000 {
+		t.Fatalf("read up to %d", read)
+	}
+	if again, _ := parseJournal(out, 1766000000000001); len(again) != 0 {
+		t.Fatalf("seen again: %+v", again)
+	}
+}
+
+// A server nobody logs in to: after the first look it no longer re-learns every time.
+func TestNoLoginsStillCountsAsLearned(t *testing.T) {
+	dir := t.TempDir()
+	authLogs = []string{filepath.Join(dir, "auth.log")}
+	os.WriteFile(authLogs[0], []byte("sshd[1]: Failed password for root from 203.0.113.5 port 1 ssh2\n"), 0o600)
+	r := Rule{ID: "l", Name: "x", Enabled: true, Metric: "login_new"}
+	st := loginState{Known: map[string]int64{}}
+	now := time.Unix(1_800_000_000, 0)
+	if _, err := stepLogins(&st, r, now, ""); err != nil || st.Updated == 0 {
+		t.Fatalf("%v %+v", err, st)
+	}
+	f, _ := os.OpenFile(authLogs[0], os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString("sshd[2]: Accepted password for sam from 203.0.114.8 port 1 ssh2\n")
+	f.Close()
+	ev, _ := stepLogins(&st, r, now.Add(time.Minute), "")
+	if len(ev) != 1 {
+		t.Fatalf("first login on a quiet server not reported: %+v", ev)
+	}
+}

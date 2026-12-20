@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -336,12 +338,12 @@ func configDomains(root, directive string) []string {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		f, err := os.Open(p)
+		f, err := openRegular(p)
 		if err != nil {
 			return nil
 		}
 		defer f.Close()
-		sc := bufio.NewScanner(f)
+		sc := bufio.NewScanner(io.LimitReader(f, maxReadFile))
 		for sc.Scan() {
 			fields := strings.Fields(strings.TrimSuffix(strings.TrimSpace(sc.Text()), ";"))
 			if len(fields) > 1 && fields[0] == directive {
@@ -363,12 +365,12 @@ func configCertPaths(root, directive string) []string {
 		if info, err := d.Info(); err != nil || info.Size() > 1<<20 {
 			return nil
 		}
-		f, err := os.Open(p)
+		f, err := openRegular(p)
 		if err != nil {
 			return nil
 		}
 		defer f.Close()
-		sc := bufio.NewScanner(f)
+		sc := bufio.NewScanner(io.LimitReader(f, maxReadFile))
 		for sc.Scan() {
 			fields := strings.Fields(sc.Text())
 			if len(fields) < 2 || strings.ToLower(fields[0]) != directive {
@@ -386,8 +388,13 @@ func configCertPaths(root, directive string) []string {
 
 // readCert parses the first certificate in a PEM file (the leaf in fullchain.pem).
 func readCert(path string) (*x509.Certificate, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) > 1<<20 {
+	f, err := openRegular(path)
+	if err != nil {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxReadFile+1))
+	f.Close()
+	if err != nil || len(data) > maxReadFile {
 		return nil, false
 	}
 	for {
@@ -401,4 +408,23 @@ func readCert(path string) (*x509.Certificate, bool) {
 			return c, err == nil
 		}
 	}
+}
+
+const maxReadFile = 1 << 20
+
+// openRegular opens a plain file only. Folders mounted into containers are the
+// containers' to fill: a link there to /dev/zero, a pipe or a huge file would
+// otherwise hang the agent or eat its memory. Non-blocking, so a pipe can't stall
+// the open itself; what was opened is checked, not what the name pointed at before.
+func openRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxReadFile {
+		f.Close()
+		return nil, os.ErrInvalid
+	}
+	return f, nil
 }

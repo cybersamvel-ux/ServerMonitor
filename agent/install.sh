@@ -86,6 +86,8 @@ stop_service() {
 
 uninstall() {
 	require_root
+	# The agent says on its way out that it was removed, not just stopped.
+	if [ -d "$STATE_DIR" ]; then : >"$STATE_DIR/.removing" 2>/dev/null || true; fi
 	stop_service
 	case "$INIT" in
 	systemd)
@@ -326,7 +328,9 @@ install_agent() {
 	*) die "скачанный бинарник вернул неожиданный ответ / unexpected output" ;;
 	esac
 
-	mkdir -p "$(dirname "$BIN")"
+	mkdir -p "$(dirname "$BIN")" "$STATE_DIR"
+	# A change on purpose: the running agent is not to raise the alarm about it.
+	: >"$STATE_DIR/.self-update" 2>/dev/null || true
 	# Replace atomically (works while the old binary is running).
 	cp "$TMPD/smagent" "$BIN.new" || die "не удалось записать / failed to write $BIN.new"
 	chmod 0755 "$BIN.new"

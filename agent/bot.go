@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -256,6 +257,10 @@ type botSession struct {
 	admins  map[string]time.Time
 	sem     chan struct{}
 	sync    bool // tests: handle in place
+	// Chats connected by @name, as numbers: a name can pass to someone else.
+	ids   map[string]int64
+	asks  map[int64][]time.Time // recent commands of each person
+	quota time.Time             // when the last such ask was made
 }
 
 type botRepeat struct {
@@ -266,7 +271,7 @@ type botRepeat struct {
 func newBotSession() *botSession {
 	return &botSession{
 		seen: map[int64]time.Time{}, repeats: map[string]*botRepeat{}, admins: map[string]time.Time{},
-		sem: make(chan struct{}, 4),
+		sem: make(chan struct{}, 4), ids: map[string]int64{}, asks: map[int64][]time.Time{},
 	}
 }
 
@@ -428,15 +433,99 @@ func (s *botSession) dispatch(u botUpdate) {
 		defer guard("команда бота")
 		s.handle(u)
 	}
+	if !s.allowed(u.sender(), time.Now()) {
+		return
+	}
 	if s.sync {
 		run()
 		return
 	}
+	// Busy with others: dropped, not queued, or a flood would pile up without end.
+	select {
+	case s.sem <- struct{}{}:
+	default:
+		return
+	}
 	go func() {
-		s.sem <- struct{}{}
 		defer func() { <-s.sem }()
 		run()
 	}()
+}
+
+// sender: who sent an update; 0 when unknown.
+func (u botUpdate) sender() int64 {
+	switch {
+	case u.Callback != nil:
+		return u.Callback.From.ID
+	case u.Inline != nil:
+		return u.Inline.From.ID
+	case u.Chosen != nil:
+		return u.Chosen.From.ID
+	case u.Message != nil && u.Message.From != nil:
+		return u.Message.From.ID
+	}
+	return 0
+}
+
+const (
+	askWindow = 10 * time.Second
+	askLimit  = 6 // per person in askWindow; more is a flood, not someone tapping
+)
+
+// allowed: a person sending command after command is ignored for a while.
+func (s *botSession) allowed(from int64, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.asks == nil {
+		s.asks = map[int64][]time.Time{}
+	}
+	if len(s.asks) > 1000 {
+		s.asks = map[int64][]time.Time{}
+	}
+	recent := s.asks[from][:0]
+	for _, t := range s.asks[from] {
+		if now.Sub(t) < askWindow {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= askLimit {
+		s.asks[from] = recent
+		return false
+	}
+	s.asks[from] = append(recent, now)
+	return true
+}
+
+// chatID: the number of a connected chat. One given by @name is asked once: if the
+// owner's group lets the name go, a stranger's new group with it is not ours.
+func (s *botSession) chatID(c *channel) (int64, bool) {
+	if !strings.HasPrefix(c.Chat, "@") {
+		id, err := strconv.ParseInt(c.Chat, 10, 64)
+		return id, err == nil
+	}
+	s.mu.Lock()
+	id, ok := s.ids[c.Chat]
+	s.mu.Unlock()
+	if ok {
+		return id, id != 0
+	}
+	raw, err := c.botCall("getChat", map[string]any{"chat_id": c.Chat})
+	if err != nil {
+		return 0, false // asked again next time
+	}
+	var r struct {
+		Result struct {
+			ID int64 `json:"id"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &r)
+	s.mu.Lock()
+	if s.ids == nil {
+		s.ids = map[string]int64{}
+	}
+	s.ids[c.Chat] = r.Result.ID
+	s.mu.Unlock()
+	return r.Result.ID, r.Result.ID != 0
 }
 
 // How a person's right to change things is decided.
@@ -451,8 +540,11 @@ const (
 func (s *botSession) channelFor(m *botMessage, from int64) (*channel, int) {
 	for i := range s.chans {
 		c := &s.chans[i]
-		same := c.Chat == fmt.Sprint(m.Chat.ID) ||
-			(strings.HasPrefix(c.Chat, "@") && m.Chat.Username != "" && strings.EqualFold(c.Chat[1:], m.Chat.Username))
+		same := c.Chat == fmt.Sprint(m.Chat.ID)
+		if !same && strings.HasPrefix(c.Chat, "@") && m.Chat.Username != "" && strings.EqualFold(c.Chat[1:], m.Chat.Username) {
+			id, ok := s.chatID(c)
+			same = ok && id == m.Chat.ID
+		}
 		// Connected to one topic: the group's other topics are not ours.
 		if !same || (c.Thread != 0 && c.Thread != m.Thread) {
 			continue
@@ -779,6 +871,10 @@ func (s *botSession) handleButton(id string, from int64, m *botMessage, data str
 	if m.Chat.Type == "channel" && !q.trusted() {
 		answer(q.t("Только для администраторов", "Admins only"))
 		return
+	}
+	if f[0] == "*" && f[1] != "mu" {
+		answer("")
+		return // only muting goes to every server at once
 	}
 	if f[0] == "*" {
 		// Every server does it and says so itself.

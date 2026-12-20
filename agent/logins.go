@@ -138,7 +138,9 @@ func readWinLogins(since int64, now time.Time) ([]sshLogin, error) {
 }
 
 // readJournal returns logins after `since` (µs); since=0 means the last learn window.
-func readJournal(bin string, since int64, now time.Time) ([]sshLogin, error) {
+// `read` is the time of the last line read at all: a read cut short by the timeout
+// still moves on, or the next one would scan the same old part again, forever.
+func readJournal(bin string, since int64, now time.Time) (res []sshLogin, read int64, err error) {
 	from := fmt.Sprintf("@%d", now.Add(-loginLearnDays*24*time.Hour).Unix())
 	if since > 0 {
 		from = fmt.Sprintf("@%d", since/1e6) // whole seconds; repeats are skipped below
@@ -147,25 +149,32 @@ func readJournal(bin string, since int64, now time.Time) ([]sshLogin, error) {
 	out, _, err := runCmdTimeout(30*time.Second, bin, "-q", "--no-pager", "-o", "short-unix", "--since", from,
 		"_COMM=sshd", "_COMM=sshd-session")
 	if err != nil && len(out) == 0 {
-		return nil, err
+		return nil, 0, err
 	}
-	var res []sshLogin
-	for _, line := range strings.Split(string(out), "\n") {
+	res, read = parseJournal(out, since)
+	return res, read, nil
+}
+
+func parseJournal(out string, since int64) (res []sshLogin, read int64) {
+	for _, line := range strings.Split(out, "\n") {
+		var ts int64
+		if f := strings.Fields(line); len(f) > 0 {
+			if v, err := strconv.ParseFloat(f[0], 64); err == nil {
+				ts = int64(v * 1e6)
+				read = max(read, ts)
+			}
+		}
 		l, ok := parseAccepted(line)
 		if !ok {
 			continue
 		}
-		if f := strings.Fields(line); len(f) > 0 {
-			if v, err := strconv.ParseFloat(f[0], 64); err == nil {
-				l.TS = int64(v * 1e6)
-			}
-		}
+		l.TS = ts
 		if l.TS != 0 && l.TS <= since {
 			continue // --since is inclusive
 		}
 		res = append(res, l)
 	}
-	return res, nil
+	return res, read
 }
 
 // readLogFile reads new lines of auth.log / secure; a rotated or new file starts over.
@@ -339,21 +348,25 @@ func loadLoginState() loginState {
 // state only learns (the gap may hold old logins nobody needs pings about).
 func stepLogins(st *loginState, r Rule, now time.Time, journal string) ([]Event, error) {
 	subnet := r.Threshold >= 1
-	learn := len(st.Known) == 0 || now.Unix()-st.Updated > loginStaleSec
+	// Learning only: a new state, or the agent was off a while (no pings about the gap).
+	// A server nobody logs in to has no known addresses, and that is no reason to
+	// read the whole journal again every 30 seconds.
+	learn := st.Updated == 0 || now.Unix()-st.Updated > loginStaleSec
+	// Where the last read stopped; older than the learn window, from the window.
+	since := st.Since
+	if since > 0 && now.UnixMicro()-since > int64(loginLearnDays)*24*3600*1e6 {
+		since = 0
+	}
 	var logins []sshLogin
 	var err error
 	if hostOS == "windows" {
-		since := st.Since
-		if learn {
-			since = 0
-		}
 		logins, err = readWinLogins(since, now)
 	} else if journal != "" {
-		since := st.Since
-		if learn {
-			since = 0
+		var read int64
+		logins, read, err = readJournal(journal, since, now)
+		if read > st.Since {
+			st.Since = read
 		}
-		logins, err = readJournal(journal, since, now)
 	} else {
 		if learn {
 			st.Offset = 0

@@ -405,8 +405,15 @@ func sendRelay(r *relayCfg, msgs []pushMessage) (int, map[string]bool, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return 0, dead, fmt.Errorf(T("push relay: некорректный ответ: %v", "push relay: invalid response: %v"), err)
 	}
+	// Only phones this relay was sent to: one relay can't drop another's phones.
+	sent := map[string]bool{}
+	for _, m := range msgs {
+		sent[m.To] = true
+	}
 	for _, t := range out.Dead {
-		dead[t] = true
+		if sent[t] {
+			dead[t] = true
+		}
 	}
 	return out.Sent, dead, nil
 }
@@ -496,6 +503,18 @@ func cmdPushTransport(sub string, args []string) (any, error) {
 	}
 	if sub == "relay" && !off && len(args) != 2 {
 		return nil, badArgs("%s", usageText("smagent push relay <https://…> <secret> [token] | off [token]"))
+	}
+	// "-": the key or the secret is on stdin. In arguments it would stay in the sudo
+	// log and show in ps to every user of the server.
+	if !off {
+		if i := map[string]int{"fcm": 0, "relay": 1}[sub]; args[i] == "-" {
+			v, err := stdinLine(os.Stdin)
+			if err != nil {
+				return nil, err
+			}
+			args = slices.Clone(args)
+			args[i] = v
+		}
 	}
 	var sa *serviceAccount
 	var rc *relayCfg

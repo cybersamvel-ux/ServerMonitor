@@ -29,6 +29,8 @@ type daemon struct {
 	livedAlerts []liveAlert
 	// restart: a self-update installed a new binary.
 	restart bool
+	beatAt  time.Time
+	files   *fileGuard
 }
 
 // daemonMode: slow checks (smartctl, kubectl) run in the background.
@@ -45,7 +47,7 @@ func runDaemon() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	d := &daemon{tracker: NewTracker()}
+	d := &daemon{tracker: NewTracker(), files: newFileGuard(time.Now())}
 	d.host, _ = os.Hostname()
 	// Restore firing state from the event log so a restart does not re-notify.
 	if ev, err := loadEvents(); err == nil {
@@ -75,6 +77,11 @@ func runDaemon() error {
 		select {
 		case <-ctx.Done():
 			logf("получен сигнал, завершение")
+			d.stopping()
+			return nil
+		case <-serviceStop:
+			logf("служба остановлена")
+			d.stopping()
 			return nil
 		case <-ticker.C:
 		}
@@ -207,6 +214,7 @@ func (d *daemon) tick() {
 	offEvents = append(offEvents, stale...)
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
 	newEvents = append(newEvents, secUpdatesAsync(rules, time.Now())...)
+	newEvents = append(newEvents, d.files.tick(time.Now())...)
 	for i := range newEvents {
 		if newEvents[i].Metric == "" {
 			for _, r := range rules {
@@ -221,6 +229,7 @@ func (d *daemon) tick() {
 	d.digestTick(time.Now())
 	d.wakeTick(time.Now())
 	d.liveTick(time.Now())
+	d.beatTick(time.Now())
 	if len(newEvents) == 0 && len(offEvents) == 0 {
 		return
 	}

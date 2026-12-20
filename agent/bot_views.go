@@ -24,7 +24,7 @@ var botCmds = map[string]string{
 
 // botNeeds: buttons that change something. "trusted" = an admin of the chat;
 // "control" = also needs control switched on for the bot.
-var botNeeds = map[string]string{"mu": "trusted", "ask": "control", "do": "control", "lg": "control", "rb": "control"}
+var botNeeds = map[string]string{"mu": "control", "ask": "control", "do": "control", "lg": "control", "rb": "control"}
 
 // botCommandMenu: only what works with this bot's settings.
 func botCommandMenu(lg lang, control, many bool) []map[string]string {
@@ -120,7 +120,8 @@ func (q *botReq) run(cmd, arg string) botView {
 		if !ok {
 			return q.button("mm", "")
 		}
-		if !q.trusted() {
+		// Silence stops every alert, the phone's too: only those who may change things.
+		if !q.control() {
 			return q.denied()
 		}
 		return q.button("mu", strconv.Itoa(sec))
@@ -190,7 +191,8 @@ func (q *botReq) button(code, arg string) botView {
 	case "mm":
 		return q.muteMenu()
 	case "mu":
-		if !q.trusted() {
+		// Turning alerts back on is always fine; turning them off is not for anyone.
+		if arg == "0" && !q.trusted() || arg != "0" && !q.control() {
 			return q.denied()
 		}
 		return q.mute(arg)
@@ -902,6 +904,9 @@ func (q *botReq) action(do bool, arg string) botView {
 	if name == "" {
 		return q.gone()
 	}
+	if act == "stop" && kind == "s" && keepRunning(name) {
+		return q.denied() // the way in, and the bot itself
+	}
 	shown := "<b>" + html.EscapeString(name) + "</b>"
 	if !do {
 		ask := map[string]string{
@@ -981,4 +986,14 @@ func announceBack() {
 			return host + TL(lg, ": снова на связи", ": back online"), TL(lg, "Перезагрузка заняла ", "The reboot took ") + span(took, lg)
 		}, time.Now())
 	}
+}
+
+// keepRunning: services the bot never stops. Without sshd nobody gets back in to
+// start it again, and without smagent the bot itself is gone.
+func keepRunning(name string) bool {
+	switch strings.TrimSuffix(strings.ToLower(name), ".service") {
+	case "ssh", "sshd", "openssh", "openssh-server", "smagent":
+		return true
+	}
+	return false
 }

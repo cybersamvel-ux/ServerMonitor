@@ -18,12 +18,10 @@ var reChannelID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 // lines before it may be a password that sudo didn't need.
 func channelPayload(arg string, stdin io.Reader, v any) error {
 	if arg == "-" {
-		b, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
-		if err != nil {
-			return failed(T("Не удалось прочитать ввод: %v", "Failed to read input: %v"), err)
+		var err error
+		if arg, err = stdinLine(stdin); err != nil {
+			return err
 		}
-		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-		arg = strings.TrimSpace(lines[len(lines)-1])
 	}
 	raw, err := base64.StdEncoding.DecodeString(arg)
 	if err != nil {
@@ -33,6 +31,17 @@ func channelPayload(arg string, stdin io.Reader, v any) error {
 		return badArgs("%s", T("Некорректный JSON канала", "Invalid channel JSON"))
 	}
 	return nil
+}
+
+// stdinLine: the last line of stdin. A sudo password may come first: sudo leaves it
+// unread when it doesn't ask.
+func stdinLine(stdin io.Reader) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	if err != nil {
+		return "", failed(T("Не удалось прочитать ввод: %v", "Failed to read input: %v"), err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return strings.TrimSpace(lines[len(lines)-1]), nil
 }
 
 // cmdChannel: smagent push channel <list|set|remove|test|chats> ...

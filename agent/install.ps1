@@ -48,6 +48,9 @@ function Stop-Agent {
 
 if ($Uninstall) {
     try {
+        # The agent says on its way out that it was removed, not just stopped.
+        $st = Join-Path $Base 'state'
+        if (Test-Path $st) { Set-Content -Path (Join-Path $st '.removing') -Value '' -ErrorAction SilentlyContinue }
         Stop-Agent
         if (Get-Service -Name $Svc -ErrorAction SilentlyContinue) { & sc.exe delete $Svc | Out-Null }
         Get-NetFirewallRule -Group 'smagent' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
@@ -103,7 +106,15 @@ try {
 
     if (-not (Test-Path $Base)) { New-Item -ItemType Directory -Path $Base | Out-Null }
     # Only Administrators and SYSTEM may change the folder; users may run the agent.
+    # Any user may create a folder in ProgramData: one made beforehand is theirs, with
+    # their own entries, and the service would run whatever they put there. So the
+    # owner becomes Administrators and every entry but ours goes, inside it too.
+    & icacls.exe $Base /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    & icacls.exe $Base /reset /Q | Out-Null
     & icacls.exe $Base /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if (Get-ChildItem -Force $Base) { & icacls.exe (Join-Path $Base '*') /reset /T /C /Q | Out-Null }
+    $owner = (Get-Acl $Base).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -ne 'S-1-5-32-544') { Exit-Error "the owner of $Base is $owner, not Administrators" }
     foreach ($d in 'config', 'state') {
         $p = Join-Path $Base $d
         if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p | Out-Null }
@@ -111,6 +122,8 @@ try {
     # Settings (push tokens, keys) are for admins only.
     & icacls.exe (Join-Path $Base 'config') /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
 
+    # A change on purpose: the running agent is not to raise the alarm about it.
+    Set-Content -Path (Join-Path $Base 'state\.self-update') -Value '' -ErrorAction SilentlyContinue
     Stop-Agent
     # A running .exe can be renamed but not overwritten.
     if (Test-Path $Bin) { Move-Item -Force $Bin "$Bin.prev" }

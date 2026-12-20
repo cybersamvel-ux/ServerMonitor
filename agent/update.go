@@ -226,6 +226,7 @@ func installBinary(bin []byte, wantVersion string) error {
 	prev := agentBin + ".prev"
 	_ = os.Remove(prev)
 	// Renaming a running binary is allowed everywhere, Windows included.
+	noteSelfUpdate() // the guard is not to raise the alarm about this
 	if err := os.Rename(agentBin, prev); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

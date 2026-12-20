@@ -139,7 +139,14 @@ func sendLive(relay *relayCfg, r liveReport) []string {
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &out) != nil {
 		return nil
 	}
-	return out.Off
+	// Only phones in this report: one relay can't stop another's.
+	var off []string
+	for _, t := range out.Off {
+		if _, ours := r.Phones[t]; ours {
+			off = append(off, t)
+		}
+	}
+	return off
 }
 
 func stopLive(tokens []string) {

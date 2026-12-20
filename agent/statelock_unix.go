@@ -13,10 +13,12 @@ func lockFile(path string) *os.File {
 	if err := ensureStateDir(); err != nil {
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil
 	}
+	// Readable by others, anyone could hold the lock and stall the agent's writes.
+	_ = f.Chmod(0o600)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {

@@ -126,6 +126,7 @@ func (q quietHours) active(now time.Time) bool {
 var criticalMetrics = map[string]bool{
 	"disk": true, "memory": true, "container_down": true, "service_down": true,
 	"host_down": true, "site_down": true, "disk_health": true,
+	"agent_changed": true, "agent_removed": true, "agent_silent": true, "agent_stopped": true,
 }
 
 type pushData struct {
