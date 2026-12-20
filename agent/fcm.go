@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,79 @@ type relayCfg struct {
 type transportFile struct {
 	FCM   *serviceAccount `json:"fcm,omitempty"`
 	Relay *relayCfg       `json:"relay,omitempty"`
+	// Phones with a relay of their own (token → relay): one server can be in the
+	// apps of people with different accounts, and each relay serves one account.
+	Phones map[string]relayCfg `json:"phones,omitempty"`
+}
+
+// relayFor: the relay that reaches this phone, nil = none.
+func (t transportFile) relayFor(token string) *relayCfg {
+	if r, ok := t.Phones[token]; ok {
+		return &r
+	}
+	return t.Relay
+}
+
+// pruneRelays forgets the relays of phones that are no longer here.
+func pruneRelays(tokens []string) {
+	t, err := loadTransport()
+	if err != nil || len(t.Phones) == 0 {
+		return
+	}
+	n := len(t.Phones)
+	for tok := range t.Phones {
+		if !slices.Contains(tokens, tok) {
+			delete(t.Phones, tok)
+		}
+	}
+	if len(t.Phones) != n {
+		if err := saveTransport(t); err != nil {
+			logf("запись %s: %v", transportPath(), err)
+		}
+	}
+}
+
+// byRoute splits messages by the service that delivers them: one that is down
+// or refuses doesn't hold up the others.
+func byRoute(msgs []pushMessage) [][]pushMessage {
+	t, _ := loadTransport()
+	var out [][]pushMessage
+	index := map[relayCfg]int{}
+	for _, m := range msgs {
+		key := relayCfg{URL: "expo"}
+		if isFCMToken(m.To) || isAPNsToken(m.To) {
+			key = relayCfg{URL: "fcm"}
+			if r := t.relayFor(m.To); r != nil {
+				key = *r
+			}
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(out)
+			index[key] = i
+			out = append(out, nil)
+		}
+		out[i] = append(out[i], m)
+	}
+	return out
+}
+
+// sendEach sends by route; failed = the messages to try again later.
+func sendEach(msgs []pushMessage) (failed []pushMessage, dead map[string]bool) {
+	dead = map[string]bool{}
+	for _, group := range byRoute(msgs) {
+		sent, d, err := sendPush(group)
+		for t := range d {
+			dead[t] = true
+		}
+		if err != nil {
+			logf("отправка push: %v", err)
+			if sent == 0 {
+				failed = append(failed, group...)
+			}
+		}
+	}
+	return failed, dead
 }
 
 func transportPath() string { return filepath.Join(configDir, "push-transport.json") }
@@ -344,6 +418,41 @@ func sendFCM(msgs []pushMessage) (int, map[string]bool, error) {
 	if err != nil {
 		return 0, map[string]bool{}, err
 	}
+	// Phones with their own relay first, each relay gets only its phones.
+	own := map[relayCfg][]pushMessage{}
+	var rest []pushMessage
+	for _, m := range msgs {
+		if r, ok := t.Phones[m.To]; ok {
+			own[r] = append(own[r], m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	if len(own) == 0 {
+		return sendShared(t, msgs)
+	}
+	sent, dead := 0, map[string]bool{}
+	var lastErr error
+	add := func(n int, d map[string]bool, err error) {
+		sent += n
+		for tok := range d {
+			dead[tok] = true
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+	for r, list := range own {
+		add(sendRelay(&r, list))
+	}
+	if len(rest) > 0 {
+		add(sendShared(t, rest))
+	}
+	return sent, dead, lastErr
+}
+
+// sendShared: phones without a relay of their own.
+func sendShared(t transportFile, msgs []pushMessage) (int, map[string]bool, error) {
 	switch {
 	case t.Relay != nil:
 		return sendRelay(t.Relay, msgs)
@@ -371,14 +480,22 @@ func sendFCM(msgs []pushMessage) (int, map[string]bool, error) {
 		"Firebase isn't set up on the server: smagent push fcm <key> or push relay <url> <secret>"))
 }
 
-// cmdPushTransport: `push fcm <base64 key>|off`, `push relay <https url> <secret>|off`.
+// cmdPushTransport: `push fcm <base64 key>|off`, `push relay <https url> <secret> [token]`,
+// `push relay off [token]`. With a token it is the relay of that phone only.
 func cmdPushTransport(sub string, args []string) (any, error) {
+	phone := ""
+	if n := len(args); sub == "relay" && n > 1 && (n == 3 || args[0] == "off") {
+		phone, args = args[n-1], args[:n-1]
+		if !rePushToken.MatchString(phone) {
+			return nil, badArgs("%s", T("Некорректный push-токен", "Invalid push token"))
+		}
+	}
 	off := len(args) == 1 && args[0] == "off"
 	if sub == "fcm" && !off && len(args) != 1 {
 		return nil, badArgs("%s", usageText("smagent push fcm <base64(service-account.json)>|off"))
 	}
 	if sub == "relay" && !off && len(args) != 2 {
-		return nil, badArgs("%s", usageText("smagent push relay <https://…> <secret>|off"))
+		return nil, badArgs("%s", usageText("smagent push relay <https://…> <secret> [token] | off [token]"))
 	}
 	var sa *serviceAccount
 	var rc *relayCfg
@@ -408,10 +525,25 @@ func cmdPushTransport(sub string, args []string) (any, error) {
 	if err != nil {
 		return nil, permErr(err, transportPath())
 	}
-	if sub == "fcm" {
+	switch {
+	case sub == "fcm":
 		t.FCM = sa
-	} else {
+	case phone == "":
 		t.Relay = rc
+	case off:
+		delete(t.Phones, phone)
+	default:
+		tokens, err := loadTokens()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if !slices.Contains(tokens, phone) {
+			return nil, failed("%s", T("Сначала добавьте телефон: smagent push add", "Add the phone first: smagent push add"))
+		}
+		if t.Phones == nil {
+			t.Phones = map[string]relayCfg{}
+		}
+		t.Phones[phone] = *rc
 	}
 	if err := saveTransport(t); err != nil {
 		return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), transportPath(), err)
@@ -420,7 +552,7 @@ func cmdPushTransport(sub string, args []string) (any, error) {
 }
 
 // transportStatus: what `push status` reports (never the key or the secret).
-func transportStatus() (fcmProject, relayHost string) {
+func transportStatus(token string) (fcmProject, relayHost string) {
 	t, err := loadTransport()
 	if err != nil {
 		return "", ""
@@ -428,8 +560,8 @@ func transportStatus() (fcmProject, relayHost string) {
 	if t.FCM != nil {
 		fcmProject = t.FCM.ProjectID
 	}
-	if t.Relay != nil {
-		if u, err := url.Parse(t.Relay.URL); err == nil {
+	if r := t.relayFor(token); r != nil {
+		if u, err := url.Parse(r.URL); err == nil {
 			relayHost = u.Host
 		}
 	}

@@ -56,6 +56,17 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 
 Тихий пуш раз в 15–1440 минут: ничего не показывает, iOS будит закрытое приложение, и оно обновляет виджеты. Телефон должен быть добавлен через `push add`. В данных только `wake: true` и `serverId`; через relay приходят ещё `contentAvailable: true`, `priority: normal`, `ttl` (секунды) без `title` и `body`.
 
+### `smagent push relay <url> <secret> <token>` и `push relay off <token>` (root, с 0.5.0)
+
+Relay только для одного телефона: один сервер может быть в приложениях людей с разными аккаунтами. Телефон сначала добавляется через `push add`; вместе с ним удаляется и его relay. Без токена команда, как раньше, задаёт общий relay для остальных телефонов.
+`push test [token]` с токеном шлёт проверку только на этот телефон.
+
+### `smagent push live <token> <on|off>` (root, с 0.5.0)
+
+Live Activity на iPhone. Пока включено и задан relay, демон раз в минуту (и сразу при начале или конце алерта) шлёт на `<relay без /relay>/live/report`:
+`{ phones: { "<token>": "<id сервера>" }, cpu, ram, disk, alerts: [ { ru, en } ] }`, проценты, `-1` — неизвестно. Во время тишины (`push mute`) `alerts` пустой.
+Ответ `{ off: ["<token>"] }` — этим телефонам больше не нужно, агент выключает сам. Телефон должен быть добавлен через `push add` и `push phone`.
+
 ### `smagent push channel ...` (root, с 0.4.1)
 Дополнительные каналы алертов: A-chat, Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
 - `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error, skipped, skippedAt, skippedTitle } } ] }`.

@@ -24,6 +24,9 @@ type daemon struct {
 	lasted map[string]int64
 	// woken: when each phone got its last silent push.
 	woken map[string]time.Time
+	// The last report for Live Activities.
+	livedAt     time.Time
+	livedAlerts []liveAlert
 	// restart: a self-update installed a new binary.
 	restart bool
 }
@@ -211,6 +214,7 @@ func (d *daemon) tick() {
 	d.remind(rules, time.Now())
 	d.digestTick(time.Now())
 	d.wakeTick(time.Now())
+	d.liveTick(time.Now())
 	if len(newEvents) == 0 && len(offEvents) == 0 {
 		return
 	}
@@ -266,12 +270,7 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 	if len(msgs) == 0 {
 		return
 	}
-	sent, dead, err := sendPush(msgs)
-	if err != nil {
-		logf("отправка push: %v", err)
-		if sent == 0 {
-			queuePush(msgs, now)
-		}
-	}
+	failed, dead := sendEach(msgs)
+	queuePush(failed, now)
 	pruneDeadTokens(dead)
 }

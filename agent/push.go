@@ -38,6 +38,8 @@ type pushFile struct {
 	Phones map[string]phoneInfo `json:"phones,omitempty"`
 	// Silent push every N minutes per phone token: the app refreshes its widgets.
 	Wake map[string]int `json:"wake,omitempty"`
+	// Phones with a Live Activity: the numbers go to the relay every minute.
+	Live map[string]bool `json:"live,omitempty"`
 }
 
 // phoneInfo: this server's id and name in the app on a phone. A phone that sent it
@@ -256,6 +258,14 @@ func savePush(f pushFile) error {
 	if len(f.Wake) == 0 {
 		f.Wake = nil
 	}
+	for t := range f.Live {
+		if !slices.Contains(f.Tokens, t) {
+			delete(f.Live, t)
+		}
+	}
+	if len(f.Live) == 0 {
+		f.Live = nil
+	}
 	return writeJSONAtomic(pushPath(), f, 0o600)
 }
 
@@ -274,6 +284,7 @@ func saveTokens(tokens []string) error {
 		f = pushFile{}
 	}
 	f.Tokens = tokens
+	pruneRelays(tokens)
 	return savePush(f)
 }
 
@@ -736,6 +747,37 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}
 		return empty{}, nil
+	case "live":
+		// smagent push live <token> <on|off>: the numbers for this phone's Live Activity.
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return nil, badArgs("%s", usageText("smagent push live <token> <on|off>"))
+		}
+		tok := args[0]
+		if !rePushToken.MatchString(tok) {
+			return nil, badArgs("%s", T("Некорректный push-токен", "Invalid push token"))
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if args[1] == "off" {
+			delete(f.Live, tok)
+		} else {
+			if !slices.Contains(f.Tokens, tok) || f.Phones[tok].ID == "" {
+				return nil, failed("%s", T("Этот телефон не получает уведомления с сервера: сначала smagent push add и push phone", "This phone gets no notifications from the server: run smagent push add and push phone first"))
+			}
+			if f.Live == nil {
+				f.Live = map[string]bool{}
+			}
+			f.Live[tok] = true
+		}
+		if err := savePush(f); err != nil {
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
+		}
+		return empty{}, nil
 	case "fcm", "relay":
 		return cmdPushTransport(sub, args)
 	case "status":
@@ -745,7 +787,11 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 			return nil, permErr(err, pushPath())
 		}
 		st := pushStatus{MuteUntil: f.MuteUntil, RepeatMin: f.RepeatMin}
-		st.FCMProject, st.Relay = transportStatus()
+		token := ""
+		if len(args) == 1 {
+			token = args[0]
+		}
+		st.FCMProject, st.Relay = transportStatus(token)
 		if st.MuteUntil <= time.Now().Unix() {
 			st.MuteUntil = 0
 		}
@@ -760,12 +806,19 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 		}
 		return st, nil
 	case "test":
-		if len(args) != 0 {
-			return nil, badArgs("%s", T("Лишние аргументы", "Unexpected arguments"))
+		// smagent push test [token]: to every phone, or only to this one.
+		if len(args) > 1 || (len(args) == 1 && !rePushToken.MatchString(args[0])) {
+			return nil, badArgs("%s", usageText("smagent push test [token]"))
 		}
 		f, err := loadPush()
 		if err != nil {
 			return nil, permErr(err, pushPath())
+		}
+		if len(args) == 1 {
+			if !slices.Contains(f.Tokens, args[0]) {
+				return map[string]int{"sent": 0}, nil
+			}
+			f.Tokens = args[:1]
 		}
 		if len(f.Tokens) == 0 {
 			return map[string]int{"sent": 0}, nil

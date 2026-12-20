@@ -83,12 +83,13 @@ func retryOutbox(now time.Time) {
 		saveOutbox(outboxFile{})
 		return
 	}
-	sent, dead, err := sendPush(o.Msgs)
+	failed, dead := sendEach(o.Msgs)
 	pruneDeadTokens(dead)
-	if err == nil || sent > 0 {
+	if len(failed) == 0 {
 		saveOutbox(outboxFile{})
 		return
 	}
+	o.Msgs = failed
 	o.Attempts++
 	o.Next = now.Unix() + outboxDelay(o.Attempts)
 	saveOutbox(o)
