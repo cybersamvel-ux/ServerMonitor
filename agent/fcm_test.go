@@ -33,8 +33,8 @@ func testServiceAccount(t *testing.T) *serviceAccount {
 }
 
 func TestPushTokenFormats(t *testing.T) {
-	ok := []string{"ExponentPushToken[abc_-1]", "fcm:" + strings.Repeat("a1:_-", 30)}
-	bad := []string{"fcm:short", "fcm:has space " + strings.Repeat("a", 30), "token"}
+	ok := []string{"ExponentPushToken[abc_-1]", "fcm:" + strings.Repeat("a1:_-", 30), "apns:" + strings.Repeat("0aF9", 16)}
+	bad := []string{"fcm:short", "fcm:has space " + strings.Repeat("a", 30), "token", "apns:abcd", "apns:" + strings.Repeat("zz", 32)}
 	for _, s := range ok {
 		if !rePushToken.MatchString(s) {
 			t.Errorf("want valid: %s", s)
@@ -128,6 +128,39 @@ func TestRelaySend(t *testing.T) {
 	defer srv.Close()
 	sent, dead, err := sendRelay(&relayCfg{URL: srv.URL, Secret: "s3cret-s3cret-123"}, []pushMessage{{To: "fcm:a"}, {To: "fcm:b"}})
 	if err != nil || sent != 1 || !dead["fcm:b"] {
+		t.Fatalf("sent=%d dead=%v err=%v", sent, dead, err)
+	}
+}
+
+// An iPhone's raw token goes to the relay, never to Expo or Firebase.
+func TestAPNsTokenRouting(t *testing.T) {
+	old := configDir
+	configDir = t.TempDir()
+	defer func() { configDir = old }()
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Messages []pushMessage `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		for _, m := range in.Messages {
+			got = append(got, m.To)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"sent": len(in.Messages), "dead": []string{}})
+	}))
+	defer srv.Close()
+	tok := "apns:" + strings.Repeat("ab", 32)
+	if err := saveTransport(transportFile{Relay: &relayCfg{URL: srv.URL, Secret: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _, err := sendPush([]pushMessage{{To: tok}}); err != nil || sent != 1 || len(got) != 1 || got[0] != tok {
+		t.Fatalf("sent=%d got=%v err=%v", sent, got, err)
+	}
+	// Only a Firebase key: an error that says what to do, and the token stays.
+	if err := saveTransport(transportFile{FCM: testServiceAccount(t)}); err != nil {
+		t.Fatal(err)
+	}
+	if sent, dead, err := sendPush([]pushMessage{{To: tok}}); err == nil || sent != 0 || len(dead) != 0 {
 		t.Fatalf("sent=%d dead=%v err=%v", sent, dead, err)
 	}
 }

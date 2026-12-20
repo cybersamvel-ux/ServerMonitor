@@ -298,11 +298,11 @@ func removeTokens(tokens []string, drop map[string]bool) []string {
 
 // sendPush posts messages to Expo in chunks of 100. Returns number of accepted
 // messages and the set of tokens Expo reported as DeviceNotRegistered.
-// sendPush delivers through Expo or Firebase, by each token's kind.
+// sendPush delivers through Expo, or Firebase / the relay, by each token's kind.
 func sendPush(msgs []pushMessage) (int, map[string]bool, error) {
 	var expo, fcm []pushMessage
 	for _, m := range msgs {
-		if isFCMToken(m.To) {
+		if isFCMToken(m.To) || isAPNsToken(m.To) {
 			fcm = append(fcm, m)
 		} else {
 			expo = append(expo, m)
@@ -480,7 +480,7 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 		}
 		tok := args[0]
 		if sub == "add" && !rePushToken.MatchString(tok) {
-			return nil, badArgs("%s", T("Некорректный push-токен: ожидается ExponentPushToken[...] или fcm:<токен>", "Invalid push token: expected ExponentPushToken[...] or fcm:<token>"))
+			return nil, badArgs("%s", T("Некорректный push-токен: ожидается ExponentPushToken[...], fcm:<токен> или apns:<токен>", "Invalid push token: expected ExponentPushToken[...], fcm:<token> or apns:<token>"))
 		}
 		if err := requireRoot(); err != nil {
 			return nil, err

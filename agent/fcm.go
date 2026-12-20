@@ -9,7 +9,8 @@ package main
 //   - direct: a Firebase service-account key on this server
 //     (`smagent push fcm <base64 key>`), FCM HTTP v1.
 //
-// The relay wins when both are set.
+// The relay wins when both are set. Raw iPhone tokens ("apns:<token>") go only
+// through the relay: it holds the Apple key, Firebase can't take them.
 
 import (
 	"bytes"
@@ -38,6 +39,10 @@ import (
 const fcmPrefix = "fcm:"
 
 func isFCMToken(t string) bool { return strings.HasPrefix(t, fcmPrefix) }
+
+const apnsPrefix = "apns:"
+
+func isAPNsToken(t string) bool { return strings.HasPrefix(t, apnsPrefix) }
 
 type serviceAccount struct {
 	Type        string `json:"type"`
@@ -332,6 +337,8 @@ func sendRelay(r *relayCfg, msgs []pushMessage) (int, map[string]bool, error) {
 	return out.Sent, dead, nil
 }
 
+// sendFCM delivers "fcm:" and "apns:" tokens: all of them through the relay,
+// or only the Firebase ones with a key on this server.
 func sendFCM(msgs []pushMessage) (int, map[string]bool, error) {
 	t, err := loadTransport()
 	if err != nil {
@@ -341,7 +348,23 @@ func sendFCM(msgs []pushMessage) (int, map[string]bool, error) {
 	case t.Relay != nil:
 		return sendRelay(t.Relay, msgs)
 	case t.FCM != nil:
-		return sendFCMDirect(t.FCM, msgs)
+		var fcm []pushMessage
+		for _, m := range msgs {
+			if isFCMToken(m.To) {
+				fcm = append(fcm, m)
+			}
+		}
+		sent, dead := 0, map[string]bool{}
+		var err error
+		if len(fcm) > 0 {
+			sent, dead, err = sendFCMDirect(t.FCM, fcm)
+		}
+		if err == nil && len(fcm) < len(msgs) {
+			err = errors.New(T(
+				"Для push на iPhone нужен relay: smagent push relay <url> <секрет>",
+				"iPhone pushes need a relay: smagent push relay <url> <secret>"))
+		}
+		return sent, dead, err
 	}
 	return 0, map[string]bool{}, errors.New(T(
 		"Firebase не настроен на сервере: smagent push fcm <ключ> или push relay <url> <секрет>",

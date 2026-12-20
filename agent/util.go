@@ -216,7 +216,7 @@ var (
 	reContainer = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 	reService   = regexp.MustCompile(`^[a-zA-Z0-9@_.:][a-zA-Z0-9@_.:-]*$`)
 	reRuleID    = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,64}$`)
-	rePushToken = regexp.MustCompile(`^((Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]|fcm:[A-Za-z0-9_:-]{20,1000})$`)
+	rePushToken = regexp.MustCompile(`^((Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]|fcm:[A-Za-z0-9_:-]{20,1000}|apns:[0-9A-Fa-f]{64,200})$`)
 )
 
 func validContainer(s string) bool { return len(s) <= 128 && reContainer.MatchString(s) }
