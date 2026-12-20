@@ -115,7 +115,7 @@ func writeErr(out io.Writer, err error) {
 	fmt.Fprintln(out, string(b))
 }
 
-const usageCmds = "smagent <version|info|platform|update|autoupdate|metrics|docker|ports|firewall|swap|services|service|alerts|traffic|sites|logins|push|daemon> ..."
+const usageCmds = "smagent <version|info|platform|update|autoupdate|metrics|docker|ports|firewall|swap|services|service|alerts|traffic|sites|logins|guard|push|daemon> ..."
 
 // usageText: "Использование: <cmd>" / "Usage: <cmd>" in the CLI language.
 func usageText(cmd string) string { return T("Использование: ", "Usage: ") + cmd }
@@ -200,6 +200,11 @@ func dispatch(args []string) (any, error) {
 			return nil, badArgs("%s", usageText("smagent alerts <get|set|defaults|events|check> ..."))
 		}
 		return cmdAlerts(sub, rest[1:])
+	case "guard":
+		if sub == "" {
+			return nil, badArgs("%s", usageText("smagent guard <status|on|off|accept|act> ..."))
+		}
+		return cmdGuard(sub, rest[1:])
 	case "logins":
 		if sub == "" {
 			return nil, badArgs("%s", usageText("smagent logins <status|forget>"))

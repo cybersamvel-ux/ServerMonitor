@@ -11,6 +11,7 @@ import (
 
 // alertTitles: headlines by metric — firing ru, en; resolved ru, en.
 var alertTitles = map[string][4]string{
+	"intrusion":           {"Признак взлома", "Possible break-in", "Признак взлома снят", "Break-in sign cleared"},
 	"agent_changed":       {"Файлы агента изменены", "Agent files changed", "Файлы агента в порядке", "Agent files are fine"},
 	"agent_removed":       {"Агент удалён", "Agent removed", "Агент установлен", "Agent installed"},
 	"cpu":                 {"Высокая нагрузка CPU", "High CPU load", "CPU в норме", "CPU back to normal"},

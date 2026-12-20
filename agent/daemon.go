@@ -215,6 +215,7 @@ func (d *daemon) tick() {
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
 	newEvents = append(newEvents, secUpdatesAsync(rules, time.Now())...)
 	newEvents = append(newEvents, d.files.tick(time.Now())...)
+	newEvents = append(newEvents, intrusionTick(time.Now())...)
 	for i := range newEvents {
 		if newEvents[i].Metric == "" {
 			for _, r := range rules {
