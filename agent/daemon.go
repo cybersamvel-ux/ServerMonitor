@@ -199,6 +199,12 @@ func (d *daemon) tick() {
 		}
 		newEvents = append(newEvents, stepRule(d.tracker, r, snap, now)...)
 	}
+	var stale []Event
+	for _, key := range d.tracker.Stale(now) {
+		stale = append(stale, staleEvent(key, d.firing[key], now))
+	}
+	d.track(stale, now)
+	offEvents = append(offEvents, stale...)
 	newEvents = append(newEvents, loginsTick(rules, time.Now())...)
 	newEvents = append(newEvents, secUpdatesAsync(rules, time.Now())...)
 	for i := range newEvents {
@@ -252,6 +258,9 @@ func (d *daemon) notify(events []Event, rules []Rule) {
 	name := f.serverName(d.host)
 	var msgs []pushMessage
 	for _, e := range events {
+		if e.Quiet {
+			continue
+		}
 		if e.Metric == "" {
 			describeEvent(&e, byID[e.RuleID])
 		}

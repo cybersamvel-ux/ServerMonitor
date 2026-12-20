@@ -348,23 +348,26 @@ func runSiteRound() {
 	}
 }
 
-// sitesSnapshot: the latest result per site name, for the site_down rule.
-// Results older than 5 minutes (daemon stopped checking) don't count.
-func sitesSnapshot(now time.Time) map[string]siteResult {
+// sitesSnapshot: the latest result per site name, for the site_down rule, and the
+// names of all sites still in the list. Results older than 5 minutes (daemon stopped
+// checking) don't count. Both nil: the list can't be read.
+func sitesSnapshot(now time.Time) (map[string]siteResult, map[string]bool) {
 	sites, err := loadSites()
-	if err != nil || len(sites) == 0 {
-		return nil
+	if err != nil {
+		return nil, nil
 	}
 	st := loadSitesState()
 	out := map[string]siteResult{}
+	watched := map[string]bool{}
 	for _, s := range sites {
+		watched[siteName(s)] = true
 		r, ok := st.Results[s.ID]
 		if !ok || now.UnixMilli()-r.CheckedAt > 5*60*1000 {
 			continue
 		}
 		out[siteName(s)] = r
 	}
-	return out
+	return out, watched
 }
 
 // ---------- commands ----------

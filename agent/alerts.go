@@ -62,6 +62,8 @@ type Event struct {
 	Host    string `json:"host,omitempty"`
 	Title   string `json:"title,omitempty"`
 	TitleEn string `json:"titleEn,omitempty"`
+	// Recorded, but no push: the alert ended because the user removed what it was about.
+	Quiet bool `json:"-"`
 }
 
 var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true, "inodes": true, "swap": true, "net_usage": true, "traffic_quota": true}
@@ -398,7 +400,8 @@ type Snapshot struct {
 	Usage                          map[string]containerUsage // running containers by name; nil = unknown
 	Net                            *netSnap                  // speeds and quota; nil = unknown
 	SSL                            *sslSnap                  // soonest certificate; nil = none found
-	Sites                          map[string]siteResult     // by site name; nil = no sites
+	Sites                          map[string]siteResult     // by site name; nil = unknown
+	SitesWatched                   map[string]bool           // every site in the list, checked or not
 	Hosts                          map[string]hostResult     // host_down targets
 	Kube                           *kubeSnap                 // nil = no kubectl / not needed
 	WordPress                      map[string]wpState        // wp_updates by site folder
@@ -543,6 +546,9 @@ type evalResult struct {
 	Gone bool
 }
 
+// quietlyGone: the user removed it themselves, so its alert ends without a push.
+func quietlyGone(r Rule, res evalResult) bool { return res.Gone && r.Metric == "site_down" }
+
 // detail returns Detail in the given language.
 func (r evalResult) detail(lg lang) string {
 	if lg == langEN && r.DetailEn != "" {
@@ -660,6 +666,9 @@ func evaluateRule(r Rule, s Snapshot) evalResult {
 	case "site_down":
 		sr, ok := s.Sites[r.Target]
 		if !ok {
+			if s.SitesWatched != nil && !s.SitesWatched[r.Target] {
+				return evalResult{Known: true, Gone: true} // removed from the list
+			}
 			return evalResult{}
 		}
 		return evalResult{Known: true, Cond: !sr.OK, Value: b2f(!sr.OK), Detail: sr.Error, DetailEn: sr.ErrorEn}
@@ -697,6 +706,39 @@ type ruleState struct {
 	PendingSince int64 // ms, 0 = not pending
 	ClearSince   int64 // firing, but the value is normal since then
 	Firing       bool
+	// Since when it can't be checked (its site, service or data is gone); 0 = it can.
+	UnknownSince int64
+}
+
+// staleAfter: an alert that can't be checked this long is closed. Otherwise one about a
+// site or service removed meanwhile would be reminded about forever.
+const staleAfter = 30 * 60 * 1000
+
+// unknown notes that the key couldn't be checked now.
+func (t *Tracker) unknown(key string, now int64) {
+	if st := t.states[key]; st != nil && st.Firing && st.UnknownSince == 0 {
+		st.UnknownSince = now
+	}
+}
+
+// Stale closes the alerts that couldn't be checked for staleAfter and returns their keys.
+func (t *Tracker) Stale(now int64) []string {
+	var gone []string
+	for key, st := range t.states {
+		if st.Firing && st.UnknownSince > 0 && now-st.UnknownSince >= staleAfter {
+			gone = append(gone, key)
+			delete(t.states, key)
+		}
+	}
+	sort.Strings(gone)
+	return gone
+}
+
+// staleEvent closes an alert that can no longer be checked; no push goes out for it.
+func staleEvent(key string, prev *firingAlert, now int64) Event {
+	e := ruleOffEvent(key, prev, now)
+	e.Message, e.MessageEn = "Больше не проверяется", "No longer checked"
+	return e
 }
 
 // Tracker evaluates rule transitions over time.
@@ -758,6 +800,7 @@ func (t *Tracker) step(key string, forSeconds, clearSec int, cond bool, now int6
 		st = &ruleState{}
 		t.states[key] = st
 	}
+	st.UnknownSince = 0
 	if cond {
 		st.ClearSince = 0
 		if st.Firing {
@@ -867,6 +910,10 @@ func makeSubjectEvent(r Rule, subject, state string, res evalResult, ts int64) E
 func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 	results, known := evaluateAll(r, snap)
 	if !known {
+		t.unknown(r.ID, now)
+		for _, key := range t.SubjectKeys(r.ID) {
+			t.unknown(key, now)
+		}
 		return nil
 	}
 	var out []Event
@@ -875,6 +922,7 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 		key := ruleKey(r.ID, res.Subject)
 		seen[key] = true
 		if !res.Known {
+			t.unknown(key, now)
 			continue
 		}
 		hold := clearSeconds(r.Metric)
@@ -882,7 +930,9 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 			hold = 0 // the container is gone or stopped: nothing to wait for
 		}
 		if tr := t.step(key, r.ForSeconds, hold, res.Cond, now); tr != "" {
-			out = append(out, makeSubjectEvent(r, res.Subject, tr, res.evalResult, now))
+			e := makeSubjectEvent(r, res.Subject, tr, res.evalResult, now)
+			e.Quiet = quietlyGone(r, res.evalResult)
+			out = append(out, e)
 		}
 	}
 	if (containerMetrics[r.Metric] || k8sMetrics[r.Metric] || r.Metric == "site_down") && r.Target == AnyContainer {
@@ -891,8 +941,15 @@ func stepRule(t *Tracker, r Rule, snap Snapshot, now int64) []Event {
 				continue
 			}
 			subject := key[len(r.ID)+1:]
+			if r.Metric == "site_down" && snap.SitesWatched[subject] {
+				t.unknown(key, now) // still in the list, only not checked lately
+				continue
+			}
+			gone := evalResult{Known: true, Gone: true}
 			if tr := t.StepKey(key, r.ForSeconds, false, now); tr != "" {
-				out = append(out, makeSubjectEvent(r, subject, tr, evalResult{Known: true, Gone: true}, now))
+				e := makeSubjectEvent(r, subject, tr, gone, now)
+				e.Quiet = quietlyGone(r, gone)
+				out = append(out, e)
 			}
 			delete(t.states, key)
 		}
@@ -960,7 +1017,7 @@ func collectSnapshot(rules []Rule, cpuUsage float64) Snapshot {
 		s.Backups = backupsSnapshot(rules)
 	}
 	if need["site_down"] {
-		s.Sites = sitesSnapshot(time.Now())
+		s.Sites, s.SitesWatched = sitesSnapshot(time.Now())
 	}
 	if need["host_down"] {
 		s.Hosts = hostsSnapshot(rules)
