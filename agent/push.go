@@ -36,6 +36,8 @@ type pushFile struct {
 	Lang map[string]string `json:"lang,omitempty"`
 	// What each phone calls this server.
 	Phones map[string]phoneInfo `json:"phones,omitempty"`
+	// Silent push every N minutes per phone token: the app refreshes its widgets.
+	Wake map[string]int `json:"wake,omitempty"`
 }
 
 // phoneInfo: this server's id and name in the app on a phone. A phone that sent it
@@ -133,12 +135,14 @@ type pushData struct {
 	// For the action buttons: what the alert is about.
 	Metric string `json:"metric,omitempty"`
 	Target string `json:"target,omitempty"`
+	// A silent push: nothing to show, the app only refreshes its widgets.
+	Wake bool `json:"wake,omitempty"`
 }
 
 type pushMessage struct {
 	To    string   `json:"to"`
-	Title string   `json:"title"`
-	Body  string   `json:"body"`
+	Title string   `json:"title,omitempty"`
+	Body  string   `json:"body,omitempty"`
 	Data  pushData `json:"data"`
 	Sound string   `json:"sound,omitempty"` // omitted = silent
 	// iOS: "passive" lands in the list without lighting the screen.
@@ -148,6 +152,10 @@ type pushMessage struct {
 	// Android: the channel, and "high" to arrive while the phone sleeps.
 	ChannelID string `json:"channelId,omitempty"`
 	Priority  string `json:"priority,omitempty"`
+	// iOS: wakes the app without showing anything.
+	ContentAvailable bool `json:"contentAvailable,omitempty"`
+	// Seconds to keep it for a phone that is off; 0 = the provider's default.
+	TTL int `json:"ttl,omitempty"`
 }
 
 type pushTicket struct {
@@ -239,6 +247,14 @@ func savePush(f pushFile) error {
 	}
 	if len(f.Phones) == 0 {
 		f.Phones = nil
+	}
+	for t := range f.Wake {
+		if !slices.Contains(f.Tokens, t) {
+			delete(f.Wake, t)
+		}
+	}
+	if len(f.Wake) == 0 {
+		f.Wake = nil
 	}
 	return writeJSONAtomic(pushPath(), f, 0o600)
 }
@@ -676,6 +692,46 @@ func cmdPushLocked(sub string, args []string) (any, error) {
 			f.Phones = map[string]phoneInfo{}
 		}
 		f.Phones[tok] = phoneInfo{ID: args[1], Name: name}
+		if err := savePush(f); err != nil {
+			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
+		}
+		return empty{}, nil
+	case "wake":
+		// smagent push wake <token> <minutes|off>: silent pushes that refresh the app's widgets.
+		if len(args) != 2 {
+			return nil, badArgs("%s", usageText(T("smagent push wake <token> <минуты|off>", "smagent push wake <token> <minutes|off>")))
+		}
+		tok := args[0]
+		if !rePushToken.MatchString(tok) {
+			return nil, badArgs("%s", T("Некорректный push-токен", "Invalid push token"))
+		}
+		every := 0
+		if args[1] != "off" {
+			n, err := strconv.Atoi(args[1])
+			// Apple lets through two or three of these an hour.
+			if err != nil || n < 15 || n > 1440 {
+				return nil, badArgs("%s", T("Интервал — от 15 до 1440 минут или off", "Interval must be 15 to 1440 minutes, or off"))
+			}
+			every = n
+		}
+		if err := requireRoot(); err != nil {
+			return nil, err
+		}
+		f, err := loadPush()
+		if err != nil {
+			return nil, permErr(err, pushPath())
+		}
+		if every == 0 {
+			delete(f.Wake, tok)
+		} else {
+			if !slices.Contains(f.Tokens, tok) {
+				return nil, failed("%s", T("Этот телефон не получает уведомления с сервера: сначала smagent push add", "This phone gets no notifications from the server: run smagent push add first"))
+			}
+			if f.Wake == nil {
+				f.Wake = map[string]int{}
+			}
+			f.Wake[tok] = every
+		}
 		if err := savePush(f); err != nil {
 			return nil, failed(T("Не удалось записать %s: %v", "Failed to write %s: %v"), pushPath(), err)
 		}

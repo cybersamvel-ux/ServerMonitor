@@ -1,11 +1,11 @@
 #!/bin/sh
-# ServerMonitor agent (smagent) installer for Linux and FreeBSD.
+# servermetric agent (smagent) installer for Linux and FreeBSD.
 #
 #   curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh | sudo sh
 #   curl -fsSL .../install.sh | sudo sh -s -- --uninstall
 #
 # Env:
-#   SMAGENT_REPO     GitHub repo "owner/name" (default: cybersamvel-ux/ServerMonitor)
+#   SMAGENT_REPO     GitHub repo "owner/name" (default: cybersamvel-ux/servermetric)
 #   SMAGENT_VERSION  release tag, e.g. agent-v0.1.0 or 0.1.0 (default: latest release)
 #   SMAGENT_SUMS     SHA256SUMS of that release, already signature-checked by the
 #                    app: the download must match it. Without it the release's own
@@ -15,7 +15,7 @@
 # Progress goes to stderr; the last line on stdout is the JSON of `smagent version`.
 set -eu
 
-REPO="${SMAGENT_REPO:-cybersamvel-ux/ServerMonitor}"
+REPO="${SMAGENT_REPO:-cybersamvel-ux/servermetric}"
 VERSION="${SMAGENT_VERSION:-}"
 BIN=/usr/local/bin/smagent
 CONFIG_DIR=/etc/smagent
@@ -147,7 +147,7 @@ install_service() {
 	systemd)
 		cat >"$UNIT" <<'UNIT'
 [Unit]
-Description=ServerMonitor agent (smagent)
+Description=servermetric agent (smagent)
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -170,7 +170,7 @@ UNIT
 		cat >"$OPENRC" <<'RC'
 #!/sbin/openrc-run
 name="smagent"
-description="ServerMonitor agent"
+description="servermetric agent"
 supervisor=supervise-daemon
 command=/usr/local/bin/smagent
 command_args="daemon"
@@ -209,7 +209,7 @@ RUN
 # Required-Stop:     $network $remote_fs
 # Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
-# Short-Description: ServerMonitor agent
+# Short-Description: servermetric agent
 ### END INIT INFO
 PID=/var/run/smagent.pid
 start() {

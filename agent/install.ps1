@@ -1,4 +1,4 @@
-# ServerMonitor agent (smagent) installer for Windows (Server 2016+ / 10+),
+# servermetric agent (smagent) installer for Windows (Server 2016+ / 10+),
 # run as Administrator, e.g. over OpenSSH:
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [-Uninstall]
@@ -16,7 +16,7 @@ param(
     [switch]$Uninstall,
     [string]$Version = $env:SMAGENT_VERSION,
     [string]$Hashes = '',
-    [string]$Repo = $(if ($env:SMAGENT_REPO) { $env:SMAGENT_REPO } else { 'cybersamvel-ux/ServerMonitor' })
+    [string]$Repo = $(if ($env:SMAGENT_REPO) { $env:SMAGENT_REPO } else { 'cybersamvel-ux/servermetric' })
 )
 
 $ErrorActionPreference = 'Stop'
@@ -118,8 +118,8 @@ try {
     Write-Log "installed $Bin"
 
     if (-not (Get-Service -Name $Svc -ErrorAction SilentlyContinue)) {
-        New-Service -Name $Svc -BinaryPathName "`"$Bin`" winservice" -DisplayName 'ServerMonitor agent' `
-            -Description 'ServerMonitor agent (smagent): alerts and push notifications' -StartupType Automatic | Out-Null
+        New-Service -Name $Svc -BinaryPathName "`"$Bin`" winservice" -DisplayName 'servermetric agent' `
+            -Description 'servermetric agent (smagent): alerts and push notifications' -StartupType Automatic | Out-Null
     }
     # Restart after a crash or a self-update (non-zero exit).
     & sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/5000/restart/60000 | Out-Null

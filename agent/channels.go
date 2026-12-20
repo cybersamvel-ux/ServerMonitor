@@ -374,7 +374,7 @@ func postJSON(client *http.Client, addr string, payload any, bearer, sign string
 	if sign != "" {
 		mac := hmac.New(sha256.New, []byte(sign))
 		mac.Write(body)
-		req.Header.Set("X-ServerMonitor-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("X-servermetric-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -22,6 +22,8 @@ type daemon struct {
 	firing map[string]*firingAlert
 	// How long the alerts that just ended had lasted, seconds.
 	lasted map[string]int64
+	// woken: when each phone got its last silent push.
+	woken map[string]time.Time
 	// restart: a self-update installed a new binary.
 	restart bool
 }
@@ -208,6 +210,7 @@ func (d *daemon) tick() {
 	d.track(newEvents, now)
 	d.remind(rules, time.Now())
 	d.digestTick(time.Now())
+	d.wakeTick(time.Now())
 	if len(newEvents) == 0 && len(offEvents) == 0 {
 		return
 	}

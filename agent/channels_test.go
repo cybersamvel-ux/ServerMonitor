@@ -83,7 +83,7 @@ func TestChannelTelegramNtfyWebhook(t *testing.T) {
 	mac.Write([]byte(rec.bodies[2]))
 	var wh map[string]any
 	_ = json.Unmarshal([]byte(rec.bodies[2]), &wh)
-	if rec.heads[2].Get("X-ServerMonitor-Signature") != "sha256="+hex.EncodeToString(mac.Sum(nil)) || wh["metric"] != "disk" || wh["state"] != "firing" || wh["text"] == "" {
+	if rec.heads[2].Get("X-servermetric-Signature") != "sha256="+hex.EncodeToString(mac.Sum(nil)) || wh["metric"] != "disk" || wh["state"] != "firing" || wh["text"] == "" {
 		t.Fatalf("webhook: %v %v", wh, rec.heads[2])
 	}
 }

@@ -45,17 +45,17 @@ func localSMTP(host string) bool {
 func mailMessage(from *mail.Address, to []string, m channelMsg, now time.Time) []byte {
 	sender := *from
 	if sender.Name == "" {
-		sender.Name = "ServerMonitor"
+		sender.Name = "servermetric"
 	}
 	title := strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Title)
-	text := base64.StdEncoding.EncodeToString([]byte(m.Title + "\n\n" + m.Body + "\n\n— ServerMonitor, " + m.Host + "\n"))
+	text := base64.StdEncoding.EncodeToString([]byte(m.Title + "\n\n" + m.Body + "\n\n— servermetric, " + m.Host + "\n"))
 	var b strings.Builder
 	for _, h := range [][2]string{
 		{"From", sender.String()},
 		{"To", strings.Join(to, ", ")},
 		{"Subject", mime.BEncoding.Encode("utf-8", m.icon()+" "+title)},
 		{"Date", now.Format(time.RFC1123Z)},
-		{"Message-ID", "<" + randomID() + randomID() + "@servermonitor>"},
+		{"Message-ID", "<" + randomID() + randomID() + "@servermetric>"},
 		{"Auto-Submitted", "auto-generated"},
 		{"MIME-Version", "1.0"},
 		{"Content-Type", "text/plain; charset=utf-8"},

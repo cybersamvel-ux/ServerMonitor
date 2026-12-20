@@ -683,8 +683,8 @@ func (s *botSession) handleText(m *botMessage) {
 		b := s.bot()
 		if (cmd == "start" || cmd == "id") && !s.knows(from) && s.answers(m, s.peers(), b.botKey(), time.Now()) {
 			lg := parseLang(b.Lang)
-			text := TL(lg, "Доступа пока нет. Его открывает владелец бота в приложении ServerMonitor. Номер этого чата: ",
-				"No access yet. The bot's owner gives it in the ServerMonitor app. This chat's number: ") +
+			text := TL(lg, "Доступа пока нет. Его открывает владелец бота в приложении servermetric. Номер этого чата: ",
+				"No access yet. The bot's owner gives it in the servermetric app. This chat's number: ") +
 				"<code>" + fmt.Sprint(m.Chat.ID) + "</code>"
 			_ = botSend(b, fmt.Sprint(m.Chat.ID), m.Thread, 0, botView{Text: text})
 		}

@@ -306,7 +306,7 @@ func cmdSwap(sub string, args []string) (any, error) {
 		if err := os.MkdirAll("/etc/sysctl.d", 0o755); err != nil {
 			return nil, failed(T("Не удалось создать /etc/sysctl.d: %v", "Failed to create /etc/sysctl.d: %v"), err)
 		}
-		content := "# Managed by smagent (ServerMonitor)\nvm.swappiness = " + v + "\n"
+		content := "# Managed by smagent (servermetric)\nvm.swappiness = " + v + "\n"
 		if err := writeFileAtomic("/etc/sysctl.d/99-smagent.conf", []byte(content), 0o644); err != nil {
 			return nil, failed(T("Не удалось записать /etc/sysctl.d/99-smagent.conf: %v", "Failed to write /etc/sysctl.d/99-smagent.conf: %v"), err)
 		}

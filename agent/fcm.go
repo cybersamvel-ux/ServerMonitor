@@ -196,6 +196,22 @@ func fcmAccessToken(sa *serviceAccount) (string, error) {
 // platforms, the same data the app reads from Expo pushes, the iOS category
 // for action buttons, and sound only when the push should make one.
 func fcmMessage(m pushMessage) map[string]any {
+	if m.Data.Wake {
+		// Data only: the app wakes, nothing is shown.
+		return map[string]any{"message": map[string]any{
+			"token":   strings.TrimPrefix(m.To, fcmPrefix),
+			"data":    map[string]string{"wake": "1", "serverId": m.Data.ServerID},
+			"android": map[string]any{"priority": "NORMAL", "ttl": fmt.Sprintf("%ds", m.TTL)},
+			"apns": map[string]any{
+				"headers": map[string]string{
+					"apns-push-type":  "background",
+					"apns-priority":   "5",
+					"apns-expiration": strconv.FormatInt(time.Now().Unix()+int64(m.TTL), 10),
+				},
+				"payload": map[string]any{"aps": map[string]any{"content-available": 1}},
+			},
+		}}
+	}
 	data := map[string]string{"serverHostname": m.Data.ServerHostname, "ruleId": m.Data.RuleID}
 	if m.Data.Metric != "" {
 		data["metric"] = m.Data.Metric

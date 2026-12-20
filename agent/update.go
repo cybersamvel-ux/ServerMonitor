@@ -34,7 +34,7 @@ const releaseSigningKey = "cGjqh+DVM72AQ43Xy/b8wubWOuUC0ANXpCeBLV6yodE="
 var goarm = "7"
 
 var (
-	releaseRepo  = "cybersamvel-ux/ServerMonitor"
+	releaseRepo  = "cybersamvel-ux/servermetric"
 	githubAPI    = "https://api.github.com"
 	githubDL     = "https://github.com"
 	updateClient = &http.Client{Timeout: 5 * time.Minute}

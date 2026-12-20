@@ -1,4 +1,4 @@
-// Command smagent is the ServerMonitor server agent. See PROTOCOL.md.
+// Command smagent is the servermetric server agent. See PROTOCOL.md.
 package main
 
 import (

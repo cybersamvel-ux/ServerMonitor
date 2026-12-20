@@ -1,4 +1,4 @@
-module servermonitor/agent
+module servermetric/agent
 
 go 1.22
 

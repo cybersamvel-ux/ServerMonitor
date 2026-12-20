@@ -1,7 +1,7 @@
-# smagent — агент ServerMonitor
+# smagent — агент servermetric
 
 Маленький статический бинарник на Go для Linux (любые дистрибутивы, x86/ARM, Raspberry Pi),
-FreeBSD и Windows Server. Приложение ServerMonitor вызывает его через уже открытое SSH-соединение
+FreeBSD и Windows Server. Приложение servermetric вызывает его через уже открытое SSH-соединение
 (`smagent <команда>`) и получает один JSON-объект в stdout. Открытых портов нет. Демон
 (`smagent daemon`: systemd, OpenRC, runit, SysV, FreeBSD rc.d или служба Windows) каждые 15 с
 считает CPU, проверяет правила алертов и шлёт push (Expo или Firebase).
@@ -11,7 +11,7 @@ FreeBSD и Windows Server. Приложение ServerMonitor вызывает �
 ## Установка на сервер
 
 ```sh
-curl -fsSL https://github.com/cybersamvel-ux/ServerMonitor/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://github.com/cybersamvel-ux/servermetric/releases/latest/download/install.sh | sudo sh
 ```
 
 - другой репозиторий: `SMAGENT_REPO=owner/repo`, конкретная версия: `SMAGENT_VERSION=agent-v0.1.0`

@@ -216,7 +216,7 @@ func (q *botReq) button(code, arg string) botView {
 // ---------- views ----------
 
 func (q *botReq) help() botView {
-	lines := []string{"👋 <b>ServerMonitor</b>", "",
+	lines := []string{"👋 <b>servermetric</b>", "",
 		q.t("Сообщаю о проблемах на серверах и показываю их состояние. Нажимайте кнопки или команды ниже.", "I report problems on your servers and show how they are doing. Use the buttons or the commands below.")}
 	for _, c := range botCommandMenu(q.lg, q.c.Bot == "control", len(q.c.Peers) > 1) {
 		switch c["command"] {

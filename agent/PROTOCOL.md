@@ -1,4 +1,4 @@
-# smagent — протокол агента ServerMonitor
+# smagent — протокол агента servermetric
 
 Агент — один статический бинарник на Go, без открытых портов: `/usr/local/bin/smagent` на Linux и
 FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
@@ -52,6 +52,10 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
 
 Данные пуша: `serverHostname, serverId, ruleId` (для правила на много объектов `правило|объект`), `metric, target, state, ts`. У событий (`alerts events`) с 0.4.2 есть `metric, target, host, title, titleEn`.
 
+### `smagent push wake <token> <минуты|off>` (root, с 0.4.7)
+
+Тихий пуш раз в 15–1440 минут: ничего не показывает, iOS будит закрытое приложение, и оно обновляет виджеты. Телефон должен быть добавлен через `push add`. В данных только `wake: true` и `serverId`; через relay приходят ещё `contentAvailable: true`, `priority: normal`, `ttl` (секунды) без `title` и `body`.
+
 ### `smagent push channel ...` (root, с 0.4.1)
 Дополнительные каналы алертов: A-chat, Telegram, ntfy, почта, вебхук. Тишина (`push mute`) действует и на них, тихие часы — нет.
 - `list` → `{ "channels": [ { id, kind, name, enabled, level, …, hasToken, hasPass, hasSecret, hasUrl, state: { okAt, failAt, error, skipped, skippedAt, skippedTitle } } ] }`.
@@ -66,7 +70,7 @@ FreeBSD, `%ProgramData%\smagent\smagent.exe` на Windows (с 0.3.2).
   недавно видели (у A-chat — с темами групп). `webhook: true` — обновления бота уходят на вебхук, чаты так не найти.
 
 Вебхук получает POST с JSON `{ text, title, body, host, state: firing|resolved|info|test, ruleId, metric, target, critical, ts, server, lasted }` (`server` и `lasted`, секунды, — с 0.4.3);
-с `secret` — заголовок `X-ServerMonitor-Signature: sha256=<HMAC-SHA256 тела>`. Slack и Discord узнаются по адресу и получают свой формат.
+с `secret` — заголовок `X-servermetric-Signature: sha256=<HMAC-SHA256 тела>`. Slack и Discord узнаются по адресу и получают свой формат.
 Бот (`achat`, `telegram`), дополнительные поля `set`:
 
 - `bot`: нет — только алерты, `read` — команды просмотра и тишина, `control` — ещё логи, перезапуск и перезагрузка.

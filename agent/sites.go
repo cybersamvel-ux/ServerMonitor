@@ -173,7 +173,7 @@ func checkOnce(s Site) siteResult {
 		res.Error, res.ErrorEn = "некорректный адрес", "invalid address"
 		return res
 	}
-	req.Header.Set("User-Agent", "smagent/"+version+" (ServerMonitor site check)")
+	req.Header.Set("User-Agent", "smagent/"+version+" (servermetric site check)")
 	resp, err := siteClient.Do(req)
 	if err != nil {
 		res.Ms = int(time.Since(start).Milliseconds())
